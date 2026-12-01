@@ -317,3 +317,29 @@ func TestModelDiscoveryDistinguishesAnEmptyCatalogFromFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestInterruptedUpstreamStreamReachesClientAsReadError(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Length", "1000")
+		_, _ = io.WriteString(w, "data: first\n\n")
+	}))
+	defer upstream.Close()
+	srv, err := NewServer(config.Config{
+		ListenAddr: "127.0.0.1:0", UpstreamURL: upstream.URL,
+	}, upstream.Client(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := httptest.NewServer(srv)
+	defer gateway.Close()
+	resp, err := gateway.Client().Post(gateway.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"local","stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if string(body) != "data: first\n\n" || err == nil {
+		t.Fatalf("interrupted stream read %q, err %v", body, err)
+	}
+}

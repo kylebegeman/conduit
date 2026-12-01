@@ -371,6 +371,11 @@ func streamBody(w http.ResponseWriter, src io.Reader) {
 			}
 		}
 		if err != nil {
+			if err != io.EOF {
+				// Headers may already be on the wire. Abort the response so the
+				// client sees the interrupted stream and can retry.
+				panic(http.ErrAbortHandler)
+			}
 			return
 		}
 	}
