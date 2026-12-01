@@ -13,7 +13,7 @@ import (
 // site and editor origins and local development servers.
 var DefaultAllowedOrigins = []string{
 	"https://corbelo.app",
-	"https://studio.corbelo.app",
+	"https://create.corbelo.app",
 	"http://localhost:3000",
 	"http://127.0.0.1:3000",
 }

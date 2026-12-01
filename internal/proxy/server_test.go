@@ -20,7 +20,7 @@ func TestCORSPreflightAndPrivateNetworkAccess(t *testing.T) {
 	srv, err := NewServer(config.Config{
 		ListenAddr:     "127.0.0.1:8317",
 		UpstreamURL:    "http://127.0.0.1:11434/v1",
-		AllowedOrigins: []string{"https://studio.corbelo.app", "http://localhost:3000"},
+		AllowedOrigins: []string{"https://create.corbelo.app", "http://localhost:3000"},
 	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -28,7 +28,7 @@ func TestCORSPreflightAndPrivateNetworkAccess(t *testing.T) {
 
 	// Allowed origin with Chrome Private Network Access header
 	req := httptest.NewRequest(http.MethodOptions, "/v1/responses", nil)
-	req.Header.Set("Origin", "https://studio.corbelo.app")
+	req.Header.Set("Origin", "https://create.corbelo.app")
 	req.Header.Set("Access-Control-Request-Method", "POST")
 	req.Header.Set("Access-Control-Request-Headers", "Authorization, Content-Type, X-Corbelo-Session")
 	req.Header.Set("Access-Control-Request-Private-Network", "true")
@@ -38,7 +38,7 @@ func TestCORSPreflightAndPrivateNetworkAccess(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("expected 204 preflight, got %d", rec.Code)
 	}
-	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://studio.corbelo.app" {
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://create.corbelo.app" {
 		t.Fatalf("allow origin = %q", got)
 	}
 	if got := rec.Header().Get("Access-Control-Allow-Private-Network"); got != "true" {

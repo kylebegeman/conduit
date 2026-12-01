@@ -26,13 +26,13 @@
   </picture>
 </p>
 
-A standalone, zero-dependency, MIT-licensed local AI gateway designed to work with the **Corbelo editor** (`https://studio.corbelo.app` or self-hosted) as well as any OpenAI- or Anthropic-compatible client.
+A standalone, zero-dependency, MIT-licensed local AI gateway designed to work with the **Corbelo editor** (`https://create.corbelo.app` or self-hosted) as well as any OpenAI- or Anthropic-compatible client.
 
 ## Why Corbelo Proxy?
 
 When you use the hosted Corbelo editor in your browser, you may want to connect it to a local model runner (Ollama, LM Studio, llama.cpp, vLLM, or any OpenAI-compatible CLI/local proxy) running on your own machine:
 
-- **Browser-Direct CORS + Chrome Private Network Access (PNA)**: Responds cleanly to browser preflights with an explicit origin allowlist and `Access-Control-Allow-Private-Network: true`, so `https://studio.corbelo.app` can talk directly to `http://127.0.0.1:8317` without sending prompts or local keys through Corbelo servers.
+- **Browser-Direct CORS + Chrome Private Network Access (PNA)**: Responds cleanly to browser preflights with an explicit origin allowlist and `Access-Control-Allow-Private-Network: true`, so `https://create.corbelo.app` can talk directly to `http://127.0.0.1:8317` without sending prompts or local keys through Corbelo servers.
 - **Zero-Buffering SSE Streaming**: Streams `/v1/responses`, `/v1/chat/completions`, and `/v1/messages` token-by-token.
 - **Session Affinity**: Forwards `X-Corbelo-Session` for sticky routing across local multi-worker gateways.
 - **Structured Cooldowns, Zero Silent Paid Fallback**: Preserves `429` / `503` + `Retry-After` + `X-Corbelo-Cooldown-Until` and refuses to silently fall back to paid API credentials.
@@ -97,7 +97,7 @@ CGO_ENABLED=0 go build -o bin/corbelo-proxy ./cmd/corbelo-proxy
 | `CORBELO_PROXY_UPSTREAM_URL` | `--upstream` | `http://127.0.0.1:11434/v1` | Upstream OpenAI/Anthropic-compatible base URL |
 | `CORBELO_PROXY_UPSTREAM_API_KEY` | none | *(empty)* | Optional Bearer / `x-api-key` sent to upstream |
 | `CORBELO_PROXY_API_KEY` | none | *(empty)* | Optional Bearer key required from incoming clients |
-| `CORBELO_PROXY_ALLOWED_ORIGINS` | `--allowed-origins` | `https://corbelo.app,https://studio.corbelo.app,http://localhost:3000,http://127.0.0.1:3000` | Explicit browser CORS origin allowlist |
+| `CORBELO_PROXY_ALLOWED_ORIGINS` | `--allowed-origins` | `https://corbelo.app,https://create.corbelo.app,http://localhost:3000,http://127.0.0.1:3000` | Explicit browser CORS origin allowlist |
 | `CORBELO_PROXY_MODELS` | `--models` | *(empty)* | Optional comma-separated extra model IDs merged into `/v1/models` |
 | `CORBELO_PROXY_COOLDOWN_DEFAULT_SEC` | none | `30` | Fallback cooldown duration if upstream omits `Retry-After` |
 | `CORBELO_PROXY_TIMEOUT_SEC` | none | `300` | Upstream HTTP request timeout |
