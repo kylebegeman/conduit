@@ -59,8 +59,11 @@ func NewServer(cfg config.Config, client *http.Client, log *slog.Logger) (*Serve
 	}
 	upstreamClient := *client
 	upstreamClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		// Relative redirect locations inherit the configured URL's user information.
+		redirectUser := req.URL.User
+		changedUser := redirectUser != nil && (upstream.User == nil || *redirectUser != *upstream.User)
 		if req.URL.Scheme != upstream.Scheme || !strings.EqualFold(req.URL.Hostname(), upstream.Hostname()) ||
-			effectivePort(req.URL) != effectivePort(upstream) || req.URL.User != nil {
+			effectivePort(req.URL) != effectivePort(upstream) || changedUser {
 			return errors.New("upstream redirect changed origin or credentials")
 		}
 		if len(via) >= 10 {

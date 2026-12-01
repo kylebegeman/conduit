@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -400,10 +401,56 @@ func TestUpstreamRedirectsStayOnConfiguredOrigin(t *testing.T) {
 		{"https://provider.example:8443/catalog", false},
 		{"http://provider.example/catalog", false},
 		{"https://other.example/catalog", false},
+		{"https://unconfigured@provider.example/catalog", false},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.target, nil)
 		if err := server.client.CheckRedirect(req, []*http.Request{start}); (err == nil) != tc.allow {
 			t.Errorf("redirect policy for %s: %v", tc.target, err)
+		}
+	}
+}
+
+func TestModelDiscoveryPreservesConfiguredBasicAuthOnRelativeRedirect(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, password, ok := r.BasicAuth()
+		if !ok || user != "fixture-user" || password != "fixture-password" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			http.Redirect(w, r, "/v1/models/", http.StatusTemporaryRedirect)
+		case "/v1/models/":
+			_, _ = io.WriteString(w, `{"data":[{"id":"fixture-model"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	base, err := url.Parse(upstream.URL + "/v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.User = url.UserPassword("fixture-user", "fixture-password")
+	srv, err := NewServer(config.Config{ListenAddr: "127.0.0.1:0", UpstreamURL: base.String()}, upstream.Client(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "fixture-model") {
+		t.Fatalf("redirected discovery returned HTTP %d, body %s", rec.Code, rec.Body.String())
+	}
+
+	start := httptest.NewRequest(http.MethodGet, base.String()+"/models", nil)
+	for _, changedUser := range []*url.Userinfo{
+		url.UserPassword("different-user", "fixture-password"),
+		url.UserPassword("fixture-user", "different-password"),
+	} {
+		redirect := start.Clone(t.Context())
+		redirect.URL.User = changedUser
+		if srv.client.CheckRedirect(redirect, []*http.Request{start}) == nil {
+			t.Error("redirect accepted changed user information")
 		}
 	}
 }
