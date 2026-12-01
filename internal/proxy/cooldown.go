@@ -78,15 +78,14 @@ func (t *CooldownTracker) Record(model, retryAfterHeader string, defaultDur time
 	}
 	until := now.Add(dur)
 
+	key := normalizeModelKey(model)
 	t.mu.Lock()
-	t.entries[normalizeModelKey(model)] = cooldownEntry{until: until, reason: reason}
-	t.mu.Unlock()
-
-	secs := int(math.Ceil(dur.Seconds()))
-	if secs < 1 {
-		secs = 1
+	defer t.mu.Unlock()
+	if previous, ok := t.entries[key]; ok && previous.until.After(until) {
+		return int(math.Ceil(previous.until.Sub(now).Seconds())), previous.until
 	}
-	return secs, until
+	t.entries[key] = cooldownEntry{until: until, reason: reason}
+	return int(math.Ceil(dur.Seconds())), until
 }
 
 // ActiveCount returns the number of non-expired cooldown entries for health checks.
