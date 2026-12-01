@@ -1,10 +1,36 @@
-# Corbelo Proxy
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/lockup-dark.svg">
+    <img src="docs/readme/lockup-light.svg" alt="Corbelo Proxy" height="56">
+  </picture>
+</h1>
 
-A standalone, zero-dependency, MIT-licensed local AI gateway designed to work with **Corbelo Studio** (`https://studio.corbelo.app` or self-hosted) as well as any OpenAI- or Anthropic-compatible client.
+<p align="center">
+  <strong>A local AI gateway for browser clients.</strong><br>
+  One static binary with no dependencies. Your prompts and keys stay on your computer. MIT.
+</p>
+
+<p align="center">
+  <a href="#why-corbelo-proxy">Why</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#connect-from-the-corbelo-editor">Connect</a> ·
+  <a href="#configuration-reference">Configuration</a> ·
+  <a href="#endpoints">Endpoints</a> ·
+  <a href="#license">License</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/flow-dark.svg">
+    <img src="docs/readme/flow-light.svg" alt="Your client, the Corbelo editor or any compatible one, talks to Corbelo Proxy on 127.0.0.1:8317, which passes the request to your own models in Ollama, LM Studio, llama.cpp, vLLM or any compatible gateway." width="100%">
+  </picture>
+</p>
+
+A standalone, zero-dependency, MIT-licensed local AI gateway designed to work with the **Corbelo editor** (`https://studio.corbelo.app` or self-hosted) as well as any OpenAI- or Anthropic-compatible client.
 
 ## Why Corbelo Proxy?
 
-When you use hosted Corbelo Studio in your browser, you may want to connect it to a local model runner (Ollama, LM Studio, llama.cpp, vLLM, or any OpenAI-compatible CLI/local proxy) running on your own machine:
+When you use the hosted Corbelo editor in your browser, you may want to connect it to a local model runner (Ollama, LM Studio, llama.cpp, vLLM, or any OpenAI-compatible CLI/local proxy) running on your own machine:
 
 - **Browser-Direct CORS + Chrome Private Network Access (PNA)**: Responds cleanly to browser preflights with an explicit origin allowlist and `Access-Control-Allow-Private-Network: true`, so `https://studio.corbelo.app` can talk directly to `http://127.0.0.1:8317` without sending prompts or local keys through Corbelo servers.
 - **Zero-Buffering SSE Streaming**: Streams `/v1/responses`, `/v1/chat/completions`, and `/v1/messages` token-by-token.
@@ -56,12 +82,12 @@ CGO_ENABLED=0 go build -o bin/corbelo-proxy ./cmd/corbelo-proxy
 ./bin/corbelo-proxy --upstream http://127.0.0.1:11434/v1
 ```
 
-## Connect from Corbelo Studio
+## Connect from the Corbelo editor
 
-1. Open Corbelo Studio and open the AI drawer (`Cmd/Ctrl + J`) -> **Settings** -> **CLI Proxy / Local**.
+1. Open the editor and open the AI drawer (`Cmd/Ctrl + J`) -> **Settings** -> **CLI Proxy / Local**.
 2. Set **Base URL** to `http://127.0.0.1:8317/v1`.
 3. If you configured `CORBELO_PROXY_API_KEY`, enter that token as the optional Bearer key.
-4. Click **Discover Models**. Corbelo Studio connects directly from your browser to your local `corbelo-proxy`.
+4. Click **Discover Models**. The editor connects directly from your browser to your local `corbelo-proxy`.
 
 ## Configuration Reference
 
