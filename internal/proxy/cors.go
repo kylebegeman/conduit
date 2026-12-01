@@ -14,7 +14,7 @@ const (
 // CORSConfig manages explicit browser origin allowlisting and Chrome Private
 // Network Access (PNA) preflight headers for loopback browser-direct access.
 type CORSConfig struct {
-	allowed map[string]struct{}
+	allowed  map[string]struct{}
 	allowAll bool
 }
 

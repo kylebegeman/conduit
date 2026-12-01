@@ -20,15 +20,15 @@ var DefaultAllowedOrigins = []string{
 
 // Config controls the local Corbelo Proxy HTTP gateway.
 type Config struct {
-	ListenAddr       string
-	UpstreamURL      string
-	UpstreamAPIKey   string
-	ClientAPIKey     string
-	AllowedOrigins   []string
-	StaticModels     []string
-	DefaultCooldown  time.Duration
-	RequestTimeout   time.Duration
-	MaxBodyBytes     int64
+	ListenAddr      string
+	UpstreamURL     string
+	UpstreamAPIKey  string
+	ClientAPIKey    string
+	AllowedOrigins  []string
+	StaticModels    []string
+	DefaultCooldown time.Duration
+	RequestTimeout  time.Duration
+	MaxBodyBytes    int64
 }
 
 // LoadFromEnv loads configuration from CORBELO_PROXY_* environment variables
