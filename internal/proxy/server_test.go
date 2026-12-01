@@ -343,3 +343,29 @@ func TestInterruptedUpstreamStreamReachesClientAsReadError(t *testing.T) {
 		t.Fatalf("interrupted stream read %q, err %v", body, err)
 	}
 }
+
+func TestUpstreamRedirectsStayOnConfiguredOrigin(t *testing.T) {
+	cfg := config.Config{ListenAddr: "127.0.0.1:8317", UpstreamURL: "https://provider.example/v1"}
+	server, err := NewServer(cfg, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if server.client.CheckRedirect == nil {
+		t.Fatal("no upstream origin policy installed")
+	}
+	start := httptest.NewRequest(http.MethodGet, cfg.UpstreamURL+"/models", nil)
+	for _, tc := range []struct {
+		target string
+		allow  bool
+	}{
+		{"https://PROVIDER.example:443/catalog", true},
+		{"https://provider.example:8443/catalog", false},
+		{"http://provider.example/catalog", false},
+		{"https://other.example/catalog", false},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+		if err := server.client.CheckRedirect(req, []*http.Request{start}); (err == nil) != tc.allow {
+			t.Errorf("redirect policy for %s: %v", tc.target, err)
+		}
+	}
+}

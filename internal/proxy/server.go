@@ -35,12 +35,41 @@ type Server struct {
 	handler   http.Handler
 }
 
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
 func NewServer(cfg config.Config, client *http.Client, log *slog.Logger) (*Server, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	if client == nil {
 		client = &http.Client{Timeout: cfg.RequestTimeout}
+	}
+	// A provider credential and the request body belong only to this upstream.
+	upstream, err := url.Parse(cfg.UpstreamURL)
+	if err != nil {
+		return nil, err
+	}
+	upstreamClient := *client
+	upstreamClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != upstream.Scheme || !strings.EqualFold(req.URL.Hostname(), upstream.Hostname()) ||
+			effectivePort(req.URL) != effectivePort(upstream) || req.URL.User != nil {
+			return errors.New("upstream redirect changed origin or credentials")
+		}
+		if len(via) >= 10 {
+			return errors.New("too many upstream redirects")
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(req, via)
+		}
+		return nil
 	}
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -54,7 +83,7 @@ func NewServer(cfg config.Config, client *http.Client, log *slog.Logger) (*Serve
 
 	s := &Server{
 		cfg:       cfg,
-		client:    client,
+		client:    &upstreamClient,
 		cors:      NewCORSConfig(cfg.AllowedOrigins),
 		cooldowns: NewCooldownTracker(nil),
 		log:       log,
