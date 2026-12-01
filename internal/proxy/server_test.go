@@ -260,3 +260,60 @@ func TestAnthropicModelDiscoveryWithProxyCredentials(t *testing.T) {
 		t.Fatalf("model discovery = %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestModelDiscoveryDistinguishesAnEmptyCatalogFromFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		body       string
+		status     int
+		stop       bool
+		configured []string
+		want       int
+	}{
+		{name: "empty list", status: 200, body: `{"data":[]}`, want: 200},
+		{name: "empty alternative list", status: 200, body: `{"models":[]}`, want: 200},
+		{name: "upstream unavailable", stop: true, want: 502},
+		{name: "upstream rejected connection settings", status: 401, want: 502},
+		{name: "invalid response", status: 200, body: "<html>", want: 502},
+		{name: "missing catalog", status: 200, body: `{"message":"unexpected"}`, want: 502},
+		{name: "configured fallback", status: 503, configured: []string{"manual-model"}, want: 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer upstream.Close()
+			if tc.stop {
+				upstream.Close()
+			}
+			srv, err := NewServer(config.Config{
+				ListenAddr: "127.0.0.1:0", UpstreamURL: upstream.URL, StaticModels: tc.configured,
+			}, upstream.Client(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+			if rec.Code != tc.want {
+				t.Fatalf("model discovery = %d %s, want %d", rec.Code, rec.Body.String(), tc.want)
+			}
+			var result struct {
+				Data  []modelEntry
+				Error struct{ Message string }
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == 200 && (result.Data == nil || len(result.Data) != len(tc.configured)) {
+				t.Fatalf("catalog = %s", rec.Body.String())
+			}
+			if len(tc.configured) != 0 && result.Data[0].ID != tc.configured[0] {
+				t.Fatalf("missing configured model in %s", rec.Body.String())
+			}
+			if tc.want != 200 && result.Error.Message == "" {
+				t.Fatalf("missing discovery error in %s", rec.Body.String())
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -179,45 +180,11 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		seen[m] = modelEntry{ID: m, Object: "model", OwnedBy: "configured"}
 	}
 
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, s.cfg.UpstreamURL+"/models", nil)
-	if err == nil {
-		s.applyUpstreamHeaders(req, r, false)
-		resp, doErr := s.client.Do(req)
-		if doErr == nil {
-			defer func() { _ = resp.Body.Close() }()
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				var parsed struct {
-					Data []struct {
-						ID      string `json:"id"`
-						OwnedBy string `json:"owned_by"`
-					} `json:"data"`
-					Models []struct {
-						ID   string `json:"id"`
-						Name string `json:"name"`
-					} `json:"models"`
-				}
-				if json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&parsed) == nil {
-					for _, item := range parsed.Data {
-						if id := strings.TrimSpace(item.ID); id != "" {
-							owner := item.OwnedBy
-							if owner == "" {
-								owner = "upstream"
-							}
-							seen[id] = modelEntry{ID: id, Object: "model", OwnedBy: owner}
-						}
-					}
-					for _, item := range parsed.Models {
-						id := strings.TrimSpace(item.ID)
-						if id == "" {
-							id = strings.TrimSpace(item.Name)
-						}
-						if id != "" {
-							seen[id] = modelEntry{ID: id, Object: "model", OwnedBy: "upstream"}
-						}
-					}
-				}
-			}
-		}
+	if err := s.addUpstreamModels(r, seen); err != nil && len(seen) == 0 {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": map[string]any{"type": "model_discovery_error", "message": err.Error()},
+		})
+		return
 	}
 
 	list := make([]modelEntry, 0, len(seen))
@@ -230,6 +197,54 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		"object": "list",
 		"data":   list,
 	})
+}
+
+func (s *Server) addUpstreamModels(r *http.Request, seen map[string]modelEntry) error {
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, s.cfg.UpstreamURL+"/models", nil)
+	if err != nil {
+		return errors.New("Could not construct the upstream model discovery request.")
+	}
+	s.applyUpstreamHeaders(req, r, false)
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return errors.New("Could not reach the upstream model catalog. Check your model runner and upstream URL.")
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("Upstream model discovery returned HTTP %d.", resp.StatusCode)
+	}
+	var catalog struct {
+		Data []struct {
+			ID      string `json:"id"`
+			OwnedBy string `json:"owned_by"`
+		} `json:"data"`
+		Models []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&catalog); err != nil || (catalog.Data == nil && catalog.Models == nil) {
+		return errors.New("The upstream response did not contain a valid model catalog.")
+	}
+	for _, item := range catalog.Data {
+		if id := strings.TrimSpace(item.ID); id != "" {
+			owner := item.OwnedBy
+			if owner == "" {
+				owner = "upstream"
+			}
+			seen[id] = modelEntry{ID: id, Object: "model", OwnedBy: owner}
+		}
+	}
+	for _, item := range catalog.Models {
+		id := strings.TrimSpace(item.ID)
+		if id == "" {
+			id = strings.TrimSpace(item.Name)
+		}
+		if id != "" {
+			seen[id] = modelEntry{ID: id, Object: "model", OwnedBy: "upstream"}
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, upstreamSuffix string) {
