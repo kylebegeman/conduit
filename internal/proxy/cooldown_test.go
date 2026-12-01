@@ -52,3 +52,15 @@ func TestRetryAfterRespectsValidDeltaAndDateAtPolicyBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestCooldownAppliesOnlyToTheRequestedModelID(t *testing.T) {
+	tracker := NewCooldownTracker(nil)
+	tracker.Record("local/Model-A", "30", time.Minute, "busy")
+	if active, _, _, _ := tracker.Active("local/model-a"); active {
+		t.Fatal("a different model in the catalog inherited the cooldown")
+	}
+	tracker.Record("", "30", time.Minute, "default model busy")
+	if active, _, _, _ := tracker.Active("_default"); active {
+		t.Fatal("a named model inherited the unspecified model's cooldown")
+	}
+}

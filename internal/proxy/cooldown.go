@@ -37,29 +37,20 @@ func NewCooldownTracker(nowFn func() time.Time) *CooldownTracker {
 	}
 }
 
-func normalizeModelKey(model string) string {
-	k := strings.ToLower(strings.TrimSpace(model))
-	if k == "" {
-		return "_default"
-	}
-	return k
-}
-
 // Active reports whether the given model key is currently in cooldown and how
 // many seconds remain.
 func (t *CooldownTracker) Active(model string) (active bool, retryAfterSec int, until time.Time, reason string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	key := normalizeModelKey(model)
 	now := t.nowFn()
-	entry, ok := t.entries[key]
+	entry, ok := t.entries[model]
 	if !ok {
 		return false, 0, time.Time{}, ""
 	}
 	remaining := entry.until.Sub(now)
 	if remaining <= 0 {
-		delete(t.entries, key)
+		delete(t.entries, model)
 		return false, 0, time.Time{}, ""
 	}
 	secs := int(math.Ceil(remaining.Seconds()))
@@ -81,13 +72,12 @@ func (t *CooldownTracker) Record(model, retryAfterHeader string, defaultDur time
 	}
 	until := now.Add(dur)
 
-	key := normalizeModelKey(model)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if previous, ok := t.entries[key]; ok && previous.until.After(until) {
+	if previous, ok := t.entries[model]; ok && previous.until.After(until) {
 		return int(math.Ceil(previous.until.Sub(now).Seconds())), previous.until
 	}
-	t.entries[key] = cooldownEntry{until: until, reason: reason}
+	t.entries[model] = cooldownEntry{until: until, reason: reason}
 	return int(math.Ceil(dur.Seconds())), until
 }
 
