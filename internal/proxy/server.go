@@ -328,7 +328,7 @@ func (s *Server) applyUpstreamHeaders(upReq, incoming *http.Request, hasJSONBody
 
 	if s.cfg.UpstreamAPIKey != "" {
 		upReq.Header.Set("Authorization", "Bearer "+s.cfg.UpstreamAPIKey)
-		if strings.HasSuffix(upReq.URL.Path, "/messages") {
+		if strings.HasSuffix(upReq.URL.Path, "/messages") || upReq.Header.Get("anthropic-version") != "" {
 			upReq.Header.Set("x-api-key", s.cfg.UpstreamAPIKey)
 		}
 	} else if s.cfg.ClientAPIKey == "" {

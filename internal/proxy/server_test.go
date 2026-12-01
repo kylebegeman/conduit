@@ -229,3 +229,34 @@ func TestOriginPolicyBeforeDispatch(t *testing.T) {
 		})
 	}
 }
+
+func TestAnthropicModelDiscoveryWithProxyCredentials(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" || r.Header.Get("anthropic-version") != "2023-06-01" || r.Header.Get("X-API-Key") != "fixture-upstream" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":"fixture-model"}]}`)
+	}))
+	defer upstream.Close()
+	srv, err := NewServer(config.Config{
+		ListenAddr: "127.0.0.1:0", UpstreamURL: upstream.URL + "/v1",
+		AllowedOrigins: config.DefaultAllowedOrigins, ClientAPIKey: "fixture-client", UpstreamAPIKey: "fixture-upstream",
+	}, upstream.Client(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Origin", "http://localhost:3000")
+	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("X-API-Key", "fixture-client")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	var catalog struct{ Data []modelEntry }
+	if err := json.Unmarshal(rec.Body.Bytes(), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || len(catalog.Data) != 1 || catalog.Data[0].ID != "fixture-model" {
+		t.Fatalf("model discovery = %d %s", rec.Code, rec.Body.String())
+	}
+}
