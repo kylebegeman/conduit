@@ -364,15 +364,23 @@ func TestInterruptedUpstreamStreamReachesClientAsReadError(t *testing.T) {
 		_, _ = io.WriteString(w, "data: first\n\n")
 	}))
 	defer upstream.Close()
+	var logs bytes.Buffer
 	srv, err := NewServer(config.Config{
 		ListenAddr: "127.0.0.1:0", UpstreamURL: upstream.URL,
-	}, upstream.Client(), nil)
+	}, upstream.Client(), slog.New(slog.NewJSONHandler(&logs, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	gateway := httptest.NewServer(srv)
 	defer gateway.Close()
-	resp, err := gateway.Client().Post(gateway.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"local","stream":true}`))
+	req, err := http.NewRequest(http.MethodPost, gateway.URL+"/v1/chat/completions?note=sample-query",
+		strings.NewReader(`{"model":"sample-model","stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Corbelo-Session", "sample-session")
+	resp, err := gateway.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,6 +388,21 @@ func TestInterruptedUpstreamStreamReachesClientAsReadError(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	if string(body) != "data: first\n\n" || err == nil {
 		t.Fatalf("interrupted stream read %q, err %v", body, err)
+	}
+	gateway.Close() // Wait for the handler before inspecting its log.
+	var entry struct {
+		Path, Session string
+		Status        int
+		Aborted       bool
+	}
+	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+		t.Fatalf("reading the interrupted request's access log: %v", err)
+	}
+	if !entry.Aborted || entry.Status != resp.StatusCode || entry.Path != "/v1/chat/completions" || entry.Session != "ffdff1e1" {
+		t.Error("access log should identify the aborted request, registered route and hashed session")
+	}
+	if strings.Contains(logs.String(), "sample-") {
+		t.Error("interrupted request log contains request-specific text")
 	}
 }
 

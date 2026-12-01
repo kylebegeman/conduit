@@ -161,37 +161,45 @@ func (sr *statusRecorder) Flush() {
 }
 
 // logMiddleware records the standard method, registered route, response status,
-// duration, and a short hash of the optional session tag.
+// duration, aborts, and a short hash of the optional session tag.
 func (s *Server) logMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		completed := false
+		defer func() {
+			s.logRequest(r, rec.status, time.Since(start), !completed)
+		}()
 		next.ServeHTTP(rec, r)
-
-		sessionTag := ""
-		if raw := strings.TrimSpace(r.Header.Get("X-Corbelo-Session")); raw != "" {
-			sum := sha256.Sum256([]byte(raw))
-			sessionTag = hex.EncodeToString(sum[:4])
-		}
-		method := r.Method
-		switch method {
-		case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
-			http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
-		default:
-			method = "other"
-		}
-		path := "unmatched"
-		if _, route, ok := strings.Cut(r.Pattern, " "); ok && !strings.HasPrefix(r.Pattern, "/") {
-			path = route
-		}
-		s.log.Info("proxy_request",
-			"method", method,
-			"path", path,
-			"status", rec.status,
-			"duration_ms", time.Since(start).Milliseconds(),
-			"session", sessionTag,
-		)
+		completed = true
 	})
+}
+
+func (s *Server) logRequest(r *http.Request, status int, duration time.Duration, aborted bool) {
+	sessionTag := ""
+	if raw := strings.TrimSpace(r.Header.Get("X-Corbelo-Session")); raw != "" {
+		sum := sha256.Sum256([]byte(raw))
+		sessionTag = hex.EncodeToString(sum[:4])
+	}
+	method := r.Method
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+	default:
+		method = "other"
+	}
+	path := "unmatched"
+	if _, route, ok := strings.Cut(r.Pattern, " "); ok && !strings.HasPrefix(r.Pattern, "/") {
+		path = route
+	}
+	s.log.Info("proxy_request",
+		"method", method,
+		"path", path,
+		"status", status,
+		"aborted", aborted,
+		"duration_ms", duration.Milliseconds(),
+		"session", sessionTag,
+	)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
