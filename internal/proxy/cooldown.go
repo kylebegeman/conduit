@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"errors"
 	"math"
 	"net/http"
 	"strconv"
@@ -8,6 +9,8 @@ import (
 	"sync"
 	"time"
 )
+
+const maxCooldown = 15 * time.Minute
 
 // CooldownTracker records temporary upstream rate-limit or overload windows per
 // model key. Requests arriving while a model is cooling down receive an
@@ -73,8 +76,8 @@ func (t *CooldownTracker) Record(model, retryAfterHeader string, defaultDur time
 	if dur < time.Second {
 		dur = time.Second
 	}
-	if dur > 15*time.Minute {
-		dur = 15 * time.Minute
+	if dur > maxCooldown {
+		dur = maxCooldown
 	}
 	until := now.Add(dur)
 
@@ -110,13 +113,15 @@ func ParseRetryAfter(raw string, now time.Time, fallback time.Duration) time.Dur
 	if trimmed == "" {
 		return fallback
 	}
-	if secs, err := strconv.Atoi(trimmed); err == nil && secs > 0 {
+	secs, err := strconv.ParseUint(trimmed, 10, 64)
+	if err == nil || errors.Is(err, strconv.ErrRange) {
+		if secs > uint64(maxCooldown/time.Second) {
+			return maxCooldown
+		}
 		return time.Duration(secs) * time.Second
 	}
 	if when, err := http.ParseTime(trimmed); err == nil {
-		if d := when.Sub(now); d > 0 {
-			return d
-		}
+		return max(0, when.Sub(now))
 	}
 	return fallback
 }

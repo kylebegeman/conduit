@@ -30,3 +30,25 @@ func TestOverlappingResponsesPreserveLongestActiveCooldown(t *testing.T) {
 		t.Fatal("cooldown remained after its deadline")
 	}
 }
+
+func TestRetryAfterRespectsValidDeltaAndDateAtPolicyBounds(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		header string
+		want   int
+	}{
+		{"0", 1},
+		{"Tue, 01 Dec 2026 12:00:00 GMT", 1},
+		{"Tue, 01 Dec 2026 12:00:12 GMT", 12},
+		{"9999999999", 900},
+		{"later", 30},
+	} {
+		t.Run(tc.header, func(t *testing.T) {
+			tracker := NewCooldownTracker(func() time.Time { return now })
+			seconds, _ := tracker.Record("model", tc.header, 30*time.Second, "rate limit")
+			if seconds != tc.want {
+				t.Fatalf("retry after %q = %d seconds, want %d", tc.header, seconds, tc.want)
+			}
+		})
+	}
+}
