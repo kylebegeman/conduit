@@ -46,7 +46,7 @@ func (c CORSConfig) IsAllowed(origin string) bool {
 }
 
 // Wrap applies strict CORS and Private Network Access headers. Unlisted origins
-// receive no Access-Control-Allow-Origin header and preflights fail with 403.
+// receive 403 before their requests reach a route.
 func (c CORSConfig) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
@@ -57,11 +57,7 @@ func (c CORSConfig) Wrap(next http.Handler) http.Handler {
 
 		if origin != "" {
 			if !c.IsAllowed(origin) {
-				if r.Method == http.MethodOptions {
-					http.Error(w, "origin not allowed", http.StatusForbidden)
-					return
-				}
-				next.ServeHTTP(w, r)
+				http.Error(w, "origin not allowed", http.StatusForbidden)
 				return
 			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)

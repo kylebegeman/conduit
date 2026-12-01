@@ -198,3 +198,34 @@ func TestStreamingModelsAuthCooldownAndZeroBodyLogging(t *testing.T) {
 		}
 	}
 }
+
+func TestOriginPolicyBeforeDispatch(t *testing.T) {
+	const editor = "http://localhost:3000"
+	for _, tc := range []struct {
+		name   string
+		origin string
+		allow  bool
+	}{
+		{"configured editor", editor, true},
+		{"native client", "", true},
+		{"unlisted origin", "https://unlisted.invalid", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				called = true
+				w.WriteHeader(http.StatusNoContent)
+			})
+			req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+			req.Header.Set("Origin", tc.origin)
+			rec := httptest.NewRecorder()
+			NewCORSConfig([]string{editor}).Wrap(next).ServeHTTP(rec, req)
+			if called != tc.allow {
+				t.Fatalf("handler called = %v, want %v", called, tc.allow)
+			}
+			if !tc.allow && (rec.Code != http.StatusForbidden || rec.Header().Get("Access-Control-Allow-Origin") != "") {
+				t.Fatalf("unlisted origin got status %d and allow-origin %q", rec.Code, rec.Header().Get("Access-Control-Allow-Origin"))
+			}
+		})
+	}
+}
