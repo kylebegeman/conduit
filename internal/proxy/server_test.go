@@ -16,6 +16,44 @@ import (
 	"github.com/kylebegeman/corbelo-proxy/internal/config"
 )
 
+func TestAccessLogUsesRegisteredRoute(t *testing.T) {
+	var logs bytes.Buffer
+	srv, err := NewServer(config.Config{
+		ListenAddr:  "127.0.0.1:8317",
+		UpstreamURL: "http://127.0.0.1:11434/v1",
+	}, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		method, path           string
+		status                 int
+		methodLabel, pathLabel string
+	}{
+		{http.MethodGet, "/healthz", http.StatusOK, "GET", "/healthz"},
+		{http.MethodGet, "/sample-missing-route", http.StatusNotFound, "GET", "unmatched"},
+		{"sample-method", "/healthz", http.StatusMethodNotAllowed, "other", "unmatched"},
+	} {
+		logs.Reset()
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path+"?note=sample-query-value", nil))
+		if rec.Code != tc.status {
+			t.Fatalf("response status = %d, want %d", rec.Code, tc.status)
+		}
+		var entry struct{ Method, Path string }
+		if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry.Method != tc.methodLabel || entry.Path != tc.pathLabel {
+			t.Errorf("access log should classify request as %s %s", tc.methodLabel, tc.pathLabel)
+		}
+		if strings.Contains(logs.String(), "sample-") {
+			t.Error("access log contains request-specific text")
+		}
+	}
+}
+
 func TestCORSPreflightAndPrivateNetworkAccess(t *testing.T) {
 	srv, err := NewServer(config.Config{
 		ListenAddr:     "127.0.0.1:8317",

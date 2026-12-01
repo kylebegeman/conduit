@@ -157,9 +157,8 @@ func (sr *statusRecorder) Flush() {
 	}
 }
 
-// logMiddleware records strictly non-sensitive metadata (method, path, status,
-// duration, hashed session tag). It never reads or logs headers, API keys, or
-// request/response bodies.
+// logMiddleware records the standard method, registered route, response status,
+// duration, and a short hash of the optional session tag.
 func (s *Server) logMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -171,9 +170,20 @@ func (s *Server) logMiddleware(next http.Handler) http.Handler {
 			sum := sha256.Sum256([]byte(raw))
 			sessionTag = hex.EncodeToString(sum[:4])
 		}
+		method := r.Method
+		switch method {
+		case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+			http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		default:
+			method = "other"
+		}
+		path := "unmatched"
+		if _, route, ok := strings.Cut(r.Pattern, " "); ok && !strings.HasPrefix(r.Pattern, "/") {
+			path = route
+		}
 		s.log.Info("proxy_request",
-			"method", r.Method,
-			"path", r.URL.Path,
+			"method", method,
+			"path", path,
 			"status", rec.status,
 			"duration_ms", time.Since(start).Milliseconds(),
 			"session", sessionTag,
