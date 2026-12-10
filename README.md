@@ -42,7 +42,7 @@ When you use the hosted Corbelo editor in your browser, you may want to connect 
 
 ### Download a Prebuilt Binary
 
-Download the archive for your OS and architecture (`darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`, or `windows/amd64`) from [GitHub Releases](https://github.com/kylebegeman/corbelo-proxy/releases), verify `checksums.txt`, and run:
+Download the archive for your OS and architecture (`darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`, or `windows/amd64`) from [GitHub Releases](https://github.com/braintreelabs/corbelo-proxy/releases), verify `checksums.txt`, and run:
 
 ```bash
 ./corbelo-proxy --upstream http://127.0.0.1:11434/v1
@@ -54,7 +54,7 @@ Download the archive for your OS and architecture (`darwin/arm64`, `darwin/amd64
 docker run --rm -p 127.0.0.1:8317:8317 \
   -e CORBELO_PROXY_ADDR=0.0.0.0:8317 \
   -e CORBELO_PROXY_UPSTREAM_URL=http://host.docker.internal:11434/v1 \
-  ghcr.io/kylebegeman/corbelo-proxy:latest
+  ghcr.io/braintreelabs/corbelo-proxy:latest
 ```
 
 Or build locally with Docker Compose:

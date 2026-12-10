@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kylebegeman/corbelo-proxy/internal/config"
-	"github.com/kylebegeman/corbelo-proxy/internal/proxy"
+	"github.com/braintreelabs/corbelo-proxy/internal/config"
+	"github.com/braintreelabs/corbelo-proxy/internal/proxy"
 )
 
 func main() {

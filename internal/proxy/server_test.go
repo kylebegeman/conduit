@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kylebegeman/corbelo-proxy/internal/config"
+	"github.com/braintreelabs/corbelo-proxy/internal/config"
 )
 
 func TestAccessLogUsesRegisteredRoute(t *testing.T) {

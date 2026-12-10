@@ -46,7 +46,7 @@ jobs:
             mkdir -p "$STAGE"
             CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build \
               -trimpath \
-              -ldflags="-s -w -X github.com/kylebegeman/corbelo-proxy/internal/proxy.Version=${VERSION}" \
+              -ldflags="-s -w -X github.com/braintreelabs/corbelo-proxy/internal/proxy.Version=${VERSION}" \
               -o "${STAGE}/corbelo-proxy${EXT}" \
               ./cmd/corbelo-proxy
             cp LICENSE README.md "$STAGE/"

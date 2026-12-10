@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kylebegeman/corbelo-proxy/internal/config"
+	"github.com/braintreelabs/corbelo-proxy/internal/config"
 )
 
 // Version is stamped at build time via -ldflags when cutting a release.
