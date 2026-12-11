@@ -434,25 +434,35 @@ func (s *Server) handleV1Availability(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	var models []pool.ModelAvailability
-	if s.pool != nil {
-		models = s.pool.Availability(now)
-	} else {
-		models = []pool.ModelAvailability{}
-	}
 	var cds []proxy.CooldownInfo
 	if s.cooldowns != nil {
 		cds = s.cooldowns.ListActive()
 	} else {
 		cds = []proxy.CooldownInfo{}
 	}
-	writeJSONCompressed(w, r, http.StatusOK, map[string]any{
-		"version":     1,
-		"service":     s.serviceName,
-		"evaluatedAt": now.UTC().Format(time.RFC3339),
-		"models":      models,
-		"cooldowns":   cds,
+	type availHeader struct {
+		Version     int                  `json:"version"`
+		Service     string               `json:"service"`
+		EvaluatedAt string               `json:"evaluatedAt"`
+		Cooldowns   []proxy.CooldownInfo `json:"cooldowns"`
+	}
+	buf := getPoolBuffer(&jsonBufPool, 16<<10)
+	defer putPoolBuffer(&jsonBufPool, buf)
+	_ = json.NewEncoder(buf).Encode(&availHeader{
+		Version:     1,
+		Service:     s.serviceName,
+		EvaluatedAt: now.UTC().Format(time.RFC3339),
+		Cooldowns:   cds,
 	})
+	raw := bytes.TrimSuffix(buf.Bytes(), []byte("}\n"))
+	raw = append(raw, `,"models":`...)
+	if s.pool != nil {
+		raw = s.pool.AppendAvailabilityJSON(raw, now)
+	} else {
+		raw = append(raw, '[', ']')
+	}
+	raw = append(raw, "}\n"...)
+	writeJSONBytesCompressed(w, r, http.StatusOK, raw)
 }
 
 func (s *Server) handleV1Usage(w http.ResponseWriter, r *http.Request) {
@@ -564,6 +574,28 @@ type dashboardResponse struct {
 	UI           ui.OverrideBundle          `json:"ui"`
 }
 
+type dashboardLiveHeader struct {
+	Service      string                     `json:"service"`
+	Version      string                     `json:"version"`
+	Demo         bool                       `json:"demo"`
+	CSRFToken    string                     `json:"csrfToken"`
+	EvaluatedAt  string                     `json:"evaluatedAt"`
+	GatewayAddr  string                     `json:"gatewayAddr"`
+	ControlAddr  string                     `json:"controlAddr"`
+	Upstreams    []upstreamSummary          `json:"upstreams"`
+	Overrides    []pool.Override            `json:"overrides"`
+	Watches      []pool.ModelWatch          `json:"watches"`
+	Pool         pool.PoolSnapshot          `json:"pool"`
+	ResetWindows []pool.ResetWindowNotice   `json:"resetWindows"`
+	Cooldowns    []proxy.CooldownInfo       `json:"cooldowns"`
+	Clients      []policy.ClientSummary     `json:"clients"`
+	ClientPolicy policy.MutablePoliciesFile `json:"clientPolicy"`
+	ClientRev    string                     `json:"clientRev"`
+	Ledger       policy.LedgerSnapshot      `json:"ledger"`
+	Activity     []telemetry.ActivityEvent  `json:"activity"`
+	UI           ui.OverrideBundle          `json:"ui"`
+}
+
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	now := s.nowFn()
 	nowISO := now.UTC().Format(time.RFC3339)
@@ -622,11 +654,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var poolSnap pool.PoolSnapshot
-	var avail []pool.ModelAvailability
 	var resetWins []pool.ResetWindowNotice
 	if s.pool != nil {
 		poolSnap = s.pool.Snapshot()
-		avail = s.pool.Availability(now)
 		resetWins = pool.ComputeResetWindows(poolSnap.Accounts, poolSnap.Settings, now)
 	} else {
 		poolSnap = pool.PoolSnapshot{
@@ -637,7 +667,6 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			Health:    pool.PoolHealth{Enabled: false},
 			Accounts:  []pool.AccountStatus{},
 		}
-		avail = []pool.ModelAvailability{}
 		resetWins = []pool.ResetWindowNotice{}
 	}
 
@@ -673,7 +702,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSONCompressed(w, r, http.StatusOK, &dashboardResponse{
+	bp := dashBufPool.Get().(*[]byte)
+	buf := getPoolBuffer(&jsonBufPool, 32<<10)
+	_ = json.NewEncoder(buf).Encode(&dashboardLiveHeader{
 		Service:      s.serviceName,
 		Version:      proxy.Version,
 		Demo:         false,
@@ -685,7 +716,6 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		Overrides:    s.currentOverrides(),
 		Watches:      s.currentWatches(),
 		Pool:         poolSnap,
-		Availability: avail,
 		ResetWindows: resetWins,
 		Cooldowns:    cds,
 		Clients:      clientSum,
@@ -695,6 +725,21 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		Activity:     activity,
 		UI:           uiBundle,
 	})
+	hdrBytes := bytes.TrimSuffix(buf.Bytes(), []byte("}\n"))
+	b := append((*bp)[:0], hdrBytes...)
+	putPoolBuffer(&jsonBufPool, buf)
+	b = append(b, `,"availability":`...)
+	if s.pool != nil {
+		b = s.pool.AppendAvailabilityJSON(b, now)
+	} else {
+		b = append(b, '[', ']')
+	}
+	b = append(b, "}\n"...)
+	writeJSONBytesCompressed(w, r, http.StatusOK, b)
+	if cap(b) <= maxPooledJSONBuf {
+		*bp = b[:0]
+		dashBufPool.Put(bp)
+	}
 }
 
 func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {
@@ -1032,6 +1077,13 @@ var gzBufPool = sync.Pool{
 var trafficBufPool = sync.Pool{
 	New: func() any {
 		b := make([]byte, 0, 64<<10)
+		return &b
+	},
+}
+
+var dashBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 128<<10)
 		return &b
 	},
 }

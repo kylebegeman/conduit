@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"math"
@@ -189,5 +190,46 @@ func TestCreditPreserveBlockedMatchesComputeAvailability(t *testing.T) {
 	}
 	if b, r := idx.creditPreserveBlocked("unknown-model", now); b || r != 0 {
 		t.Errorf("unknown model got (%v, %d), want (false, 0)", b, r)
+	}
+}
+
+func TestAppendAvailabilityJSONParity(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	usageAt := now.Add(-90 * time.Second).UTC().Format(time.RFC3339)
+	resetSoon := now.Add(30 * time.Minute).UnixMilli()
+	resetLater := now.Add(4 * time.Hour).UnixMilli()
+	bal := 25.0
+
+	accounts := []AccountStatus{
+		{
+			ID: "c1", Name: "c1", DisplayName: "Codex <Main> & \"1\"", Provider: ProviderCodex, State: StateReady, Priority: 100,
+			Models: []string{"m-avail", "m-ambig"}, UsageAt: &usageAt,
+			Usage: &Usage{Provider: ProviderCodex, Weekly: &UsageWindow{UsedPercent: 30, ResetsAt: &resetLater}},
+		},
+		{
+			ID: "c2", Name: "c2", Provider: ProviderCodex, State: StateCredits, Priority: -10,
+			Models: []string{"m-avail", "m-credit", "m-unavail"}, ExcludedModels: []string{"m-unavail"}, UsageAt: &usageAt,
+			Usage: &Usage{Provider: ProviderCodex, Weekly: &UsageWindow{UsedPercent: 100, ResetsAt: &resetSoon}, Credits: &CreditInfo{HasCredits: true, Balance: &bal}},
+		},
+		{
+			ID: "c3", Name: "c3", Provider: ProviderCodex, State: StateExhausted, Priority: -100,
+			Models: []string{"m-credit", "m-unavail", "m-cd"},
+			Cooldowns: []ProxyCooldown{{Scope: "model", Model: "m-cd", RetryAt: resetSoon, Reason: "rate-limit"}},
+			UsageAt: &usageAt, Usage: &Usage{Provider: ProviderCodex, Weekly: &UsageWindow{UsedPercent: 100, ResetsAt: &resetLater}},
+		},
+		{
+			ID: "cl1", Name: "cl1", Provider: ProviderClaude, State: StateUnknown, Priority: 0,
+			Models: []string{"m-ambig", "m-unk"}, Stale: true, Error: "timeout",
+		},
+	}
+
+	want, err := json.Marshal(ComputeAvailability(accounts, now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := buildAvailabilityIndex(accounts)
+	got := idx.appendAvailabilityJSON(nil, now)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("appendAvailabilityJSON mismatch:\ngot:  %s\nwant: %s", got, want)
 	}
 }
