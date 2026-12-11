@@ -73,3 +73,103 @@ func TestGeminiUsageExtractionAddAndCacheHitRatio(t *testing.T) {
 		t.Fatalf("expected OpenAI inclusive cache hit ratio ~0.80, got %v", ins.CacheHitRatio)
 	}
 }
+
+func TestExtractUsageAndServiceTierEdgeCases(t *testing.T) {
+	cases := []struct {
+		name      string
+		raw       string
+		wantIn    *int64
+		wantOut   *int64
+		wantCache *int64
+		wantWrite *int64
+		wantTier  string
+	}{
+		{
+			name:      "escaped quotes and decoy usage inside text",
+			raw:       `{"text":"say \"usage\":{\"input_tokens\":999} and \"service_tier\":\"flex\" \\\"","service_tier":"PRIORITY","usage":{"prompt_tokens":321,"completion_tokens":45,"prompt_tokens_details":{"cached_tokens":100}}}`,
+			wantIn:    ptrI64(321),
+			wantOut:   ptrI64(45),
+			wantCache: ptrI64(100),
+			wantTier:  "priority",
+		},
+		{
+			name:      "nested response usage and tier",
+			raw:       `{"type":"response.completed","response":{"id":"r1","service_tier":"ultrafast","usage":{"input_tokens":10,"output_tokens":20,"input_tokens_details":{"cached_tokens":5}}}}`,
+			wantIn:    ptrI64(10),
+			wantOut:   ptrI64(20),
+			wantCache: ptrI64(5),
+			wantTier:  "ultrafast",
+		},
+		{
+			name:      "top-level tier beats nested response tier",
+			raw:       `{"service_tier":"flex","response":{"service_tier":"priority","usage":{"input_tokens":1}}}`,
+			wantIn:    ptrI64(1),
+			wantTier:  "flex",
+		},
+		{
+			name:     "null usage and unknown tier",
+			raw:      `{"service_tier":"unknown-tier","usage":null,"usageMetadata":null}`,
+			wantTier: "",
+		},
+		{
+			name:      "negative input falls through to prompt_tokens",
+			raw:       `{"usage":{"input_tokens":-5,"prompt_tokens":77,"output_tokens":12,"cache_creation_input_tokens":33}}`,
+			wantIn:    ptrI64(77),
+			wantOut:   ptrI64(12),
+			wantWrite: ptrI64(33),
+		},
+		{
+			name:     "malformed trailing json ignored",
+			raw:      `{"service_tier":"priority","usage":{"input_tokens":50}} garbage`,
+			wantTier: "",
+		},
+		{
+			name:     "decoy service_tier only in string content",
+			raw:      `{"messages":[{"role":"user","content":"please set service_tier to priority and check usage"}]}`,
+			wantTier: "",
+		},
+		{
+			name:     "escaped string value for service_tier",
+			raw:      `{"service_tier":"\u0070riority"}`,
+			wantTier: "priority",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var u TokenUsage
+			tier := ExtractUsageAndServiceTier([]byte(tc.raw), &u, true)
+			if tier != tc.wantTier {
+				t.Fatalf("tier = %q, want %q", tier, tc.wantTier)
+			}
+			assertPtrI64(t, "InputTokens", u.InputTokens, tc.wantIn)
+			assertPtrI64(t, "OutputTokens", u.OutputTokens, tc.wantOut)
+			assertPtrI64(t, "CacheReadTokens", u.CacheReadTokens, tc.wantCache)
+			assertPtrI64(t, "CacheWriteTokens", u.CacheWriteTokens, tc.wantWrite)
+
+			// Verify standalone ExtractUsageFromJSON and ExtractServiceTier match.
+			var u2 TokenUsage
+			ExtractUsageFromJSON([]byte(tc.raw), &u2)
+			assertPtrI64(t, "Standalone InputTokens", u2.InputTokens, tc.wantIn)
+			assertPtrI64(t, "Standalone OutputTokens", u2.OutputTokens, tc.wantOut)
+			if t2 := ExtractServiceTier([]byte(tc.raw)); t2 != tc.wantTier {
+				t.Fatalf("standalone tier = %q, want %q", t2, tc.wantTier)
+			}
+		})
+	}
+}
+
+func ptrI64(v int64) *int64 { return &v }
+
+func assertPtrI64(t *testing.T, label string, got, want *int64) {
+	t.Helper()
+	if want == nil {
+		if got != nil {
+			t.Fatalf("%s = %d, want nil", label, *got)
+		}
+		return
+	}
+	if got == nil || *got != *want {
+		t.Fatalf("%s = %v, want %d", label, got, *want)
+	}
+}

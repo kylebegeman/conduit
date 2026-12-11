@@ -3,7 +3,6 @@ package telemetry
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"strings"
 )
 
@@ -81,25 +80,7 @@ func (s *Store) LookupServiceTier(sessionID string, sinceMs int64) *ServiceTierD
 // ExtractServiceTier reads the top-level or nested response "service_tier" string
 // from an OpenAI JSON payload without retaining any message content.
 func ExtractServiceTier(raw []byte) string {
-	if len(raw) == 0 || !strings.Contains(string(raw), "service_tier") {
-		return ""
-	}
-	var env struct {
-		ServiceTier string `json:"service_tier"`
-		Response    *struct {
-			ServiceTier string `json:"service_tier"`
-		} `json:"response"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return ""
-	}
-	if t := normalizeTier(env.ServiceTier); t != "" {
-		return t
-	}
-	if env.Response != nil {
-		return normalizeTier(env.Response.ServiceTier)
-	}
-	return ""
+	return ExtractUsageAndServiceTier(raw, nil, true)
 }
 
 func normalizeTier(raw string) string {

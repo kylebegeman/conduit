@@ -372,31 +372,7 @@ func ExtractUsageFromJSON(raw []byte, dst *TokenUsage) {
 	if dst == nil || len(raw) == 0 {
 		return
 	}
-	s := string(raw)
-	if !strings.Contains(s, "usage") && !strings.Contains(s, "usageMetadata") {
-		return
-	}
-	var env struct {
-		Usage    *usageShape `json:"usage"`
-		Response *struct {
-			Usage *usageShape `json:"usage"`
-		} `json:"response"`
-		Message *struct {
-			Usage *usageShape `json:"usage"`
-		} `json:"message"`
-		UsageMetadata *geminiUsageShape `json:"usageMetadata"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return
-	}
-	applyUsageShape(env.Usage, dst)
-	if env.Response != nil {
-		applyUsageShape(env.Response.Usage, dst)
-	}
-	if env.Message != nil {
-		applyUsageShape(env.Message.Usage, dst)
-	}
-	applyGeminiUsageShape(env.UsageMetadata, dst)
+	ExtractUsageAndServiceTier(raw, dst, false)
 }
 
 type geminiUsageShape struct {
