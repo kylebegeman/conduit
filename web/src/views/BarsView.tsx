@@ -18,15 +18,15 @@ const lineHeight = (_slot: number, depth: number, density: Density, plot: number
 
 export function BarsView() {
   const { layout } = useConduit();
+  const entered = useEntered();
   return (
     <ProviderGroups label="Allowance bars by account" lineHeight={lineHeight}>
-      {(cell) => <Columns cell={cell} showRemaining={layout.showRemaining} />}
+      {(cell) => <Columns cell={cell} showRemaining={layout.showRemaining} entered={entered} />}
     </ProviderGroups>
   );
 }
 
-function Columns({ cell, showRemaining }: { cell: PoolCell; showRemaining: boolean }) {
-  const entered = useEntered();
+function Columns({ cell, showRemaining, entered }: { cell: PoolCell; showRemaining: boolean; entered: boolean }) {
   const weekly = weeklyFigure(cell, showRemaining);
   const hasSession = Boolean(cell.account.usage?.session) && cell.tone !== "blocked";
   const session = shown(cell.sessionLeft, showRemaining);

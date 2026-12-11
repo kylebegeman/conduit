@@ -12,12 +12,14 @@ import { ProviderGroups, shown, useEntered, weeklyFigure } from "./shared";
 // One line of dials: the dial itself, then the name and status under it. A crowded pool
 // drops the status line unless it has something to say.
 const lineHeight = (slot: number, _depth: number, density: Density) => (slot - 8) * 0.94 + (density === "dense" ? 46 : 64);
+const DIAL_MARKS = [0, 25, 50, 75, 100] as const;
 
 export function DialsView() {
   const { layout } = useConduit();
+  const entered = useEntered();
   return (
     <ProviderGroups label="Allowance dials by account" lineHeight={lineHeight}>
-      {(cell) => <Dial cell={cell} showRemaining={layout.showRemaining} />}
+      {(cell) => <Dial cell={cell} showRemaining={layout.showRemaining} entered={entered} />}
     </ProviderGroups>
   );
 }
@@ -27,8 +29,7 @@ const SWEEP = 75;
 // Where a point along the sweep sits, as a rotation from twelve o'clock.
 const turn = (percent: number) => -135 + 2.7 * percent;
 
-function Dial({ cell, showRemaining }: { cell: PoolCell; showRemaining: boolean }) {
-  const entered = useEntered();
+function Dial({ cell, showRemaining, entered }: { cell: PoolCell; showRemaining: boolean; entered: boolean }) {
   const weekly = weeklyFigure(cell, showRemaining);
   const hasSession = Boolean(cell.account.usage?.session) && cell.tone !== "blocked";
   const session = shown(cell.sessionLeft, showRemaining);
@@ -38,7 +39,7 @@ function Dial({ cell, showRemaining }: { cell: PoolCell; showRemaining: boolean 
     <span className="cd-dial" data-tone={cell.tone} data-burning={cell.burning || undefined} data-parked={cell.parked || undefined}>
       <svg viewBox="0 0 120 120" aria-hidden="true">
         {/* A scale: a small mark outside the ring at each quarter. */}
-        {[0, 25, 50, 75, 100].map((mark) => (
+        {DIAL_MARKS.map((mark) => (
           <line key={mark} className="cd-dial-scale" x1="60" y1="1" x2="60" y2="3.5" transform={`rotate(${turn(mark)} 60 60)`} />
         ))}
         <g transform="rotate(135 60 60)">

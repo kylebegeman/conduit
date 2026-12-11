@@ -3,8 +3,9 @@ import { AccountDisc } from "../components/Identity";
 import { Figure, RowLine, RowList, useNarrow } from "../components/RowList";
 import { accountState, accountTitle, formatPercent, formatUntil, plural, providerLabel, sentenceCase, shownPercent } from "../format";
 import { Badge, Button, DataTable, EmptyState, Icon, StatusLabel, type DataColumn } from "../iris/react";
-import { findAccount, isNotable, type PoolCell } from "../model";
+import { isNotable, type PoolCell } from "../model";
 import { useConduit } from "../store";
+import type { AccountStatus, Provider } from "../types";
 
 interface Row extends PoolCell {
   position: number;
@@ -20,6 +21,23 @@ interface Row extends PoolCell {
 export function AccountsTab() {
   const { data, pools, scope, layout, now, openAccount, openSettings, route } = useConduit();
   const narrow = useNarrow();
+
+  const accountById = useMemo(() => {
+    const map = new Map<string, AccountStatus>();
+    for (const account of data.pool.accounts) {
+      map.set(account.id, account);
+      if (account.name !== account.id) map.set(account.name, account);
+    }
+    return map;
+  }, [data.pool.accounts]);
+
+  const providerCounts = useMemo(() => {
+    const map = new Map<Provider, number>();
+    for (const pool of pools) {
+      map.set(pool.provider, pool.cells.length);
+    }
+    return map;
+  }, [pools]);
 
   const rows = useMemo(() => {
     const list: Row[] = [];
@@ -82,7 +100,7 @@ export function AccountsTab() {
     const account = row.account;
     if (row.tone === "blocked") return null;
     const provider = providerLabel(account.provider);
-    const alone = (pools.find((pool) => pool.provider === account.provider)?.cells.length ?? 1) < 2;
+    const alone = (providerCounts.get(account.provider) ?? 1) < 2;
     const pin = (
       <Button size="sm" variant="outline" aria-label={`Pin ${provider} to ${accountTitle(account)}`} onClick={() => void route({ op: "pin", account: account.id })}>
         <Icon name="pin" size={13} />
@@ -124,7 +142,7 @@ export function AccountsTab() {
       // The band's own words for when a rule ends.
       const ends = manual.until ? `, ends ${formatUntil(Date.parse(manual.until), now)}` : "";
       if (manual.kind === "paused") return `Paused by you${ends}`;
-      const by = findAccount(data, manual.by);
+      const by = manual.by ? accountById.get(manual.by) : undefined;
       return `Set aside while ${by ? accountTitle(by) : "another account"} is the only one in use${ends}`;
     }
     return isNotable(row) && row.account.reason ? sentenceCase(row.account.reason) : null;
@@ -146,15 +164,18 @@ export function AccountsTab() {
     {
       id: "account",
       label: "Account",
-      render: (row) => (
-        <div className="cd-who">
-          <AccountDisc account={row.account} />
-          <div className="cd-cellstack">
-            {name(row)}
-            {note(row) ? <span className="cd-subtle">{note(row)}</span> : null}
+      render: (row) => {
+        const rowNote = note(row);
+        return (
+          <div className="cd-who">
+            <AccountDisc account={row.account} />
+            <div className="cd-cellstack">
+              {name(row)}
+              {rowNote ? <span className="cd-subtle">{rowNote}</span> : null}
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     },
     { id: "state", label: "State", render: state },
     { id: "session", label: `5-hour ${side}`, numeric: true, render: session },
@@ -185,33 +206,36 @@ export function AccountsTab() {
       </div>
       {narrow ? (
         <RowList label="Accounts in burn order" rows={rows} rowKey={(row) => row.account.id} empty={null}>
-          {(row) => (
-            <>
-              <RowLine
-                start={
-                  <span className="cd-who">
-                    <AccountDisc account={row.account} size="sm" />
-                    {name(row)}
-                  </span>
-                }
-                end={state(row)}
-              />
-              <RowLine
-                start={
-                  <>
-                    {hasSession(row) ? (
-                      <Figure label="5-hour">{session(row)}</Figure>
-                    ) : (
-                      <span className="cd-figure">No 5-hour window</span>
-                    )}
-                    <Figure label="Weekly">{percent(row.account.usage?.weekly?.usedPercent)}</Figure>
-                  </>
-                }
-                end={row.nextAt ? <span className="cd-subtle cd-num">resets {formatUntil(row.nextAt, now)}</span> : null}
-              />
-              {note(row) ? <p className="cd-row-note">{note(row)}</p> : null}
-            </>
-          )}
+          {(row) => {
+            const rowNote = note(row);
+            return (
+              <>
+                <RowLine
+                  start={
+                    <span className="cd-who">
+                      <AccountDisc account={row.account} size="sm" />
+                      {name(row)}
+                    </span>
+                  }
+                  end={state(row)}
+                />
+                <RowLine
+                  start={
+                    <>
+                      {hasSession(row) ? (
+                        <Figure label="5-hour">{session(row)}</Figure>
+                      ) : (
+                        <span className="cd-figure">No 5-hour window</span>
+                      )}
+                      <Figure label="Weekly">{percent(row.account.usage?.weekly?.usedPercent)}</Figure>
+                    </>
+                  }
+                  end={row.nextAt ? <span className="cd-subtle cd-num">resets {formatUntil(row.nextAt, now)}</span> : null}
+                />
+                {rowNote ? <p className="cd-row-note">{rowNote}</p> : null}
+              </>
+            );
+          }}
         </RowList>
       ) : (
         <DataTable caption="Accounts in burn order" columns={columns} rows={rows} rowKey={(row) => row.account.id} />

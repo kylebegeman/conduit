@@ -45,6 +45,7 @@ function DataTabs() {
   // Whatever the tabs, their order or their badges, a row too wide for the screen scrolls,
   // and fades at the edge where more tabs continue. See [data-fade] in styles/app.css.
   const strip = useRef<HTMLElement>(null);
+  const updateFadeRef = useRef<(() => void) | null>(null);
   const stripKey = `${shown.join()}|${resetsExpiring}|${attention}`;
   useEffect(() => {
     const list = strip.current?.querySelector<HTMLElement>(".iris-tab-list");
@@ -54,14 +55,19 @@ function DataTabs() {
       const after = list.scrollLeft + list.clientWidth < list.scrollWidth - 2;
       list.dataset.fade = before && after ? "both" : after ? "end" : before ? "start" : "none";
     };
+    updateFadeRef.current = update;
     update();
     list.addEventListener("scroll", update, { passive: true });
     const observer = new ResizeObserver(update);
     observer.observe(list);
     return () => {
+      updateFadeRef.current = null;
       list.removeEventListener("scroll", update);
       observer.disconnect();
     };
+  }, []);
+  useEffect(() => {
+    updateFadeRef.current?.();
   }, [stripKey, active]);
 
   return (

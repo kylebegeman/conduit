@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { formatUntil, modelState, providerLabel, sentenceCase } from "../format";
 import { DataTable, Dialog, StatusLabel, useRetained, type DataColumn } from "../iris/react";
 import { accountLabel } from "../model";
@@ -25,13 +26,23 @@ export function ModelDialog() {
 
 const sentence = (text: string) => (text ? sentenceCase(text).replace(/\.?$/, ".") : "");
 
+interface OrderedDecision extends ModelAccountDecision {
+  order: number;
+}
+
 function ModelDetail({ model }: { model: ModelAvailability }) {
   const { data, now, openAccount, openModel } = useConduit();
   const state = modelState(model);
-  const decisions = [...model.accounts].sort((a, b) => b.priority - a.priority);
+  const decisions = useMemo<OrderedDecision[]>(
+    () =>
+      [...model.accounts]
+        .sort((a, b) => b.priority - a.priority)
+        .map((decision, index) => ({ ...decision, order: index + 1 })),
+    [model.accounts],
+  );
 
-  const columns: DataColumn<ModelAccountDecision>[] = [
-    { id: "order", label: "Order", render: (decision) => <span className="cd-order">{decisions.indexOf(decision) + 1}</span> },
+  const columns: DataColumn<OrderedDecision>[] = [
+    { id: "order", label: "Order", render: (decision) => <span className="cd-order">{decision.order}</span> },
     {
       id: "account",
       label: "Account",

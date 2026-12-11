@@ -40,7 +40,9 @@ export function cellStatus(
     const word = accountState(account).word;
     return { text: brief ? word.replace(/^On /, "").replace(/^\w/, (letter) => letter.toUpperCase()) : word, tone: account.state === "exhausted" ? "danger" : "warn" };
   }
-  const next = [cell.sessionResetAt, cell.weeklyResetAt].filter((at): at is number => Boolean(at)).sort((a, b) => a - b)[0];
+  const s = cell.sessionResetAt;
+  const w = cell.weeklyResetAt;
+  const next = s && w ? (s < w ? s : w) : s || w;
   if (!next) return { text: brief ? "No reset" : "No reset known" };
   return { text: brief ? formatUntil(next, now) : `Resets ${formatUntil(next, now)}` };
 }
@@ -169,36 +171,39 @@ export function ProviderGroups({
   // The row runs past the frame by a provider's own inset on each side, narrower on a phone.
   const pad = width < 520 ? 10 : 14;
   const gap = 4;
-  const plan = useMemo(
-    () =>
-      layoutGroups({
-        width: width + 2 * pad,
-        counts,
-        density,
-        pad,
-        gap,
-        ideal: dial + 8,
-        lineHeight: (slot, depth) => lineHeight(slot, depth, density, plot),
-      }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` stands for `counts`.
-    [width, key, density, pad, dial, plot, lineHeight],
-  );
-  const brief = density !== "roomy";
-  // Every provider is a child of one grid and is placed on it by row and column, so a
-  // change of arrangement moves it without rebuilding it (and without replaying its drawing).
   const UNITS = 1000;
-  const weight = (index: number) => plan.columns[index]! * plan.slot + (plan.columns[index]! - 1) * gap + 2 * pad;
-  const places = new Map<number, { row: number; start: number; span: number; lead: boolean; tail: boolean }>();
-  plan.rows.forEach((row, rowIndex) => {
-    const whole = row.reduce((sum, index) => sum + weight(index), 0);
-    let before = 0;
-    row.forEach((index, position) => {
-      const start = Math.round((before / whole) * UNITS);
-      before += weight(index);
-      const end = Math.round((before / whole) * UNITS);
-      places.set(index, { row: rowIndex, start: start + 1, span: end - start, lead: position === 0, tail: position === row.length - 1 });
+  const { plan, places } = useMemo(() => {
+    const nextPlan = layoutGroups({
+      width: width + 2 * pad,
+      counts,
+      density,
+      pad,
+      gap,
+      ideal: dial + 8,
+      lineHeight: (slot, depth) => lineHeight(slot, depth, density, plot),
     });
-  });
+    const weight = (index: number) => nextPlan.columns[index]! * nextPlan.slot + (nextPlan.columns[index]! - 1) * gap + 2 * pad;
+    const nextPlaces = new Map<number, { row: number; start: number; span: number; lead: boolean; tail: boolean }>();
+    nextPlan.rows.forEach((row, rowIndex) => {
+      const whole = row.reduce((sum, index) => sum + weight(index), 0);
+      let before = 0;
+      row.forEach((index, position) => {
+        const start = Math.round((before / whole) * UNITS);
+        before += weight(index);
+        const end = Math.round((before / whole) * UNITS);
+        nextPlaces.set(index, {
+          row: rowIndex,
+          start: start + 1,
+          span: end - start,
+          lead: position === 0,
+          tail: position === row.length - 1,
+        });
+      });
+    });
+    return { plan: nextPlan, places: nextPlaces };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` stands for `counts`.
+  }, [width, key, density, pad, dial, plot, lineHeight]);
+  const brief = density !== "roomy";
   return (
     <div ref={frame}>
       <div
@@ -234,14 +239,15 @@ export function ProviderGroups({
               <ul className="cd-group-items" style={{ "--cd-n": across } as CSSProperties}>
                 {pool.cells.map((cell) => {
                   const status = cellStatus(cell, now, brief);
+                  const summary = cellSummary(cell, layout.showRemaining, now);
                   return (
                     <li key={cell.account.id}>
-                      <Tooltip content={cellSummary(cell, layout.showRemaining, now)}>
+                      <Tooltip content={summary}>
                         <button
                           type="button"
                           className="cd-slot"
                           data-burning={cell.burning || undefined}
-                          aria-label={`${accountTitle(cell.account)}. ${cellSummary(cell, layout.showRemaining, now)}`}
+                          aria-label={`${accountTitle(cell.account)}. ${summary}`}
                           onClick={() => openAccount(cell.account.id)}
                         >
                           {children(cell)}

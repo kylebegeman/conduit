@@ -18,7 +18,9 @@ export function providerLabel(provider: Provider | string): string {
 
 /** The account's full name: "Claude · Studio". */
 export function accountTitle(account: Pick<AccountStatus, "name" | "displayName">): string {
-  return account.displayName?.trim() || account.name.replace(/\.json$/, "");
+  const display = account.displayName?.trim();
+  if (display) return display;
+  return account.name.endsWith(".json") ? account.name.slice(0, -5) : account.name;
 }
 
 /** The name without its provider, for places that already show the provider: "Studio". */
@@ -166,8 +168,10 @@ export function formatLatency(ms: number | null | undefined): string {
   return `${(ms / 1000).toFixed(1)} s`;
 }
 
+const countFormat = new Intl.NumberFormat();
+
 export function formatCount(count: number): string {
-  return new Intl.NumberFormat().format(count);
+  return countFormat.format(count);
 }
 
 export function plural(count: number, one: string, many = `${one}s`): string {

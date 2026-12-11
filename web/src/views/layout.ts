@@ -54,56 +54,140 @@ interface Request {
 export function layoutGroups({ width, counts, density, pad, gap, ideal, lineHeight }: Request): GroupsLayout {
   const { min, most } = LIMITS[density];
   const cap = Math.min(ideal, most);
-  const deepest = Math.max(1, ...counts);
-  const found: (GroupsLayout & { height: number })[] = [];
-  let last = "";
-
-  for (let depth = 1; depth <= deepest; depth += 1) {
-    const columns = counts.map((count) => Math.max(1, Math.ceil(count / depth)));
-    const key = columns.join(",");
-    if (key === last) continue;
-    last = key;
-    const widest = Math.max(...columns);
-    const all = columns.reduce((sum, n) => sum + n, 0);
-    // Let a row hold anything from the widest single provider up to every provider at once.
-    for (let limit = widest; limit <= all; limit += 1) {
-      const rows = fill(columns, limit);
-      const slot = Math.min(
-        ...rows.map((row) => {
-          const across = row.reduce((sum, index) => sum + columns[index]!, 0);
-          return (width - row.length * 2 * pad - (across - row.length) * gap) / across;
-        }),
-      );
-      if (slot < min) continue;
-      const size = Math.min(slot, cap);
-      const height =
-        rows.reduce(
-          (sum, row) =>
-            sum + HEAD + Math.max(...row.map((index) => Math.ceil(counts[index]! / columns[index]!))) * lineHeight(size, depth),
-          0,
-        ) +
-        (rows.length - 1) * ROW_GAP;
-      found.push({ rows, columns, slot: size, depth, height });
-    }
+  const n = counts.length;
+  let deepest = 1;
+  for (let i = 0; i < n; i += 1) {
+    if (counts[i]! > deepest) deepest = counts[i]!;
   }
 
-  if (found.length === 0) {
+  // Flat candidate storage avoids allocating rows[][] and columns[] for rejected options.
+  const candDepth: number[] = [];
+  const candLimit: number[] = [];
+  const candSlot: number[] = [];
+  const candHeight: number[] = [];
+  const candRows: number[] = [];
+  let shortest = Infinity;
+
+  const cols = new Array<number>(n);
+  const prevCols = new Array<number>(n);
+  const linesPerProv = new Array<number>(n);
+  const rowLines = new Array<number>(n);
+  const twoPad = 2 * pad;
+
+  for (let depth = 1; n > 0 && depth <= deepest; depth += 1) {
+    let changed = depth === 1;
+    let widest = 0;
+    let all = 0;
+    for (let i = 0; i < n; i += 1) {
+      const c = Math.max(1, Math.ceil(counts[i]! / depth));
+      cols[i] = c;
+      if (!changed && c !== prevCols[i]) changed = true;
+      if (c > widest) widest = c;
+      all += c;
+    }
+    if (!changed) continue;
+    for (let i = 0; i < n; i += 1) {
+      prevCols[i] = cols[i]!;
+      linesPerProv[i] = Math.ceil(counts[i]! / cols[i]!);
+    }
+
+    // Let a row hold anything from the widest single provider up to every provider at once.
+    // Jumping limit to the smallest overflow skips every intermediate limit with an identical partition.
+    for (let limit = widest; limit <= all; ) {
+      let rowCount = 0;
+      let rowLen = 0;
+      let used = 0;
+      let rowMaxLines = 0;
+      let minSlot = Infinity;
+      let nextLimit = Infinity;
+
+      for (let i = 0; i < n; i += 1) {
+        const c = cols[i]!;
+        const provLines = linesPerProv[i]!;
+        if (rowLen > 0 && used + c > limit) {
+          const overflow = used + c;
+          if (overflow < nextLimit) nextLimit = overflow;
+          const rowSlot = (width - rowLen * twoPad - (used - rowLen) * gap) / used;
+          if (rowSlot < minSlot) minSlot = rowSlot;
+          rowLines[rowCount] = rowMaxLines;
+          rowCount += 1;
+          rowLen = 1;
+          used = c;
+          rowMaxLines = provLines;
+        } else {
+          rowLen += 1;
+          used += c;
+          if (provLines > rowMaxLines) rowMaxLines = provLines;
+        }
+      }
+      if (rowLen > 0) {
+        const rowSlot = (width - rowLen * twoPad - (used - rowLen) * gap) / used;
+        if (rowSlot < minSlot) minSlot = rowSlot;
+        rowLines[rowCount] = rowMaxLines;
+        rowCount += 1;
+      }
+
+      if (minSlot >= min) {
+        const size = Math.min(minSlot, cap);
+        const lh = lineHeight(size, depth);
+        let height = 0;
+        for (let r = 0; r < rowCount; r += 1) {
+          height += HEAD + rowLines[r]! * lh;
+        }
+        height += (rowCount - 1) * ROW_GAP;
+        candDepth.push(depth);
+        candLimit.push(limit);
+        candSlot.push(size);
+        candHeight.push(height);
+        candRows.push(rowCount);
+        if (height < shortest) shortest = height;
+      }
+
+      if (nextLimit === Infinity) break;
+      limit = nextLimit;
+    }
+
+    // In roomy mode, any unfolded (depth === 1) solution supersedes all folded ones.
+    if (density === "roomy" && depth === 1 && candDepth.length > 0) break;
+  }
+
+  if (candDepth.length === 0) {
     // Nothing fits at the smallest size: one provider to a row, as many across as will go.
-    const across = Math.max(1, Math.floor((width - 2 * pad + gap) / (min + gap)));
+    const across = Math.max(1, Math.floor((width - twoPad + gap) / (min + gap)));
     return {
       rows: counts.map((_, index) => [index]),
       columns: counts.map((count) => Math.min(count, across)),
-      slot: Math.max(40, (width - 2 * pad - (across - 1) * gap) / across),
+      slot: Math.max(40, (width - twoPad - (across - 1) * gap) / across),
       depth: Math.ceil(deepest / across),
     };
   }
 
-  const unfolded = density === "roomy" ? found.filter((option) => option.depth === 1) : [];
-  const options = unfolded.length ? unfolded : found;
-  const shortest = Math.min(...options.map((option) => option.height));
-  return options
-    .filter((option) => option.height <= shortest * 1.125)
-    .sort((a, b) => b.slot - a.slot || a.height - b.height || a.rows.length - b.rows.length)[0]!;
+  const maxHeight = shortest * 1.125;
+  let best = -1;
+  for (let i = 0; i < candDepth.length; i += 1) {
+    const h = candHeight[i]!;
+    if (h > maxHeight) continue;
+    if (
+      best === -1 ||
+      candSlot[i]! > candSlot[best]! ||
+      (candSlot[i]! === candSlot[best]! &&
+        (h < candHeight[best]! || (h === candHeight[best]! && candRows[i]! < candRows[best]!)))
+    ) {
+      best = i;
+    }
+  }
+
+  const bestDepth = candDepth[best]!;
+  const columns = new Array<number>(n);
+  for (let i = 0; i < n; i += 1) {
+    columns[i] = Math.max(1, Math.ceil(counts[i]! / bestDepth));
+  }
+  return {
+    rows: fill(columns, candLimit[best]!),
+    columns,
+    slot: candSlot[best]!,
+    depth: bestDepth,
+  };
 }
 
 /** Sets providers into rows in order, starting a new row when the next would not fit. */
