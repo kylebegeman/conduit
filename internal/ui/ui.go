@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"bytes"
+	"compress/gzip"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -9,7 +11,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 //go:embed all:dist
@@ -70,10 +74,38 @@ type OverrideBundle struct {
 	HasCustomCSS bool         `json:"hasCustomCss"`
 }
 
+type overrideStatKey struct {
+	exists  bool
+	size    int64
+	modNano int64
+}
+
+type cachedAsset struct {
+	contentType  string
+	cacheControl string
+	raw          []byte
+	rawLen       string
+	gz           []byte
+	gzLen        string
+}
+
 // Manager serves embedded dashboard assets alongside live ~/.config/conduit/ui/ overrides.
 type Manager struct {
 	overridesDir string
+	layoutPath   string
+	themePath    string
+	customPath   string
 	staticFS     fs.FS
+
+	overrideMu    sync.RWMutex
+	overrideValid bool
+	layoutKey     overrideStatKey
+	themeKey      overrideStatKey
+	customKey     overrideStatKey
+	cachedBundle  OverrideBundle
+
+	assetMu sync.RWMutex
+	assets  map[string]*cachedAsset
 }
 
 func NewManager(overridesDir string) *Manager {
@@ -81,36 +113,98 @@ func NewManager(overridesDir string) *Manager {
 	if err != nil {
 		sub = embeddedDist
 	}
-	return &Manager{
-		overridesDir: strings.TrimSpace(overridesDir),
+	dir := strings.TrimSpace(overridesDir)
+	m := &Manager{
+		overridesDir: dir,
 		staticFS:     sub,
+		assets:       make(map[string]*cachedAsset, 16),
+	}
+	if dir != "" {
+		m.layoutPath = filepath.Join(dir, "layout.json")
+		m.themePath = filepath.Join(dir, "theme.css")
+		m.customPath = filepath.Join(dir, "custom.css")
+	}
+	return m
+}
+
+func statOverrideFile(target string) overrideStatKey {
+	info, err := os.Lstat(target)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxOverrideBytes {
+		return overrideStatKey{}
+	}
+	return overrideStatKey{
+		exists:  true,
+		size:    info.Size(),
+		modNano: info.ModTime().UnixNano(),
 	}
 }
 
+func cloneOverrideBundle(in OverrideBundle) OverrideBundle {
+	out := in
+	if in.Layout.Tabs != nil {
+		out.Layout.Tabs = append([]string(nil), in.Layout.Tabs...)
+	}
+	if in.Layout.HiddenTabs != nil {
+		out.Layout.HiddenTabs = append([]string(nil), in.Layout.HiddenTabs...)
+	}
+	return out
+}
+
 // LoadOverrides reads layout.json, theme.css, and custom.css from overridesDir (falling back to defaults).
+// Results are cached and validated against Lstat (existence, size, modTime) so hand edits take effect
+// immediately without re-reading or re-parsing unchanged files on every dashboard poll.
 func (m *Manager) LoadOverrides() OverrideBundle {
+	if m.overridesDir == "" {
+		return OverrideBundle{
+			OverridesDir: "",
+			Layout:       DefaultLayout(),
+		}
+	}
+	lk := statOverrideFile(m.layoutPath)
+	tk := statOverrideFile(m.themePath)
+	ck := statOverrideFile(m.customPath)
+
+	m.overrideMu.RLock()
+	if m.overrideValid && m.layoutKey == lk && m.themeKey == tk && m.customKey == ck {
+		out := cloneOverrideBundle(m.cachedBundle)
+		m.overrideMu.RUnlock()
+		return out
+	}
+	m.overrideMu.RUnlock()
+
 	bundle := OverrideBundle{
 		OverridesDir: m.overridesDir,
 		Layout:       DefaultLayout(),
 	}
-	if m.overridesDir == "" {
-		return bundle
-	}
-	if raw, err := readBounded(filepath.Join(m.overridesDir, "layout.json")); err == nil {
-		// Decode onto the defaults, so a hand-written file may leave any field out.
-		parsed := DefaultLayout()
-		if err := json.Unmarshal(raw, &parsed); err == nil {
-			bundle.Layout = normalizeLayout(parsed)
+	if lk.exists {
+		if raw, err := readBounded(m.layoutPath); err == nil {
+			// Decode onto the defaults, so a hand-written file may leave any field out.
+			parsed := DefaultLayout()
+			if err := json.Unmarshal(raw, &parsed); err == nil {
+				bundle.Layout = normalizeLayout(parsed)
+			}
 		}
 	}
-	if raw, err := readBounded(filepath.Join(m.overridesDir, "theme.css")); err == nil {
-		bundle.ThemeCSS = string(raw)
-		bundle.HasThemeCSS = strings.TrimSpace(bundle.ThemeCSS) != ""
+	if tk.exists {
+		if raw, err := readBounded(m.themePath); err == nil {
+			bundle.ThemeCSS = string(raw)
+			bundle.HasThemeCSS = strings.TrimSpace(bundle.ThemeCSS) != ""
+		}
 	}
-	if raw, err := readBounded(filepath.Join(m.overridesDir, "custom.css")); err == nil {
-		bundle.CustomCSS = string(raw)
-		bundle.HasCustomCSS = strings.TrimSpace(bundle.CustomCSS) != ""
+	if ck.exists {
+		if raw, err := readBounded(m.customPath); err == nil {
+			bundle.CustomCSS = string(raw)
+			bundle.HasCustomCSS = strings.TrimSpace(bundle.CustomCSS) != ""
+		}
 	}
+
+	m.overrideMu.Lock()
+	m.cachedBundle = cloneOverrideBundle(bundle)
+	m.layoutKey = lk
+	m.themeKey = tk
+	m.customKey = ck
+	m.overrideValid = true
+	m.overrideMu.Unlock()
 	return bundle
 }
 
@@ -122,31 +216,39 @@ func (m *Manager) SaveOverrides(layout *LayoutConfig, themeCSS, customCSS *strin
 	if err := os.MkdirAll(m.overridesDir, 0o700); err != nil {
 		return m.LoadOverrides(), err
 	}
+	invalidate := func() {
+		m.overrideMu.Lock()
+		m.overrideValid = false
+		m.overrideMu.Unlock()
+	}
 	if layout != nil {
 		norm := normalizeLayout(*layout)
 		data, err := json.MarshalIndent(norm, "", "  ")
 		if err != nil {
 			return m.LoadOverrides(), err
 		}
-		if err := writeAtomic(filepath.Join(m.overridesDir, "layout.json"), data); err != nil {
+		if err := writeAtomic(m.layoutPath, data); err != nil {
 			return m.LoadOverrides(), err
 		}
+		invalidate()
 	}
 	if themeCSS != nil {
 		if len(*themeCSS) > maxOverrideBytes {
 			return m.LoadOverrides(), errors.New("theme.css exceeds 256 KiB limit")
 		}
-		if err := writeAtomic(filepath.Join(m.overridesDir, "theme.css"), []byte(*themeCSS)); err != nil {
+		if err := writeAtomic(m.themePath, []byte(*themeCSS)); err != nil {
 			return m.LoadOverrides(), err
 		}
+		invalidate()
 	}
 	if customCSS != nil {
 		if len(*customCSS) > maxOverrideBytes {
 			return m.LoadOverrides(), errors.New("custom.css exceeds 256 KiB limit")
 		}
-		if err := writeAtomic(filepath.Join(m.overridesDir, "custom.css"), []byte(*customCSS)); err != nil {
+		if err := writeAtomic(m.customPath, []byte(*customCSS)); err != nil {
 			return m.LoadOverrides(), err
 		}
+		invalidate()
 	}
 	return m.LoadOverrides(), nil
 }
@@ -175,10 +277,7 @@ func (m *Manager) ServeStatic(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-	if clean == "" || clean == "." {
-		clean = "index.html"
-	}
+	clean := cleanStaticPath(r.URL.Path)
 	if strings.Contains(clean, "..") {
 		http.NotFound(w, r)
 		return
@@ -187,8 +286,8 @@ func (m *Manager) ServeStatic(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 
-	if data, err := fs.ReadFile(m.staticFS, clean); err == nil {
-		writeAsset(w, r.Method, clean, data)
+	if asset, ok := m.getAsset(clean); ok {
+		writeCachedAsset(w, r, asset)
 		return
 	}
 	// SPA client-side route fallback -> index.html (never for missing /assets/* files)
@@ -196,39 +295,198 @@ func (m *Manager) ServeStatic(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	indexData, err := fs.ReadFile(m.staticFS, "index.html")
-	if err != nil {
+	indexAsset, ok := m.getAsset("index.html")
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	writeAsset(w, r.Method, "index.html", indexData)
+	writeCachedAsset(w, r, indexAsset)
 }
 
-func writeAsset(w http.ResponseWriter, method, name string, data []byte) {
+func cleanStaticPath(rawPath string) string {
+	if rawPath == "" || rawPath == "/" {
+		return "index.html"
+	}
+	// Fast path for already-clean paths without "." segments or duplicate slashes.
+	if rawPath[0] == '/' && !strings.Contains(rawPath, "//") && !strings.Contains(rawPath, "/.") {
+		clean := rawPath[1:]
+		if clean == "" {
+			return "index.html"
+		}
+		return clean
+	}
+	clean := strings.TrimPrefix(path.Clean("/"+rawPath), "/")
+	if clean == "" || clean == "." {
+		return "index.html"
+	}
+	return clean
+}
+
+func (m *Manager) getAsset(name string) (*cachedAsset, bool) {
+	m.assetMu.RLock()
+	asset, ok := m.assets[name]
+	m.assetMu.RUnlock()
+	if ok {
+		return asset, true
+	}
+
+	data, err := fs.ReadFile(m.staticFS, name)
+	if err != nil {
+		return nil, false
+	}
+
+	var contentType, cacheControl string
+	compressible := false
 	switch strings.ToLower(path.Ext(name)) {
 	case ".html":
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
+		contentType = "text/html; charset=utf-8"
+		cacheControl = "no-store"
+		compressible = true
 	case ".js", ".mjs":
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		contentType = "application/javascript; charset=utf-8"
+		cacheControl = "public, max-age=31536000, immutable"
+		compressible = true
 	case ".css":
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		contentType = "text/css; charset=utf-8"
+		cacheControl = "public, max-age=31536000, immutable"
+		compressible = true
 	case ".svg":
-		w.Header().Set("Content-Type", "image/svg+xml")
+		contentType = "image/svg+xml"
+		compressible = true
 	case ".json":
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		contentType = "application/json; charset=utf-8"
+		compressible = true
 	case ".woff2":
-		w.Header().Set("Content-Type", "font/woff2")
+		contentType = "font/woff2"
+		cacheControl = "public, max-age=31536000, immutable"
 	default:
-		w.Header().Set("Content-Type", http.DetectContentType(data))
+		contentType = http.DetectContentType(data)
 	}
+
+	asset = &cachedAsset{
+		contentType:  contentType,
+		cacheControl: cacheControl,
+		raw:          data,
+		rawLen:       strconv.Itoa(len(data)),
+	}
+	if compressible && len(data) >= 256 {
+		var buf bytes.Buffer
+		if zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression); err == nil {
+			if _, werr := zw.Write(data); werr == nil && zw.Close() == nil && buf.Len() < len(data) {
+				asset.gz = buf.Bytes()
+				asset.gzLen = strconv.Itoa(len(asset.gz))
+			}
+		}
+	}
+
+	m.assetMu.Lock()
+	if existing, exists := m.assets[name]; exists {
+		m.assetMu.Unlock()
+		return existing, true
+	}
+	m.assets[name] = asset
+	m.assetMu.Unlock()
+	return asset, true
+}
+
+func writeCachedAsset(w http.ResponseWriter, r *http.Request, asset *cachedAsset) {
+	hdr := w.Header()
+	hdr.Set("Content-Type", asset.contentType)
+	if asset.cacheControl != "" {
+		hdr.Set("Cache-Control", asset.cacheControl)
+	}
+	body := asset.raw
+	bodyLen := asset.rawLen
+	if len(asset.gz) > 0 {
+		hdr.Add("Vary", "Accept-Encoding")
+		if acceptsGzipEncoding(r.Header.Get("Accept-Encoding")) {
+			hdr.Set("Content-Encoding", "gzip")
+			body = asset.gz
+			bodyLen = asset.gzLen
+		}
+	}
+	hdr.Set("Content-Length", bodyLen)
 	w.WriteHeader(http.StatusOK)
-	if method == http.MethodHead {
+	if r.Method == http.MethodHead {
 		return
 	}
-	_, _ = w.Write(data)
+	_, _ = w.Write(body)
+}
+
+// acceptsGzipEncoding checks an Accept-Encoding header for a non-zero-q gzip token without allocating.
+func acceptsGzipEncoding(ae string) bool {
+	if ae == "" {
+		return false
+	}
+	if ae == "gzip" {
+		return true
+	}
+	for len(ae) > 0 {
+		var item string
+		if comma := strings.IndexByte(ae, ','); comma >= 0 {
+			item = ae[:comma]
+			ae = ae[comma+1:]
+		} else {
+			item = ae
+			ae = ""
+		}
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		name := item
+		params := ""
+		if semi := strings.IndexByte(item, ';'); semi >= 0 {
+			name = strings.TrimSpace(item[:semi])
+			params = item[semi+1:]
+		}
+		if !strings.EqualFold(name, "gzip") {
+			continue
+		}
+		if params == "" {
+			return true
+		}
+		// Reject explicit q=0 / q=0.0 / q=0.000.
+		rejected := false
+		for len(params) > 0 {
+			var p string
+			if semi := strings.IndexByte(params, ';'); semi >= 0 {
+				p = params[:semi]
+				params = params[semi+1:]
+			} else {
+				p = params
+				params = ""
+			}
+			p = strings.TrimSpace(p)
+			if len(p) >= 2 && (p[0] == 'q' || p[0] == 'Q') && p[1] == '=' {
+				val := strings.TrimSpace(p[2:])
+				if isZeroQValue(val) {
+					rejected = true
+				}
+			}
+		}
+		return !rejected
+	}
+	return false
+}
+
+func isZeroQValue(s string) bool {
+	if s == "" {
+		return false
+	}
+	hasDigit := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '.' {
+			continue
+		}
+		if c == '0' {
+			hasDigit = true
+			continue
+		}
+		return false
+	}
+	return hasDigit
 }
 
 func normalizeLayout(in LayoutConfig) LayoutConfig {

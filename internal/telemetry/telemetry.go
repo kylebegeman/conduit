@@ -10,10 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -244,7 +246,7 @@ func (s *Store) RecordRequest(rec RequestRecord) {
 	}
 	var encoded []byte
 	if s.trafficPath != "" {
-		encoded, _ = json.Marshal(rec)
+		encoded = AppendRequestRecordJSON(make([]byte, 0, 448), &rec)
 	}
 
 	s.mu.Lock()
@@ -930,4 +932,176 @@ func writeAtomicFast(target, tmpPath string, data []byte) error {
 		return err
 	}
 	return nil
+}
+
+// AppendRequestRecordsJSON appends records as a compact JSON array matching encoding/json.Marshal.
+func AppendRequestRecordsJSON(dst []byte, records []RequestRecord) []byte {
+	dst = append(dst, '[')
+	for i := range records {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		dst = AppendRequestRecordJSON(dst, &records[i])
+	}
+	dst = append(dst, ']')
+	return dst
+}
+
+// AppendRequestRecordJSON appends r as compact JSON matching encoding/json.Marshal byte-for-byte.
+func AppendRequestRecordJSON(dst []byte, r *RequestRecord) []byte {
+	dst = append(dst, `{"id":`...)
+	dst = appendJSONString(dst, r.ID)
+	dst = append(dst, `,"startedAt":`...)
+	dst = appendJSONString(dst, r.StartedAt)
+	dst = append(dst, `,"completedAt":`...)
+	dst = appendJSONString(dst, r.CompletedAt)
+	dst = append(dst, `,"latencyMs":`...)
+	dst = strconv.AppendInt(dst, r.LatencyMs, 10)
+	dst = append(dst, `,"client":`...)
+	dst = appendJSONString(dst, r.Client)
+	if r.Device != "" {
+		dst = append(dst, `,"device":`...)
+		dst = appendJSONString(dst, r.Device)
+	}
+	if r.ThreadKey != "" {
+		dst = append(dst, `,"threadKey":`...)
+		dst = appendJSONString(dst, r.ThreadKey)
+	}
+	dst = append(dst, `,"method":`...)
+	dst = appendJSONString(dst, r.Method)
+	dst = append(dst, `,"route":`...)
+	dst = appendJSONString(dst, r.Route)
+	dst = append(dst, `,"transport":`...)
+	dst = appendJSONString(dst, r.Transport)
+	if r.Upstream != "" {
+		dst = append(dst, `,"upstream":`...)
+		dst = appendJSONString(dst, r.Upstream)
+	}
+	if r.Model != "" {
+		dst = append(dst, `,"model":`...)
+		dst = appendJSONString(dst, r.Model)
+	}
+	dst = append(dst, `,"status":`...)
+	dst = appendJSONString(dst, r.Status)
+	dst = append(dst, `,"httpStatus":`...)
+	dst = strconv.AppendInt(dst, int64(r.HTTPStatus), 10)
+	dst = append(dst, `,"reason":`...)
+	dst = appendJSONString(dst, r.Reason)
+	dst = append(dst, `,"attempts":`...)
+	dst = strconv.AppendInt(dst, int64(r.Attempts), 10)
+	dst = append(dst, `,"failovers":`...)
+	dst = strconv.AppendInt(dst, int64(r.Failovers), 10)
+	dst = append(dst, `,"inputTokens":`...)
+	dst = appendOptInt64(dst, r.InputTokens)
+	dst = append(dst, `,"outputTokens":`...)
+	dst = appendOptInt64(dst, r.OutputTokens)
+	dst = append(dst, `,"cacheReadTokens":`...)
+	dst = appendOptInt64(dst, r.CacheReadTokens)
+	dst = append(dst, `,"cacheWriteTokens":`...)
+	dst = appendOptInt64(dst, r.CacheWriteTokens)
+	if len(r.RouteAttempts) > 0 {
+		dst = append(dst, `,"routeAttempts":[`...)
+		for i := range r.RouteAttempts {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			a := &r.RouteAttempts[i]
+			dst = append(dst, `{"upstream":`...)
+			dst = appendJSONString(dst, a.Upstream)
+			dst = append(dst, `,"status":`...)
+			dst = appendJSONString(dst, a.Status)
+			dst = append(dst, `,"transport":`...)
+			dst = appendJSONString(dst, a.Transport)
+			dst = append(dst, `,"reason":`...)
+			dst = appendJSONString(dst, a.Reason)
+			if a.HTTPStatus != 0 {
+				dst = append(dst, `,"httpStatus":`...)
+				dst = strconv.AppendInt(dst, int64(a.HTTPStatus), 10)
+			}
+			dst = append(dst, `,"latencyMs":`...)
+			dst = strconv.AppendInt(dst, a.LatencyMs, 10)
+			dst = append(dst, `,"inputTokens":`...)
+			dst = appendOptInt64(dst, a.InputTokens)
+			dst = append(dst, `,"outputTokens":`...)
+			dst = appendOptInt64(dst, a.OutputTokens)
+			dst = append(dst, `,"cacheReadTokens":`...)
+			dst = appendOptInt64(dst, a.CacheReadTokens)
+			dst = append(dst, `,"cacheWriteTokens":`...)
+			dst = appendOptInt64(dst, a.CacheWriteTokens)
+			dst = append(dst, '}')
+		}
+		dst = append(dst, ']')
+	}
+	dst = append(dst, '}')
+	return dst
+}
+
+func appendOptInt64(dst []byte, v *int64) []byte {
+	if v == nil {
+		return append(dst, "null"...)
+	}
+	return strconv.AppendInt(dst, *v, 10)
+}
+
+func appendJSONString(dst []byte, s string) []byte {
+	const hexDigits = "0123456789abcdef"
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			if b >= 0x20 && b != '"' && b != '\\' && b != '<' && b != '>' && b != '&' {
+				i++
+				continue
+			}
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			switch b {
+			case '\\', '"':
+				dst = append(dst, '\\', b)
+			case '\b':
+				dst = append(dst, '\\', 'b')
+			case '\f':
+				dst = append(dst, '\\', 'f')
+			case '\n':
+				dst = append(dst, '\\', 'n')
+			case '\r':
+				dst = append(dst, '\\', 'r')
+			case '\t':
+				dst = append(dst, '\\', 't')
+			default:
+				dst = append(dst, '\\', 'u', '0', '0', hexDigits[b>>4], hexDigits[b&0x0f])
+			}
+			i++
+			start = i
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, "\ufffd"...)
+			i += size
+			start = i
+			continue
+		}
+		if r == '\u2028' || r == '\u2029' {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, `\u202`...)
+			dst = append(dst, hexDigits[r&0x0f])
+			i += size
+			start = i
+			continue
+		}
+		i += size
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	dst = append(dst, '"')
+	return dst
 }

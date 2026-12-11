@@ -1,6 +1,8 @@
 package telemetry
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -256,5 +258,36 @@ func TestTrafficJournalCrashRecoveryDedupAndFlush(t *testing.T) {
 	recs3 := s3.Records()
 	if len(recs3) != 5 || recs3[0].ID != "j-4" || recs3[4].ID != "j-0" {
 		t.Fatalf("expected deduplicated reload of 5 records, got len=%d: %+v", len(recs3), recs3)
+	}
+}
+
+func TestAppendRequestRecordJSONParity(t *testing.T) {
+	inTok, outTok, cr, cw := int64(1234), int64(567), int64(890), int64(0)
+	cases := []RequestRecord{
+		{
+			ID: "r1", StartedAt: "2026-12-11T10:00:00Z", CompletedAt: "2026-12-11T10:00:01Z",
+			LatencyMs: 250, Client: "personal", Method: "POST", Route: "/v1/responses",
+			Transport: "http", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
+		},
+		{
+			ID: "r2", StartedAt: "2026-12-11T10:00:00Z", CompletedAt: "2026-12-11T10:00:01Z",
+			LatencyMs: 999, Client: "app", Device: "mac<1>&\"\\\n\r\t\b\f\x00\u2028\u2029é\xff",
+			ThreadKey: "th_abc", Method: "POST", Route: "/v1/messages", Transport: "websocket",
+			Upstream: "cliproxy", Model: "gpt-6.2-sol", Status: "failed", HTTPStatus: 429,
+			Reason: "rate-limit", Attempts: 2, Failovers: 1,
+			InputTokens: &inTok, OutputTokens: &outTok, CacheReadTokens: &cr, CacheWriteTokens: &cw,
+			RouteAttempts: []RouteAttempt{
+				{Upstream: "u1", Status: "failed", Transport: "http", Reason: "rate-limit", HTTPStatus: 429, LatencyMs: 120},
+				{Upstream: "u2", Status: "success", Transport: "http", Reason: "none", LatencyMs: 300, InputTokens: &inTok, OutputTokens: &outTok},
+			},
+		},
+	}
+	want, err := json.Marshal(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := AppendRequestRecordsJSON(nil, cases)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("AppendRequestRecordsJSON mismatch:\ngot:  %s\nwant: %s", got, want)
 	}
 }

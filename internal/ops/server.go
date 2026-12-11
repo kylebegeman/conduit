@@ -1,6 +1,8 @@
 package ops
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -184,12 +186,11 @@ func (s *Server) guardHost(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := r.Host
 		if host != "" {
-			u, err := url.Parse("http://" + host)
-			if err != nil {
+			h, ok := parseRequestHostname(host)
+			if !ok {
 				http.Error(w, "invalid host", http.StatusForbidden)
 				return
 			}
-			h := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
 			if _, ok := s.allowedHosts[h]; !ok {
 				http.Error(w, "host not allowed", http.StatusForbidden)
 				return
@@ -197,6 +198,57 @@ func (s *Server) guardHost(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// parseRequestHostname extracts the lowercased hostname from an HTTP Host header
+// without allocating a *url.URL. Rejects malformed hosts, userinfo/path injection,
+// and non-numeric ports fail-closed.
+func parseRequestHostname(host string) (string, bool) {
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if c <= 0x20 || c >= 0x7f || c == '/' || c == '?' || c == '#' || c == '@' || c == '\\' || c == '%' {
+			return "", false
+		}
+	}
+	var raw string
+	if host[0] == '[' {
+		end := strings.IndexByte(host, ']')
+		if end <= 1 {
+			return "", false
+		}
+		raw = host[1:end]
+		rest := host[end+1:]
+		if rest != "" {
+			if rest[0] != ':' {
+				return "", false
+			}
+			for i := 1; i < len(rest); i++ {
+				if rest[i] < '0' || rest[i] > '9' {
+					return "", false
+				}
+			}
+		}
+	} else {
+		if colon := strings.IndexByte(host, ':'); colon >= 0 {
+			raw = host[:colon]
+			for i := colon + 1; i < len(host); i++ {
+				if host[i] < '0' || host[i] > '9' {
+					return "", false
+				}
+			}
+		} else {
+			raw = host
+		}
+		if raw == "" || strings.IndexByte(raw, '[') >= 0 || strings.IndexByte(raw, ']') >= 0 {
+			return "", false
+		}
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] >= 'A' && raw[i] <= 'Z' {
+			return strings.ToLower(raw), true
+		}
+	}
+	return raw, true
 }
 
 func (s *Server) requireMutation(next http.HandlerFunc) http.HandlerFunc {
@@ -305,11 +357,11 @@ func demoAccountInputs(accounts []pool.AccountStatus) []pool.AccountInput {
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.demo {
-		writeJSON(w, http.StatusOK, s.demoFor(r).Pool)
+		writeJSONCompressed(w, r, http.StatusOK, s.demoFor(r).Pool)
 		return
 	}
 	if s.pool == nil {
-		writeJSON(w, http.StatusOK, pool.PoolSnapshot{
+		writeJSONCompressed(w, r, http.StatusOK, pool.PoolSnapshot{
 			Version:   1,
 			Service:   s.serviceName,
 			UpdatedAt: s.nowFn().UTC().Format(time.RFC3339),
@@ -319,7 +371,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.pool.Snapshot())
+	writeJSONCompressed(w, r, http.StatusOK, s.pool.Snapshot())
 }
 
 func (s *Server) handleV1Health(w http.ResponseWriter, r *http.Request) {
@@ -373,7 +425,7 @@ func (s *Server) handleV1Availability(w http.ResponseWriter, r *http.Request) {
 	now := s.nowFn()
 	if s.demo {
 		d := s.demoFor(r)
-		writeJSON(w, http.StatusOK, map[string]any{
+		writeJSONCompressed(w, r, http.StatusOK, map[string]any{
 			"version":     1,
 			"service":     s.serviceName,
 			"evaluatedAt": now.UTC().Format(time.RFC3339),
@@ -394,7 +446,7 @@ func (s *Server) handleV1Availability(w http.ResponseWriter, r *http.Request) {
 	} else {
 		cds = []proxy.CooldownInfo{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSONCompressed(w, r, http.StatusOK, map[string]any{
 		"version":     1,
 		"service":     s.serviceName,
 		"evaluatedAt": now.UTC().Format(time.RFC3339),
@@ -407,7 +459,7 @@ func (s *Server) handleV1Usage(w http.ResponseWriter, r *http.Request) {
 	now := s.nowFn()
 	if s.demo {
 		d := s.demoFor(r)
-		writeJSON(w, http.StatusOK, map[string]any{
+		writeJSONCompressed(w, r, http.StatusOK, map[string]any{
 			"version":     1,
 			"service":     s.serviceName,
 			"evaluatedAt": now.UTC().Format(time.RFC3339),
@@ -422,7 +474,7 @@ func (s *Server) handleV1Usage(w http.ResponseWriter, r *http.Request) {
 	} else {
 		snap = pool.PoolSnapshot{Accounts: []pool.AccountStatus{}}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSONCompressed(w, r, http.StatusOK, map[string]any{
 		"version":     1,
 		"service":     s.serviceName,
 		"evaluatedAt": now.UTC().Format(time.RFC3339),
@@ -482,6 +534,36 @@ func (s *Server) handleV1Recheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, code, map[string]any{"accepted": true, "nextAllowedAt": nextAt.UTC().Format(time.RFC3339)})
 }
 
+type upstreamSummary struct {
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	Origin string `json:"origin"`
+}
+
+type dashboardResponse struct {
+	Service      string                     `json:"service"`
+	Version      string                     `json:"version"`
+	Demo         bool                       `json:"demo"`
+	DemoScenario string                     `json:"demoScenario,omitempty"`
+	CSRFToken    string                     `json:"csrfToken"`
+	EvaluatedAt  string                     `json:"evaluatedAt"`
+	GatewayAddr  string                     `json:"gatewayAddr"`
+	ControlAddr  string                     `json:"controlAddr"`
+	Upstreams    []upstreamSummary          `json:"upstreams"`
+	Overrides    []pool.Override            `json:"overrides"`
+	Watches      []pool.ModelWatch          `json:"watches"`
+	Pool         pool.PoolSnapshot          `json:"pool"`
+	Availability []pool.ModelAvailability   `json:"availability"`
+	ResetWindows []pool.ResetWindowNotice   `json:"resetWindows"`
+	Cooldowns    []proxy.CooldownInfo       `json:"cooldowns"`
+	Clients      []policy.ClientSummary     `json:"clients"`
+	ClientPolicy policy.MutablePoliciesFile `json:"clientPolicy"`
+	ClientRev    string                     `json:"clientRev"`
+	Ledger       policy.LedgerSnapshot      `json:"ledger"`
+	Activity     []telemetry.ActivityEvent  `json:"activity"`
+	UI           ui.OverrideBundle          `json:"ui"`
+}
+
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	now := s.nowFn()
 	nowISO := now.UTC().Format(time.RFC3339)
@@ -495,44 +577,48 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	if s.demo {
 		d := s.demoFor(r)
-		writeJSON(w, http.StatusOK, map[string]any{
-			"service":      s.serviceName,
-			"version":      proxy.Version,
-			"demo":         true,
-			"demoScenario": d.Scenario,
-			"csrfToken":    s.csrfToken,
-			"evaluatedAt":  nowISO,
-			"gatewayAddr":  "127.0.0.1:8317",
-			"controlAddr":  "127.0.0.1:8318",
-			"upstreams": []map[string]any{
-				{"name": "cliproxy", "kind": "cliproxyapi", "origin": "http://127.0.0.1:8316"},
-				{"name": "ollama", "kind": "ollama", "origin": "http://127.0.0.1:11434"},
+		writeJSONCompressed(w, r, http.StatusOK, &dashboardResponse{
+			Service:      s.serviceName,
+			Version:      proxy.Version,
+			Demo:         true,
+			DemoScenario: d.Scenario,
+			CSRFToken:    s.csrfToken,
+			EvaluatedAt:  nowISO,
+			GatewayAddr:  "127.0.0.1:8317",
+			ControlAddr:  "127.0.0.1:8318",
+			Upstreams: []upstreamSummary{
+				{Name: "cliproxy", Kind: "cliproxyapi", Origin: "http://127.0.0.1:8316"},
+				{Name: "ollama", Kind: "ollama", Origin: "http://127.0.0.1:11434"},
 			},
-			"pool":         d.Pool,
-			"overrides":    s.currentOverrides(),
-			"watches":      s.currentWatches(),
-			"availability": d.Availability,
-			"resetWindows": d.ResetWindows,
-			"cooldowns":    d.Cooldowns,
-			"clients":      d.ClientSum,
-			"clientPolicy": d.ClientPols,
-			"clientRev":    d.ClientRev,
-			"ledger":       d.ClientLedger,
-			"activity":     d.Activity,
-			"ui":           uiBundle,
+			Pool:         d.Pool,
+			Overrides:    s.currentOverrides(),
+			Watches:      s.currentWatches(),
+			Availability: d.Availability,
+			ResetWindows: d.ResetWindows,
+			Cooldowns:    d.Cooldowns,
+			Clients:      d.ClientSum,
+			ClientPolicy: d.ClientPols,
+			ClientRev:    d.ClientRev,
+			Ledger:       d.ClientLedger,
+			Activity:     d.Activity,
+			UI:           uiBundle,
 		})
 		return
 	}
 
-	upstreams := []map[string]any{}
+	var upstreams []upstreamSummary
 	if s.router != nil {
-		for _, up := range s.router.All() {
-			upstreams = append(upstreams, map[string]any{
-				"name":   up.Name,
-				"kind":   up.Kind,
-				"origin": up.OriginLabel(),
+		all := s.router.All()
+		upstreams = make([]upstreamSummary, 0, len(all))
+		for _, up := range all {
+			upstreams = append(upstreams, upstreamSummary{
+				Name:   up.Name,
+				Kind:   up.Kind,
+				Origin: up.OriginLabel(),
 			})
 		}
+	} else {
+		upstreams = []upstreamSummary{}
 	}
 
 	var poolSnap pool.PoolSnapshot
@@ -587,49 +673,68 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"service":      s.serviceName,
-		"version":      proxy.Version,
-		"demo":         false,
-		"csrfToken":    s.csrfToken,
-		"evaluatedAt":  nowISO,
-		"gatewayAddr":  gwAddr,
-		"controlAddr":  ctrlAddr,
-		"upstreams":    upstreams,
-		"overrides":    s.currentOverrides(),
-		"watches":      s.currentWatches(),
-		"pool":         poolSnap,
-		"availability": avail,
-		"resetWindows": resetWins,
-		"cooldowns":    cds,
-		"clients":      clientSum,
-		"clientPolicy": clientPols,
-		"clientRev":    clientRev,
-		"ledger":       ledger,
-		"activity":     activity,
-		"ui":           uiBundle,
+	writeJSONCompressed(w, r, http.StatusOK, &dashboardResponse{
+		Service:      s.serviceName,
+		Version:      proxy.Version,
+		Demo:         false,
+		CSRFToken:    s.csrfToken,
+		EvaluatedAt:  nowISO,
+		GatewayAddr:  gwAddr,
+		ControlAddr:  ctrlAddr,
+		Upstreams:    upstreams,
+		Overrides:    s.currentOverrides(),
+		Watches:      s.currentWatches(),
+		Pool:         poolSnap,
+		Availability: avail,
+		ResetWindows: resetWins,
+		Cooldowns:    cds,
+		Clients:      clientSum,
+		ClientPolicy: clientPols,
+		ClientRev:    clientRev,
+		Ledger:       ledger,
+		Activity:     activity,
+		UI:           uiBundle,
 	})
 }
 
 func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {
+	var records []telemetry.RequestRecord
+	var insights telemetry.TrafficInsights
 	if s.demo {
 		d := s.demoFor(r)
-		writeJSON(w, http.StatusOK, map[string]any{
-			"records":   d.Traffic,
-			"insights":  d.Insights,
-			"retention": map[string]any{"maxRecords": telemetry.MaxTrafficRecords},
-		})
-		return
+		records = d.Traffic
+		insights = d.Insights
+	} else {
+		if s.telemetry != nil {
+			records = s.telemetry.Records()
+		} else {
+			records = []telemetry.RequestRecord{}
+		}
+		insights = telemetry.ComputeInsights(records)
 	}
-	records := []telemetry.RequestRecord{}
-	if s.telemetry != nil {
-		records = s.telemetry.Records()
+
+	bp := trafficBufPool.Get().(*[]byte)
+	b := (*bp)[:0]
+	need := len(records)*460 + 2048
+	if cap(b) < need {
+		b = make([]byte, 0, need)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"records":   records,
-		"insights":  telemetry.ComputeInsights(records),
-		"retention": map[string]any{"maxRecords": telemetry.MaxTrafficRecords},
-	})
+	b = append(b, `{"records":`...)
+	b = telemetry.AppendRequestRecordsJSON(b, records)
+	b = append(b, `,"insights":`...)
+	if insBytes, err := json.Marshal(insights); err == nil {
+		b = append(b, insBytes...)
+	} else {
+		b = append(b, "{}"...)
+	}
+	b = append(b, `,"retention":{"maxRecords":`...)
+	b = strconv.AppendInt(b, telemetry.MaxTrafficRecords, 10)
+	b = append(b, "}}\n"...)
+	writeJSONBytesCompressed(w, r, http.StatusOK, b)
+	if cap(b) <= maxPooledJSONBuf {
+		*bp = b[:0]
+		trafficBufPool.Put(bp)
+	}
 }
 
 func (s *Server) handleLimitsHistory(w http.ResponseWriter, r *http.Request) {
@@ -647,14 +752,14 @@ func (s *Server) handleLimitsHistory(w http.ResponseWriter, r *http.Request) {
 				pts = append(pts, point)
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"account": account, "hours": hours, "points": pts})
+		writeJSONCompressed(w, r, http.StatusOK, map[string]any{"account": account, "hours": hours, "points": pts})
 		return
 	}
 	pts := []pool.HistoryPoint{}
 	if s.pool != nil {
 		pts = s.pool.History(account, hours)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"account": account, "hours": hours, "points": pts})
+	writeJSONCompressed(w, r, http.StatusOK, map[string]any{"account": account, "hours": hours, "points": pts})
 }
 
 func (s *Server) handleAnonymizedSnapshot(w http.ResponseWriter, r *http.Request) {
@@ -719,7 +824,7 @@ func (s *Server) handleAnonymizedSnapshot(w http.ResponseWriter, r *http.Request
 			"error":          scrub(a.Error),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSONCompressed(w, r, http.StatusOK, map[string]any{
 		"version":  1,
 		"at":       now.UTC().Format(time.RFC3339),
 		"settings": snap.Settings,
@@ -907,10 +1012,171 @@ func readJSONBodyLimited(r *http.Request, dst any, limit int64) error {
 	return json.Unmarshal(raw, dst)
 }
 
+const (
+	gzipMinJSONBytes = 1024
+	maxPooledJSONBuf = 512 << 10
+)
+
+var jsonBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 16<<10))
+	},
+}
+
+var gzBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 16<<10))
+	},
+}
+
+var trafficBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 64<<10)
+		return &b
+	},
+}
+
+// Small bounded cache of reusable gzip writers avoids GC-cycle churn of ~780 KiB
+// flate compressor states while capping retained idle memory to <= 2 writers.
+var gzipWriterCache = make(chan *gzip.Writer, 2)
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+func acquireGzipWriter(dst io.Writer) *gzip.Writer {
+	select {
+	case zw := <-gzipWriterCache:
+		zw.Reset(dst)
+		return zw
+	default:
+		zw := gzipWriterPool.Get().(*gzip.Writer)
+		zw.Reset(dst)
+		return zw
+	}
+}
+
+func releaseGzipWriter(zw *gzip.Writer) {
+	zw.Reset(io.Discard)
+	select {
+	case gzipWriterCache <- zw:
+	default:
+		gzipWriterPool.Put(zw)
+	}
+}
+
+func getPoolBuffer(p *sync.Pool, minCap int) *bytes.Buffer {
+	buf := p.Get().(*bytes.Buffer)
+	buf.Reset()
+	if buf.Cap() < minCap {
+		buf.Grow(minCap)
+	}
+	return buf
+}
+
+func putPoolBuffer(p *sync.Pool, buf *bytes.Buffer) {
+	if buf.Cap() <= maxPooledJSONBuf {
+		buf.Reset()
+		p.Put(buf)
+	}
+}
+
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONCompressed(w http.ResponseWriter, r *http.Request, status int, payload any) {
+	buf := getPoolBuffer(&jsonBufPool, 8<<10)
+	defer putPoolBuffer(&jsonBufPool, buf)
+	enc := json.NewEncoder(buf)
+	_ = enc.Encode(payload)
+	writeJSONBytesCompressed(w, r, status, buf.Bytes())
+}
+
+func writeJSONBytesCompressed(w http.ResponseWriter, r *http.Request, status int, raw []byte) {
+	hdr := w.Header()
+	hdr.Set("Content-Type", "application/json")
+	hdr.Set("Cache-Control", "no-store")
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	if len(raw) >= gzipMinJSONBytes && r != nil && acceptsGzipHeader(r.Header.Get("Accept-Encoding")) {
+		hdr.Add("Vary", "Accept-Encoding")
+		hdr.Set("Content-Encoding", "gzip")
+		gzBuf := getPoolBuffer(&gzBufPool, 8<<10)
+		defer putPoolBuffer(&gzBufPool, gzBuf)
+		zw := acquireGzipWriter(gzBuf)
+		_, werr := zw.Write(raw)
+		cerr := zw.Close()
+		releaseGzipWriter(zw)
+		if werr == nil && cerr == nil {
+			hdr.Set("Content-Length", strconv.Itoa(gzBuf.Len()))
+			w.WriteHeader(status)
+			_, _ = w.Write(gzBuf.Bytes())
+			return
+		}
+		hdr.Del("Content-Encoding")
+	}
+	hdr.Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
+func acceptsGzipHeader(ae string) bool {
+	if ae == "" {
+		return false
+	}
+	if ae == "gzip" {
+		return true
+	}
+	for len(ae) > 0 {
+		var item string
+		if comma := strings.IndexByte(ae, ','); comma >= 0 {
+			item = ae[:comma]
+			ae = ae[comma+1:]
+		} else {
+			item = ae
+			ae = ""
+		}
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		name := item
+		params := ""
+		if semi := strings.IndexByte(item, ';'); semi >= 0 {
+			name = strings.TrimSpace(item[:semi])
+			params = item[semi+1:]
+		}
+		if !strings.EqualFold(name, "gzip") {
+			continue
+		}
+		if params == "" {
+			return true
+		}
+		for len(params) > 0 {
+			var p string
+			if semi := strings.IndexByte(params, ';'); semi >= 0 {
+				p = params[:semi]
+				params = params[semi+1:]
+			} else {
+				p = params
+				params = ""
+			}
+			p = strings.TrimSpace(p)
+			if len(p) >= 2 && (p[0] == 'q' || p[0] == 'Q') && p[1] == '=' {
+				val := strings.TrimSpace(p[2:])
+				if val == "0" || val == "0.0" || val == "0.00" || val == "0.000" {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return false
 }

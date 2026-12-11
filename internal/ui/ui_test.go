@@ -1,11 +1,17 @@
 package ui
 
 import (
+	"bytes"
+	"compress/gzip"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -148,5 +154,110 @@ func TestNormalizeLayoutTitleRuneSafeTruncation(t *testing.T) {
 	}
 	if len([]rune(got)) != maxLayoutTitle {
 		t.Fatalf("truncated rune length = %d, want %d", len([]rune(got)), maxLayoutTitle)
+	}
+}
+
+func TestLoadOverridesStatCacheInvalidatesOnHandEditAndDelete(t *testing.T) {
+	dir := t.TempDir()
+	mgr := NewManager(dir)
+
+	// 1. Missing files -> default, cached.
+	b1 := mgr.LoadOverrides()
+	if b1.Layout.Title != "Conduit" || b1.HasThemeCSS {
+		t.Fatalf("unexpected initial bundle: %+v", b1)
+	}
+	// Mutating returned slice must not poison cache.
+	b1.Layout.Tabs[0] = "corrupted"
+	if got := mgr.LoadOverrides().Layout.Tabs[0]; got == "corrupted" {
+		t.Fatal("mutating returned Tabs slice poisoned cache")
+	}
+
+	// 2. Hand-create layout.json & theme.css -> cache invalidates immediately.
+	layoutFile := filepath.Join(dir, "layout.json")
+	themeFile := filepath.Join(dir, "theme.css")
+	if err := os.WriteFile(layoutFile, []byte(`{"title":"Hand Edited"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(themeFile, []byte(":root{--a:1;}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b2 := mgr.LoadOverrides()
+	if b2.Layout.Title != "Hand Edited" || b2.ThemeCSS != ":root{--a:1;}" || !b2.HasThemeCSS {
+		t.Fatalf("hand edit not picked up: %+v", b2)
+	}
+
+	// 3. Same-length hand edit with updated mtime -> cache invalidates.
+	if err := os.WriteFile(layoutFile, []byte(`{"title":"Hand Edit 2"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(layoutFile, future, future); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.LoadOverrides().Layout.Title; got != "Hand Edit 2" {
+		t.Fatalf("mtime update not picked up, got %q", got)
+	}
+
+	// 4. Delete theme.css -> falls back cleanly.
+	if err := os.Remove(themeFile); err != nil {
+		t.Fatal(err)
+	}
+	b4 := mgr.LoadOverrides()
+	if b4.HasThemeCSS || b4.ThemeCSS != "" {
+		t.Fatalf("deleted theme.css still cached: %+v", b4)
+	}
+}
+
+func TestServeStaticGzipAndHeadParity(t *testing.T) {
+	mgr := NewManager("")
+
+	// Uncompressed index.html
+	rawReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/", nil)
+	rawRec := httptest.NewRecorder()
+	mgr.ServeStatic(rawRec, rawReq)
+	if rawRec.Code != http.StatusOK || rawRec.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("raw status=%d ce=%q", rawRec.Code, rawRec.Header().Get("Content-Encoding"))
+	}
+	if !strings.Contains(rawRec.Header().Get("Vary"), "Accept-Encoding") {
+		t.Fatalf("expected Vary: Accept-Encoding, got %q", rawRec.Header().Get("Vary"))
+	}
+
+	// Gzipped index.html
+	gzReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/", nil)
+	gzReq.Header.Set("Accept-Encoding", "br, gzip;q=0.8")
+	gzRec := httptest.NewRecorder()
+	mgr.ServeStatic(gzRec, gzReq)
+	if gzRec.Code != http.StatusOK || gzRec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("gz status=%d ce=%q", gzRec.Code, gzRec.Header().Get("Content-Encoding"))
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(gzRec.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	defer zr.Close()
+	decoded, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("gzip read: %v", err)
+	}
+	if !bytes.Equal(decoded, rawRec.Body.Bytes()) {
+		t.Fatal("decompressed gzip response differs from raw response")
+	}
+
+	// gzip;q=0 must NOT send gzip
+	q0Req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/", nil)
+	q0Req.Header.Set("Accept-Encoding", "gzip;q=0")
+	q0Rec := httptest.NewRecorder()
+	mgr.ServeStatic(q0Rec, q0Req)
+	if q0Rec.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("gzip;q=0 should not be compressed, got %q", q0Rec.Header().Get("Content-Encoding"))
+	}
+
+	// HEAD must send headers and empty body
+	headReq := httptest.NewRequest(http.MethodHead, "http://127.0.0.1:8318/", nil)
+	headReq.Header.Set("Accept-Encoding", "gzip")
+	headRec := httptest.NewRecorder()
+	mgr.ServeStatic(headRec, headReq)
+	if headRec.Code != http.StatusOK || headRec.Body.Len() != 0 || headRec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("HEAD status=%d len=%d ce=%q", headRec.Code, headRec.Body.Len(), headRec.Header().Get("Content-Encoding"))
 	}
 }

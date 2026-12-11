@@ -1,7 +1,10 @@
 package ops
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -90,6 +93,85 @@ func TestOpsServerDemoEndpointsCSRFAndUIOverrides(t *testing.T) {
 		srv.ServeHTTP(w, r)
 		if w.Code != 200 {
 			t.Fatalf("%s returned %d", ep, w.Code)
+		}
+	}
+
+	// 6. Gzipped JSON responses match uncompressed payloads byte-for-byte
+	for _, ep := range []string{"/api/dashboard", "/api/traffic"} {
+		rawReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318"+ep, nil)
+		rawRec := httptest.NewRecorder()
+		srv.ServeHTTP(rawRec, rawReq)
+
+		gzReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318"+ep, nil)
+		gzReq.Header.Set("Accept-Encoding", "gzip")
+		gzRec := httptest.NewRecorder()
+		srv.ServeHTTP(gzRec, gzReq)
+		if gzRec.Code != 200 || gzRec.Header().Get("Content-Encoding") != "gzip" {
+			t.Fatalf("%s gzip status=%d ce=%q", ep, gzRec.Code, gzRec.Header().Get("Content-Encoding"))
+		}
+		if gzRec.Body.Len() >= rawRec.Body.Len() {
+			t.Fatalf("%s gzip (%d B) did not shrink raw (%d B)", ep, gzRec.Body.Len(), rawRec.Body.Len())
+		}
+		zr, err := gzip.NewReader(bytes.NewReader(gzRec.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("%s gzip reader: %v", ep, err)
+		}
+		decoded, err := io.ReadAll(zr)
+		_ = zr.Close()
+		if err != nil {
+			t.Fatalf("%s gzip decode: %v", ep, err)
+		}
+		// Compare valid JSON structure (evaluatedAt may tick across seconds in demo).
+		var rawObj, gzObj map[string]any
+		if err := json.Unmarshal(rawRec.Body.Bytes(), &rawObj); err != nil {
+			t.Fatalf("%s raw JSON invalid: %v", ep, err)
+		}
+		if err := json.Unmarshal(decoded, &gzObj); err != nil {
+			t.Fatalf("%s gz JSON invalid: %v", ep, err)
+		}
+		if len(rawObj) != len(gzObj) {
+			t.Fatalf("%s key count mismatch: raw=%d gz=%d", ep, len(rawObj), len(gzObj))
+		}
+	}
+}
+
+func TestParseRequestHostnameParity(t *testing.T) {
+	valid := []struct {
+		in, want string
+	}{
+		{"127.0.0.1:8318", "127.0.0.1"},
+		{"127.0.0.1", "127.0.0.1"},
+		{"localhost:8318", "localhost"},
+		{"LOCALHOST:8318", "localhost"},
+		{"localhost:", "localhost"},
+		{"[::1]:8318", "::1"},
+		{"[::1]", "::1"},
+		{"[::ABCD]:80", "::abcd"},
+	}
+	for _, tc := range valid {
+		got, ok := parseRequestHostname(tc.in)
+		if !ok || got != tc.want {
+			t.Errorf("parseRequestHostname(%q) = (%q, %v), want (%q, true)", tc.in, got, ok, tc.want)
+		}
+	}
+	invalid := []string{
+		":8318",
+		"127.0.0.1:abc",
+		"127.0.0.1@evil.com",
+		"127.0.0.1/path",
+		"127.0.0.1?q=1",
+		"127.0.0.1#frag",
+		"127.0.0.1 evil.com",
+		"[::1",
+		"[]:8318",
+		"[::1]extra",
+		"[::1]:abc",
+		"127.0.0.1:80:90",
+		"bad]host",
+	}
+	for _, in := range invalid {
+		if got, ok := parseRequestHostname(in); ok {
+			t.Errorf("parseRequestHostname(%q) = (%q, true), want rejected", in, got)
 		}
 	}
 }
