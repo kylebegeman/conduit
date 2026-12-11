@@ -54,8 +54,12 @@ type Controller struct {
 	snapshotAt      time.Time
 	availIdx        atomic.Pointer[availabilityIndex]
 	runtime         map[string]*accountRuntimeState
-	history         []HistoryPoint
+	histBuf         []HistoryPoint
+	histHead        int
+	histCount       int
+	histSorted      bool
 	historyDirty    bool
+	stateDirReady   bool
 	lastRefreshReq  time.Time
 	inFlight       bool
 	forceRefresh   bool
@@ -100,6 +104,7 @@ func NewController(mgmt *ManagementClient, settings PolicySettings, stateDir str
 		log:         log,
 		nowFn:       nowFn,
 		runtime:     make(map[string]*accountRuntimeState),
+		histSorted:  true,
 		wakeCh:      make(chan struct{}, 1),
 	}
 	c.settingsRev = hashSettings(settings)
@@ -134,6 +139,13 @@ func (c *Controller) Availability(now time.Time) []ModelAvailability {
 		return []ModelAvailability{}
 	}
 	return idx.computeAll(now)
+}
+
+func (c *Controller) availabilityLocked(now time.Time) []ModelAvailability {
+	if idx := c.availIdx.Load(); idx != nil {
+		return idx.computeAll(now)
+	}
+	return ComputeAvailability(c.snapshot.Accounts, now)
 }
 
 // CreditPreserveBlocked reports whether modelKey is currently in the "restricted"
@@ -580,7 +592,11 @@ func (c *Controller) Snapshot() PoolSnapshot {
 	cp := c.snapshot
 	cp.Settings = clonePolicySettings(c.snapshot.Settings)
 	cp.Accounts = append([]AccountStatus(nil), c.snapshot.Accounts...)
-	if cp.UpdatedAt != "" {
+	if !c.snapshotAt.IsZero() {
+		if c.nowFn().Sub(c.snapshotAt) > StaleUsageMaxAge {
+			cp.Health.Stale = true
+		}
+	} else if cp.UpdatedAt != "" {
 		if t, err := time.Parse(time.RFC3339, cp.UpdatedAt); err == nil && c.nowFn().Sub(t) > StaleUsageMaxAge {
 			cp.Health.Stale = true
 		}
@@ -599,10 +615,90 @@ func (c *Controller) History(account string, hours int) []HistoryPoint {
 	cutoff := c.nowFn().Add(-time.Duration(hours) * time.Hour).UnixMilli()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.histCount == 0 {
+		return []HistoryPoint{}
+	}
+	bufLen := len(c.histBuf)
+	if c.histSorted {
+		start := sort.Search(c.histCount, func(i int) bool {
+			idx := c.histHead + i
+			if idx >= bufLen {
+				idx -= bufLen
+			}
+			return c.histBuf[idx].At >= cutoff
+		})
+		if start == c.histCount {
+			return []HistoryPoint{}
+		}
+		rem := c.histCount - start
+		p := c.histHead + start
+		if p >= bufLen {
+			p -= bufLen
+		}
+		first := rem
+		if p+first > bufLen {
+			first = bufLen - p
+		}
+		s1 := c.histBuf[p : p+first]
+		var s2 []HistoryPoint
+		if rem > first {
+			s2 = c.histBuf[:rem-first]
+		}
+		if account == "" {
+			out := make([]HistoryPoint, rem)
+			copy(out, s1)
+			if len(s2) > 0 {
+				copy(out[first:], s2)
+			}
+			return out
+		}
+		matched := 0
+		for i := range s1 {
+			if s1[i].Account == account {
+				matched++
+			}
+		}
+		for i := range s2 {
+			if s2[i].Account == account {
+				matched++
+			}
+		}
+		if matched == 0 {
+			return []HistoryPoint{}
+		}
+		out := make([]HistoryPoint, 0, matched)
+		for i := range s1 {
+			if s1[i].Account == account {
+				out = append(out, s1[i])
+			}
+		}
+		for i := range s2 {
+			if s2[i].Account == account {
+				out = append(out, s2[i])
+			}
+		}
+		return out
+	}
+
+	// Unsorted fallback (e.g., clock stepped backward).
+	first := c.histCount
+	if c.histHead+first > bufLen {
+		first = bufLen - c.histHead
+	}
+	s1 := c.histBuf[c.histHead : c.histHead+first]
+	var s2 []HistoryPoint
+	if c.histCount > first {
+		s2 = c.histBuf[:c.histCount-first]
+	}
 	out := []HistoryPoint{}
-	for _, pt := range c.history {
-		if pt.At >= cutoff && (account == "" || pt.Account == account) {
-			out = append(out, pt)
+	for i := range s1 {
+		if s1[i].At >= cutoff && (account == "" || s1[i].Account == account) {
+			out = append(out, s1[i])
+		}
+	}
+	for i := range s2 {
+		if s2[i].At >= cutoff && (account == "" || s2[i].Account == account) {
+			out = append(out, s2[i])
 		}
 	}
 	return out
@@ -709,40 +805,164 @@ func (c *Controller) ensureRuntimeLocked(name string) *accountRuntimeState {
 	return rt
 }
 
+func (c *Controller) setHistoryLocked(pts []HistoryPoint) {
+	if len(pts) > maxHistoryPoints {
+		pts = pts[len(pts)-maxHistoryPoints:]
+	}
+	if len(pts) == 0 {
+		c.histBuf = nil
+		c.histHead = 0
+		c.histCount = 0
+		c.histSorted = true
+		return
+	}
+	c.histBuf = pts
+	c.histHead = 0
+	c.histCount = len(pts)
+	sorted := true
+	for i := 1; i < len(pts); i++ {
+		if pts[i].At < pts[i-1].At {
+			sorted = false
+			break
+		}
+	}
+	c.histSorted = sorted
+}
+
 func (c *Controller) appendHistoryLocked(name string, prov Provider, u *Usage, now time.Time) {
+	atMs := now.UnixMilli()
 	pt := HistoryPoint{
 		Account:  name,
 		Provider: prov,
-		At:       now.UnixMilli(),
+		At:       atMs,
 		Scoped:   u.Scoped,
 	}
-	if u.Session != nil {
-		v := u.Session.UsedPercent
-		pt.SessionUsed = &v
-		pt.SessionRst = u.Session.ResetsAt
+	if u.Session != nil || u.Weekly != nil || (u.Credits != nil && u.Credits.Balance != nil) {
+		var vals struct {
+			session float64
+			weekly  float64
+			credit  float64
+		}
+		if u.Session != nil {
+			vals.session = u.Session.UsedPercent
+			pt.SessionUsed = &vals.session
+			pt.SessionRst = u.Session.ResetsAt
+		}
+		if u.Weekly != nil {
+			vals.weekly = u.Weekly.UsedPercent
+			pt.WeeklyUsed = &vals.weekly
+			pt.WeeklyRst = u.Weekly.ResetsAt
+		}
+		if u.Credits != nil && u.Credits.Balance != nil {
+			vals.credit = *u.Credits.Balance
+			pt.CreditBal = &vals.credit
+		}
 	}
-	if u.Weekly != nil {
-		v := u.Weekly.UsedPercent
-		pt.WeeklyUsed = &v
-		pt.WeeklyRst = u.Weekly.ResetsAt
-	}
-	if u.Credits != nil && u.Credits.Balance != nil {
-		v := *u.Credits.Balance
-		pt.CreditBal = &v
-	}
-	c.history = append(c.history, pt)
+	c.historyDirty = true
 	cutoff := now.Add(-historyRetention).UnixMilli()
+
+	// Check monotonicity against the newest recorded point.
+	if c.histSorted && c.histCount > 0 {
+		lastIdx := c.histHead + c.histCount - 1
+		if lastIdx >= len(c.histBuf) {
+			lastIdx -= len(c.histBuf)
+		}
+		if atMs < c.histBuf[lastIdx].At {
+			c.histSorted = false
+		}
+	}
+
+	if c.histSorted {
+		// Evict expired points from the front in O(1) amortized time.
+		bufLen := len(c.histBuf)
+		for c.histCount > 0 && c.histBuf[c.histHead].At < cutoff {
+			c.histBuf[c.histHead] = HistoryPoint{}
+			c.histHead++
+			if c.histHead == bufLen {
+				c.histHead = 0
+			}
+			c.histCount--
+		}
+		if c.histCount == 0 {
+			c.histHead = 0
+		}
+		// Append into ring buffer, growing lazily up to maxHistoryPoints.
+		if c.histCount == len(c.histBuf) {
+			if len(c.histBuf) < maxHistoryPoints {
+				newCap := len(c.histBuf) * 2
+				if newCap < 256 {
+					newCap = 256
+				}
+				if newCap > maxHistoryPoints {
+					newCap = maxHistoryPoints
+				}
+				next := make([]HistoryPoint, newCap)
+				if c.histCount > 0 {
+					first := c.histCount
+					if c.histHead+first > len(c.histBuf) {
+						first = len(c.histBuf) - c.histHead
+					}
+					copy(next, c.histBuf[c.histHead:c.histHead+first])
+					if c.histCount > first {
+						copy(next[first:], c.histBuf[:c.histCount-first])
+					}
+				}
+				c.histBuf = next
+				c.histHead = 0
+			} else {
+				// Ring is at maxHistoryPoints: overwrite oldest slot.
+				c.histBuf[c.histHead] = pt
+				c.histHead++
+				if c.histHead == maxHistoryPoints {
+					c.histHead = 0
+				}
+				return
+			}
+		}
+		tail := c.histHead + c.histCount
+		if tail >= len(c.histBuf) {
+			tail -= len(c.histBuf)
+		}
+		c.histBuf[tail] = pt
+		c.histCount++
+		return
+	}
+
+	// Non-monotonic fallback: linearize, filter by retention, and keep newest maxHistoryPoints.
+	linear := c.historySliceCopyLocked(c.histCount + 1)
+	linear = append(linear, pt)
 	keep := 0
-	for _, h := range c.history {
-		if h.At >= cutoff {
-			c.history[keep] = h
+	for i := range linear {
+		if linear[i].At >= cutoff {
+			linear[keep] = linear[i]
 			keep++
 		}
 	}
-	c.history = c.history[:keep]
-	if len(c.history) > maxHistoryPoints {
-		c.history = c.history[len(c.history)-maxHistoryPoints:]
+	linear = linear[:keep]
+	if len(linear) > maxHistoryPoints {
+		linear = linear[len(linear)-maxHistoryPoints:]
 	}
+	c.setHistoryLocked(linear)
+}
+
+func (c *Controller) historySliceCopyLocked(capHint int) []HistoryPoint {
+	if capHint < c.histCount {
+		capHint = c.histCount
+	}
+	out := make([]HistoryPoint, c.histCount, capHint)
+	if c.histCount == 0 {
+		return out
+	}
+	bufLen := len(c.histBuf)
+	first := c.histCount
+	if c.histHead+first > bufLen {
+		first = bufLen - c.histHead
+	}
+	copy(out, c.histBuf[c.histHead:c.histHead+first])
+	if c.histCount > first {
+		copy(out[first:], c.histBuf[:c.histCount-first])
+	}
+	return out
 }
 
 func (c *Controller) loadStateLocked() {
@@ -758,6 +978,11 @@ func (c *Controller) loadStateLocked() {
 			saved.Settings = clonePolicySettings(c.settings)
 			saved.SettingsRevision = c.settingsRev
 			c.snapshot = saved
+			if saved.UpdatedAt != "" {
+				if t, err := time.Parse(time.RFC3339, saved.UpdatedAt); err == nil {
+					c.snapshotAt = t
+				}
+			}
 			for _, a := range saved.Accounts {
 				rt := c.ensureRuntimeLocked(a.Name)
 				if a.Usage != nil && !a.LoginRejected && !a.Stale {
@@ -783,7 +1008,7 @@ func (c *Controller) loadStateLocked() {
 	if raw, err := os.ReadFile(filepath.Join(dir, "history.json")); err == nil {
 		var hist []HistoryPoint
 		if err := json.Unmarshal(raw, &hist); err == nil {
-			c.history = hist
+			c.setHistoryLocked(hist)
 		}
 	}
 	if raw, err := os.ReadFile(filepath.Join(dir, "overrides.json")); err == nil {
@@ -795,12 +1020,23 @@ func (c *Controller) loadStateLocked() {
 	c.loadDurableExtensionsLocked()
 }
 
-func (c *Controller) persistOverridesLocked() {
+func (c *Controller) ensureStateDirLocked() (string, bool) {
 	if c.stateDir == "" {
-		return
+		return "", false
 	}
 	dir := filepath.Join(c.stateDir, "state")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if !c.stateDirReady {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", false
+		}
+		c.stateDirReady = true
+	}
+	return dir, true
+}
+
+func (c *Controller) persistOverridesLocked() {
+	dir, ok := c.ensureStateDirLocked()
+	if !ok {
 		return
 	}
 	if b, err := json.MarshalIndent(c.overrides, "", "  "); err == nil {
@@ -919,37 +1155,51 @@ func (c *Controller) nextOverrideEnd() time.Time {
 }
 
 func (c *Controller) persistStateLocked() {
-	if c.stateDir == "" {
-		return
-	}
-	dir := filepath.Join(c.stateDir, "state")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, ok := c.ensureStateDirLocked()
+	if !ok {
 		return
 	}
 	if b, err := json.MarshalIndent(c.snapshot, "", "  "); err == nil {
 		_ = writePoolAtomic(filepath.Join(dir, "status.json"), b)
 	}
-	if b, err := json.Marshal(c.history); err == nil {
-		_ = writePoolAtomic(filepath.Join(dir, "history.json"), b)
+	if c.historyDirty {
+		var toMarshal []HistoryPoint
+		switch {
+		case c.histCount == 0:
+			toMarshal = []HistoryPoint{}
+		case c.histHead+c.histCount <= len(c.histBuf):
+			toMarshal = c.histBuf[c.histHead : c.histHead+c.histCount]
+		default:
+			toMarshal = c.historySliceCopyLocked(c.histCount)
+		}
+		if b, err := json.Marshal(toMarshal); err == nil {
+			if err := writePoolAtomic(filepath.Join(dir, "history.json"), b); err == nil {
+				c.historyDirty = false
+			}
+		}
 	}
 }
 
 func writePoolAtomic(target string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(target), ".conduit-pool-*")
+	tmpPath := target + ".tmp"
+	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
-	name := tmp.Name()
-	defer func() { _ = os.Remove(name) }()
-	_ = tmp.Chmod(0o600)
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
 		return err
 	}
-	if err := tmp.Close(); err != nil {
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
 		return err
 	}
-	return os.Rename(name, target)
+	if err := os.Rename(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func expBackoff(base time.Duration, failures int) time.Duration {

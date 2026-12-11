@@ -95,6 +95,8 @@ func newBenchControllerWith20kHistory(b *testing.B, persistent bool) (*Controlle
 	ctrl := NewController(nil, DefaultPolicySettings(), stateDir, false, nil, func() time.Time { return now })
 	ctrl.snapshot.Accounts = buildBenchAccounts(40, now)
 	ctrl.snapshot.UpdatedAt = now.UTC().Format(time.RFC3339)
+	ctrl.snapshotAt = now
+	ctrl.rebuildAvailIndexLocked()
 
 	start := now.Add(-6 * 24 * time.Hour)
 	step := (6 * 24 * time.Hour) / maxHistoryPoints
@@ -112,7 +114,7 @@ func newBenchControllerWith20kHistory(b *testing.B, persistent bool) (*Controlle
 			WeeklyUsed:  &week,
 		}
 	}
-	ctrl.history = hist
+	ctrl.setHistoryLocked(hist)
 	return ctrl, now
 }
 

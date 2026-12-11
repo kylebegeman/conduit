@@ -311,11 +311,8 @@ func (c *Controller) loadDurableExtensionsLocked() {
 }
 
 func (c *Controller) persistSettingsLocked() {
-	if c.stateDir == "" {
-		return
-	}
-	dir := filepath.Join(c.stateDir, "state")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, ok := c.ensureStateDirLocked()
+	if !ok {
 		return
 	}
 	if b, err := json.MarshalIndent(c.settings, "", "  "); err == nil {
@@ -324,11 +321,8 @@ func (c *Controller) persistSettingsLocked() {
 }
 
 func (c *Controller) persistMetadataLocked() {
-	if c.stateDir == "" {
-		return
-	}
-	dir := filepath.Join(c.stateDir, "state")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, ok := c.ensureStateDirLocked()
+	if !ok {
 		return
 	}
 	if b, err := json.MarshalIndent(c.metadata, "", "  "); err == nil {
@@ -337,11 +331,8 @@ func (c *Controller) persistMetadataLocked() {
 }
 
 func (c *Controller) persistRuntimeLocked() {
-	if c.stateDir == "" {
-		return
-	}
-	dir := filepath.Join(c.stateDir, "state")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, ok := c.ensureStateDirLocked()
+	if !ok {
 		return
 	}
 	out := persistedRuntimeState{
@@ -461,7 +452,7 @@ func (c *Controller) AddWatch(model string, allowCredits bool, note string) (Mod
 	now := c.nowFn()
 	// Check if already eligible right now (an already-available model doesn't need a watch).
 	if len(c.snapshot.Accounts) > 0 {
-		avail := ComputeAvailability(c.snapshot.Accounts, now)
+		avail := c.availabilityLocked(now)
 		for _, m := range avail {
 			if m.ID == trimmed {
 				if m.State == "available" || (allowCredits && m.State == "restricted") {
@@ -515,7 +506,7 @@ func (c *Controller) evaluateWatchesLocked(accounts []AccountStatus, now time.Ti
 	if len(c.metadata.Watches) == 0 || len(accounts) == 0 {
 		return nil
 	}
-	avail := ComputeAvailability(accounts, now)
+	avail := c.availabilityLocked(now)
 	byModel := make(map[string]ModelAvailability, len(avail))
 	for _, m := range avail {
 		byModel[m.ID] = m

@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -331,5 +333,116 @@ func TestAntigravityWeeklySynthesisAvailabilityAndClaudeDotScope(t *testing.T) {
 	}}, DefaultPolicySettings(), now)
 	if len(decs) != 1 || len(decs[0].ExcludedModels) != 1 || decs[0].ExcludedModels[0] != "claude-opus-4.5" {
 		t.Fatalf("expected claude-opus-4.5 excluded by Opus 4.5 scope, got %+v", decs)
+	}
+}
+
+func TestHistoryRingWraparoundRetentionAndDirtyPersistence(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	cur := now
+	ctrl := NewController(nil, DefaultPolicySettings(), dir, false, nil, func() time.Time { return cur })
+	ctrl.snapshot.Accounts = []AccountStatus{{ID: "a1", Name: "a1", Provider: ProviderCodex}}
+	ctrl.rebuildAvailIndexLocked()
+
+	// Append > maxHistoryPoints monotonically across 2 accounts to force ring wraparound.
+	total := maxHistoryPoints + 25
+	start := now.Add(-48 * time.Hour)
+	for i := 0; i < total; i++ {
+		ts := start.Add(time.Duration(i) * time.Second)
+		cur = ts
+		acct := "a1"
+		if i%2 == 1 {
+			acct = "a2"
+		}
+		ctrl.mu.Lock()
+		ctrl.appendHistoryLocked(acct, ProviderCodex, &Usage{
+			Provider: ProviderCodex,
+			Session:  &UsageWindow{UsedPercent: float64(i % 100)},
+		}, ts)
+		ctrl.mu.Unlock()
+	}
+	ctrl.mu.Lock()
+	if ctrl.histCount != maxHistoryPoints {
+		ctrl.mu.Unlock()
+		t.Fatalf("expected histCount=%d, got %d", maxHistoryPoints, ctrl.histCount)
+	}
+	if ctrl.histHead == 0 {
+		ctrl.mu.Unlock()
+		t.Fatalf("expected wrapped ring with histHead>0, got 0")
+	}
+	ctrl.persistStateLocked()
+	if ctrl.historyDirty {
+		ctrl.mu.Unlock()
+		t.Fatalf("expected historyDirty cleared after persistStateLocked")
+	}
+	ctrl.mu.Unlock()
+
+	// Querying wrapped ring for all and single account should match monotonic order.
+	all := ctrl.History("", 168)
+	if len(all) != maxHistoryPoints {
+		t.Fatalf("expected %d points from History('', 168), got %d", maxHistoryPoints, len(all))
+	}
+	for i := 1; i < len(all); i++ {
+		if all[i].At < all[i-1].At {
+			t.Fatalf("history out of order at %d: %d < %d", i, all[i].At, all[i-1].At)
+		}
+	}
+	a1Only := ctrl.History("a1", 1)
+	if len(a1Only) == 0 {
+		t.Fatal("expected non-empty 1h history for a1")
+	}
+	cutoff1h := cur.Add(-time.Hour).UnixMilli()
+	for _, pt := range a1Only {
+		if pt.Account != "a1" || pt.At < cutoff1h {
+			t.Fatalf("unexpected point in a1 1h history: %+v", pt)
+		}
+	}
+
+	// Verify SetDisplayName does NOT rewrite history.json when history is clean.
+	histPath := filepath.Join(dir, "state", "history.json")
+	pastTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(histPath, pastTime, pastTime); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	if _, err := ctrl.SetDisplayName("a1", "Renamed A1"); err != nil {
+		t.Fatalf("SetDisplayName: %v", err)
+	}
+	info, err := os.Stat(histPath)
+	if err != nil {
+		t.Fatalf("stat history.json: %v", err)
+	}
+	if !info.ModTime().Equal(pastTime) {
+		t.Fatalf("SetDisplayName unexpectedly rewrote clean history.json (mtime=%v)", info.ModTime())
+	}
+
+	// Reload from disk and verify wrapped history persisted intact.
+	ctrl2 := NewController(nil, DefaultPolicySettings(), dir, false, nil, func() time.Time { return cur })
+	reloaded := ctrl2.History("", 168)
+	if len(reloaded) != maxHistoryPoints {
+		t.Fatalf("expected %d reloaded points, got %d", maxHistoryPoints, len(reloaded))
+	}
+	if reloaded[0].At != all[0].At || reloaded[len(reloaded)-1].At != all[len(all)-1].At {
+		t.Fatalf("reloaded history range mismatch: got [%d..%d] want [%d..%d]",
+			reloaded[0].At, reloaded[len(reloaded)-1].At, all[0].At, all[len(all)-1].At)
+	}
+
+	// Retention eviction: jump forward 8 days and append one point -> old points evicted.
+	cur = cur.Add(8 * 24 * time.Hour)
+	ctrl2.mu.Lock()
+	ctrl2.appendHistoryLocked("a1", ProviderCodex, &Usage{Provider: ProviderCodex}, cur)
+	gotCount := ctrl2.histCount
+	ctrl2.mu.Unlock()
+	if gotCount != 1 {
+		t.Fatalf("expected 1 point after 8d retention eviction, got %d", gotCount)
+	}
+
+	// Backward clock jump fallback: append older timestamp and verify History still finds all valid points.
+	older := cur.Add(-30 * time.Minute)
+	ctrl2.mu.Lock()
+	ctrl2.appendHistoryLocked("a2", ProviderCodex, &Usage{Provider: ProviderCodex}, older)
+	ctrl2.mu.Unlock()
+	both := ctrl2.History("", 2)
+	if len(both) != 2 {
+		t.Fatalf("expected 2 points after backward clock jump, got %d", len(both))
 	}
 }
