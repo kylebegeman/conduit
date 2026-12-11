@@ -21,12 +21,14 @@
 
   /* The pool board */
   --cd-row-pad: 16px;
-  --cd-cell-h: 12px;
+  /* Cells are blocks, not thin bars: the board is the one drawing on the page. */
+  --cd-cell-h: 20px;
+  --cd-cell-radius: 6px;
   --cd-cell-gap: 4px;
   --cd-cell-track: var(--iris-ui-panel-2);
-  /* Accounts waiting their turn are drawn quieter than the one being burned, but still
-     clear of the empty track: about 3:1 against it in either theme. */
-  --cd-cell-fill: color-mix(in oklab, var(--iris-ui-accent) 64%, var(--iris-ui-panel-2));
+  /* Accounts waiting their turn are drawn quieter than the one being burned, but stay
+     at least 3:1 against the empty track for every preset, in either theme. */
+  --cd-cell-fill: color-mix(in oklab, var(--iris-ui-accent) 76%, var(--iris-ui-panel-2));
   --cd-cell-fill-burning: var(--iris-ui-accent);
   --cd-cell-fill-low: var(--iris-ui-warn);
 
@@ -40,5 +42,5 @@
   --cd-t-verdict: 26px;
   --cd-t-figure: 22px;
   --cd-row-pad: 10px;
-  --cd-cell-h: 10px;
+  --cd-cell-h: 14px;
 }

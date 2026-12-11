@@ -10,7 +10,7 @@ export const ACCENTS: readonly { value: string; label: string; color: string }[]
   { value: "plum", label: "Plum", color: "#50236d" },
   { value: "#4340bd", label: "Indigo", color: "#4340bd" },
   { value: "cobalt", label: "Cobalt", color: "#275ac7" },
-  { value: "#006a62", label: "Teal", color: "#006a62" },
+  { value: "#006387", label: "Ocean", color: "#006387" },
   { value: "#8b2395", label: "Magenta", color: "#8b2395" },
   { value: "#3f434c", label: "Graphite", color: "#3f434c" },
 ];

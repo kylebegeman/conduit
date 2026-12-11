@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { Meter } from "../components/Meter";
+import { Figure, RowLine, RowList, useNarrow } from "../components/RowList";
 import { accountTitle, formatUntil, formatWhen, plural } from "../format";
 import { Badge, DataTable, EmptyState, Icon, Notice, type DataColumn } from "../iris/react";
 import { upcomingResets, type UpcomingReset } from "../model";
@@ -8,6 +9,7 @@ import { useConduit } from "../store";
 /** When each window refills, soonest first, with what would go unused. */
 export function ResetsTab() {
   const { data, scope, now, openAccount } = useConduit();
+  const narrow = useNarrow();
 
   const rows = useMemo(
     () =>
@@ -61,6 +63,12 @@ export function ResetsTab() {
     },
   ];
 
+  const empty = (
+    <EmptyState icon={<Icon name="clock" size={22} />} title="No resets known" heading="h3">
+      Reset times appear after Conduit reads usage from a provider.
+    </EmptyState>
+  );
+
   return (
     <div className="cd-panel">
       {expiring.length ? (
@@ -75,19 +83,36 @@ export function ResetsTab() {
       <div className="cd-panel-head">
         <p>{plural(rows.length, "window")} ahead, soonest first. Anything left when a window resets is lost.</p>
       </div>
-      <DataTable
-        caption="Upcoming resets"
-        columns={columns}
-        rows={rows}
-        rowKey={(reset) => reset.id}
-        responsive="stack"
-        stackBelow={560}
-        empty={
-          <EmptyState icon={<Icon name="clock" size={22} />} title="No resets known" heading="h3">
-            Reset times appear after Conduit reads usage from a provider.
-          </EmptyState>
-        }
-      />
+      {narrow ? (
+        <RowList label="Upcoming resets" rows={rows} rowKey={(reset) => reset.id} empty={empty}>
+          {(reset) => (
+            <>
+              <RowLine
+                start={
+                  <>
+                    <span className="cd-num cd-strong">{formatUntil(reset.at, now)}</span>
+                    <button type="button" className="cd-rowlink" onClick={() => openAccount(reset.account.id)}>
+                      {accountTitle(reset.account)}
+                    </button>
+                  </>
+                }
+                end={reset.expiring ? <Badge tone="warn">Use it or lose it</Badge> : null}
+              />
+              <RowLine
+                start={
+                  <>
+                    <span className="cd-subtle">{reset.kind === "scoped" ? `${reset.window} limit` : `${reset.window} window`}</span>
+                    <Figure label="Unused">{Math.round(reset.unused)}%</Figure>
+                  </>
+                }
+                end={<span className="cd-subtle cd-num">{formatWhen(reset.at, now)}</span>}
+              />
+            </>
+          )}
+        </RowList>
+      ) : (
+        <DataTable caption="Upcoming resets" columns={columns} rows={rows} rowKey={(reset) => reset.id} empty={empty} />
+      )}
       {banked.length ? (
         <section className="cd-panel-extra" aria-labelledby="cd-banked-title">
           <h3 id="cd-banked-title">Banked resets</h3>

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { RowLine, RowList, useNarrow } from "../components/RowList";
 import { PROVIDER_ORDER, formatUntil, modelState, plural, providerLabel } from "../format";
 import { DataTable, EmptyState, Icon, SearchField, StatusLabel, type DataColumn } from "../iris/react";
 import { accountLabel } from "../model";
@@ -9,6 +10,7 @@ import type { ModelAvailability } from "../types";
 export function ModelsTab() {
   const { data, scope, now, openModel } = useConduit();
   const [query, setQuery] = useState("");
+  const narrow = useNarrow();
 
   const rows = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -69,6 +71,12 @@ export function ModelsTab() {
     },
   ];
 
+  const empty = (
+    <EmptyState icon={<Icon name="layers" size={22} />} title={query ? "No model matches" : "No models yet"} heading="h3">
+      {query ? `Nothing here contains "${query}".` : "Models appear once an account is connected and read."}
+    </EmptyState>
+  );
+
   return (
     <div className="cd-panel">
       <div className="cd-panel-head">
@@ -86,19 +94,42 @@ export function ModelsTab() {
           />
         </div>
       </div>
-      <DataTable
-        caption="Models and the accounts serving them"
-        columns={columns}
-        rows={rows}
-        rowKey={(model) => model.id}
-        responsive="stack"
-        stackBelow={600}
-        empty={
-          <EmptyState icon={<Icon name="layers" size={22} />} title={query ? "No model matches" : "No models yet"} heading="h3">
-            {query ? `Nothing here contains "${query}".` : "Models appear once an account is connected and read."}
-          </EmptyState>
-        }
-      />
+      {narrow ? (
+        <RowList label="Models and the accounts serving them" rows={rows} rowKey={(model) => model.id} empty={empty}>
+          {(model) => {
+            const state = modelState(model);
+            const backups = Math.max(0, model.eligibleCount - (model.primaryAccount ? 1 : 0));
+            return (
+              <>
+                <RowLine
+                  start={
+                    <button type="button" className="cd-rowlink cd-code" onClick={() => openModel(model.id)}>
+                      {model.id}
+                    </button>
+                  }
+                  end={<StatusLabel word={state.word} tone={state.tone} />}
+                />
+                <RowLine
+                  start={
+                    <span className="cd-subtle">
+                      {model.primaryAccount ? `Served by ${accountLabel(data, model.primaryAccount)}` : "No account"}
+                      {backups ? `, ${plural(backups, "backup")}` : ""}
+                    </span>
+                  }
+                />
+              </>
+            );
+          }}
+        </RowList>
+      ) : (
+        <DataTable
+          caption="Models and the accounts serving them"
+          columns={columns}
+          rows={rows}
+          rowKey={(model) => model.id}
+          empty={empty}
+        />
+      )}
     </div>
   );
 }

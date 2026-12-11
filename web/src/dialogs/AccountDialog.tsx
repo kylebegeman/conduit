@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { fetchLimitsHistory, requestRecheck } from "../api";
 import { accountState, accountTitle, formatAgo, formatUntil, formatWhen, plural, providerLabel, sentenceCase, shownPercent } from "../format";
 import {
+  Badge,
   Button,
   CapacityMeter,
   DescriptionList,
@@ -71,6 +72,7 @@ function AccountDetail({ account }: { account: AccountStatus }) {
   const state = accountState(account);
   const usage = account.usage;
   const position = burnPosition(pools, account.id);
+  const burning = pools.some((pool) => pool.burning?.account.id === account.id);
   const side = layout.showRemaining ? "left" : "used";
 
   const meter = (label: string, used: number, resetsAt: number | null) => {
@@ -121,7 +123,11 @@ function AccountDetail({ account }: { account: AccountStatus }) {
       ) : null}
 
       <div className="cd-dialog-status">
-        <StatusLabel word={state.word} tone={state.tone} reason={account.stale ? "stale reading" : undefined} />
+        {burning ? (
+          <Badge tone="accent">Burning now</Badge>
+        ) : (
+          <StatusLabel word={state.word} tone={state.tone} reason={account.stale ? "stale reading" : undefined} />
+        )}
         <span className="cd-subtle">
           {account.usageAt ? `Read ${formatAgo(account.usageAt, now)}` : "Not read yet"}
         </span>

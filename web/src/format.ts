@@ -28,11 +28,14 @@ export function accountShortName(account: Pick<AccountStatus, "name" | "displayN
   return title.startsWith(prefix) ? title.slice(prefix.length) : title;
 }
 
-export function accountState(account: Pick<AccountStatus, "state" | "loginRejected">): { word: string; tone?: Tone } {
+export function accountState(
+  account: Pick<AccountStatus, "state" | "loginRejected"> & { excludedModels?: readonly string[] },
+): { word: string; tone?: Tone } {
   if (account.loginRejected || account.state === "signed-out") return { word: "Signed out", tone: "danger" };
   switch (account.state) {
     case "ready":
-      return { word: "Ready", tone: "ok" };
+      // A guard can leave an account ready on paper while it serves nothing.
+      return account.excludedModels?.includes("*") ? { word: "Held back", tone: "warn" } : { word: "Ready", tone: "ok" };
     case "credits":
       return { word: "On credits", tone: "warn" };
     case "session-limited":

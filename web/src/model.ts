@@ -25,6 +25,8 @@ export interface PoolCell {
   sessionLeft: number | null;
   /** True for the account new work is being sent to. */
   burning: boolean;
+  /** True for the account whose paid credits are carrying a provider with nothing ready. */
+  carrying: boolean;
   tone: CellTone;
 }
 
@@ -36,6 +38,8 @@ export interface ProviderPool {
   burning: PoolCell | null;
   /** With nothing ready, the account whose paid credits are carrying the provider. */
   onCredits: PoolCell | null;
+  /** Nothing is ready because a guard is holding every usable account, not for lack of allowance. */
+  held: boolean;
   /** Average weekly allowance left across the accounts that have a reading. */
   weeklyLeft: number | null;
   nextReset: UpcomingReset | null;
@@ -65,6 +69,21 @@ const left = (used: number | null | undefined) =>
 
 export const isBlocked = (account: AccountStatus) => Boolean(account.loginRejected) || account.state === "signed-out";
 
+/** Ready on paper, but a guard has excluded every model, so it serves nothing for now. */
+export const isHeld = (account: AccountStatus) => account.state === "ready" && account.excludedModels.includes("*");
+
+/** Worth a sentence of explanation in a list: anything other than a plain, ready account. */
+export function isNotable(cell: PoolCell): boolean {
+  const account = cell.account;
+  return (
+    isBlocked(account) ||
+    account.state !== "ready" ||
+    account.excludedModels.length > 0 ||
+    Boolean(account.error) ||
+    (!cell.burning && cell.sessionLeft !== null && cell.sessionLeft <= 10)
+  );
+}
+
 function cellTone(account: AccountStatus, weeklyLeft: number | null): CellTone {
   if (isBlocked(account)) return "blocked";
   if (account.state === "exhausted" || account.state === "credits") return "empty";
@@ -82,7 +101,11 @@ export function buildPools(accounts: readonly AccountStatus[]): ProviderPool[] {
     const ordered = accounts
       .filter((account) => account.provider === provider)
       .sort((a, b) => b.priority - a.priority || accountTitle(a).localeCompare(accountTitle(b)));
-    const burningAccount = ordered.find((account) => account.state === "ready" && !isBlocked(account)) ?? null;
+    const usable = (account: AccountStatus) => !isBlocked(account) && !isHeld(account);
+    const burningAccount = ordered.find((account) => account.state === "ready" && usable(account)) ?? null;
+    const creditAccount = burningAccount
+      ? null
+      : (ordered.find((account) => account.state === "credits" && usable(account)) ?? null);
     const cells = ordered.map<PoolCell>((account) => {
       const weeklyLeft = isBlocked(account) ? 0 : left(account.usage?.weekly?.usedPercent);
       return {
@@ -90,6 +113,7 @@ export function buildPools(accounts: readonly AccountStatus[]): ProviderPool[] {
         weeklyLeft,
         sessionLeft: left(account.usage?.session?.usedPercent),
         burning: account === burningAccount,
+        carrying: account === creditAccount,
         tone: cellTone(account, weeklyLeft),
       };
     });
@@ -100,9 +124,8 @@ export function buildPools(accounts: readonly AccountStatus[]): ProviderPool[] {
       label: providerLabel(provider),
       cells,
       burning: cells.find((cell) => cell.burning) ?? null,
-      onCredits: burningAccount
-        ? null
-        : (cells.find((cell) => cell.account.state === "credits" && !isBlocked(cell.account)) ?? null),
+      onCredits: cells.find((cell) => cell.carrying) ?? null,
+      held: !burningAccount && !creditAccount && ordered.some(isHeld),
       weeklyLeft: known.length ? known.reduce((sum, cell) => sum + (cell.weeklyLeft ?? 0), 0) / known.length : null,
       nextReset: resets[0] ?? null,
     };
@@ -171,6 +194,24 @@ export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPoo
   const nextWindow = (reset: UpcomingReset | undefined) =>
     reset ? `The next ${providerLabel(reset.account.provider)} window resets in ${formatDuration(reset.at, now)}. ` : "";
 
+  // Old readings come first: they explain every provider a guard is holding back.
+  const held = pools.filter((pool) => pool.held);
+  if (data.pool.health.stale || accounts.every((account) => account.stale)) {
+    return {
+      tone: "warn",
+      headline: "Usage readings are out of date",
+      detail: held.length
+        ? `${listWords(held.map((pool) => pool.label))} ${held.length === 1 ? "is" : "are"} held back until a fresh reading confirms it is safe to use. Check usage to refresh. ${counts}`
+        : `Conduit is routing on its last reading. Check usage to refresh it. ${summary}`,
+    };
+  }
+  if (held.length) {
+    return {
+      tone: "warn",
+      headline: `${listWords(held.map((pool) => pool.label))} ${held.length === 1 ? "is" : "are"} held back`,
+      detail: `A routing rule is keeping its accounts out of use. Open Accounts to see why. ${counts}`,
+    };
+  }
   const down = pools.filter((pool) => !pool.burning && !pool.onCredits);
   if (down.length) {
     return {
@@ -196,13 +237,6 @@ export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPoo
           ? `${accountTitle(blocked[0]!)} needs you to sign in again`
           : `${blocked.length} accounts need you to sign in again`,
       detail: `Everything else is ready. ${summary}`,
-    };
-  }
-  if (data.pool.health.stale || accounts.every((account) => account.stale)) {
-    return {
-      tone: "warn",
-      headline: "Usage readings are out of date",
-      detail: `Conduit is routing on its last reading. Check usage to refresh it. ${summary}`,
     };
   }
   const low = pools.filter((pool) => pool.weeklyLeft !== null && pool.weeklyLeft <= LOW_PERCENT);

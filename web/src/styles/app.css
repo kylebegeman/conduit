@@ -25,6 +25,9 @@ body {
   font-family: var(--iris-font-mono);
   font-size: 12.5px;
 }
+.cd-nowrap {
+  white-space: nowrap;
+}
 
 /* ---------- Top bar ---------- */
 
@@ -174,9 +177,22 @@ body {
   background: color-mix(in srgb, var(--iris-ui-accent) 12%, transparent);
 }
 .cd-pool-name strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-size: var(--cd-t-name);
   font-weight: 650;
   letter-spacing: -0.01em;
+}
+/* The small mark beside a provider's name: it filters the tabs, or clears the filter. */
+.cd-pool-name svg {
+  flex: none;
+  color: var(--iris-ui-text-2);
+  transition: color var(--iris-ui-fast) var(--iris-ui-ease);
+}
+.cd-pool-name:hover svg,
+.cd-pool[data-selected] .cd-pool-name svg {
+  color: var(--iris-ui-accent-text);
 }
 .cd-pool-name span {
   color: var(--iris-ui-text-2);
@@ -211,7 +227,7 @@ body {
   display: block;
   height: var(--cd-cell-h);
   overflow: hidden;
-  border-radius: var(--iris-radius-pill);
+  border-radius: var(--cd-cell-radius);
   background: var(--cd-cell-track);
 }
 .cd-cell-fill {
@@ -258,6 +274,16 @@ body {
 }
 .cd-cell[data-tone="blocked"] .cd-cell-name {
   color: var(--iris-ui-danger);
+}
+/* With nothing ready, the account spending credits is the one carrying the provider:
+   a full warning outline and a bold name, so the row still says who is working. */
+.cd-cell[data-carrying] .cd-cell-track {
+  border: 1.5px solid var(--iris-ui-warn);
+  background: var(--iris-ui-warn-weak);
+}
+.cd-cell[data-carrying] .cd-cell-name {
+  color: var(--iris-ui-text);
+  font-weight: 650;
 }
 
 .cd-pool-figure {
@@ -432,26 +458,70 @@ body {
   white-space: nowrap;
 }
 
-/* Six columns fit a narrow panel once the bars and the cell padding tighten. */
+/* Columns fit a narrow panel once the cell padding tightens. */
 .cd-panel {
   container: cd-panel / inline-size;
 }
 @container cd-panel (max-width: 780px) {
-  .iris-table-scroll {
-    --cd-meter-w: 44px;
-  }
   .iris-data-table th,
   .iris-data-table td {
     padding-inline: 10px;
   }
 }
-/* A stacked table lists label and value pairs; line them up with the panel's own text. */
-.cd-panel .iris-table-scroll[data-stacked="true"] {
-  padding-inline: 12px;
-}
+/* A stacked table (used inside dialogs) lists label and value pairs from the edge. */
 .iris-table-scroll[data-stacked="true"] .iris-data-table td:first-child,
 .iris-table-scroll[data-stacked="true"] .iris-data-table td:last-child {
   padding-inline: 0;
+}
+
+/* Phone rows (components/RowList.tsx): two short lines per item instead of a table. */
+.cd-rows {
+  margin: 0;
+  padding: 0 12px;
+  list-style: none;
+}
+.cd-row {
+  display: grid;
+  gap: 6px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--iris-ui-border);
+}
+.cd-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 6px;
+}
+.cd-row-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.cd-row-start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
+  min-width: 0;
+}
+.cd-row-end {
+  flex: none;
+  text-align: right;
+}
+.cd-row-note {
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption);
+  line-height: 1.45;
+}
+.cd-figure {
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption);
+  white-space: nowrap;
+}
+.cd-figure b {
+  color: var(--iris-ui-text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .cd-plainlist {
@@ -472,7 +542,7 @@ body {
 
 .cd-stats {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
   margin-bottom: 4px;
   padding: 4px 0 8px;
@@ -488,14 +558,16 @@ body {
   letter-spacing: -0.02em;
   font-variant-numeric: normal;
 }
-@media (max-width: 900px) {
-  .cd-stats {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
+.cd-stats .iris-metric-description {
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption-sm);
 }
-@media (max-width: 480px) {
-  .cd-stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+@media (max-width: 520px) {
+  .cd-stats .iris-metric-value {
+    font-size: 19px;
+  }
+  .cd-stats .iris-metric-card {
+    padding-inline: 8px;
   }
 }
 
@@ -561,8 +633,7 @@ body {
   background: var(--iris-ui-warn);
 }
 .cd-meter[data-tone="empty"] .cd-meter-value {
-  color: var(--iris-ui-danger);
-  font-weight: 600;
+  color: var(--iris-ui-text-2);
 }
 .cd-meter[data-unknown] .cd-meter-track {
   border: 1px dashed var(--iris-ui-border-strong);
@@ -598,6 +669,14 @@ body {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+/* Iris draws a second series in its ember orange. Orange means a warning on this page,
+   so the second line here is a quiet tone of the text color, told apart by its dashes. */
+.cd-dialog-section .iris-chart-series[data-tone="secondary"] {
+  color: var(--iris-ui-text-2);
+}
+.cd-dialog-section .iris-chart-legend li[data-tone="secondary"] > span {
+  background: repeating-linear-gradient(to right, var(--iris-ui-text-2) 0 6px, transparent 6px 10px);
 }
 .cd-dialog-sectionhead {
   display: flex;
@@ -759,6 +838,10 @@ dialog.iris-dialog.cd-settings {
   }
   .cd-bar-actions {
     gap: 6px;
+  }
+  /* Five tabs fit a phone's width once their padding tightens, so none is clipped. */
+  .cd-tabs > .iris-tab-list > [role="tab"] {
+    padding-inline: 9px;
   }
   /* Search is reached with the keyboard; on a phone it steps aside for the name. */
   .cd-bar-search {

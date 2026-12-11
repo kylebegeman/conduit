@@ -536,11 +536,11 @@ func ComputeAvailability(accounts []AccountStatus, now time.Time) []ModelAvailab
 		case readyCount > 0:
 			avail.State = "available"
 			avail.ReasonCode = "ready"
-			avail.Reason = fmt.Sprintf("%d ready account(s) can serve this model", readyCount)
+			avail.Reason = fmt.Sprintf("%s can serve this model", countNoun(readyCount, "ready account"))
 		case creditCount > 0:
 			avail.State = "restricted"
 			avail.ReasonCode = "credits"
-			avail.Reason = fmt.Sprintf("Only %d credit-backed account(s) can serve this model", creditCount)
+			avail.Reason = fmt.Sprintf("Only %s can serve this model", countNoun(creditCount, "credit-backed account"))
 			if avail.PrimaryAccount == "" {
 				for _, d := range avail.Accounts {
 					if d.Eligible {
@@ -822,4 +822,13 @@ func formatResetDelta(resetMs, nowMs int64) string {
 		return fmt.Sprintf("resets in %dh", int(math.Round(hours)))
 	}
 	return fmt.Sprintf("resets in %dd", int(math.Round(hours/24)))
+}
+
+// countNoun writes a count with its noun in the singular or plural: "1 ready account",
+// "2 ready accounts".
+func countNoun(n int, noun string) string {
+	if n == 1 {
+		return fmt.Sprintf("1 %s", noun)
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }

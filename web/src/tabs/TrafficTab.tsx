@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { RowLine, RowList, useNarrow } from "../components/RowList";
 import { fetchTraffic } from "../api";
 import { formatAgo, formatCount, formatLatency, formatTokens, formatWhen, plural, requestState } from "../format";
 import {
@@ -28,6 +29,7 @@ export function TrafficTab() {
   const [view, setView] = useState<"requests" | "threads">("requests");
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
+  const narrow = useNarrow();
 
   // Traffic rides the same clock as the page: it re-reads whenever the dashboard does.
   useEffect(() => {
@@ -79,6 +81,7 @@ export function TrafficTab() {
 
   const insights = traffic.insights;
   const success = insights.totalRequests ? Math.round((insights.succeeded / insights.totalRequests) * 100) : null;
+  const unanswered = insights.failed + insights.refused + insights.aborted;
 
   const requestColumns: DataColumn<RequestRecord>[] = [
     {
@@ -127,21 +130,75 @@ export function TrafficTab() {
     { id: "seen", label: "Last seen", render: (thread) => formatAgo(thread.lastSeenAt, now) },
   ];
 
+  const requestsEmpty = (
+    <EmptyState
+      icon={<Icon name="activity" size={22} />}
+      title={query || scope ? "No request matches" : "No requests yet"}
+      heading="h3"
+      action={
+        query || scope ? undefined : (
+          <Button variant="outline" onClick={() => openSettings("connect")}>
+            Open Connect
+          </Button>
+        )
+      }
+    >
+      {query || scope
+        ? "Try a different filter, or show every provider."
+        : "Point a client at the gateway and its requests will be listed here."}
+    </EmptyState>
+  );
+  const threadsEmpty = (
+    <EmptyState icon={<Icon name="message-circle" size={22} />} title="No threads yet" heading="h3">
+      Clients that send a thread header are grouped here.
+    </EmptyState>
+  );
+
   return (
     <div className="cd-panel">
-      <div className="cd-stats" aria-label="Traffic summary">
-        <MetricCard variant="plain" size="sm" label="Requests" value={formatCount(insights.totalRequests)} />
-        <MetricCard variant="plain" size="sm" label="Succeeded" value={success === null ? "Unknown" : `${success}%`} />
-        <MetricCard variant="plain" size="sm" label="Typical latency" value={formatLatency(insights.latencyP50Ms)} />
-        <MetricCard variant="plain" size="sm" label="Slowest 5%" value={formatLatency(insights.latencyP95Ms)} />
-        <MetricCard
-          variant="plain"
-          size="sm"
-          label="Read from cache"
-          value={insights.cacheHitRatio === null ? "Unknown" : `${Math.round(insights.cacheHitRatio * 100)}%`}
-        />
-        <MetricCard variant="plain" size="sm" label="Failovers" value={formatCount(insights.failovers)} />
-      </div>
+      {view === "requests" ? (
+        <div className="cd-stats" aria-label="Traffic summary">
+          <MetricCard
+            variant="plain"
+            size="sm"
+            label="Requests"
+            value={formatCount(insights.totalRequests)}
+            description={unanswered ? `${unanswered} not answered` : "All answered"}
+          />
+          <MetricCard
+            variant="plain"
+            size="sm"
+            label="Succeeded"
+            value={success === null ? "Unknown" : `${success}%`}
+            description={insights.failovers ? `${plural(insights.failovers, "failover")} to another account` : "No failovers"}
+          />
+          <MetricCard
+            variant="plain"
+            size="sm"
+            label="Typical latency"
+            value={formatLatency(insights.latencyP50Ms)}
+            description={insights.latencyP95Ms === null ? undefined : `Slowest 5% took ${formatLatency(insights.latencyP95Ms)}`}
+          />
+        </div>
+      ) : (
+        <div className="cd-stats" aria-label="Usage summary">
+          <MetricCard variant="plain" size="sm" label="Threads" value={formatCount(insights.threads.length)} />
+          <MetricCard
+            variant="plain"
+            size="sm"
+            label="Tokens in"
+            value={formatTokens(insights.inputTokens)}
+            description={`${formatTokens(insights.outputTokens)} out`}
+          />
+          <MetricCard
+            variant="plain"
+            size="sm"
+            label="Read from cache"
+            value={insights.cacheHitRatio === null ? "Unknown" : `${Math.round(insights.cacheHitRatio * 100)}%`}
+            description={`${formatTokens(insights.cacheReadTokens)} tokens`}
+          />
+        </div>
+      )}
       <div className="cd-panel-head">
         <p>
           The last {formatCount(traffic.retention.maxRecords)} requests are kept. Prompts and responses are never
@@ -170,45 +227,71 @@ export function TrafficTab() {
         </div>
       </div>
       {view === "requests" ? (
-        <DataTable
-          caption="Recent requests"
-          columns={requestColumns}
-          rows={records}
-          rowKey={(record) => record.id}
-          responsive="stack"
-          stackBelow={700}
-          empty={
-            <EmptyState
-              icon={<Icon name="activity" size={22} />}
-              title={query || scope ? "No request matches" : "No requests yet"}
-              heading="h3"
-              action={
-                query || scope ? undefined : (
-                  <Button variant="outline" onClick={() => openSettings("connect")}>
-                    Open Connect
-                  </Button>
-                )
-              }
-            >
-              {query || scope
-                ? "Try a different filter, or show every provider."
-                : "Point a client at the gateway and its requests will be listed here."}
-            </EmptyState>
-          }
-        />
+        narrow ? (
+          <RowList label="Recent requests" rows={records} rowKey={(record) => record.id} empty={requestsEmpty}>
+            {(record) => {
+              const state = requestState(record);
+              return (
+                <>
+                  <RowLine
+                    start={
+                      <>
+                        <button type="button" className="cd-rowlink cd-num" onClick={() => setOpenId(record.id)}>
+                          {formatWhen(record.completedAt || record.startedAt, now)}
+                        </button>
+                        <span className="cd-subtle">{record.client}</span>
+                      </>
+                    }
+                    end={<StatusLabel word={state.word} tone={state.tone} />}
+                  />
+                  <RowLine
+                    start={record.model ? <span className="cd-code">{record.model}</span> : <span className="cd-subtle">No model</span>}
+                    end={<span className="cd-subtle cd-num">{formatLatency(record.latencyMs)}</span>}
+                  />
+                </>
+              );
+            }}
+          </RowList>
+        ) : (
+          <DataTable
+            caption="Recent requests"
+            columns={requestColumns}
+            rows={records}
+            rowKey={(record) => record.id}
+            empty={requestsEmpty}
+          />
+        )
+      ) : narrow ? (
+        <RowList
+          label="Usage by thread"
+          rows={insights.threads}
+          rowKey={(thread) => `${thread.client}:${thread.threadKey}`}
+          empty={threadsEmpty}
+        >
+          {(thread) => (
+            <>
+              <RowLine
+                start={<span className="cd-code">{thread.threadKey}</span>}
+                end={<span className="cd-subtle cd-num">{plural(thread.requests, "request")}</span>}
+              />
+              <RowLine
+                start={
+                  <span className="cd-subtle">
+                    {thread.client}, {formatTokens(thread.inputTokens)} in, {formatTokens(thread.outputTokens)} out
+                  </span>
+                }
+                end={<span className="cd-subtle cd-num">{formatAgo(thread.lastSeenAt, now)}</span>}
+              />
+            </>
+          )}
+        </RowList>
       ) : (
         <DataTable
           caption="Usage by thread"
           columns={threadColumns}
           rows={insights.threads}
           rowKey={(thread) => `${thread.client}:${thread.threadKey}`}
-          responsive="stack"
-          stackBelow={640}
-          empty={
-            <EmptyState icon={<Icon name="message-circle" size={22} />} title="No threads yet" heading="h3">
-              Clients that send a thread header are grouped here.
-            </EmptyState>
-          }
+          empty={threadsEmpty}
         />
       )}
 

@@ -1,8 +1,8 @@
-import { useMemo } from "react";
-import { Meter } from "../components/Meter";
-import { accountState, accountTitle, formatUntil, plural, sentenceCase } from "../format";
-import { Button, DataTable, EmptyState, Icon, StatusLabel, type DataColumn } from "../iris/react";
-import type { PoolCell } from "../model";
+import { useMemo, type ReactNode } from "react";
+import { Figure, RowLine, RowList, useNarrow } from "../components/RowList";
+import { accountState, accountTitle, formatPercent, formatUntil, plural, sentenceCase, shownPercent } from "../format";
+import { Badge, Button, DataTable, EmptyState, Icon, StatusLabel, type DataColumn } from "../iris/react";
+import { isNotable, type PoolCell } from "../model";
 import { useConduit } from "../store";
 
 interface Row extends PoolCell {
@@ -12,10 +12,14 @@ interface Row extends PoolCell {
   nextWindow: string;
 }
 
-/** Every account in burn order, with why Conduit placed it there. */
+/**
+ * Every account, each provider in burn order. The board above draws the shape; this tab
+ * gives the exact figures, and a sentence only where an account is not simply ready.
+ */
 export function AccountsTab() {
-  const { pools, scope, layout, now, openAccount, openSettings } = useConduit();
-  // Burn order is the point of this table, so it is the only order it has.
+  const { data, pools, scope, layout, now, openAccount, openSettings } = useConduit();
+  const narrow = useNarrow();
+
   const rows = useMemo(() => {
     const list: Row[] = [];
     for (const pool of pools) {
@@ -35,59 +39,75 @@ export function AccountsTab() {
     return list;
   }, [pools, scope]);
 
+  if (data.pool.accounts.length === 0) {
+    return (
+      <div className="cd-panel">
+        <EmptyState
+          icon={<Icon name="users" size={22} />}
+          title="Accounts will be listed here"
+          heading="h3"
+          action={
+            <Button variant="outline" onClick={() => openSettings("connect")}>
+              Open Connect
+            </Button>
+          }
+        >
+          Each one shows its allowance and its place in the burn order.
+        </EmptyState>
+      </div>
+    );
+  }
+
   const side = layout.showRemaining ? "left" : "used";
+  const percent = (used: number | null | undefined): ReactNode => {
+    const value = shownPercent(used, layout.showRemaining);
+    return value === null ? <span className="cd-subtle">Unknown</span> : formatPercent(value);
+  };
+  const state = (row: Row) => {
+    if (row.burning) return <Badge tone="accent">Burning now</Badge>;
+    const current = accountState(row.account);
+    return <StatusLabel word={current.word} tone={current.tone} reason={row.account.stale ? "stale reading" : undefined} />;
+  };
+  const name = (row: Row) => (
+    <button type="button" className="cd-rowlink" onClick={() => openAccount(row.account.id)}>
+      {accountTitle(row.account)}
+    </button>
+  );
+  const note = (row: Row) => (isNotable(row) && row.account.reason ? sentenceCase(row.account.reason) : null);
+  const session = (row: Row) =>
+    row.account.usage && !row.account.usage.session ? (
+      <span className="cd-subtle">None</span>
+    ) : (
+      percent(row.account.usage?.session?.usedPercent)
+    );
+
   const columns: DataColumn<Row>[] = [
-    { id: "order", label: "Order", render: (row) => <span className="cd-order">{row.position}</span> },
+    // Within one provider the position is the burn order; across providers it would only repeat.
+    ...(scope
+      ? [{ id: "order", label: "Order", render: (row: Row) => <span className="cd-order">{row.position}</span> }]
+      : []),
     {
       id: "account",
       label: "Account",
       render: (row) => (
         <div className="cd-cellstack">
-          <button type="button" className="cd-rowlink" onClick={() => openAccount(row.account.id)}>
-            {accountTitle(row.account)}
-          </button>
-          <span className="cd-subtle">{sentenceCase(row.account.reason) || "No routing note"}</span>
+          {name(row)}
+          {note(row) ? <span className="cd-subtle">{note(row)}</span> : null}
         </div>
       ),
     },
-    {
-      id: "state",
-      label: "State",
-      render: (row) => {
-        const state = accountState(row.account);
-        return (
-          <StatusLabel
-            word={row.burning ? "Burning now" : state.word}
-            tone={row.burning ? "accent" : state.tone}
-            reason={row.account.stale ? "stale reading" : undefined}
-          />
-        );
-      },
-    },
-    {
-      id: "session",
-      label: `5-hour ${side}`,
-      render: (row) =>
-        row.account.usage && !row.account.usage.session ? (
-          <span className="cd-subtle">No 5-hour window</span>
-        ) : (
-          <Meter used={row.account.usage?.session?.usedPercent} showRemaining={layout.showRemaining} />
-        ),
-    },
-    {
-      id: "weekly",
-      label: `Weekly ${side}`,
-      render: (row) => <Meter used={row.account.usage?.weekly?.usedPercent} showRemaining={layout.showRemaining} />,
-    },
+    { id: "state", label: "State", render: state },
+    { id: "session", label: `5-hour ${side}`, numeric: true, render: session },
+    { id: "weekly", label: `Weekly ${side}`, numeric: true, render: (row) => percent(row.account.usage?.weekly?.usedPercent) },
     {
       id: "resets",
       label: "Next reset",
       render: (row) =>
         row.nextAt ? (
-          <div className="cd-cellstack">
-            <span className="cd-num">{formatUntil(row.nextAt, now)}</span>
+          <span className="cd-nowrap">
+            <span className="cd-num">{formatUntil(row.nextAt, now)}</span>{" "}
             <span className="cd-subtle">{row.nextWindow}</span>
-          </div>
+          </span>
         ) : (
           <span className="cd-subtle">Unknown</span>
         ),
@@ -96,36 +116,33 @@ export function AccountsTab() {
 
   return (
     <div className="cd-panel">
-      {rows.length ? (
-        <div className="cd-panel-head">
-          <p>
-            {plural(rows.length, "account")} in burn order. Conduit spends the allowance that resets soonest first and
-            holds a nearly full 5-hour window in reserve.
-          </p>
-        </div>
-      ) : null}
-      <DataTable
-        caption="Accounts in burn order"
-        columns={columns}
-        rows={rows}
-        rowKey={(row) => row.account.id}
-        responsive="stack"
-        stackBelow={620}
-        empty={
-          <EmptyState
-            icon={<Icon name="users" size={22} />}
-            title="No accounts yet"
-            heading="h3"
-            action={
-              <Button variant="outline" onClick={() => openSettings("connect")}>
-                Open Connect
-              </Button>
-            }
-          >
-            Sign in to a subscription through CLIProxyAPI and it will appear here.
-          </EmptyState>
-        }
-      />
+      <div className="cd-panel-head">
+        <p>
+          {plural(rows.length, "account")}
+          {scope ? " in burn order." : ", each provider in burn order."}
+        </p>
+      </div>
+      {narrow ? (
+        <RowList label="Accounts in burn order" rows={rows} rowKey={(row) => row.account.id} empty={null}>
+          {(row) => (
+            <>
+              <RowLine start={name(row)} end={state(row)} />
+              <RowLine
+                start={
+                  <>
+                    <Figure label="5-hour">{session(row)}</Figure>
+                    <Figure label="Weekly">{percent(row.account.usage?.weekly?.usedPercent)}</Figure>
+                  </>
+                }
+                end={row.nextAt ? <span className="cd-subtle cd-num">resets {formatUntil(row.nextAt, now)}</span> : null}
+              />
+              {note(row) ? <p className="cd-row-note">{note(row)}</p> : null}
+            </>
+          )}
+        </RowList>
+      ) : (
+        <DataTable caption="Accounts in burn order" columns={columns} rows={rows} rowKey={(row) => row.account.id} />
+      )}
     </div>
   );
 }

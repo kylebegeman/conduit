@@ -1,4 +1,4 @@
-import { accountState, formatUntil, modelState, providerLabel, sentenceCase } from "../format";
+import { formatUntil, modelState, providerLabel, sentenceCase } from "../format";
 import { DataTable, Dialog, StatusLabel, useRetained, type DataColumn } from "../iris/react";
 import { accountLabel } from "../model";
 import { useConduit } from "../store";
@@ -38,7 +38,7 @@ function ModelDetail({ model }: { model: ModelAvailability }) {
       render: (decision) => (
         <button
           type="button"
-          className="cd-rowlink"
+          className="cd-rowlink cd-nowrap"
           onClick={() => {
             openModel(null);
             openAccount(decision.account);
@@ -62,18 +62,13 @@ function ModelDetail({ model }: { model: ModelAvailability }) {
       ),
     },
     {
-      id: "state",
-      label: "Account state",
-      render: (decision) => accountState({ state: decision.state }).word,
-    },
-    {
       id: "reset",
       label: "Frees up",
       render: (decision) =>
         decision.resetsAt ? (
-          <span className="cd-num">{formatUntil(decision.resetsAt, now)}</span>
+          <span className="cd-num cd-nowrap">{formatUntil(decision.resetsAt, now)}</span>
         ) : (
-          <span className="cd-subtle">{decision.eligible ? "Ready now" : "Unknown"}</span>
+          <span className="cd-subtle cd-nowrap">{decision.eligible ? "Ready now" : "Unknown"}</span>
         ),
     },
   ];

@@ -48,7 +48,7 @@ know are ignored, and tabs missing from `tabs` are appended.
 
 ### Accent color
 
-`"accent": "#006a62"` in `layout.json` recolors the whole dashboard from one color:
+`"accent": "#006387"` in `layout.json` recolors the whole dashboard from one color:
 buttons, selection, the pool board, and a faint tint in the surfaces. `plum` (the
 default) and `cobalt` are Iris's own palettes. Any other color keeps its hue and
 strength, while lightness is set per role so text stays readable in both themes; the

@@ -9,7 +9,7 @@ import { ACCENTS, isHexColor } from "../prefs";
 export function AccentPicker({ value, onChange }: { value: string; onChange: (accent: string) => void }) {
   const preset = ACCENTS.some((item) => item.value.toLowerCase() === value.toLowerCase());
   const custom = !preset && isHexColor(value) ? value : null;
-  const [draft, setDraft] = useState(custom ?? "#006a62");
+  const [draft, setDraft] = useState(custom ?? "#006387");
   const timer = useRef<number | undefined>(undefined);
 
   useEffect(() => {

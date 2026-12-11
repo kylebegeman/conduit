@@ -1,5 +1,5 @@
 import { accountShortName, accountState, accountTitle, formatPercent, formatUntil, plural, shownPercent } from "../format";
-import { AnimatedNumber, Tooltip } from "../iris/react";
+import { AnimatedNumber, Icon, Tooltip } from "../iris/react";
 import type { PoolCell, ProviderPool } from "../model";
 import { useConduit } from "../store";
 
@@ -42,9 +42,13 @@ function PoolRow({
   const side = showRemaining ? "left" : "used";
   return (
     <div className="cd-pool" data-selected={selected || undefined}>
-      <Tooltip content={selected ? `Show every provider` : `Show only ${pool.label} below`} placement="bottom">
+      <Tooltip content={selected ? `Show every provider` : `Show only ${pool.label} below`}>
         <button type="button" className="cd-pool-name" aria-pressed={selected} onClick={onToggle}>
-          <strong>{pool.label}</strong>
+          <strong>
+            {pool.label}
+            {/* The mark that says this name filters the tabs below, and clears the filter when set. */}
+            <Icon name={selected ? "x" : "list-filter"} size={14} />
+          </strong>
           <span>{plural(pool.cells.length, "account")}</span>
         </button>
       </Tooltip>
@@ -58,6 +62,7 @@ function PoolRow({
                 className="cd-cell"
                 data-tone={cell.tone}
                 data-burning={cell.burning || undefined}
+                data-carrying={cell.carrying || undefined}
                 aria-label={`${accountTitle(cell.account)}. ${cellSummary(cell, showRemaining)}`}
                 onClick={() => openAccount(cell.account.id)}
               >
@@ -85,7 +90,7 @@ function PoolRow({
         <span>{figure === null ? "no reading yet" : `${side} this week`}</span>
       </p>
 
-      <p className="cd-pool-now" data-tone={pool.burning ? undefined : pool.onCredits ? "warn" : "danger"}>
+      <p className="cd-pool-now" data-tone={pool.burning ? undefined : pool.onCredits || pool.held ? "warn" : "danger"}>
         {pool.burning ? (
           <>
             <strong>Burning {accountShortName(pool.burning.account)}</strong>
@@ -95,6 +100,11 @@ function PoolRow({
           <>
             <strong>On credits: {accountShortName(pool.onCredits.account)}</strong>
             <span>{pool.nextReset ? `Allowance returns ${formatUntil(pool.nextReset.at, now)}` : "No reset time known"}</span>
+          </>
+        ) : pool.held ? (
+          <>
+            <strong>Held back</strong>
+            <span>Waiting for a fresh usage reading</span>
           </>
         ) : (
           <>
@@ -127,5 +137,6 @@ function cellSummary(cell: PoolCell, showRemaining: boolean): string {
     cell.sessionLeft === null
       ? ""
       : ` 5-hour window ${formatPercent(showRemaining ? cell.sessionLeft : 100 - cell.sessionLeft)} ${side}.`;
-  return `${cell.burning ? "Burning now" : state}. ${formatPercent(weekly)} ${side} this week.${session}`;
+  const lead = cell.burning ? "Burning now" : cell.carrying ? "Carrying this provider on credits" : state;
+  return `${lead}. ${formatPercent(weekly)} ${side} this week.${session}`;
 }
