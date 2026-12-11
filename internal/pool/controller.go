@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"sync"
 	"time"
 )
@@ -27,6 +28,9 @@ type accountRuntimeState struct {
 	LastUsage     *Usage
 	LastUsageAt   *time.Time
 	FailureCount  int
+	LoginRejected bool
+	RateLimited   bool
+	LastError     string
 	PausedUntil   *time.Time
 	LastRecheckAt *time.Time
 	KnownModels   []string
@@ -50,6 +54,7 @@ type Controller struct {
 	history        []HistoryPoint
 	lastRefreshReq time.Time
 	inFlight       bool
+	forceRefresh   bool
 	wakeCh         chan struct{}
 	// overrides are the manual routing rules, kept in their own state file so they
 	// survive a restart whatever the configured policy says.
@@ -142,7 +147,11 @@ func (c *Controller) Run(ctx context.Context) {
 			_ = c.RunPass(ctx, false)
 		case <-c.wakeCh:
 			timer.Stop()
-			_ = c.RunPass(ctx, true)
+			c.mu.Lock()
+			bypass := c.forceRefresh
+			c.forceRefresh = false
+			c.mu.Unlock()
+			_ = c.RunPass(ctx, bypass)
 		}
 	}
 }
@@ -160,11 +169,21 @@ func (c *Controller) RequestRefresh() (accepted bool, nextAllowed time.Time) {
 		return false, c.lastRefreshReq.Add(refreshCooldown)
 	}
 	c.lastRefreshReq = now
+	c.forceRefresh = true
 	select {
 	case c.wakeCh <- struct{}{}:
 	default:
 	}
 	return true, now.Add(refreshCooldown)
+}
+
+// TriggerSync schedules an immediate reconciliation pass without consuming the
+// user's manual refresh cooldown or bypassing the 60s usage-reuse cache.
+func (c *Controller) TriggerSync() {
+	select {
+	case c.wakeCh <- struct{}{}:
+	default:
+	}
 }
 
 // RecheckAccount lifts a single signed-out account's backoff pause (at most once
@@ -193,6 +212,7 @@ func (c *Controller) RecheckAccount(name string) (status int, nextAllowed time.T
 	t := now
 	rt.LastRecheckAt = &t
 	rt.PausedUntil = nil
+	c.persistRuntimeLocked()
 	select {
 	case c.wakeCh <- struct{}{}:
 	default:
@@ -251,11 +271,14 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		if mErr == nil && len(models) > 0 {
 			rt.KnownModels = mergeModelLists(rt.KnownModels, models)
 		}
-		effectiveModels := rt.KnownModels
+		effectiveModels := append([]string(nil), rt.KnownModels...)
 		paused := rt.PausedUntil != nil && rt.PausedUntil.After(now)
-		canReuse := !bypassReuse && rt.LastUsage != nil && rt.LastUsageAt != nil && now.Sub(*rt.LastUsageAt) < ReuseSampleMaxAge
+		canReuse := !bypassReuse && !rt.LoginRejected && rt.LastUsage != nil && rt.LastUsageAt != nil && now.Sub(*rt.LastUsageAt) < ReuseSampleMaxAge
 		lastUsage := rt.LastUsage
 		lastUsageAt := rt.LastUsageAt
+		prevLoginRejected := rt.LoginRejected
+		prevRateLimited := rt.RateLimited
+		prevErr := rt.LastError
 		c.mu.Unlock()
 
 		var usage *Usage
@@ -269,13 +292,25 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			usageAt = lastUsageAt
 			reusedFlags[cred.Name] = true
 		case paused:
-			if lastUsage != nil && lastUsageAt != nil && now.Sub(*lastUsageAt) <= StaleUsageMaxAge {
+			if prevLoginRejected {
+				loginRejected = true
+				errText = prevErr
+				if errText == "" {
+					errText = "login rejected; re-login required"
+				}
+			} else if lastUsage != nil && lastUsageAt != nil && now.Sub(*lastUsageAt) <= StaleUsageMaxAge {
 				usage = lastUsage
 				usageAt = lastUsageAt
 				reusedFlags[cred.Name] = true
+				rateLimFlags[cred.Name] = prevRateLimited
+				errText = prevErr
 			} else {
 				staleFlags[cred.Name] = true
-				errText = "collection paused by provider backoff"
+				rateLimFlags[cred.Name] = prevRateLimited
+				errText = prevErr
+				if errText == "" {
+					errText = "collection paused by provider backoff"
+				}
 			}
 		default:
 			u, uErr := c.mgmt.Usage(ctx, cred)
@@ -286,6 +321,9 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				rt.LastUsage = u
 				rt.LastUsageAt = &t
 				rt.FailureCount = 0
+				rt.LoginRejected = false
+				rt.RateLimited = false
+				rt.LastError = ""
 				rt.PausedUntil = nil
 				usage = u
 				usageAt = &t
@@ -299,14 +337,22 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				switch {
 				case errors.As(uErr, &lrErr):
 					loginRejected = true
+					rt.LoginRejected = true
+					rt.RateLimited = false
+					rt.LastUsage = nil
+					rt.LastUsageAt = nil
 					pause = expBackoff(10*time.Minute, rt.FailureCount)
 				case errors.As(uErr, &rlErr):
 					rateLimFlags[cred.Name] = true
+					rt.LoginRejected = false
+					rt.RateLimited = true
 					pause = expBackoff(10*time.Minute, rt.FailureCount)
 					if rlErr.RetryAfter > pause {
 						pause = rlErr.RetryAfter
 					}
 				default:
+					rt.LoginRejected = false
+					rt.RateLimited = false
 					pause = expBackoff(time.Minute, rt.FailureCount)
 				}
 				if pause > maxBackoff {
@@ -315,6 +361,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				until := now.Add(pause)
 				rt.PausedUntil = &until
 				errText = uErr.Error()
+				rt.LastError = errText
 				// Carry forward recent reading up to 30m for transient failures.
 				if !loginRejected && rt.LastUsage != nil && rt.LastUsageAt != nil && now.Sub(*rt.LastUsageAt) <= StaleUsageMaxAge {
 					usage = rt.LastUsage
@@ -367,16 +414,18 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			needPatch := prevApplied == nil || prevApplied.Priority != dec.Priority || !reflect.DeepEqual(prevApplied.ExcludedModels, dec.ExcludedModels)
 			if needPatch {
 				prio := dec.Priority
+				excl := make([]string, len(dec.ExcludedModels))
+				copy(excl, dec.ExcludedModels)
 				if err := c.mgmt.Patch(ctx, CredentialPatch{
 					Name:           cred.Name,
 					Priority:       &prio,
-					ExcludedModels: dec.ExcludedModels,
+					ExcludedModels: &excl,
 				}); err != nil {
 					applyErr = err.Error()
 				} else {
 					applied = &AppliedPolicy{
 						Priority:       dec.Priority,
-						ExcludedModels: append([]string(nil), dec.ExcludedModels...),
+						ExcludedModels: excl,
 						AppliedAt:      now.UTC().Format(time.RFC3339),
 					}
 					c.mu.Lock()
@@ -389,7 +438,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 							c.mu.Lock()
 							rt := c.ensureRuntimeLocked(in.Name)
 							rt.KnownModels = mergeModelLists(rt.KnownModels, refreshed)
-							in.Models = rt.KnownModels
+							in.Models = append([]string(nil), rt.KnownModels...)
 							c.mu.Unlock()
 						}
 					}
@@ -443,13 +492,24 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	}
 
 	c.mu.Lock()
+	// Prune runtime entries for credentials removed from CLIProxyAPI.
+	seenCreds := make(map[string]struct{}, len(creds))
+	for _, cred := range creds {
+		seenCreds[cred.Name] = struct{}{}
+	}
+	for name := range c.runtime {
+		if _, ok := seenCreds[name]; !ok {
+			delete(c.runtime, name)
+		}
+	}
 	nowISO := now.UTC().Format(time.RFC3339)
+	settingsChangedMidPass := c.settingsRev != settingsRev
 	c.snapshot = PoolSnapshot{
 		Version:          1,
 		Service:          c.serviceName,
 		UpdatedAt:        nowISO,
-		SettingsRevision: settingsRev,
-		Settings:         settings,
+		SettingsRevision: c.settingsRev,
+		Settings:         clonePolicySettings(c.settings),
 		Health: PoolHealth{
 			Enabled:             true,
 			InFlight:            false,
@@ -466,6 +526,9 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	completedWatches := c.evaluateWatchesLocked(statuses, now)
 	watchCb := c.watchCompleted
 	c.mu.Unlock()
+	if settingsChangedMidPass {
+		c.TriggerSync()
+	}
 	if watchCb != nil {
 		for _, wc := range completedWatches {
 			watchCb(wc)
@@ -479,6 +542,7 @@ func (c *Controller) Snapshot() PoolSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cp := c.snapshot
+	cp.Settings = clonePolicySettings(c.snapshot.Settings)
 	cp.Accounts = append([]AccountStatus(nil), c.snapshot.Accounts...)
 	if cp.UpdatedAt != "" {
 		if t, err := time.Parse(time.RFC3339, cp.UpdatedAt); err == nil && c.nowFn().Sub(t) > StaleUsageMaxAge {
@@ -575,9 +639,10 @@ func (c *Controller) UpdateSettings(candidate PolicySettings, expectedRevision s
 	if expectedRevision != "" && expectedRevision != c.settingsRev {
 		return "", fmt.Errorf("settings revision conflict: expected %s, current %s", expectedRevision, c.settingsRev)
 	}
-	c.settings = candidate
-	c.settingsRev = hashSettings(candidate)
-	c.snapshot.Settings = candidate
+	cloned := clonePolicySettings(candidate)
+	c.settings = cloned
+	c.settingsRev = hashSettings(cloned)
+	c.snapshot.Settings = clonePolicySettings(cloned)
 	c.snapshot.SettingsRevision = c.settingsRev
 	c.persistSettingsLocked()
 	c.persistStateLocked()
@@ -650,7 +715,33 @@ func (c *Controller) loadStateLocked() {
 		var saved PoolSnapshot
 		if err := json.Unmarshal(raw, &saved); err == nil && len(saved.Accounts) > 0 {
 			saved.Service = c.serviceName
+			// Never inherit a stuck InFlight flag from a prior crash, and keep
+			// current config settings until settings.json explicitly overrides them.
+			saved.Health.InFlight = false
+			saved.Health.Enabled = c.mgmt != nil
+			saved.Settings = clonePolicySettings(c.settings)
+			saved.SettingsRevision = c.settingsRev
 			c.snapshot = saved
+			for _, a := range saved.Accounts {
+				rt := c.ensureRuntimeLocked(a.Name)
+				if a.Usage != nil && !a.LoginRejected && !a.Stale {
+					rt.LastUsage = a.Usage
+					if a.UsageAt != nil {
+						if t, err := time.Parse(time.RFC3339, *a.UsageAt); err == nil {
+							rt.LastUsageAt = &t
+						}
+					}
+				}
+				rt.LoginRejected = a.LoginRejected
+				rt.RateLimited = a.RateLimited
+				rt.LastError = a.Error
+				if len(a.Models) > 0 {
+					rt.KnownModels = mergeModelLists(rt.KnownModels, a.Models)
+				}
+				if a.Applied != nil {
+					rt.Applied = a.Applied
+				}
+			}
 		}
 	}
 	if raw, err := os.ReadFile(filepath.Join(dir, "history.json")); err == nil {
@@ -738,6 +829,10 @@ func inputsOf(accounts []AccountStatus) []AccountInput {
 				usageAt = &t
 			}
 		}
+		usage := a.Usage
+		if a.Stale {
+			usage = nil
+		}
 		inputs = append(inputs, AccountInput{
 			Name:          a.Name,
 			DisplayName:   a.DisplayName,
@@ -745,7 +840,7 @@ func inputsOf(accounts []AccountStatus) []AccountInput {
 			Email:         a.Email,
 			Models:        a.Models,
 			ModelsError:   a.ModelsError,
-			Usage:         a.Usage,
+			Usage:         usage,
 			UsageAt:       usageAt,
 			Error:         a.Error,
 			LoginRejected: a.LoginRejected,
@@ -847,7 +942,18 @@ func mergeModelLists(existing, fresh []string) []string {
 	for m := range seen {
 		out = append(out, m)
 	}
+	sort.Strings(out)
 	return out
+}
+
+func clonePolicySettings(s PolicySettings) PolicySettings {
+	cp := s
+	if s.CodexCreditModels != nil {
+		cp.CodexCreditModels = append([]string(nil), s.CodexCreditModels...)
+	} else {
+		cp.CodexCreditModels = []string{}
+	}
+	return cp
 }
 
 func hashSettings(s PolicySettings) string {

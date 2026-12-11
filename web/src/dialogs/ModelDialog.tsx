@@ -18,7 +18,7 @@ export function ModelDialog() {
       closeLabel="Close model"
       onClose={() => openModel(null)}
     >
-      {shown ? <ModelDetail model={shown} /> : null}
+      {shown ? <ModelDetail key={shown.id} model={shown} /> : null}
     </Dialog>
   );
 }

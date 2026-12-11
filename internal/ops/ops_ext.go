@@ -253,7 +253,20 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if qModel == "" && qProvider != "" && len(models) > 0 {
+	if qModel != "" && matched == nil && (s.demo || (s.pool != nil && len(models) > 0)) {
+		pooledTarget := qProvider != "" || s.router == nil
+		if !pooledTarget && s.router != nil {
+			if up, err := s.router.Resolve(qModel); err == nil && up != nil && up.Kind == "cliproxyapi" {
+				pooledTarget = true
+			}
+		}
+		if pooledTarget {
+			reply(false, "model_not_found", fmt.Sprintf("Model %q was not found in cached pool availability.", qModel), false, nil)
+			return
+		}
+	}
+
+	if qModel == "" && qProvider != "" && (s.demo || s.pool != nil) {
 		sawProvider := false
 		for _, m := range models {
 			if string(m.Provider) != qProvider {
@@ -273,6 +286,8 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 			reply(false, "provider_unavailable", fmt.Sprintf("No %s models are currently eligible.", qProvider), false, nil)
 			return
 		}
+		reply(false, "provider_unavailable", fmt.Sprintf("No %s accounts are currently connected.", qProvider), false, nil)
+		return
 	}
 
 	reply(true, "ready", "Ready.", false, nil)
@@ -548,7 +563,7 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 		}
 		lower := strings.ToLower(strings.TrimSpace(status))
 		if lower == "ok" || lower == "completed" || lower == "complete" || lower == "succeeded" {
-			s.pool.RequestRefresh()
+			s.pool.TriggerSync()
 			if s.telemetry != nil {
 				s.telemetry.RecordActivity(telemetry.ActivityEvent{
 					Severity: "info",
@@ -599,7 +614,7 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
 		}
-		s.pool.RequestRefresh()
+		s.pool.RemoveAccount(target)
 		if s.telemetry != nil {
 			s.telemetry.RecordActivity(telemetry.ActivityEvent{
 				Severity: "warn",

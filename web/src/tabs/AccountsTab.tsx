@@ -3,7 +3,7 @@ import { AccountDisc } from "../components/Identity";
 import { Figure, RowLine, RowList, useNarrow } from "../components/RowList";
 import { accountState, accountTitle, formatPercent, formatUntil, plural, providerLabel, sentenceCase, shownPercent } from "../format";
 import { Badge, Button, DataTable, EmptyState, Icon, StatusLabel, type DataColumn } from "../iris/react";
-import { isNotable, type PoolCell } from "../model";
+import { findAccount, isNotable, type PoolCell } from "../model";
 import { useConduit } from "../store";
 
 interface Row extends PoolCell {
@@ -28,17 +28,21 @@ export function AccountsTab() {
       pool.cells.forEach((cell, index) => {
         const session = cell.account.usage?.session?.resetsAt ?? null;
         const weekly = cell.account.usage?.weekly?.resetsAt ?? null;
-        const sessionFirst = session !== null && (weekly === null || session <= weekly);
+        const sessionFuture = session !== null && session > now ? session : null;
+        const weeklyFuture = weekly !== null && weekly > now ? weekly : null;
+        const s = sessionFuture ?? (weeklyFuture === null ? session : null);
+        const w = weeklyFuture ?? (sessionFuture === null ? weekly : null);
+        const sessionFirst = s !== null && (w === null || s <= w);
         list.push({
           ...cell,
           position: index + 1,
-          nextAt: sessionFirst ? session : weekly,
+          nextAt: sessionFirst ? s : w,
           nextWindow: sessionFirst ? "5-hour" : "Weekly",
         });
       });
     }
     return list;
-  }, [pools, scope]);
+  }, [pools, scope, now]);
 
   if (data.pool.accounts.length === 0) {
     return (
@@ -120,7 +124,7 @@ export function AccountsTab() {
       // The band's own words for when a rule ends.
       const ends = manual.until ? `, ends ${formatUntil(Date.parse(manual.until), now)}` : "";
       if (manual.kind === "paused") return `Paused by you${ends}`;
-      const by = data.pool.accounts.find((account) => account.id === manual.by);
+      const by = findAccount(data, manual.by);
       return `Set aside while ${by ? accountTitle(by) : "another account"} is the only one in use${ends}`;
     }
     return isNotable(row) && row.account.reason ? sentenceCase(row.account.reason) : null;

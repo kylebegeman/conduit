@@ -109,6 +109,7 @@ export function ConduitProvider({
       setOffline(false);
       setError(null);
     } catch (cause) {
+      if (request < lastApplied.current) return;
       setOffline(true);
       if (!hasData.current) setError(cause instanceof Error ? cause.message : "Conduit did not answer.");
     }
@@ -216,14 +217,17 @@ export function ConduitProvider({
         }
       },
       saveLayout: async (next) => {
+        const request = ++lastRequest.current;
         setDraftLayout(next);
         try {
           const saved = await api.saveUIConfig(data.csrfToken, { layout: next });
-          // The save's answer is the newest truth; any read still in flight is now stale.
-          lastApplied.current = ++lastRequest.current;
+          if (request < lastApplied.current) return;
+          // The save's answer is the newest truth; any earlier read or save is now stale.
+          lastApplied.current = request;
           setData((current) => (current ? { ...current, ui: saved } : current));
-          setDraftLayout(null);
+          if (request === lastRequest.current) setDraftLayout(null);
         } catch (cause) {
+          if (request < lastRequest.current) return;
           notify({
             message: "Applied for this session only",
             description: cause instanceof Error ? cause.message : "The layout could not be saved to disk.",

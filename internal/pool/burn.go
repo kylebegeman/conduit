@@ -169,7 +169,7 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 				Provider:       a.Provider,
 				Email:          a.Email,
 				State:          StateReady,
-				Priority:       priorityReady - idx,
+				Priority:       priorityReady - min(idx, 49),
 				ExcludedModels: []string{},
 				Reason:         reason,
 			})
@@ -215,7 +215,7 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 				Provider:       a.Provider,
 				Email:          a.Email,
 				State:          StateSessionLimited,
-				Priority:       prioritySessionLimited - idx,
+				Priority:       prioritySessionLimited - min(idx, 49),
 				ExcludedModels: []string{},
 				Reason:         fmt.Sprintf("5-hour window %s", formatResetDelta(sessionResetMs(a), nowMs)),
 			})
@@ -241,7 +241,7 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 				Provider:       a.Provider,
 				Email:          a.Email,
 				State:          StateCredits,
-				Priority:       priorityCredits - idx,
+				Priority:       priorityCredits - min(idx, 89),
 				ExcludedModels: excluded,
 				Reason:         fmt.Sprintf("on credits, models allowed: %s; weekly %s", allowedLabel, formatResetDelta(primaryResetMs(a), nowMs)),
 			})
@@ -382,7 +382,7 @@ func applyClaudeGuard(a AccountInput, d *Decision, settings PolicySettings, now 
 		scopeNames = append(scopeNames, sc.Model)
 	}
 	for _, m := range a.Models {
-		ml := "-" + strings.ToLower(m) + "-"
+		ml := "-" + normalizeScopeToken(m) + "-"
 		for _, sc := range exhaustedScopes {
 			norm := normalizeScopeToken(sc.Model)
 			if norm != "" && strings.Contains(ml, "-"+norm+"-") {
@@ -626,20 +626,46 @@ func evaluateAccountForModel(a AccountStatus, modelID string, nowMs int64) Model
 		return dec
 	}
 
-	excluded := a.ExcludedModels
-	if a.Applied != nil && len(a.Applied.ExcludedModels) > 0 {
-		excluded = a.Applied.ExcludedModels
-	}
-	for _, ex := range excluded {
-		if ex == "*" || ex == modelID {
-			dec.ReasonCode = "model-excluded"
-			dec.Explanation = a.Reason
-			if a.Usage != nil && a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
-				v := *a.Usage.Weekly.ResetsAt
-				dec.ResetsAt = &v
+	if len(a.Models) > 0 {
+		supported := false
+		for _, m := range a.Models {
+			if m == modelID {
+				supported = true
+				break
 			}
+		}
+		if !supported {
+			dec.ReasonCode = "model-unsupported"
+			dec.Explanation = "Account does not expose this model"
 			return dec
 		}
+	}
+
+	// Check both current decision exclusions (including manual pauses/sidelines) and
+	// last-applied upstream exclusions so neither a pending pause nor a failed
+	// un-exclude patch can falsely mark a model eligible.
+	isExcluded := func(list []string) bool {
+		for _, ex := range list {
+			if ex == "*" || ex == modelID {
+				return true
+			}
+		}
+		return false
+	}
+	excludedNow := isExcluded(a.ExcludedModels)
+	excludedApplied := a.Applied != nil && isExcluded(a.Applied.ExcludedModels)
+	if excludedNow || excludedApplied {
+		dec.ReasonCode = "model-excluded"
+		if excludedNow && a.Reason != "" {
+			dec.Explanation = a.Reason
+		} else {
+			dec.Explanation = "Excluded by last applied upstream policy"
+		}
+		if a.Usage != nil && a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
+			v := *a.Usage.Weekly.ResetsAt
+			dec.ResetsAt = &v
+		}
+		return dec
 	}
 
 	switch a.State {
@@ -721,7 +747,11 @@ func ComputeResetWindows(accounts []AccountStatus, settings PolicySettings, now 
 			continue
 		}
 		check(a, "session", "Five-hour", a.Usage.Session)
-		check(a, "weekly", "Weekly", a.Usage.Weekly)
+		// Antigravity's Weekly summary is derived from its per-model Scoped quotas;
+		// emit the individual scoped windows without double-counting a synthetic Weekly notice.
+		if a.Provider != ProviderAntigravity || len(a.Usage.Scoped) == 0 {
+			check(a, "weekly", "Weekly", a.Usage.Weekly)
+		}
 		for _, sc := range a.Usage.Scoped {
 			w := UsageWindow{UsedPercent: sc.UsedPercent, ResetsAt: sc.ResetsAt}
 			check(a, "scoped", sc.Model, &w)

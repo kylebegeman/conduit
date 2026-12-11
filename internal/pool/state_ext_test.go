@@ -3,8 +3,11 @@ package pool
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,5 +157,179 @@ func TestOfflineReplayAndStaleExpiration(t *testing.T) {
 	}
 	if len(staleComp.Decisions) != 1 || staleComp.Decisions[0].State != StateUnknown {
 		t.Fatalf("expected stale reading to become unknown, got %+v", staleComp.Decisions)
+	}
+}
+
+func TestCredentialPatchClearsExcludedModelsAndLoginRejectedSurvivesBackoffAndRestart(t *testing.T) {
+	var mu sync.Mutex
+	var rawPatches []string
+	var apiStatus atomic.Int32
+	apiStatus.Store(200)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v8/management/credentials":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"files": []map[string]any{
+					{"name": "claude-a.json", "auth_index": "idx1", "provider": "claude", "email": "a@example.test"},
+				},
+			})
+		case "/v8/management/credentials/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"models": []map[string]any{{"id": "claude-opus-4.5"}, {"id": "claude-sonnet-4.5"}},
+			})
+		case "/v8/management/requests/api-call":
+			code := int(apiStatus.Load())
+			if code == 401 {
+				_ = json.NewEncoder(w).Encode(map[string]any{"status_code": 401, "body": `{"error":"unauthorized"}`})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status_code": 200,
+				"body": map[string]any{
+					"five_hour":   map[string]any{"utilization": 20.0, "resets_at": "2026-12-11T15:00:00Z"},
+					"seven_day":   map[string]any{"utilization": 40.0, "resets_at": "2026-12-14T00:00:00Z"},
+					"extra_usage": map[string]any{"is_enabled": false},
+				},
+			})
+		case "/v8/management/credentials/fields":
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			rawPatches = append(rawPatches, string(body))
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	stateDir := t.TempDir()
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	mgmt := NewManagementClient(srv.URL, "k", srv.Client())
+	ctrl := NewController(mgmt, DefaultPolicySettings(), stateDir, false, nil, clock)
+
+	// Pass 1: healthy ready account
+	if err := ctrl.RunPass(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	// Pause -> excludes ["*"]
+	ctrl.SetOverrides([]Override{{Kind: OverridePause, Account: "claude-a.json", Provider: ProviderClaude}})
+	if err := ctrl.RunPass(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	// Resume -> MUST send explicit "excluded_models":[] to clear upstream exclusion!
+	ctrl.SetOverrides(nil)
+	if err := ctrl.RunPass(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	lastPatch := rawPatches[len(rawPatches)-1]
+	mu.Unlock()
+	if !strings.Contains(lastPatch, `"excluded_models":[]`) {
+		t.Fatalf("expected explicit empty excluded_models array in PATCH body, got %s", lastPatch)
+	}
+
+	// Now provider rejects login (401) -> enters backoff pause as StateSignedOut
+	apiStatus.Store(401)
+	now = now.Add(2 * time.Minute)
+	if err := ctrl.RunPass(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if st := ctrl.Snapshot().Accounts[0].State; st != StateSignedOut {
+		t.Fatalf("expected signed-out after 401, got %s", st)
+	}
+
+	// 2 minutes later (still inside 10-minute backoff), another pass MUST keep StateSignedOut
+	now = now.Add(2 * time.Minute)
+	if err := ctrl.RunPass(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if a := ctrl.Snapshot().Accounts[0]; a.State != StateSignedOut || !a.LoginRejected {
+		t.Fatalf("signed-out account bounced out of signed-out during backoff: %+v", a)
+	}
+
+	// Restart controller during backoff -> MUST still stay StateSignedOut
+	ctrl2 := NewController(mgmt, DefaultPolicySettings(), stateDir, false, nil, clock)
+	now = now.Add(1 * time.Minute)
+	if err := ctrl2.RunPass(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if a := ctrl2.Snapshot().Accounts[0]; a.State != StateSignedOut || !a.LoginRejected {
+		t.Fatalf("signed-out account lost state after restart during backoff: %+v", a)
+	}
+}
+
+func TestAntigravityWeeklySynthesisAvailabilityAndClaudeDotScope(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	u, err := ParseAntigravityUsage([]byte(`{
+		"models": {
+			"gemini-4-flash": {"quotaInfo": {"remainingFraction": 0.80, "resetTime": "2026-12-11T13:00:00Z"}},
+			"gemini-4-neon-xhigh": {"quotaInfo": {"remainingFraction": 0.35, "resetTime": "2026-12-11T13:00:00Z"}}
+		}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseAntigravityUsage: %v", err)
+	}
+	if u.Weekly == nil || u.Weekly.UsedPercent < 64.9 || u.Weekly.UsedPercent > 65.1 {
+		t.Fatalf("expected synthesized Weekly ~65%% used from tightest usable scoped model, got %+v", u.Weekly)
+	}
+	if len(u.SupportedModels) != 2 || u.SupportedModels[0] != "gemini-4-flash" {
+		t.Fatalf("expected sorted SupportedModels, got %+v", u.SupportedModels)
+	}
+
+	// ComputeResetWindows should not double-emit Weekly + Scoped for Antigravity
+	notices := ComputeResetWindows([]AccountStatus{{
+		ID: "ag-1", Name: "ag-1", Provider: ProviderAntigravity, State: StateReady, Usage: u,
+	}}, DefaultPolicySettings(), now)
+	for _, n := range notices {
+		if n.Window == "weekly" {
+			t.Fatalf("unexpected duplicate synthetic weekly notice for Antigravity: %+v", notices)
+		}
+	}
+
+	// EvaluateAccountForModel: paused account with partial Applied.ExcludedModels must stay excluded,
+	// and account lacking a model in its non-empty catalog is model-unsupported.
+	avail := ComputeAvailability([]AccountStatus{
+		{
+			ID: "codex-a", Name: "codex-a", Provider: ProviderCodex, State: StateReady, Priority: 100,
+			Models:         []string{"gpt-6-luna", "gpt-6.2-sol"},
+			ExcludedModels: []string{"*"},
+			Applied:        &AppliedPolicy{Priority: 100, ExcludedModels: []string{"gpt-6.2-sol"}},
+			Reason:         "paused by you",
+		},
+		{
+			ID: "codex-b", Name: "codex-b", Provider: ProviderCodex, State: StateReady, Priority: 99,
+			Models: []string{"gpt-6-luna"},
+		},
+	}, now)
+	for _, m := range avail {
+		if m.ID == "gpt-6-luna" {
+			if m.EligibleCount != 1 || m.PrimaryAccount != "codex-b" {
+				t.Fatalf("paused codex-a should not be eligible for gpt-6-luna: %+v", m)
+			}
+		}
+		if m.ID == "gpt-6.2-sol" {
+			if m.EligibleCount != 0 {
+				t.Fatalf("codex-b does not expose gpt-6.2-sol and codex-a is paused: %+v", m)
+			}
+		}
+	}
+
+	// Claude dot-version model matched by normalized scope token ("Opus 4.5" -> "opus-4-5")
+	extraOff := false
+	decs := Decide([]AccountInput{{
+		Name: "claude-dot", Provider: ProviderClaude, Models: []string{"claude-opus-4.5", "claude-sonnet-4.5"},
+		UsageAt: &now,
+		Usage: &Usage{
+			Provider:          ProviderClaude,
+			ExtraUsageEnabled: &extraOff,
+			Weekly:            &UsageWindow{UsedPercent: 30},
+			Scoped:            []ScopedLimit{{Model: "Opus 4.5", UsedPercent: 100}},
+		},
+	}}, DefaultPolicySettings(), now)
+	if len(decs) != 1 || len(decs[0].ExcludedModels) != 1 || decs[0].ExcludedModels[0] != "claude-opus-4.5" {
+		t.Fatalf("expected claude-opus-4.5 excluded by Opus 4.5 scope, got %+v", decs)
 	}
 }

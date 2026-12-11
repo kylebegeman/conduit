@@ -136,10 +136,12 @@ func (t *CooldownTracker) ListActive() []CooldownInfo {
 	defer t.mu.Unlock()
 	now := t.nowFn()
 	out := make([]CooldownInfo, 0, len(t.entries))
+	pruned := false
 	for model, e := range t.entries {
 		rem := e.Until.Sub(now)
 		if rem <= 0 {
 			delete(t.entries, model)
+			pruned = true
 			continue
 		}
 		secs := int(math.Ceil(rem.Seconds()))
@@ -152,6 +154,9 @@ func (t *CooldownTracker) ListActive() []CooldownInfo {
 			RetryAfterSec: secs,
 			Reason:        e.Reason,
 		})
+	}
+	if pruned {
+		t.saveLocked()
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Model < out[j].Model })
 	return out

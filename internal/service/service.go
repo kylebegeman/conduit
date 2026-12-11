@@ -290,14 +290,14 @@ After=network-online.target
 
 [Service]
 Type=simple
-Environment=CONDUIT_STATE_DIR=%s
-ExecStart=%s serve --config %s
+Environment="CONDUIT_STATE_DIR=%s"
+ExecStart="%s" serve --config "%s"
 Restart=on-failure
 RestartSec=3
 
 [Install]
 WantedBy=default.target
-`, stateDir, binPath, configPath)
+`, systemdEscape(stateDir), systemdEscape(binPath), systemdEscape(configPath))
 
 	if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil {
 		return "", err
@@ -311,6 +311,11 @@ WantedBy=default.target
 
 func xmlEscape(s string) string {
 	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;", "'", "&apos;")
+	return r.Replace(s)
+}
+
+func systemdEscape(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`)
 	return r.Replace(s)
 }
 
@@ -359,6 +364,7 @@ func (m *ManagedUpstream) Start(ctx context.Context) error {
 					case <-done:
 					case <-time.After(5 * time.Second):
 						_ = cmd.Process.Kill()
+						<-done
 					}
 					log.Info("managed_upstream_stopped", "upstream", m.Name)
 					return

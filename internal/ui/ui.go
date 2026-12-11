@@ -188,7 +188,7 @@ func (m *Manager) ServeStatic(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 
 	if data, err := fs.ReadFile(m.staticFS, clean); err == nil {
-		writeAsset(w, clean, data)
+		writeAsset(w, r.Method, clean, data)
 		return
 	}
 	// SPA client-side route fallback -> index.html (never for missing /assets/* files)
@@ -201,10 +201,10 @@ func (m *Manager) ServeStatic(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	writeAsset(w, "index.html", indexData)
+	writeAsset(w, r.Method, "index.html", indexData)
 }
 
-func writeAsset(w http.ResponseWriter, name string, data []byte) {
+func writeAsset(w http.ResponseWriter, method, name string, data []byte) {
 	switch strings.ToLower(path.Ext(name)) {
 	case ".html":
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -225,6 +225,9 @@ func writeAsset(w http.ResponseWriter, name string, data []byte) {
 		w.Header().Set("Content-Type", http.DetectContentType(data))
 	}
 	w.WriteHeader(http.StatusOK)
+	if method == http.MethodHead {
+		return
+	}
 	_, _ = w.Write(data)
 }
 
@@ -241,8 +244,8 @@ func normalizeLayout(in LayoutConfig) LayoutConfig {
 	if in.Title == "" {
 		in.Title = def.Title
 	}
-	if len(in.Title) > maxLayoutTitle {
-		in.Title = in.Title[:maxLayoutTitle]
+	if runes := []rune(in.Title); len(runes) > maxLayoutTitle {
+		in.Title = string(runes[:maxLayoutTitle])
 	}
 	if in.Appearance != "system" && in.Appearance != "light" && in.Appearance != "dark" {
 		in.Appearance = def.Appearance

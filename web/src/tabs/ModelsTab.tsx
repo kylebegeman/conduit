@@ -65,7 +65,8 @@ export function ModelsTab() {
       label: "Backups",
       numeric: true,
       render: (model) => {
-        const backups = Math.max(0, model.eligibleCount - (model.primaryAccount ? 1 : 0));
+        const poolCount = model.eligibleCount > 0 ? model.eligibleCount : model.creditCount;
+        const backups = Math.max(0, poolCount - (model.primaryAccount ? 1 : 0));
         return backups ? backups : <span className="cd-subtle">None</span>;
       },
     },
@@ -108,7 +109,8 @@ export function ModelsTab() {
         <RowList label="Models and the accounts serving them" rows={rows} rowKey={(model) => model.id} empty={empty}>
           {(model) => {
             const state = modelState(model);
-            const backups = Math.max(0, model.eligibleCount - (model.primaryAccount ? 1 : 0));
+            const poolCount = model.eligibleCount > 0 ? model.eligibleCount : model.creditCount;
+            const backups = Math.max(0, poolCount - (model.primaryAccount ? 1 : 0));
             return (
               <>
                 <RowLine

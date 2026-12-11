@@ -82,3 +82,48 @@ clients:
 		t.Fatal("expected error when interactive_reserved > max_concurrent")
 	}
 }
+
+func TestPoolControllerFailClosedDefaultsAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CONDUIT_STATE_DIR", dir)
+	cfgPath := filepath.Join(dir, "minimal.yaml")
+	yamlText := `
+version: 1
+upstreams:
+  cliproxy:
+    kind: cliproxyapi
+    url: "http://127.0.0.1:8316"
+    pool_controller:
+      enabled: true
+      credit_models: []
+`
+	if err := os.WriteFile(cfgPath, []byte(yamlText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fc, err := LoadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	if fc.StateDir != dir {
+		t.Fatalf("expected StateDir default %q, got %q", dir, fc.StateDir)
+	}
+	pc := fc.Upstreams["cliproxy"].PoolController
+	if !pc.RequireClaudeExtraUsageDisabled() {
+		t.Fatal("omitted claude_require_extra_usage_disabled must default fail-closed (true)")
+	}
+	if !pc.ResetWindowAlerts() {
+		t.Fatal("omitted reset_window_alerts must default true")
+	}
+	if pc.CreditModels == nil || len(*pc.CreditModels) != 0 {
+		t.Fatalf("explicit empty credit_models must be preserved, got %#v", pc.CreditModels)
+	}
+
+	// Duplicate restricted listener names rejected
+	fc.Listeners.Restricted = []RestrictedListenerConfig{
+		{Name: "dup", Addr: "127.0.0.1:8321"},
+		{Name: "dup", Addr: "127.0.0.1:8322"},
+	}
+	if err := fc.Validate(); err == nil {
+		t.Fatal("expected error for duplicate restricted listener name")
+	}
+}

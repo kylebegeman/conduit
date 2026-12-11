@@ -39,3 +39,11 @@ func TestXMLEscape(t *testing.T) {
 		t.Fatalf("xmlEscape = %q, want %q", got, want)
 	}
 }
+
+func TestSystemdEscape(t *testing.T) {
+	got := systemdEscape(`/home/user/my "dir"\%1`)
+	want := `/home/user/my \"dir\"\\%%1`
+	if got != want {
+		t.Fatalf("systemdEscape = %q, want %q", got, want)
+	}
+}

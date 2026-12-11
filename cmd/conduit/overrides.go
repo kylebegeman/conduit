@@ -18,11 +18,15 @@ import (
 // The manual routing commands: pin, unpin, pause, resume and auto. Each is one call to
 // the running server's control API, the same one the dashboard uses.
 
-// splitOverrideArgs separates flags from the one positional argument, wherever each sits.
+// splitOverrideArgs separates flags from positional arguments, wherever each sits.
 func splitOverrideArgs(args []string, valued map[string]bool) (flags, rest []string) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if !strings.HasPrefix(arg, "-") {
+		if arg == "--" {
+			rest = append(rest, args[i+1:]...)
+			break
+		}
+		if arg == "-" || !strings.HasPrefix(arg, "-") {
 			rest = append(rest, arg)
 			continue
 		}

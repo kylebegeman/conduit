@@ -24,6 +24,7 @@ export function TopBar() {
     : health.enabled
       ? `Usage checked ${formatAgo(health.lastSuccessAt, now)}`
       : "Usage checks are off";
+  const canCheck = health.enabled || data.demo || offline;
   return (
     <header {...bandProps(layout, "cd-bar")}>
       <div className="cd-bar-inner">
@@ -46,14 +47,14 @@ export function TopBar() {
           <KeyboardShortcut keys={[mac ? "⌘K" : "Ctrl K"]} />
         </button>
         <div className="cd-bar-actions">
-          <Tooltip content={`${freshness}. Press to ask your providers again.`} placement="bottom">
+          <Tooltip content={canCheck ? `${freshness}. Press to ask your providers again.` : `${freshness}.`} placement="bottom">
             <button
               type="button"
               className="cd-bar-check"
-              aria-label={`Check usage. ${freshness}`}
+              aria-label={canCheck ? `Check usage. ${freshness}` : freshness}
               aria-busy={checking || undefined}
               data-tone={offline || health.stale ? "warn" : undefined}
-              disabled={checking}
+              disabled={checking || !canCheck}
               onClick={() => void checkUsage()}
             >
               <Icon name="refresh-cw" size={15} />

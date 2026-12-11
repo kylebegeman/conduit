@@ -36,7 +36,7 @@ export function AccountDialog() {
       closeLabel="Close account"
       onClose={() => openAccount(null)}
     >
-      {shown ? <AccountDetail account={shown} /> : null}
+      {shown ? <AccountDetail key={shown.id} account={shown} /> : null}
     </Dialog>
   );
 }
@@ -96,6 +96,8 @@ function AccountDetail({ account }: { account: AccountStatus }) {
     setRechecking(true);
     try {
       await requestRecheck(data.csrfToken, account.id, scenario);
+      // Give the triggered pass a moment to complete before reading back.
+      await new Promise((resolve) => window.setTimeout(resolve, 1200));
       await reload();
       notify({ message: `Rechecked ${accountTitle(account)}`, tone: "ok" });
     } catch (cause) {

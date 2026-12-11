@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { accountTitle, providerLabel } from "../format";
 import { CommandPalette, Icon, useMediaQuery, type CommandPaletteItem } from "../iris/react";
+import { isBlocked } from "../model";
 import { VIEWS, visibleTabs } from "../prefs";
 import { SETTINGS } from "../settings";
 import { useConduit } from "../store";
@@ -82,25 +83,59 @@ export function Palette() {
           ]
         : []),
       ...data.pool.accounts
-        .filter((account) => !account.manual && !account.loginRejected)
-        .flatMap((account) => [
-          {
-            id: `route:pin:${account.id}`,
-            group: "Routing",
-            label: `Use only ${accountTitle(account)}`,
-            description: `Set every other ${providerLabel(account.provider)} account aside until you turn it off`,
-            keywords: ["pin", "route", account.email ?? ""],
-            onSelect: () => void conduit.route({ op: "pin", account: account.id }),
-          },
-          {
-            id: `route:pause:${account.id}`,
-            group: "Routing",
-            label: `Pause ${accountTitle(account)}`,
-            description: "Take it out of rotation until you turn it off",
-            keywords: ["route", account.email ?? ""],
-            onSelect: () => void conduit.route({ op: "pause", account: account.id }),
-          },
-        ]),
+        .filter((account) => !isBlocked(account))
+        .flatMap((account) => {
+          const alone = (pools.find((pool) => pool.provider === account.provider)?.cells.length ?? 1) < 2;
+          if (account.manual?.kind === "paused") {
+            return [
+              {
+                id: `route:resume:${account.id}`,
+                group: "Routing",
+                label: `Resume ${accountTitle(account)}`,
+                description: "Put this account back in rotation",
+                keywords: ["unpause", "route", account.email ?? ""],
+                onSelect: () => void conduit.route({ op: "resume", account: account.id }),
+              },
+            ];
+          }
+          if (account.manual?.kind === "sidelined") {
+            return alone
+              ? []
+              : [
+                  {
+                    id: `route:pin:${account.id}`,
+                    group: "Routing",
+                    label: `Use only ${accountTitle(account)}`,
+                    description: `Move the ${providerLabel(account.provider)} pin to this account`,
+                    keywords: ["pin", "route", account.email ?? ""],
+                    onSelect: () => void conduit.route({ op: "pin", account: account.id }),
+                  },
+                ];
+          }
+          if (account.manual?.kind === "pinned") return [];
+          return [
+            ...(alone
+              ? []
+              : [
+                  {
+                    id: `route:pin:${account.id}`,
+                    group: "Routing",
+                    label: `Use only ${accountTitle(account)}`,
+                    description: `Set every other ${providerLabel(account.provider)} account aside until you turn it off`,
+                    keywords: ["pin", "route", account.email ?? ""],
+                    onSelect: () => void conduit.route({ op: "pin", account: account.id }),
+                  },
+                ]),
+            {
+              id: `route:pause:${account.id}`,
+              group: "Routing",
+              label: `Pause ${accountTitle(account)}`,
+              description: "Take it out of rotation until you turn it off",
+              keywords: ["route", account.email ?? ""],
+              onSelect: () => void conduit.route({ op: "pause", account: account.id }),
+            },
+          ];
+        }),
       ...(conduit.scope
         ? [{ id: "scope:all", group: "Providers", label: "Show every provider", onSelect: () => conduit.setScope(null) }]
         : []),

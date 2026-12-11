@@ -7,7 +7,7 @@ import (
 
 const (
 	corsAllowMethods = "GET, POST, OPTIONS"
-	corsAllowHeaders = "Authorization, Content-Type, X-Conduit-Session, X-Conduit-Device, X-Loom-Thread-Id, X-API-Key, x-goog-api-key, anthropic-version, anthropic-beta"
+	corsAllowHeaders = "Authorization, Content-Type, X-Conduit-Session, X-Conduit-Device, X-Switchboard-Device, X-Loom-Thread-Id, X-API-Key, x-goog-api-key, anthropic-version, anthropic-beta, anthropic-dangerous-direct-browser-access, OpenAI-Beta"
 	corsExposeHeader = "Retry-After, X-Conduit-Cooldown-Until, X-Conduit-Session"
 )
 
@@ -16,9 +16,14 @@ const (
 type CORSConfig struct {
 	allowed  map[string]struct{}
 	allowAll bool
+	allowPNA bool
 }
 
 func NewCORSConfig(origins []string) CORSConfig {
+	return NewCORSConfigWithOptions(origins, nil)
+}
+
+func NewCORSConfigWithOptions(origins []string, allowPrivateNetwork *bool) CORSConfig {
 	m := make(map[string]struct{}, len(origins))
 	allowAll := false
 	for _, raw := range origins {
@@ -31,7 +36,11 @@ func NewCORSConfig(origins []string) CORSConfig {
 			m[trimmed] = struct{}{}
 		}
 	}
-	return CORSConfig{allowed: m, allowAll: allowAll}
+	allowPNA := true
+	if allowPrivateNetwork != nil {
+		allowPNA = *allowPrivateNetwork
+	}
+	return CORSConfig{allowed: m, allowAll: allowAll, allowPNA: allowPNA}
 }
 
 func (c CORSConfig) IsAllowed(origin string) bool {
@@ -62,7 +71,7 @@ func (c CORSConfig) Wrap(next http.Handler) http.Handler {
 			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Expose-Headers", corsExposeHeader)
-			if strings.EqualFold(r.Header.Get("Access-Control-Request-Private-Network"), "true") {
+			if c.allowPNA && strings.EqualFold(r.Header.Get("Access-Control-Request-Private-Network"), "true") {
 				w.Header().Set("Access-Control-Allow-Private-Network", "true")
 			}
 		}

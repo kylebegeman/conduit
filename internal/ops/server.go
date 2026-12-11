@@ -2,12 +2,16 @@ package ops
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +26,10 @@ import (
 	"github.com/kylebegeman/conduit/internal/ui"
 )
 
-const maxControlBodyBytes = 64 << 10
+const (
+	maxControlBodyBytes  = 64 << 10
+	maxUIConfigBodyBytes = 600 << 10 // layout + 256 KiB theme.css + 256 KiB custom.css + JSON escaping
+)
 
 // ServerOptions configures the control-plane HTTP API and embedded minimalist dashboard.
 type ServerOptions struct {
@@ -81,6 +88,12 @@ func NewServer(opts ServerOptions) *Server {
 		"::1":       {},
 	}
 	if opts.Config != nil {
+		if h, _, err := net.SplitHostPort(strings.TrimSpace(opts.Config.Listeners.Control.Addr)); err == nil {
+			h = strings.ToLower(strings.Trim(h, "[]"))
+			if h != "" && h != "0.0.0.0" && h != "::" {
+				allowedHosts[h] = struct{}{}
+			}
+		}
 		for _, o := range opts.Config.Listeners.Control.AllowedOrigins {
 			if u, err := url.Parse(o); err == nil && u.Hostname() != "" {
 				allowedHosts[strings.ToLower(u.Hostname())] = struct{}{}
@@ -204,7 +217,7 @@ func (s *Server) requireMutation(next http.HandlerFunc) http.HandlerFunc {
 		if tok == "" {
 			tok = strings.TrimSpace(r.Header.Get("X-Switchboard-CSRF"))
 		}
-		if tok != s.csrfToken {
+		if subtle.ConstantTimeCompare([]byte(tok), []byte(s.csrfToken)) != 1 {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "missing or invalid CSRF token"})
 			return
 		}
@@ -213,12 +226,15 @@ func (s *Server) requireMutation(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) demoFor(r *http.Request) DemoData {
+	now := s.nowFn()
 	scenario := strings.TrimSpace(r.URL.Query().Get("scenario"))
-	data := BuildDemoData(scenario, s.nowFn())
+	data := BuildDemoData(scenario, now)
 	s.demoMu.Lock()
 	defer s.demoMu.Unlock()
+	settingsChanged := false
 	if s.demoSettings != nil {
 		data.Pool.Settings = *s.demoSettings
+		settingsChanged = true
 	}
 	if s.demoClients != nil {
 		data.ClientPols = *s.demoClients
@@ -230,11 +246,61 @@ func (s *Server) demoFor(r *http.Request) DemoData {
 			}
 		}
 	}
-	if active := pool.ActiveOverrides(s.demoOverrides, s.nowFn()); len(active) > 0 {
-		overlayOverrides(data.Pool.Accounts, active, s.nowFn())
-		data.Availability = pool.ComputeAvailability(data.Pool.Accounts, s.nowFn())
+	if settingsChanged && len(data.Pool.Accounts) > 0 {
+		decisions := pool.Decide(demoAccountInputs(data.Pool.Accounts), data.Pool.Settings, now)
+		byName := make(map[string]pool.Decision, len(decisions))
+		for _, d := range decisions {
+			byName[d.Name] = d
+		}
+		for i := range data.Pool.Accounts {
+			if d, ok := byName[data.Pool.Accounts[i].Name]; ok {
+				data.Pool.Accounts[i].State = d.State
+				data.Pool.Accounts[i].Priority = d.Priority
+				data.Pool.Accounts[i].ExcludedModels = d.ExcludedModels
+				data.Pool.Accounts[i].Reason = d.Reason
+				if data.Pool.Accounts[i].Applied != nil {
+					data.Pool.Accounts[i].Applied.Priority = d.Priority
+					data.Pool.Accounts[i].Applied.ExcludedModels = d.ExcludedModels
+				}
+			}
+		}
+		data.Availability = pool.ComputeAvailability(data.Pool.Accounts, now)
+		data.ResetWindows = pool.ComputeResetWindows(data.Pool.Accounts, data.Pool.Settings, now)
+	}
+	if active := pool.ActiveOverrides(s.demoOverrides, now); len(active) > 0 {
+		overlayOverrides(data.Pool.Accounts, active, now)
+		data.Availability = pool.ComputeAvailability(data.Pool.Accounts, now)
 	}
 	return data
+}
+
+func demoAccountInputs(accounts []pool.AccountStatus) []pool.AccountInput {
+	inputs := make([]pool.AccountInput, 0, len(accounts))
+	for _, a := range accounts {
+		var uAt *time.Time
+		if a.UsageAt != nil {
+			if t, err := time.Parse(time.RFC3339, *a.UsageAt); err == nil {
+				uAt = &t
+			}
+		}
+		usage := a.Usage
+		if a.Stale {
+			usage = nil
+		}
+		inputs = append(inputs, pool.AccountInput{
+			Name:          a.Name,
+			DisplayName:   a.DisplayName,
+			Provider:      a.Provider,
+			Email:         a.Email,
+			Models:        a.Models,
+			ModelsError:   a.ModelsError,
+			Usage:         usage,
+			UsageAt:       uAt,
+			Error:         a.Error,
+			LoginRejected: a.LoginRejected,
+		})
+	}
+	return inputs
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -504,6 +570,8 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		clientPols, clientRev, ledger = s.policies.Snapshot()
 	} else {
 		clientSum = []policy.ClientSummary{}
+		clientPols = policy.MutablePoliciesFile{Version: 1, Clients: map[string]policy.MutableClientPolicy{}}
+		ledger = policy.LedgerSnapshot{Version: 1, Day: now.UTC().Format("2006-01-02"), Clients: map[string]policy.ClientCounter{}}
 	}
 
 	activity := []telemetry.ActivityEvent{}
@@ -598,27 +666,58 @@ func (s *Server) handleAnonymizedSnapshot(w http.ResponseWriter, r *http.Request
 	} else if s.pool != nil {
 		snap = s.pool.Snapshot()
 	}
-	// Pseudonymize emails and account IDs for safe bug-report sharing.
+	// Pseudonymize emails, account IDs, display names, and any references inside
+	// reasons/errors for safe bug-report sharing.
+	type scrubPair struct{ raw, repl string }
+	var pairs []scrubPair
+	for i, a := range snap.Accounts {
+		safeID := fmt.Sprintf("%s-account-%d", a.Provider, i+1)
+		safeName := safeID + ".json"
+		safeEmail := fmt.Sprintf("account-%d@example.test", i+1)
+		for _, p := range []scrubPair{
+			{a.Name, safeName},
+			{strings.TrimSuffix(a.Name, ".json"), safeID},
+			{a.ID, safeID},
+			{a.Email, safeEmail},
+			{a.DisplayName, safeID},
+		} {
+			if strings.TrimSpace(p.raw) != "" {
+				pairs = append(pairs, p)
+			}
+		}
+	}
+	// Replace longer tokens first so substrings never shadow full filenames/emails.
+	sort.Slice(pairs, func(i, j int) bool { return len(pairs[i].raw) > len(pairs[j].raw) })
+	scrub := func(s string) string {
+		for _, p := range pairs {
+			if p.raw != "" && strings.Contains(s, p.raw) {
+				s = strings.ReplaceAll(s, p.raw, p.repl)
+			}
+		}
+		return s
+	}
+
 	safeAccounts := make([]map[string]any, 0, len(snap.Accounts))
 	for i, a := range snap.Accounts {
-		safeName := fmt.Sprintf("%s-account-%d.json", a.Provider, i+1)
+		safeID := fmt.Sprintf("%s-account-%d", a.Provider, i+1)
+		safeName := safeID + ".json"
 		safeAccounts = append(safeAccounts, map[string]any{
-			"id":             fmt.Sprintf("%s-account-%d", a.Provider, i+1),
+			"id":             safeID,
 			"name":           safeName,
 			"provider":       a.Provider,
 			"email":          fmt.Sprintf("account-%d@example.test", i+1),
 			"state":          a.State,
 			"priority":       a.Priority,
 			"excludedModels": a.ExcludedModels,
-			"reason":         a.Reason,
+			"reason":         scrub(a.Reason),
 			"applied":        a.Applied,
 			"models":         a.Models,
-			"modelsError":    a.ModelsError,
+			"modelsError":    scrub(a.ModelsError),
 			"usage":          a.Usage,
 			"usageAt":        a.UsageAt,
 			"stale":          a.Stale,
 			"loginRejected":  a.LoginRejected,
-			"error":          a.Error,
+			"error":          scrub(a.Error),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -638,26 +737,18 @@ func (s *Server) handlePolicyPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.demo {
+		now := s.nowFn()
 		d := s.demoFor(r)
-		inputs := make([]pool.AccountInput, 0, len(d.Pool.Accounts))
-		for _, a := range d.Pool.Accounts {
-			now := s.nowFn()
-			inputs = append(inputs, pool.AccountInput{
-				Name: a.Name, DisplayName: a.DisplayName, Provider: a.Provider, Email: a.Email,
-				Models: a.Models, Usage: a.Usage, UsageAt: &now, LoginRejected: a.LoginRejected, Error: a.Error,
-			})
-		}
-		after := pool.Decide(inputs, body.Settings, s.nowFn())
+		after := pool.ApplyOverrides(pool.Decide(demoAccountInputs(d.Pool.Accounts), body.Settings, now), s.currentOverrides(), now)
 		changes := []pool.PolicyChange{}
-		for i, a := range d.Pool.Accounts {
+		for _, a := range d.Pool.Accounts {
 			for _, dec := range after {
-				if dec.Name == a.Name && (dec.Priority != a.Priority || len(dec.ExcludedModels) != len(a.ExcludedModels)) {
+				if dec.Name == a.Name && (dec.Priority != a.Priority || dec.State != a.State || !reflect.DeepEqual(dec.ExcludedModels, a.ExcludedModels)) {
 					changes = append(changes, pool.PolicyChange{
 						Account: a.Name,
 						Before:  pool.Decision{Name: a.Name, Provider: a.Provider, State: a.State, Priority: a.Priority, ExcludedModels: a.ExcludedModels, Reason: a.Reason},
 						After:   dec,
 					})
-					_ = i
 				}
 			}
 		}
@@ -790,7 +881,7 @@ func (s *Server) handleUIConfigSave(w http.ResponseWriter, r *http.Request) {
 		ThemeCSS  *string          `json:"themeCss,omitempty"`
 		CustomCSS *string          `json:"customCss,omitempty"`
 	}
-	if err := readJSONBody(r, &body); err != nil {
+	if err := readJSONBodyLimited(r, &body, maxUIConfigBodyBytes); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -803,12 +894,16 @@ func (s *Server) handleUIConfigSave(w http.ResponseWriter, r *http.Request) {
 }
 
 func readJSONBody(r *http.Request, dst any) error {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxControlBodyBytes+1))
+	return readJSONBodyLimited(r, dst, maxControlBodyBytes)
+}
+
+func readJSONBodyLimited(r *http.Request, dst any, limit int64) error {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
 		return err
 	}
-	if len(raw) > maxControlBodyBytes {
-		return fmt.Errorf("request body exceeds %d bytes", maxControlBodyBytes)
+	if int64(len(raw)) > limit {
+		return fmt.Errorf("request body exceeds %d bytes", limit)
 	}
 	return json.Unmarshal(raw, dst)
 }

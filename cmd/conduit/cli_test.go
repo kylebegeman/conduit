@@ -26,6 +26,11 @@ func TestSplitOverrideArgsOrderAgnostic(t *testing.T) {
 	if len(flags) != 4 {
 		t.Fatalf("unexpected flags: %+v", flags)
 	}
+	// End-of-flags "--" passes dash-prefixed positional args verbatim
+	flags2, rest2 := splitOverrideArgs([]string{"--json", "--", "-literal-name", "-"}, map[string]bool{})
+	if len(flags2) != 1 || len(rest2) != 2 || rest2[0] != "-literal-name" || rest2[1] != "-" {
+		t.Fatalf("unexpected -- split: flags=%+v rest=%+v", flags2, rest2)
+	}
 }
 
 func TestWriteExclusiveSnapshotRefusesOverwriteAndSets0600(t *testing.T) {

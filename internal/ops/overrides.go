@@ -145,7 +145,12 @@ func overrideEnd(req overrideRequest, account pool.AccountStatus, now time.Time)
 }
 
 func (s *Server) handleOverridesGet(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"overrides": s.currentOverrides()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":     1,
+		"service":     s.serviceName,
+		"evaluatedAt": s.nowFn().UTC().Format(time.RFC3339),
+		"overrides":   s.currentOverrides(),
+	})
 }
 
 func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {

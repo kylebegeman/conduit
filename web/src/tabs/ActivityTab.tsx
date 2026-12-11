@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { formatAgo, plural, providerLabel } from "../format";
 import { EmptyState, EventList, Icon, SegmentedControl, StatusDot, type EventListItem } from "../iris/react";
-import { modelProviders } from "../model";
+import { inferProviderFromModel, modelProviders } from "../model";
 import { useConduit } from "../store";
 
 const DOT = { info: "note", warn: "warn", error: "danger" } as const;
@@ -16,7 +16,7 @@ export function ActivityTab() {
     return data.activity
       .filter((event) => show === "all" || event.severity !== "info")
       // An event about no particular model belongs to every provider.
-      .filter((event) => !scope || !event.model || providers.get(event.model) === scope)
+      .filter((event) => !scope || !event.model || inferProviderFromModel(event.model, providers) === scope)
       .map((event) => ({
         id: event.id,
         marker: <StatusDot tone={DOT[event.severity]} />,

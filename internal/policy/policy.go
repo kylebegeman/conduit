@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -150,7 +152,9 @@ func (c *Client) ProcessJSONBody(raw []byte, route string) (outBody []byte, publ
 	}
 
 	var obj map[string]any
-	if jErr := json.Unmarshal(raw, &obj); jErr != nil || obj == nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if jErr := dec.Decode(&obj); jErr != nil || obj == nil {
 		return nil, "", &RefusalError{
 			HTTPStatus: http.StatusBadRequest,
 			Reason:     "policy",
@@ -197,7 +201,7 @@ func (c *Client) ProcessJSONBody(raw []byte, route string) (outBody []byte, publ
 
 	if c.MaxOutputTokens > 0 {
 		if route == "messages" {
-			if cur, ok := asInt(obj["max_tokens"]); !ok || cur > c.MaxOutputTokens {
+			if cur, ok := asInt(obj["max_tokens"]); !ok || cur <= 0 || cur > c.MaxOutputTokens {
 				obj["max_tokens"] = c.MaxOutputTokens
 				mutated = true
 			}
@@ -206,8 +210,13 @@ func (c *Client) ProcessJSONBody(raw []byte, route string) (outBody []byte, publ
 			key := "max_output_tokens"
 			if route == "chat" {
 				key = "max_completion_tokens"
+				// Also cap legacy chat max_tokens if caller supplied one above the ceiling.
+				if cur, ok := asInt(obj["max_tokens"]); ok && cur > c.MaxOutputTokens {
+					obj["max_tokens"] = c.MaxOutputTokens
+					mutated = true
+				}
 			}
-			if cur, ok := asInt(obj[key]); !ok || cur > c.MaxOutputTokens {
+			if cur, ok := asInt(obj[key]); !ok || cur <= 0 || cur > c.MaxOutputTokens {
 				obj[key] = c.MaxOutputTokens
 				mutated = true
 			}
@@ -231,6 +240,14 @@ func (c *Client) ProcessJSONBody(raw []byte, route string) (outBody []byte, publ
 
 func asInt(v any) (int, bool) {
 	switch n := v.(type) {
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			return int(i), true
+		}
+		if f, err := strconv.ParseFloat(n.String(), 64); err == nil {
+			return int(f), true
+		}
+		return 0, false
 	case float64:
 		return int(n), true
 	case int:
@@ -406,14 +423,15 @@ func (m *Manager) HasAuthClients() bool {
 	return false
 }
 
-// DefaultClient returns the configured default client (if any) for unauthenticated loopback mode.
+// DefaultClient returns a race-safe snapshot of the configured default client
+// (if any) for unauthenticated loopback mode.
 func (m *Manager) DefaultClient() *Client {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.defaultClient == "" {
 		return nil
 	}
-	return m.clients[m.defaultClient]
+	return cloneClient(m.clients[m.defaultClient])
 }
 
 // Authenticate finds the client matching rawToken using constant-time SHA-256 comparison.
@@ -433,9 +451,27 @@ func (m *Manager) Authenticate(rawToken string) (*Client, bool) {
 	if matched == nil {
 		return nil, false
 	}
-	// Return a shallow snapshot safe to read outside the lock.
-	cp := *matched
-	return &cp, true
+	return cloneClient(matched), true
+}
+
+func cloneClient(cl *Client) *Client {
+	if cl == nil {
+		return nil
+	}
+	cp := *cl
+	if cl.AllowedModels != nil {
+		s := append([]string(nil), (*cl.AllowedModels)...)
+		cp.AllowedModels = &s
+	}
+	if len(cl.Routes) > 0 {
+		cp.Routes = make(map[string]struct{}, len(cl.Routes))
+		for k := range cl.Routes {
+			cp.Routes[k] = struct{}{}
+		}
+	}
+	cp.ForbidModelSubstring = append([]string(nil), cl.ForbidModelSubstring...)
+	cp.ProviderPins = copyStringMap(cl.ProviderPins)
+	return &cp
 }
 
 // SetDraining toggles maintenance admission refusal for graceful draining.
@@ -546,7 +582,8 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 		if effectiveReserve < 0 {
 			effectiveReserve = 0
 		}
-		if counter.Tokens+counter.ReservedTokens+effectiveReserve > tokPerDay {
+		spent := counter.Tokens + counter.ReservedTokens
+		if spent >= tokPerDay || spent+effectiveReserve > tokPerDay {
 			return nil, &RefusalError{
 				HTTPStatus: http.StatusTooManyRequests,
 				Reason:     "tokens",
@@ -678,47 +715,106 @@ func (m *Manager) ApplyMutablePolicies(candidate MutablePoliciesFile, expectedRe
 	if expectedRevision != "" && expectedRevision != m.revision {
 		return "", fmt.Errorf("policy revision conflict: expected %s, current %s", expectedRevision, m.revision)
 	}
+	if err := m.validateMutableLocked(candidate, false); err != nil {
+		return "", err
+	}
+
+	// Build the resulting full snapshot and persist atomically before committing
+	// in-memory changes so a failed disk write never leaves memory diverged.
+	nextFile := m.mergeMutableLocked(candidate)
+	if m.policiesPath != "" {
+		data, err := json.MarshalIndent(nextFile, "", "  ")
+		if err != nil {
+			return "", err
+		}
+		if err := atomicWriteFile(m.policiesPath, data, 0o600); err != nil {
+			return "", err
+		}
+	}
+
+	m.commitMutableLocked(nextFile)
+	m.revision = m.computeRevisionLocked()
+	return m.revision, nil
+}
+
+func (m *Manager) validateMutableLocked(candidate MutablePoliciesFile, ignoreUnknown bool) error {
 	if candidate.MaxConcurrent < 0 || candidate.InteractiveReserved < 0 {
-		return "", errors.New("concurrency limits cannot be negative")
+		return errors.New("concurrency limits cannot be negative")
 	}
 	if candidate.InteractiveReserved > 0 && (candidate.MaxConcurrent == 0 || candidate.InteractiveReserved > candidate.MaxConcurrent) {
-		return "", errors.New("interactiveReserved requires maxConcurrent >= interactiveReserved")
+		return errors.New("interactiveReserved requires maxConcurrent >= interactiveReserved")
 	}
 	for name, pol := range candidate.Clients {
 		existing, ok := m.clients[name]
 		if !ok {
-			return "", fmt.Errorf("unknown client %q", name)
+			if ignoreUnknown {
+				continue
+			}
+			return fmt.Errorf("unknown client %q", name)
 		}
 		if pol.Credits != "" && pol.Credits != "inherit" && pol.Credits != "preserve" {
-			return "", fmt.Errorf("client %q credits must be inherit or preserve", name)
+			return fmt.Errorf("client %q credits must be inherit or preserve", name)
 		}
 		if pol.MaxConcurrent < 0 || pol.RequestsPerDay < 0 || pol.TokensPerDay < 0 || pol.MaxOutputTokens < 0 {
-			return "", fmt.Errorf("client %q numeric limits cannot be negative", name)
+			return fmt.Errorf("client %q numeric limits cannot be negative", name)
 		}
 		// Never allow saving forbidden substrings into allowedModels.
 		if pol.AllowedModels != nil {
 			for _, model := range *pol.AllowedModels {
 				lower := strings.ToLower(model)
 				for _, forbid := range existing.ForbidModelSubstring {
-					if strings.Contains(lower, strings.ToLower(forbid)) {
-						return "", fmt.Errorf("client %q forbids model %q", name, model)
+					if f := strings.ToLower(strings.TrimSpace(forbid)); f != "" && strings.Contains(lower, f) {
+						return fmt.Errorf("client %q forbids model %q", name, model)
 					}
 				}
 			}
 		}
 	}
+	return nil
+}
 
-	m.maxConcurrent = candidate.MaxConcurrent
-	m.interactiveReserved = candidate.InteractiveReserved
+func (m *Manager) mergeMutableLocked(candidate MutablePoliciesFile) MutablePoliciesFile {
+	next := m.currentMutableLocked()
+	next.MaxConcurrent = candidate.MaxConcurrent
+	next.InteractiveReserved = candidate.InteractiveReserved
 	for name, pol := range candidate.Clients {
-		cl := m.clients[name]
+		cur, ok := next.Clients[name]
+		if !ok {
+			continue
+		}
+		if pol.AllowedModels != nil {
+			cp := append([]string(nil), (*pol.AllowedModels)...)
+			cur.AllowedModels = &cp
+		} else {
+			cur.AllowedModels = nil
+		}
+		if pol.Credits != "" {
+			cur.Credits = pol.Credits
+		}
+		cur.MaxConcurrent = pol.MaxConcurrent
+		cur.RequestsPerDay = pol.RequestsPerDay
+		cur.TokensPerDay = pol.TokensPerDay
+		cur.MaxOutputTokens = pol.MaxOutputTokens
+		next.Clients[name] = cur
+	}
+	return next
+}
+
+func (m *Manager) commitMutableLocked(next MutablePoliciesFile) {
+	m.maxConcurrent = next.MaxConcurrent
+	m.interactiveReserved = next.InteractiveReserved
+	for name, pol := range next.Clients {
+		cl, ok := m.clients[name]
+		if !ok {
+			continue
+		}
 		if pol.AllowedModels != nil {
 			cp := append([]string(nil), (*pol.AllowedModels)...)
 			cl.AllowedModels = &cp
 		} else {
 			cl.AllowedModels = nil
 		}
-		if pol.Credits != "" {
+		if pol.Credits == "inherit" || pol.Credits == "preserve" {
 			cl.Credits = pol.Credits
 		}
 		cl.MaxConcurrent = pol.MaxConcurrent
@@ -726,11 +822,6 @@ func (m *Manager) ApplyMutablePolicies(candidate MutablePoliciesFile, expectedRe
 		cl.TokensPerDay = pol.TokensPerDay
 		cl.MaxOutputTokens = pol.MaxOutputTokens
 	}
-	m.revision = m.computeRevisionLocked()
-	if err := m.saveMutablePoliciesLocked(); err != nil {
-		return "", err
-	}
-	return m.revision, nil
 }
 
 // ClientSummaries returns non-secret metadata for every configured client.
@@ -815,6 +906,7 @@ func (m *Manager) loadLedgerLocked() {
 		return
 	}
 	// Recover abandoned active reservations from prior crashes while retaining conservative charges.
+	recovered := false
 	for name, c := range saved.Clients {
 		if c.Active > 0 || c.ReservedTokens > 0 {
 			saved.RecoveredReservations += c.Active
@@ -822,6 +914,7 @@ func (m *Manager) loadLedgerLocked() {
 			c.Active = 0
 			c.ReservedTokens = 0
 			saved.Clients[name] = c
+			recovered = true
 		}
 	}
 	m.ledger = saved
@@ -829,6 +922,10 @@ func (m *Manager) loadLedgerLocked() {
 		if _, ok := m.ledger.Clients[name]; !ok {
 			m.ledger.Clients[name] = ClientCounter{}
 		}
+	}
+	if recovered {
+		m.ledger.UpdatedAt = m.nowFn().UTC().Format(time.RFC3339)
+		m.saveLedgerLocked()
 	}
 }
 
@@ -880,36 +977,10 @@ func (m *Manager) loadMutablePoliciesLocked() {
 	if err := json.Unmarshal(raw, &saved); err != nil {
 		return
 	}
-	m.maxConcurrent = saved.MaxConcurrent
-	m.interactiveReserved = saved.InteractiveReserved
-	for name, pol := range saved.Clients {
-		cl, ok := m.clients[name]
-		if !ok {
-			continue
-		}
-		if pol.AllowedModels != nil {
-			cp := append([]string(nil), (*pol.AllowedModels)...)
-			cl.AllowedModels = &cp
-		}
-		if pol.Credits == "inherit" || pol.Credits == "preserve" {
-			cl.Credits = pol.Credits
-		}
-		cl.MaxConcurrent = pol.MaxConcurrent
-		cl.RequestsPerDay = pol.RequestsPerDay
-		cl.TokensPerDay = pol.TokensPerDay
-		cl.MaxOutputTokens = pol.MaxOutputTokens
+	if err := m.validateMutableLocked(saved, true); err != nil {
+		return
 	}
-}
-
-func (m *Manager) saveMutablePoliciesLocked() error {
-	if m.policiesPath == "" {
-		return nil
-	}
-	data, err := json.MarshalIndent(m.currentMutableLocked(), "", "  ")
-	if err != nil {
-		return err
-	}
-	return atomicWriteFile(m.policiesPath, data, 0o600)
+	m.commitMutableLocked(m.mergeMutableLocked(saved))
 }
 
 func (m *Manager) computeRevisionLocked() string {

@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
+	"net"
 	"net/http"
 	"regexp"
 	"sort"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/router"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
@@ -31,16 +34,18 @@ var geminiPathRe = regexp.MustCompile(`^/v1beta/models/(gemini-[a-zA-Z0-9._-]{1,
 
 // GatewayOptions configures a full multi-upstream, multi-client Conduit proxy listener.
 type GatewayOptions struct {
-	Config         *config.FileConfig
-	Router         *router.Router
-	Policies       *policy.Manager
-	Cooldowns      *CooldownTracker
-	Telemetry      *telemetry.Store
-	Logger         *slog.Logger
-	AllowedOrigins []string
-	RequireAuth    bool
-	Restricted     bool
-	MaxBodyBytes   int64
+	Config              *config.FileConfig
+	Router              *router.Router
+	Policies            *policy.Manager
+	Cooldowns           *CooldownTracker
+	Telemetry           *telemetry.Store
+	Pool                *pool.Controller
+	Logger              *slog.Logger
+	AllowedOrigins      []string
+	AllowPrivateNetwork *bool
+	RequireAuth         bool
+	Restricted          bool
+	MaxBodyBytes        int64
 }
 
 // Server implements Conduit's multi-upstream, multi-client AI proxy gateway
@@ -51,6 +56,7 @@ type Server struct {
 	router          *router.Router
 	policies        *policy.Manager
 	telemetry       *telemetry.Store
+	pool            *pool.Controller
 	client          *http.Client // primary upstream client (retained for compatibility & tests)
 	cors            CORSConfig
 	cooldowns       *CooldownTracker
@@ -77,14 +83,15 @@ func NewServer(cfg config.Config, client *http.Client, log *slog.Logger) (*Serve
 		return nil, err
 	}
 	return NewGateway(GatewayOptions{
-		Config:         fc,
-		Router:         rtr,
-		Policies:       mgr,
-		Cooldowns:      NewCooldownTracker(nil),
-		Logger:         log,
-		AllowedOrigins: fc.Listeners.Local.CORS.AllowedOrigins,
-		RequireAuth:    fc.Listeners.Local.RequireAuth,
-		MaxBodyBytes:   fc.Listeners.Local.MaxBodyBytes,
+		Config:              fc,
+		Router:              rtr,
+		Policies:            mgr,
+		Cooldowns:           NewCooldownTracker(nil),
+		Logger:              log,
+		AllowedOrigins:      fc.Listeners.Local.CORS.AllowedOrigins,
+		AllowPrivateNetwork: fc.Listeners.Local.CORS.AllowPrivateNetwork,
+		RequireAuth:         fc.Listeners.Local.RequireAuth,
+		MaxBodyBytes:        fc.Listeners.Local.MaxBodyBytes,
 	})
 }
 
@@ -119,8 +126,9 @@ func NewGateway(opts GatewayOptions) (*Server, error) {
 		router:          opts.Router,
 		policies:        opts.Policies,
 		telemetry:       opts.Telemetry,
+		pool:            opts.Pool,
 		client:          defaultClient,
-		cors:            NewCORSConfig(opts.AllowedOrigins),
+		cors:            NewCORSConfigWithOptions(opts.AllowedOrigins, opts.AllowPrivateNetwork),
 		cooldowns:       cooldowns,
 		log:             logger,
 		requireAuthFlag: opts.RequireAuth,
@@ -212,7 +220,11 @@ func (s *Server) withAuth(route string, next authedHandler) http.HandlerFunc {
 				},
 			})
 			return
-		} else if s.policies != nil {
+		}
+		// When auth is not required (loopback default_client mode), always bind the
+		// configured default_client even if the caller supplied an unrecognized SDK
+		// placeholder bearer token so client policies and budgets cannot be bypassed.
+		if cl == nil && s.policies != nil {
 			cl = s.policies.DefaultClient()
 		}
 
@@ -332,9 +344,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 			authRequired = true
 		}
 	}
+	serviceName := "conduit"
+	if s.fc != nil && s.fc.Compat.SwitchboardAPI {
+		serviceName = "switchboard"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":              !draining,
-		"service":         "conduit",
+		"service":         serviceName,
 		"version":         Version,
 		"upstreamHost":    upstreamHost,
 		"upstreams":       upstreams,
@@ -396,6 +412,19 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, client *po
 
 	list := make([]modelEntry, 0, len(seen))
 	for _, entry := range seen {
+		if client != nil && len(client.ForbidModelSubstring) > 0 {
+			lower := strings.ToLower(entry.ID)
+			forbidden := false
+			for _, sub := range client.ForbidModelSubstring {
+				if s := strings.ToLower(strings.TrimSpace(sub)); s != "" && strings.Contains(lower, s) {
+					forbidden = true
+					break
+				}
+			}
+			if forbidden {
+				continue
+			}
+		}
 		list = append(list, entry)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
@@ -509,8 +538,24 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		maxBody = client.MaxBodyBytes
 	}
 
+	var rc *http.ResponseController
+	if s.fc != nil && s.fc.Timeouts.BodyRead.Duration > 0 {
+		rc = http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(s.fc.Timeouts.BodyRead.Duration))
+	}
 	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if rc != nil {
+		_ = rc.SetReadDeadline(time.Time{})
+	}
 	if err != nil {
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			s.recordRefusal(start, r, clientName, device, threadKey, "http", presetModel, http.StatusRequestTimeout, "policy")
+			writeJSON(w, http.StatusRequestTimeout, map[string]any{
+				"error": map[string]any{"message": "Timed out reading request body.", "type": "request_timeout"},
+			})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"error": map[string]any{"message": "Could not read request body.", "type": "invalid_request_error"},
 		})
@@ -550,14 +595,25 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		return
 	}
 
+	// Enforce client credits="preserve" fail-closed against credit-only pooled models.
+	if blocked, retrySec := s.creditPreserveBlocked(client, modelKey); blocked {
+		s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, http.StatusTooManyRequests, "policy")
+		if retrySec > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(retrySec))
+		}
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error": map[string]any{
+				"message": fmt.Sprintf("Model %q currently requires paid credits, which client policy preserves.", modelKey),
+				"type":    "credits_preserve",
+			},
+		})
+		return
+	}
+
 	// Enforce concurrency limits, interactive slot reservations, and UTC daily budgets.
 	var lease *policy.Lease
 	if s.policies != nil {
-		// Conservative pre-attempt reservation when token budgets are enabled.
-		var reserve int64
-		if client != nil && client.TokensPerDay > 0 {
-			reserve = 100_000
-		}
+		reserve := estimateTokenReserve(client, len(forwardBody))
 		var rErr *policy.RefusalError
 		lease, rErr = s.policies.Admit(client, reserve)
 		if rErr != nil {
@@ -587,7 +643,10 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		targetURL = up.RootURL(upstreamTarget)
 	}
 
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, targetURL, bytes.NewReader(forwardBody))
+	upCtx, upCancel := context.WithCancel(r.Context())
+	defer upCancel()
+
+	upReq, err := http.NewRequestWithContext(upCtx, http.MethodPost, targetURL, bytes.NewReader(forwardBody))
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error": map[string]any{"message": "Could not construct upstream request.", "type": "proxy_error"},
@@ -663,12 +722,17 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 
 	var usage telemetry.TokenUsage
 	var observedTier string
-	aborted := false
-	if isSSE {
-		aborted = streamBodyWithUsage(w, resp.Body, &usage, &observedTier)
-	} else {
-		aborted = copyJSONWithUsage(w, resp.Body, &usage, &observedTier)
+	var streamIdle time.Duration
+	if s.fc != nil {
+		streamIdle = s.fc.Timeouts.StreamIdle.Duration
 	}
+	var upstreamAborted, clientClosed bool
+	if isSSE {
+		upstreamAborted, clientClosed = streamBodyWithUsage(w, resp.Body, &usage, &observedTier, streamIdle, upCancel)
+	} else {
+		upstreamAborted, clientClosed = copyJSONWithUsage(w, resp.Body, &usage, &observedTier, streamIdle, upCancel)
+	}
+	aborted := upstreamAborted || clientClosed
 
 	if s.telemetry != nil && (routeName == "responses" || routeName == "chat") && modelKey != "" && (requestedTier != "" || observedTier != "") {
 		reqTier := requestedTier
@@ -755,9 +819,53 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		},
 	})
 
-	if aborted {
+	if upstreamAborted {
 		panic(http.ErrAbortHandler)
 	}
+}
+
+func (s *Server) creditPreserveBlocked(client *policy.Client, modelKey string) (blocked bool, retryAfterSec int) {
+	if client == nil || client.Credits != "preserve" || s.pool == nil || modelKey == "" {
+		return false, 0
+	}
+	now := time.Now()
+	avail := pool.ComputeAvailability(s.pool.Snapshot().Accounts, now)
+	for _, m := range avail {
+		if m.ID == modelKey {
+			if m.State == "restricted" {
+				if m.NextResetAt != nil {
+					if rem := time.Until(time.UnixMilli(*m.NextResetAt)); rem > 0 {
+						retryAfterSec = int(math.Ceil(rem.Seconds()))
+					}
+				}
+				return true, retryAfterSec
+			}
+			break
+		}
+	}
+	return false, 0
+}
+
+func estimateTokenReserve(client *policy.Client, bodyBytes int) int64 {
+	if client == nil || client.TokensPerDay <= 0 {
+		return 0
+	}
+	estIn := int64(bodyBytes/4) + 1
+	estOut := int64(client.MaxOutputTokens)
+	if estOut <= 0 {
+		estOut = 4096
+	}
+	reserve := estIn + estOut
+	if reserve > 100_000 {
+		reserve = 100_000
+	}
+	// Never let the conservative pre-attempt hold exceed a small client's daily budget
+	// so clients configured with modest budgets (< 100k tokens/day) can still execute.
+	budgetCap := max(int64(1), client.TokensPerDay/4)
+	if reserve > budgetCap {
+		reserve = budgetCap
+	}
+	return reserve
 }
 
 func (s *Server) applyUpstreamHeaders(upReq, incoming *http.Request, up *router.Upstream, client *policy.Client, hasJSONBody, isGemini bool) {
@@ -812,9 +920,11 @@ func (s *Server) applyUpstreamHeaders(upReq, incoming *http.Request, up *router.
 
 	if outKey != "" {
 		upReq.Header.Set("Authorization", "Bearer "+outKey)
-		if !isGemini && (strings.HasSuffix(upReq.URL.Path, "/messages") ||
+		if isGemini {
+			upReq.Header.Set("x-goog-api-key", outKey)
+		} else if strings.HasSuffix(upReq.URL.Path, "/messages") ||
 			strings.HasSuffix(upReq.URL.Path, "/messages/count_tokens") ||
-			upReq.Header.Get("anthropic-version") != "") {
+			upReq.Header.Get("anthropic-version") != "" {
 			upReq.Header.Set("x-api-key", outKey)
 		}
 	} else if !s.requireAuthFlag && (s.policies == nil || !s.policies.HasAuthClients()) {
@@ -835,15 +945,23 @@ func (s *Server) applyUpstreamHeaders(upReq, incoming *http.Request, up *router.
 // streamBodyWithUsage streams SSE bytes token-by-token with zero buffering while
 // opportunistically extracting numeric usage counters and observed service_tier
 // metadata from "data: {...}" lines.
-// Returns true if the upstream read aborted prematurely (not io.EOF).
-func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage, observedTier *string) bool {
+// Returns (upstreamAborted, clientClosed).
+func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage, observedTier *string, idleTimeout time.Duration, cancel context.CancelFunc) (upstreamAborted, clientClosed bool) {
+	var timer *time.Timer
+	if idleTimeout > 0 && cancel != nil {
+		timer = time.AfterFunc(idleTimeout, cancel)
+		defer timer.Stop()
+	}
 	flusher, canFlush := w.(http.Flusher)
 	reader := bufio.NewReaderSize(src, 8192)
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
+			if timer != nil {
+				timer.Reset(idleTimeout)
+			}
 			if bytes.HasPrefix(line, []byte("data:")) {
-				hasUsage := bytes.Contains(line, []byte("usage"))
+				hasUsage := bytes.Contains(line, []byte("usage")) || bytes.Contains(line, []byte("usageMetadata"))
 				hasTier := observedTier != nil && *observedTier == "" && bytes.Contains(line, []byte("service_tier"))
 				if hasUsage || hasTier {
 					payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
@@ -858,7 +976,7 @@ func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.
 				}
 			}
 			if _, wErr := w.Write(line); wErr != nil {
-				return false
+				return false, true
 			}
 			if canFlush {
 				flusher.Flush()
@@ -866,28 +984,41 @@ func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.
 		}
 		if err != nil {
 			if err != io.EOF {
-				return true
+				return true, false
 			}
-			return false
+			return false, false
 		}
 	}
 }
 
-func copyJSONWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage, observedTier *string) bool {
+func copyJSONWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage, observedTier *string, idleTimeout time.Duration, cancel context.CancelFunc) (upstreamAborted, clientClosed bool) {
+	var timer *time.Timer
+	if idleTimeout > 0 && cancel != nil {
+		timer = time.AfterFunc(idleTimeout, cancel)
+		defer timer.Stop()
+	}
 	flusher, canFlush := w.(http.Flusher)
 	buf := make([]byte, 8192)
 	// Keep only a bounded transient buffer (<= 256 KiB) strictly in-memory for
 	// JSON usage and service_tier extraction; never logged or stored.
 	var sniff bytes.Buffer
+	overflowed := false
 	const maxSniff = 256 << 10
 	for {
 		n, err := src.Read(buf)
 		if n > 0 {
-			if sniff.Len()+n <= maxSniff {
-				sniff.Write(buf[:n])
+			if timer != nil {
+				timer.Reset(idleTimeout)
+			}
+			if !overflowed {
+				if sniff.Len()+n <= maxSniff {
+					sniff.Write(buf[:n])
+				} else {
+					overflowed = true
+				}
 			}
 			if _, wErr := w.Write(buf[:n]); wErr != nil {
-				return false
+				return false, true
 			}
 			if canFlush {
 				flusher.Flush()
@@ -895,16 +1026,16 @@ func copyJSONWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.To
 		}
 		if err != nil {
 			if err != io.EOF {
-				return true
+				return true, false
 			}
-			if sniff.Len() > 0 && sniff.Len() <= maxSniff {
+			if !overflowed && sniff.Len() > 0 {
 				b := sniff.Bytes()
 				telemetry.ExtractUsageFromJSON(b, usage)
 				if observedTier != nil && *observedTier == "" {
 					*observedTier = telemetry.ExtractServiceTier(b)
 				}
 			}
-			return false
+			return false, false
 		}
 	}
 }

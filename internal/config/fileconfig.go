@@ -153,13 +153,29 @@ type UpstreamConfig struct {
 }
 
 type PoolControllerConfig struct {
-	Enabled                         bool     `yaml:"enabled" json:"enabled"`
-	Interval                        Duration `yaml:"interval,omitempty" json:"interval,omitempty"`
-	CreditModels                    []string `yaml:"credit_models,omitempty" json:"creditModels,omitempty"`
-	ClaudeRequireExtraUsageDisabled bool     `yaml:"claude_require_extra_usage_disabled,omitempty" json:"claudeRequireExtraUsageDisabled,omitempty"`
-	ResetWindowAlertsEnabled        bool     `yaml:"reset_window_alerts,omitempty" json:"resetWindowAlerts,omitempty"`
-	ResetWindowLeadMinutes          int      `yaml:"reset_window_lead_minutes,omitempty" json:"resetWindowLeadMinutes,omitempty"`
-	ResetWindowMinRemainingPercent  int      `yaml:"reset_window_min_remaining_percent,omitempty" json:"resetWindowMinRemainingPercent,omitempty"`
+	Enabled                         bool      `yaml:"enabled" json:"enabled"`
+	Interval                        Duration  `yaml:"interval,omitempty" json:"interval,omitempty"`
+	CreditModels                    *[]string `yaml:"credit_models,omitempty" json:"creditModels,omitempty"`
+	ClaudeRequireExtraUsageDisabled *bool     `yaml:"claude_require_extra_usage_disabled,omitempty" json:"claudeRequireExtraUsageDisabled,omitempty"`
+	ResetWindowAlertsEnabled        *bool     `yaml:"reset_window_alerts,omitempty" json:"resetWindowAlerts,omitempty"`
+	ResetWindowLeadMinutes          int       `yaml:"reset_window_lead_minutes,omitempty" json:"resetWindowLeadMinutes,omitempty"`
+	ResetWindowMinRemainingPercent  int       `yaml:"reset_window_min_remaining_percent,omitempty" json:"resetWindowMinRemainingPercent,omitempty"`
+}
+
+// RequireClaudeExtraUsageDisabled defaults to true (fail-closed) when omitted in YAML.
+func (p PoolControllerConfig) RequireClaudeExtraUsageDisabled() bool {
+	if p.ClaudeRequireExtraUsageDisabled == nil {
+		return true
+	}
+	return *p.ClaudeRequireExtraUsageDisabled
+}
+
+// ResetWindowAlerts defaults to true when omitted in YAML.
+func (p PoolControllerConfig) ResetWindowAlerts() bool {
+	if p.ResetWindowAlertsEnabled == nil {
+		return true
+	}
+	return *p.ResetWindowAlertsEnabled
 }
 
 type RouteRule struct {
@@ -250,6 +266,9 @@ func LoadFile(path string) (*FileConfig, error) {
 		return nil, fmt.Errorf("parse config %q: %w", resolved, err)
 	}
 	cfg.ConfigPath = resolved
+	if strings.TrimSpace(cfg.StateDir) == "" {
+		cfg.StateDir = DefaultStateDir()
+	}
 	cfg.ApplyDefaults()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -339,6 +358,11 @@ func (fc *FileConfig) ApplyDefaults() {
 	}
 	if len(fc.Listeners.Local.CORS.AllowedOrigins) == 0 {
 		fc.Listeners.Local.CORS.AllowedOrigins = append([]string(nil), DefaultAllowedOrigins...)
+	}
+	for i := range fc.Listeners.Restricted {
+		if fc.Listeners.Restricted[i].MaxBodyBytes == 0 {
+			fc.Listeners.Restricted[i].MaxBodyBytes = fc.Listeners.Local.MaxBodyBytes
+		}
 	}
 	if fc.Listeners.Control.UIOverridesDir != "" {
 		fc.Listeners.Control.UIOverridesDir = ExpandPath(fc.Listeners.Control.UIOverridesDir)
@@ -444,9 +468,18 @@ func (fc *FileConfig) Validate() error {
 		}
 		seenAddrs[fc.Listeners.Control.Addr] = "control"
 	}
+	seenRestrictedNames := make(map[string]struct{}, len(fc.Listeners.Restricted))
 	for i, rl := range fc.Listeners.Restricted {
-		if strings.TrimSpace(rl.Name) == "" || strings.TrimSpace(rl.Addr) == "" {
+		name := strings.TrimSpace(rl.Name)
+		if name == "" || strings.TrimSpace(rl.Addr) == "" {
 			return fmt.Errorf("listeners.restricted[%d] requires name and addr", i)
+		}
+		if _, dup := seenRestrictedNames[name]; dup {
+			return fmt.Errorf("duplicate restricted listener name %q", name)
+		}
+		seenRestrictedNames[name] = struct{}{}
+		if rl.MaxBodyBytes < 0 {
+			return fmt.Errorf("restricted listener %q max_body_bytes cannot be negative", name)
 		}
 		if prev, dup := seenAddrs[rl.Addr]; dup {
 			return fmt.Errorf("restricted listener %q addr %q conflicts with %s", rl.Name, rl.Addr, prev)

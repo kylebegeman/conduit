@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,5 +150,95 @@ func TestClientAuthIsolationAllowlistPinningAndInteractiveSlots(t *testing.T) {
 	newRev, err := mgr.ApplyMutablePolicies(pols, rev)
 	if err != nil || newRev == rev {
 		t.Fatalf("ApplyMutablePolicies: rev=%q err=%v", newRev, err)
+	}
+}
+
+func TestAllowedModelsClearSurvivesRestartAndDefaultClientRaceSafety(t *testing.T) {
+	dir := t.TempDir()
+	initial := []string{"gpt-6.2-sol"}
+	fc := &config.FileConfig{
+		Version:  1,
+		StateDir: dir,
+		Listeners: config.ListenersConfig{
+			Local: config.LocalListenerConfig{Addr: "127.0.0.1:8317", DefaultClient: "personal"},
+		},
+		Upstreams: map[string]config.UpstreamConfig{
+			"cliproxy": {Kind: "cliproxyapi", URL: "http://127.0.0.1:8316"},
+		},
+		Clients: map[string]config.ClientConfig{
+			"personal": {
+				Key:              "personal-key",
+				Interactive:      true,
+				AllowedModels:    &initial,
+				MaxOutputTokens:  1024,
+				CanonicalizeJSON: true,
+			},
+		},
+	}
+	fc.ApplyDefaults()
+
+	mgr1, err := NewManager(context.Background(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify 64-bit integer precision and legacy max_tokens capping in ProcessJSONBody
+	def := mgr1.DefaultClient()
+	canon, _, rErr := def.ProcessJSONBody([]byte(`{"model":"gpt-6.2-sol","seed":9007199254740993,"max_tokens":5000}`), "chat")
+	if rErr != nil {
+		t.Fatalf("ProcessJSONBody: %+v", rErr)
+	}
+	if !strings.Contains(string(canon), "9007199254740993") {
+		t.Fatalf("64-bit integer corrupted during canonicalization: %s", canon)
+	}
+	if !strings.Contains(string(canon), `"max_tokens":1024`) || !strings.Contains(string(canon), `"max_completion_tokens":1024`) {
+		t.Fatalf("expected chat max_tokens and max_completion_tokens capped at 1024: %s", canon)
+	}
+
+	// Clear allowedModels to nil (full catalog) and verify it survives restart
+	pols, rev, _ := mgr1.Snapshot()
+	p := pols.Clients["personal"]
+	p.AllowedModels = nil
+	pols.Clients["personal"] = p
+	if _, err := mgr1.ApplyMutablePolicies(pols, rev); err != nil {
+		t.Fatalf("ApplyMutablePolicies clear allowlist: %v", err)
+	}
+
+	// Race test: concurrent DefaultClient reads and ApplyMutablePolicies writes
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 40; i++ {
+			cl := mgr1.DefaultClient()
+			if cl != nil {
+				_, _ = cl.ValidateModel("gpt-6.2-sol")
+				_ = cl.Credits
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			cur, r, _ := mgr1.Snapshot()
+			cp := cur.Clients["personal"]
+			if i%2 == 0 {
+				cp.Credits = "preserve"
+			} else {
+				cp.Credits = "inherit"
+			}
+			cur.Clients["personal"] = cp
+			_, _ = mgr1.ApplyMutablePolicies(cur, r)
+		}
+	}()
+	wg.Wait()
+
+	// Restart Manager and confirm cleared allowedModels (nil) was NOT reverted to config.yaml list
+	mgr2, err := NewManager(context.Background(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cl := mgr2.DefaultClient(); cl == nil || cl.AllowedModels != nil {
+		t.Fatalf("expected cleared allowedModels=nil to survive restart, got %+v", cl)
 	}
 }

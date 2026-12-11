@@ -8,22 +8,29 @@ import type { ClientSummary, MutableClientPolicy, MutablePoliciesFile } from "..
 /** Who may use the gateway, which models they get, and how much per day. */
 export function ClientsSettings() {
   const { data, scenario, notify, reload } = useConduit();
-  const saved = data.clientPolicy;
+  const saved: MutablePoliciesFile = {
+    ...(data.clientPolicy ?? { version: 1, maxConcurrent: 0, interactiveReserved: 0 }),
+    clients: data.clientPolicy?.clients ?? {},
+  };
   const [draft, setDraft] = useState<MutablePoliciesFile>(saved);
+  const [modelInputs, setModelInputs] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
 
   const savedKey = JSON.stringify(saved);
   useEffect(() => {
-    if (!dirty) setDraft(saved);
+    if (!dirty) {
+      setDraft(saved);
+      setModelInputs({});
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedKey]);
 
   const patchClient = (name: string, change: Partial<MutableClientPolicy>) =>
     setDraft((current) => ({
       ...current,
-      clients: { ...current.clients, [name]: { ...policyFor(current, name, data.clients), ...change } },
+      clients: { ...(current.clients ?? {}), [name]: { ...policyFor(current, name, data.clients), ...change } },
     }));
 
   async function save() {
@@ -82,8 +89,10 @@ export function ClientsSettings() {
         ) : (
           data.clients.map((client) => {
             const policy = policyFor(draft, client.name, data.clients);
-            const used = data.ledger.clients[client.name];
+            const used = data.ledger?.clients?.[client.name];
             const open = editing === client.name;
+            const modelText =
+              modelInputs[client.name] ?? (policy.allowedModels === null ? "" : policy.allowedModels.join(", "));
             return (
               <SettingsRow
                 key={client.name}
@@ -120,10 +129,12 @@ export function ClientsSettings() {
                       <input
                         className="iris-field cd-input"
                         placeholder="Every model"
-                        value={policy.allowedModels === null ? "" : policy.allowedModels.join(", ")}
+                        value={modelText}
                         onChange={(event) => {
-                          const models = event.target.value.split(",").map((item) => item.trim()).filter(Boolean);
-                          patchClient(client.name, { allowedModels: event.target.value.trim() ? models : null });
+                          const raw = event.target.value;
+                          setModelInputs((current) => ({ ...current, [client.name]: raw }));
+                          const models = raw.split(",").map((item) => item.trim()).filter(Boolean);
+                          patchClient(client.name, { allowedModels: models.length > 0 ? models : null });
                         }}
                       />
                       <span className="iris-help">Separate model names with commas. Leave it empty for every model.</span>
@@ -182,7 +193,14 @@ export function ClientsSettings() {
           status="You have unsaved client changes."
           actions={
             <>
-              <Button onClick={() => setDraft(saved)}>Discard</Button>
+              <Button
+                onClick={() => {
+                  setDraft(saved);
+                  setModelInputs({});
+                }}
+              >
+                Discard
+              </Button>
               <Button variant="primary" pending={saving} pendingLabel="Saving" onClick={() => void save()}>
                 Save
               </Button>
@@ -195,7 +213,7 @@ export function ClientsSettings() {
 }
 
 function policyFor(file: MutablePoliciesFile, name: string, clients: readonly ClientSummary[]): MutableClientPolicy {
-  const existing = file.clients[name];
+  const existing = file.clients?.[name];
   if (existing) return existing;
   const summary = clients.find((client) => client.name === name);
   return {

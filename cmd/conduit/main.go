@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -251,8 +252,18 @@ func runServe(args []string) {
 		fc.Timeouts.DrainShutdown.Duration = time.Duration(*drainSec) * time.Second
 	}
 
-	// Start any managed local upstream binaries (e.g. CLIProxyAPI).
-	for name, uc := range fc.Upstreams {
+	// Start any managed local upstream binaries (e.g. CLIProxyAPI). Keep them alive
+	// through active-stream draining and stop them only after HTTP servers shut down.
+	managedCtx, managedCancel := context.WithCancel(context.Background())
+	defer managedCancel()
+	upstreamNames := make([]string, 0, len(fc.Upstreams))
+	for name := range fc.Upstreams {
+		upstreamNames = append(upstreamNames, name)
+	}
+	sort.Strings(upstreamNames)
+	hasManaged := false
+	for _, name := range upstreamNames {
+		uc := fc.Upstreams[name]
 		if uc.Managed {
 			supArgs := append([]string(nil), uc.Args...)
 			if uc.Config != "" && len(supArgs) == 0 {
@@ -263,10 +274,11 @@ func runServe(args []string) {
 				bin = "cliproxyapi"
 			}
 			sup := &service.ManagedUpstream{Name: name, Binary: bin, Args: supArgs, Log: logger}
-			if err := sup.Start(ctx); err != nil {
+			if err := sup.Start(managedCtx); err != nil {
 				logger.Error("could not start managed upstream", "upstream", name, "err", err)
 				os.Exit(1)
 			}
+			hasManaged = true
 		}
 	}
 
@@ -290,7 +302,8 @@ func runServe(args []string) {
 
 	// Start optional CLIProxyAPI pool burn-order controller if configured.
 	var poolCtrl *pool.Controller
-	for name, uc := range fc.Upstreams {
+	for _, name := range upstreamNames {
+		uc := fc.Upstreams[name]
 		if uc.Kind == "cliproxyapi" && uc.PoolController != nil && uc.PoolController.Enabled {
 			up, ok := rtr.Get(name)
 			if !ok || up.ManagementKey == "" {
@@ -301,11 +314,11 @@ func runServe(args []string) {
 			if uc.PoolController.Interval.Duration >= 30*time.Second {
 				ps.IntervalSeconds = int(uc.PoolController.Interval.Duration.Seconds())
 			}
-			if len(uc.PoolController.CreditModels) > 0 {
-				ps.CodexCreditModels = uc.PoolController.CreditModels
+			if uc.PoolController.CreditModels != nil {
+				ps.CodexCreditModels = append([]string(nil), (*uc.PoolController.CreditModels)...)
 			}
-			ps.ClaudeRequireExtraUsageDisabled = uc.PoolController.ClaudeRequireExtraUsageDisabled
-			ps.ResetWindowAlerts = uc.PoolController.ResetWindowAlertsEnabled
+			ps.ClaudeRequireExtraUsageDisabled = uc.PoolController.RequireClaudeExtraUsageDisabled()
+			ps.ResetWindowAlerts = uc.PoolController.ResetWindowAlerts()
 			if uc.PoolController.ResetWindowLeadMinutes > 0 {
 				ps.ResetWindowMinutes = uc.PoolController.ResetWindowLeadMinutes
 			}
@@ -324,15 +337,17 @@ func runServe(args []string) {
 
 	// 1. Primary local inference gateway
 	localGW, err := proxy.NewGateway(proxy.GatewayOptions{
-		Config:         fc,
-		Router:         rtr,
-		Policies:       polMgr,
-		Cooldowns:      cdTracker,
-		Telemetry:      telStore,
-		Logger:         logger,
-		AllowedOrigins: fc.Listeners.Local.CORS.AllowedOrigins,
-		RequireAuth:    fc.Listeners.Local.RequireAuth,
-		MaxBodyBytes:   fc.Listeners.Local.MaxBodyBytes,
+		Config:              fc,
+		Router:              rtr,
+		Policies:            polMgr,
+		Cooldowns:           cdTracker,
+		Telemetry:           telStore,
+		Pool:                poolCtrl,
+		Logger:              logger,
+		AllowedOrigins:      fc.Listeners.Local.CORS.AllowedOrigins,
+		AllowPrivateNetwork: fc.Listeners.Local.CORS.AllowPrivateNetwork,
+		RequireAuth:         fc.Listeners.Local.RequireAuth,
+		MaxBodyBytes:        fc.Listeners.Local.MaxBodyBytes,
 	})
 	if err != nil {
 		logger.Error("gateway init failed", "err", err)
@@ -360,16 +375,18 @@ func runServe(args []string) {
 			reqAuth = *rl.RequireAuth
 		}
 		rgw, err := proxy.NewGateway(proxy.GatewayOptions{
-			Config:         fc,
-			Router:         rtr,
-			Policies:       polMgr,
-			Cooldowns:      cdTracker,
-			Telemetry:      telStore,
-			Logger:         logger,
-			AllowedOrigins: rl.CORS.AllowedOrigins,
-			RequireAuth:    reqAuth,
-			Restricted:     true,
-			MaxBodyBytes:   rl.MaxBodyBytes,
+			Config:              fc,
+			Router:              rtr,
+			Policies:            polMgr,
+			Cooldowns:           cdTracker,
+			Telemetry:           telStore,
+			Pool:                poolCtrl,
+			Logger:              logger,
+			AllowedOrigins:      rl.CORS.AllowedOrigins,
+			AllowPrivateNetwork: rl.CORS.AllowPrivateNetwork,
+			RequireAuth:         reqAuth,
+			Restricted:          true,
+			MaxBodyBytes:        rl.MaxBodyBytes,
 		})
 		if err != nil {
 			logger.Error("restricted listener init failed", "name", rl.Name, "err", err)
@@ -489,6 +506,10 @@ func runServe(args []string) {
 		}(srv)
 	}
 	wg.Wait()
+	if hasManaged {
+		managedCancel()
+		time.Sleep(250 * time.Millisecond)
+	}
 	logger.Info("conduit stopped")
 }
 
@@ -675,30 +696,72 @@ func runDoctor(args []string) {
 	} else {
 		add("config", "ok", fmt.Sprintf("Loaded valid config (%d upstream(s), %d client(s))", len(fc.Upstreams), len(fc.Clients)), "")
 		ctx := context.Background()
-		for name, up := range fc.Upstreams {
+		upNames := make([]string, 0, len(fc.Upstreams))
+		for name := range fc.Upstreams {
+			upNames = append(upNames, name)
+		}
+		sort.Strings(upNames)
+		for _, name := range upNames {
+			up := fc.Upstreams[name]
+			var resolvedKey string
 			if up.APIKey != "" {
-				if _, err := secrets.Resolve(ctx, up.APIKey); err != nil {
+				if val, err := secrets.Resolve(ctx, up.APIKey); err != nil {
 					add("secret:upstream:"+name, "error", "Could not resolve upstream api_key", "Check OS Keychain or secret reference")
 				} else {
+					resolvedKey = val
 					add("secret:upstream:"+name, "ok", "Resolved upstream api_key", "")
 				}
 			}
-			// Probe upstream health/models without polling provider allowances
+			if up.ManagementKey != "" {
+				if _, err := secrets.Resolve(ctx, up.ManagementKey); err != nil {
+					add("secret:mgmt:"+name, "error", "Could not resolve upstream management_key", "Check OS Keychain or secret reference")
+				} else {
+					add("secret:mgmt:"+name, "ok", "Resolved upstream management_key", "")
+				}
+			}
+			// Probe upstream health/models without polling provider allowances.
+			probeURL := strings.TrimRight(up.URL, "/") + "/models"
+			if up.Kind == "cliproxyapi" && !strings.HasSuffix(strings.TrimRight(up.URL, "/"), "/v1") {
+				probeURL = strings.TrimRight(up.URL, "/") + "/v1/models"
+			}
 			probeClient := &http.Client{Timeout: 2 * time.Second}
-			resp, pErr := probeClient.Get(strings.TrimRight(up.URL, "/") + "/models")
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+			if resolvedKey != "" {
+				req.Header.Set("Authorization", "Bearer "+resolvedKey)
+			}
+			resp, pErr := probeClient.Do(req)
 			if pErr != nil {
-				add("upstream:"+name, "warn", fmt.Sprintf("Upstream %s unreachable at %s", name, up.URL), "Ensure upstream service is running")
+				add("upstream:"+name, "warn", fmt.Sprintf("Upstream %s unreachable at %s", name, probeURL), "Ensure upstream service is running")
 			} else {
 				_ = resp.Body.Close()
-				add("upstream:"+name, "ok", fmt.Sprintf("Reachable (HTTP %d)", resp.StatusCode), "")
+				status := "ok"
+				repair := ""
+				if resp.StatusCode >= 400 {
+					status = "warn"
+					repair = "Verify upstream URL and api_key"
+				}
+				add("upstream:"+name, status, fmt.Sprintf("Reachable (HTTP %d)", resp.StatusCode), repair)
 			}
 		}
-		for name, cl := range fc.Clients {
+		clientNames := make([]string, 0, len(fc.Clients))
+		for name := range fc.Clients {
+			clientNames = append(clientNames, name)
+		}
+		sort.Strings(clientNames)
+		for _, name := range clientNames {
+			cl := fc.Clients[name]
 			if cl.Key != "" {
 				if _, err := secrets.Resolve(ctx, cl.Key); err != nil {
 					add("secret:client:"+name, "error", fmt.Sprintf("Could not resolve client %q key", name), "Provision key in OS secret store")
 				} else {
 					add("secret:client:"+name, "ok", fmt.Sprintf("Resolved client %q key", name), "")
+				}
+			}
+			if cl.UpstreamKey != "" {
+				if _, err := secrets.Resolve(ctx, cl.UpstreamKey); err != nil {
+					add("secret:client-upstream:"+name, "error", fmt.Sprintf("Could not resolve client %q upstream_key", name), "Provision upstream key in OS secret store")
+				} else {
+					add("secret:client-upstream:"+name, "ok", fmt.Sprintf("Resolved client %q upstream_key", name), "")
 				}
 			}
 		}
@@ -727,11 +790,15 @@ func runDoctor(args []string) {
 		add("gateway", "warn", "Gateway not running at http://"+gwAddr, "Run: conduit serve  or  conduit service install")
 	}
 
-	if resp, err := httpClient.Get("http://" + ctrlAddr + "/api/v1/health"); err == nil {
+	ctrlScheme := "http"
+	if fc != nil && fc.Listeners.Control.TLS != nil {
+		ctrlScheme = "https"
+	}
+	if resp, err := httpClient.Get(ctrlScheme + "://" + ctrlAddr + "/api/v1/health"); err == nil {
 		_ = resp.Body.Close()
-		add("control", "ok", "Control API & dashboard responding at http://"+ctrlAddr, "")
+		add("control", "ok", "Control API & dashboard responding at "+ctrlScheme+"://"+ctrlAddr, "")
 	} else {
-		add("control", "warn", "Control API not running at http://"+ctrlAddr, "Run: conduit serve")
+		add("control", "warn", "Control API not running at "+ctrlScheme+"://"+ctrlAddr, "Run: conduit serve")
 	}
 
 	inst, running, svcPath := service.Status(context.Background())
@@ -867,23 +934,56 @@ func runModels(args []string) {
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	_ = fs.Parse(args)
 
-	raw := mustGET(strings.TrimRight(*gw, "/") + "/v1/models")
+	target := strings.TrimRight(*gw, "/") + "/v1/models"
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		fatalf("build request: %v", err)
+	}
+	if token := resolveCLIGatewayToken(); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		fatalf("request %s failed: %v", target, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		fatalf("read %s: %v", target, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		fatalf("%s returned HTTP %d: %s", target, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
 	if *asJSON {
 		fmt.Println(string(raw))
 		return
 	}
-	var resp struct {
+	var parsed struct {
 		Data []struct {
 			ID      string `json:"id"`
 			OwnedBy string `json:"owned_by"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := json.Unmarshal(raw, &parsed); err != nil {
 		fatalf("decode models: %v", err)
 	}
-	for _, m := range resp.Data {
+	for _, m := range parsed.Data {
 		fmt.Printf("%-36s %s\n", m.ID, m.OwnedBy)
 	}
+}
+
+func resolveCLIGatewayToken() string {
+	if env := strings.TrimSpace(os.Getenv("CONDUIT_API_KEY")); env != "" {
+		return env
+	}
+	ctx := context.Background()
+	if token, err := secrets.Resolve(ctx, "store:conduit/client-api-key"); err == nil && token != "" {
+		return token
+	}
+	if token, err := secrets.Resolve(ctx, "store:switchboard/client-api-key"); err == nil && token != "" {
+		return token
+	}
+	return ""
 }
 
 func runDashboard(args []string) {
@@ -949,7 +1049,7 @@ func runRoutedCLI(args []string) {
 			"-c", `model_providers.conduit.wire_api="responses"`,
 			"-c", `model_providers.conduit.supports_websockets=true`,
 		}
-		env := os.Environ()
+		env := filterEnv(os.Environ(), "OPENAI_API_KEY")
 		if token != "" {
 			env = append(env, "OPENAI_API_KEY="+token)
 			overrideArgs = append(overrideArgs, "-c", `model_providers.conduit.env_key="OPENAI_API_KEY"`)

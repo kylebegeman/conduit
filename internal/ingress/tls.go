@@ -21,6 +21,7 @@ type CertReloader struct {
 	tlsJSONFile string
 	nowFn       func() time.Time
 
+	reloadMu    sync.Mutex
 	mu          sync.RWMutex
 	cert        *tls.Certificate
 	notAfter    time.Time
@@ -84,6 +85,9 @@ func (r *CertReloader) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate,
 // Reload inspects the underlying certificate file(s) and atomically swaps the
 // active tls.Certificate if modified or not yet loaded.
 func (r *CertReloader) Reload() error {
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+
 	now := r.nowFn()
 	mod, err := r.currentModTime()
 	if err != nil {
@@ -91,8 +95,8 @@ func (r *CertReloader) Reload() error {
 	}
 
 	r.mu.Lock()
-	r.lastChecked = now
-	if r.cert != nil && !mod.After(r.lastMod) {
+	if r.cert != nil && mod.Equal(r.lastMod) {
+		r.lastChecked = now
 		r.mu.Unlock()
 		return nil
 	}

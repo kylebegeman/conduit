@@ -360,6 +360,69 @@ func TestWatchesNamingAndAccountConnectEndpoints(t *testing.T) {
 	}
 }
 
+func TestSnapshotScrubsPIIInReasonLargeUICSSAndReadinessMissingProvider(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	srv := NewServer(ServerOptions{
+		Demo:  true,
+		NowFn: func() time.Time { return now },
+	})
+
+	// Pin an account so sidelined accounts carry the pinned account name in their Reason
+	pinReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8318/api/v1/overrides",
+		strings.NewReader(`{"op":"pin","account":"codex-promax.json"}`))
+	pinReq.Header.Set("X-Conduit-CSRF", srv.csrfToken)
+	pinRec := httptest.NewRecorder()
+	srv.ServeHTTP(pinRec, pinReq)
+	if pinRec.Code != 200 {
+		t.Fatalf("pin failed: %d %s", pinRec.Code, pinRec.Body.String())
+	}
+
+	// Anonymized snapshot must not leak real filenames, emails, or display names in Reason/Error
+	snapRec := httptest.NewRecorder()
+	srv.ServeHTTP(snapRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/api/snapshot", nil))
+	if snapRec.Code != 200 {
+		t.Fatalf("snapshot = %d", snapRec.Code)
+	}
+	snapBody := snapRec.Body.String()
+	for _, leak := range []string{"codex-promax", "promax@example.test", "Codex · Pro Max"} {
+		if strings.Contains(snapBody, leak) {
+			t.Fatalf("anonymized snapshot leaked %q:\n%s", leak, snapBody)
+		}
+	}
+
+	// Non-demo dashboard with nil policies must encode empty objects (not null) for clientPolicy.clients & ledger.clients
+	noPolSrv := NewServer(ServerOptions{NowFn: func() time.Time { return now }})
+	dashRec := httptest.NewRecorder()
+	noPolSrv.ServeHTTP(dashRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/api/dashboard", nil))
+	if dashRec.Code != 200 || strings.Contains(dashRec.Body.String(), `"clients":null`) {
+		t.Fatalf("dashboard with nil policies leaked null clients map: %s", dashRec.Body.String())
+	}
+
+	// Readiness for a model absent from demo pool must return model_not_found (ready=false)
+	rRec := httptest.NewRecorder()
+	srv.ServeHTTP(rRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/api/v1/readiness?model=nonexistent-model", nil))
+	var rResp struct {
+		Ready      bool   `json:"ready"`
+		ReasonCode string `json:"reasonCode"`
+	}
+	_ = json.Unmarshal(rRec.Body.Bytes(), &rResp)
+	if rResp.Ready || rResp.ReasonCode != "model_not_found" {
+		t.Fatalf("expected model_not_found for missing pooled model, got %+v", rResp)
+	}
+
+	// Readiness for empty demo scenario + provider=claude must return provider_unavailable
+	pRec := httptest.NewRecorder()
+	srv.ServeHTTP(pRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/api/v1/readiness?scenario=empty&provider=claude", nil))
+	var pResp struct {
+		Ready      bool   `json:"ready"`
+		ReasonCode string `json:"reasonCode"`
+	}
+	_ = json.Unmarshal(pRec.Body.Bytes(), &pResp)
+	if pResp.Ready || pResp.ReasonCode != "provider_unavailable" {
+		t.Fatalf("expected provider_unavailable for empty provider, got %+v", pResp)
+	}
+}
+
 func itoa64(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)

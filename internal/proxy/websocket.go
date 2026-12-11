@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -16,6 +17,8 @@ import (
 )
 
 const wsMaxMessageBytes = 32 << 20 // 32 MiB accommodates large Codex histories
+
+var errWSPolicyViolation = errors.New("websocket policy violation")
 
 // handleResponsesWS proxies GET /v1/responses WebSocket upgrades bidirectionally
 // to the resolved upstream while enforcing client WebSocket policy, concurrency
@@ -135,6 +138,35 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
+	var idleTimeout time.Duration
+	if s.fc != nil {
+		idleTimeout = s.fc.Timeouts.StreamIdle.Duration
+	}
+	var idleMu sync.Mutex
+	var idleTimer *time.Timer
+	var idleTimedOut bool
+	if idleTimeout > 0 {
+		idleTimer = time.AfterFunc(idleTimeout, func() {
+			idleMu.Lock()
+			idleTimedOut = true
+			idleMu.Unlock()
+			cancel()
+		})
+		defer func() {
+			idleMu.Lock()
+			idleTimer.Stop()
+			idleMu.Unlock()
+		}()
+	}
+	touchIdle := func() {
+		if idleTimer == nil {
+			return
+		}
+		idleMu.Lock()
+		idleTimer.Reset(idleTimeout)
+		idleMu.Unlock()
+	}
+
 	var usage telemetry.TokenUsage
 	var usageMu sync.Mutex
 	var wsModel, wsRequestedTier, wsObservedTier string
@@ -166,27 +198,42 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 	}
 
 	errCh := make(chan error, 2)
-	// Downstream -> Upstream (extract model & requested service_tier metadata only)
+	// Downstream -> Upstream (enforce client model policy + extract model & requested service_tier metadata)
 	go func() {
-		errCh <- pumpWS(ctx, downConn, upConn, func(msg []byte) {
+		errCh <- pumpWS(ctx, downConn, upConn, touchIdle, func(msg []byte) ([]byte, error) {
 			if !bytes.Contains(msg, []byte(`"model"`)) && !bytes.Contains(msg, []byte(`"service_tier"`)) {
-				return
+				return msg, nil
 			}
 			var env struct {
 				Model       string `json:"model"`
 				ServiceTier string `json:"service_tier"`
+				Response    struct {
+					Model string `json:"model"`
+				} `json:"response"`
 			}
 			if err := json.Unmarshal(msg, &env); err != nil {
-				return
+				return msg, nil
+			}
+			model := strings.TrimSpace(env.Model)
+			if model == "" {
+				model = strings.TrimSpace(env.Response.Model)
+			}
+			if model != "" && client != nil {
+				if _, rErr := client.ValidateModel(model); rErr != nil {
+					return nil, fmt.Errorf("%w: %s", errWSPolicyViolation, rErr.Message)
+				}
+				if blocked, _ := s.creditPreserveBlocked(client, model); blocked {
+					return nil, fmt.Errorf("%w: model requires credits, which client policy preserves", errWSPolicyViolation)
+				}
 			}
 			reqTier := telemetry.ExtractServiceTier(msg)
 			var prevModel, prevReq, prevObs string
 			usageMu.Lock()
-			if m := strings.TrimSpace(env.Model); m != "" {
+			if model != "" {
 				if !wsRecordedTier && wsModel != "" && (wsRequestedTier != "" || wsObservedTier != "") {
 					prevModel, prevReq, prevObs = wsModel, wsRequestedTier, wsObservedTier
 				}
-				wsModel = m
+				wsModel = model
 				wsRequestedTier = reqTier
 				wsObservedTier = ""
 				wsRecordedTier = false
@@ -198,15 +245,18 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 			if prevModel != "" {
 				recordWSTier(prevModel, prevReq, prevObs)
 			}
+			return msg, nil
 		})
 	}()
 	// Upstream -> Downstream (extract numeric usage counters & observed service_tier only)
 	go func() {
-		errCh <- pumpWS(ctx, upConn, downConn, func(msg []byte) {
+		errCh <- pumpWS(ctx, upConn, downConn, touchIdle, func(msg []byte) ([]byte, error) {
+			var frameUsage telemetry.TokenUsage
+			telemetry.ExtractUsageFromJSON(msg, &frameUsage)
 			obsTier := telemetry.ExtractServiceTier(msg)
 			var flushModel, flushReq, flushObs string
 			usageMu.Lock()
-			telemetry.ExtractUsageFromJSON(msg, &usage)
+			usage.Add(frameUsage)
 			if obsTier != "" {
 				wsObservedTier = obsTier
 				if wsModel != "" {
@@ -218,6 +268,7 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 			if flushModel != "" {
 				recordWSTier(flushModel, flushReq, flushObs)
 			}
+			return msg, nil
 		})
 	}()
 
@@ -227,10 +278,22 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 	_ = downConn.Close(websocket.StatusNormalClosure, "")
 	<-errCh
 
+	idleMu.Lock()
+	timedOut := idleTimedOut
+	idleMu.Unlock()
+
 	status := "success"
 	reason := "none"
 	succeeded := true
-	if pumpErr != nil && !isNormalWSClose(pumpErr) {
+	if errors.Is(pumpErr, errWSPolicyViolation) {
+		status = "refused"
+		reason = "policy"
+		succeeded = false
+	} else if timedOut {
+		status = "aborted"
+		reason = "timeout"
+		succeeded = false
+	} else if pumpErr != nil && !isNormalWSClose(pumpErr) {
 		status = "aborted"
 		reason = "aborted"
 		succeeded = false
@@ -239,6 +302,7 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 	usageMu.Lock()
 	tot := usage.Total()
 	uCopy := usage
+	lastModel := wsModel
 	unflushedModel, unflushedReq, unflushedObs := "", "", ""
 	if !wsRecordedTier && wsModel != "" && (wsRequestedTier != "" || wsObservedTier != "") {
 		unflushedModel, unflushedReq, unflushedObs = wsModel, wsRequestedTier, wsObservedTier
@@ -265,6 +329,7 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 		Route:            "/v1/responses",
 		Transport:        "websocket",
 		Upstream:         up.Name,
+		Model:            lastModel,
 		Status:           status,
 		HTTPStatus:       http.StatusSwitchingProtocols,
 		Reason:           reason,
@@ -276,14 +341,22 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 	})
 }
 
-func pumpWS(ctx context.Context, src, dst *websocket.Conn, sniff func([]byte)) error {
+func pumpWS(ctx context.Context, src, dst *websocket.Conn, onActivity func(), inspect func([]byte) ([]byte, error)) error {
 	for {
 		typ, data, err := src.Read(ctx)
 		if err != nil {
 			return err
 		}
-		if sniff != nil && typ == websocket.MessageText {
-			sniff(data)
+		if onActivity != nil {
+			onActivity()
+		}
+		if inspect != nil && typ == websocket.MessageText {
+			out, iErr := inspect(data)
+			if iErr != nil {
+				_ = src.Close(websocket.StatusPolicyViolation, iErr.Error())
+				return iErr
+			}
+			data = out
 		}
 		if err := dst.Write(ctx, typ, data); err != nil {
 			return err

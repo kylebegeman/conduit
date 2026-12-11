@@ -45,9 +45,11 @@ type CloudflareAccess struct {
 	nowFn           func() time.Time
 
 	mu          sync.Mutex
+	fetchMu     sync.Mutex
 	keys        map[string]*rsa.PublicKey
 	fetchedAt   time.Time
 	lastRefresh time.Time
+	lastAttempt time.Time
 }
 
 func NewCloudflareAccess(cfg CloudflareAccessConfig) (*CloudflareAccess, error) {
@@ -109,7 +111,6 @@ func (ca *CloudflareAccess) Wrap(next http.Handler) http.Handler {
 		}
 		// Never forward Access tokens or browser cookies to the control backend.
 		clean := r.Clone(r.Context())
-		clean.Header = r.Header.Clone()
 		clean.Header.Del("Cf-Access-Jwt-Assertion")
 		clean.Header.Del("Cookie")
 		next.ServeHTTP(w, clean)
@@ -221,11 +222,29 @@ func (ca *CloudflareAccess) publicKey(ctx context.Context, kid string) (*rsa.Pub
 		return k, nil
 	}
 	canRefresh := ca.lastRefresh.IsZero() || now.Sub(ca.lastRefresh) >= jwksMinRefreshWait || now.Sub(ca.fetchedAt) >= jwksCacheTTL
+	// If we already have cached keys and a refresh attempt just failed, wait briefly
+	// before retrying so bogus kids during a JWKS outage cannot hammer upstream.
+	if canRefresh && len(ca.keys) > 0 && !ca.lastAttempt.IsZero() && now.Sub(ca.lastAttempt) < 5*time.Second {
+		canRefresh = false
+	}
 	ca.mu.Unlock()
 
 	if !canRefresh {
 		return nil, fmt.Errorf("signing key %q not found in cache", kid)
 	}
+
+	ca.fetchMu.Lock()
+	defer ca.fetchMu.Unlock()
+
+	// Re-check after acquiring fetchMu in case a concurrent request just refreshed.
+	now = ca.nowFn()
+	ca.mu.Lock()
+	if k, ok := ca.keys[kid]; ok && now.Sub(ca.fetchedAt) < jwksCacheTTL {
+		ca.mu.Unlock()
+		return k, nil
+	}
+	ca.lastAttempt = now
+	ca.mu.Unlock()
 
 	keys, err := ca.fetchJWKS(ctx)
 	if err != nil {
@@ -281,18 +300,22 @@ func (ca *CloudflareAccess) fetchJWKS(ctx context.Context) (map[string]*rsa.Publ
 			continue
 		}
 		eBytes, err := base64.RawURLEncoding.DecodeString(jwk.E)
-		if err != nil {
+		if err != nil || len(eBytes) == 0 || len(eBytes) > 4 {
 			continue
 		}
 		var e int
 		for _, b := range eBytes {
 			e = (e << 8) | int(b)
 		}
-		if e < 3 {
+		if e < 3 || e%2 == 0 {
+			continue
+		}
+		n := new(big.Int).SetBytes(nBytes)
+		if n.BitLen() < 1024 {
 			continue
 		}
 		out[jwk.Kid] = &rsa.PublicKey{
-			N: new(big.Int).SetBytes(nBytes),
+			N: n,
 			E: e,
 		}
 	}

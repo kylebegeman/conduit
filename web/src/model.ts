@@ -141,7 +141,7 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now())
       ? null
       : (ordered.find((account) => account.state === "credits" && usable(account)) ?? null);
     const cells = ordered.map<PoolCell>((account) => {
-      const weeklyLeft = isBlocked(account) ? 0 : left(account.usage?.weekly?.usedPercent);
+      const weeklyLeft = isBlocked(account) ? null : left(account.usage?.weekly?.usedPercent);
       const weeklyResetAt = account.usage?.weekly?.resetsAt ?? null;
       const sessionResetAt = account.usage?.session?.resetsAt ?? null;
       return {
@@ -187,13 +187,18 @@ export function upcomingResets(
   notices: DashboardPayload["resetWindows"],
   now = Date.now(),
 ): UpcomingReset[] {
-  const flagged = new Set(notices.map((notice) => `${notice.account}:${notice.window}`));
+  const flagged = new Set(
+    notices.map((notice) =>
+      notice.window === "scoped" ? `${notice.account}:scoped:${notice.label}` : `${notice.account}:${notice.window}`,
+    ),
+  );
   const out: UpcomingReset[] = [];
   for (const account of accounts) {
     const usage = account.usage;
     if (!usage) continue;
     const add = (kind: UpcomingReset["kind"], window: string, used: number, at: number | null) => {
       if (!at || at <= now) return;
+      const suffix = kind === "scoped" ? `scoped:${window}` : kind;
       out.push({
         id: `${account.id}:${kind}:${window}`,
         account,
@@ -201,7 +206,7 @@ export function upcomingResets(
         window,
         at,
         unused: left(used) ?? 0,
-        expiring: flagged.has(`${account.id}:${kind}`) || flagged.has(`${account.name}:${kind}`),
+        expiring: flagged.has(`${account.id}:${suffix}`) || flagged.has(`${account.name}:${suffix}`),
       });
     };
     if (usage.session) add("session", "5-hour", usage.session.usedPercent, usage.session.resetsAt);
@@ -317,6 +322,19 @@ export function modelProviders(models: readonly ModelAvailability[]): Map<string
   return new Map(models.map((model) => [model.id, model.provider]));
 }
 
+/** Resolves a model's provider from cached availability, falling back to well-known prefixes. */
+export function inferProviderFromModel(model: string | undefined, known: ReadonlyMap<string, Provider>): Provider | undefined {
+  if (!model) return undefined;
+  const direct = known.get(model);
+  if (direct) return direct;
+  const lower = model.toLowerCase();
+  if (lower.startsWith("claude-")) return "claude";
+  if (lower.startsWith("gpt-") || lower.startsWith("o1") || lower.startsWith("o3") || lower.startsWith("o4") || lower.includes("codex")) return "codex";
+  if (lower.startsWith("gemini-")) return "antigravity";
+  if (lower.startsWith("grok-")) return "xai";
+  return undefined;
+}
+
 /** Position in burn order within the account's provider, starting at 1. */
 export function burnPosition(pools: readonly ProviderPool[], accountId: string): { position: number; of: number } | null {
   for (const pool of pools) {
@@ -363,8 +381,9 @@ export function buildKpis(data: DashboardPayload, pools: readonly ProviderPool[]
   const credits = accounts
     .map((account) => account.usage?.credits)
     .filter((credit) => credit && !credit.unlimited && typeof credit.balance === "number");
-  const requests = Object.values(data.ledger.clients).reduce((sum, client) => sum + client.requests, 0);
-  const tokens = Object.values(data.ledger.clients).reduce((sum, client) => sum + client.tokens, 0);
+  const ledgerClients = Object.values(data.ledger?.clients ?? {});
+  const requests = ledgerClients.reduce((sum, client) => sum + client.requests, 0);
+  const tokens = ledgerClients.reduce((sum, client) => sum + client.tokens, 0);
 
   return [
     {

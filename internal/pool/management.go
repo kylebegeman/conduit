@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -58,11 +59,13 @@ type Credential struct {
 }
 
 // CredentialPatch updates routing fields on a CLIProxyAPI credential.
+// ExcludedModels is a pointer so an explicit empty slice marshals as "excluded_models":[]
+// to clear prior exclusions upstream, while nil omits the field.
 type CredentialPatch struct {
-	Name           string   `json:"name"`
-	Priority       *int     `json:"priority,omitempty"`
-	ExcludedModels []string `json:"excluded_models,omitempty"`
-	WebSockets     *bool    `json:"websockets,omitempty"`
+	Name           string    `json:"name"`
+	Priority       *int      `json:"priority,omitempty"`
+	ExcludedModels *[]string `json:"excluded_models,omitempty"`
+	WebSockets     *bool     `json:"websockets,omitempty"`
 }
 
 // ManagementClient talks to CLIProxyAPI v8's /v8/management API on loopback.
@@ -532,7 +535,10 @@ func ParseCodexUsage(raw []byte) (*Usage, error) {
 		}
 		uw := &UsageWindow{UsedPercent: clampPct(*w.UsedPercent)}
 		if w.ResetAt != nil && *w.ResetAt > 0 {
-			ms := *w.ResetAt * 1000
+			ms := *w.ResetAt
+			if ms < 1_000_000_000_000 {
+				ms *= 1000
+			}
 			uw.ResetsAt = &ms
 		}
 		if *w.LimitWindowSeconds < daySeconds {
@@ -591,7 +597,49 @@ func ParseAntigravityUsage(raw []byte) (*Usage, error) {
 			})
 		}
 	}
+	sort.Strings(u.SupportedModels)
+	sort.Slice(u.Scoped, func(i, j int) bool { return u.Scoped[i].Model < u.Scoped[j].Model })
+	// Synthesize a summary Weekly window from the tightest usable scoped model quota
+	// (or the earliest-resetting exhausted quota when all are at 100%) so dashboard
+	// allowance views show Google accounts consistently with other providers.
+	if len(u.Scoped) > 0 {
+		var best *ScopedLimit
+		for i := range u.Scoped {
+			sc := &u.Scoped[i]
+			if sc.UsedPercent >= FullPercent {
+				continue
+			}
+			if best == nil || sc.UsedPercent > best.UsedPercent ||
+				(sc.UsedPercent == best.UsedPercent && resetBefore(sc.ResetsAt, best.ResetsAt)) {
+				best = sc
+			}
+		}
+		if best == nil {
+			for i := range u.Scoped {
+				sc := &u.Scoped[i]
+				if best == nil || resetBefore(sc.ResetsAt, best.ResetsAt) {
+					best = sc
+				}
+			}
+		}
+		if best != nil {
+			u.Weekly = &UsageWindow{
+				UsedPercent: best.UsedPercent,
+				ResetsAt:    best.ResetsAt,
+			}
+		}
+	}
 	return u, nil
+}
+
+func resetBefore(a, b *int64) bool {
+	if a == nil {
+		return false
+	}
+	if b == nil {
+		return true
+	}
+	return *a < *b
 }
 
 // ParseXAIUsage parses xAI Grok billing/credit period payload.

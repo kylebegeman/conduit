@@ -93,10 +93,30 @@ func (u TokenUsage) Total() *int64 {
 	if u.OutputTokens != nil {
 		sum += *u.OutputTokens
 	}
-	if u.CacheReadTokens != nil {
-		// Only add cache tokens if input doesn't already cover them; conservative total
-	}
 	return &sum
+}
+
+// Add accumulates non-nil counters from other into u (used for multi-turn WebSockets).
+func (u *TokenUsage) Add(other TokenUsage) {
+	if u == nil {
+		return
+	}
+	addPtr := func(dst **int64, src *int64) {
+		if src == nil || *src < 0 {
+			return
+		}
+		if *dst == nil {
+			v := *src
+			*dst = &v
+			return
+		}
+		v := **dst + *src
+		*dst = &v
+	}
+	addPtr(&u.InputTokens, other.InputTokens)
+	addPtr(&u.OutputTokens, other.OutputTokens)
+	addPtr(&u.CacheReadTokens, other.CacheReadTokens)
+	addPtr(&u.CacheWriteTokens, other.CacheWriteTokens)
 }
 
 // HashThreadKey derives an opaque short fingerprint from a thread/session identifier.
@@ -238,6 +258,7 @@ func ComputeInsights(records []RequestRecord) TrafficInsights {
 	}
 	latencies := make([]int64, 0, len(records))
 	threads := make(map[string]*ThreadSummary)
+	var cacheDenom int64
 
 	for _, r := range records {
 		switch r.Status {
@@ -258,17 +279,30 @@ func ComputeInsights(records []RequestRecord) TrafficInsights {
 		if hasUsage {
 			ins.UsageReported++
 		}
+		var recIn, recCacheRead, recCacheWrite int64
 		if r.InputTokens != nil {
-			ins.InputTokens += *r.InputTokens
+			recIn = *r.InputTokens
+			ins.InputTokens += recIn
 		}
 		if r.OutputTokens != nil {
 			ins.OutputTokens += *r.OutputTokens
 		}
 		if r.CacheReadTokens != nil {
-			ins.CacheReadTokens += *r.CacheReadTokens
+			recCacheRead = *r.CacheReadTokens
+			ins.CacheReadTokens += recCacheRead
 		}
 		if r.CacheWriteTokens != nil {
-			ins.CacheWriteTokens += *r.CacheWriteTokens
+			recCacheWrite = *r.CacheWriteTokens
+			ins.CacheWriteTokens += recCacheWrite
+		}
+		// Anthropic /v1/messages reports uncached input_tokens separately from cache read/write;
+		// OpenAI & Gemini input/prompt tokens already include cached tokens when input >= cacheRead.
+		if recIn > 0 || recCacheRead > 0 || recCacheWrite > 0 {
+			if strings.HasPrefix(r.Route, "/v1/messages") || recCacheWrite > 0 || recCacheRead > recIn {
+				cacheDenom += recIn + recCacheRead + recCacheWrite
+			} else {
+				cacheDenom += recIn
+			}
 		}
 
 		if r.ThreadKey != "" {
@@ -308,8 +342,8 @@ func ComputeInsights(records []RequestRecord) TrafficInsights {
 		ins.LatencyP95Ms = &p95
 	}
 
-	if denom := ins.InputTokens + ins.CacheReadTokens + ins.CacheWriteTokens; denom > 0 && ins.CacheReadTokens > 0 {
-		ratio := float64(ins.CacheReadTokens) / float64(denom)
+	if cacheDenom > 0 && ins.CacheReadTokens > 0 {
+		ratio := float64(ins.CacheReadTokens) / float64(cacheDenom)
 		if ratio > 1 {
 			ratio = 1
 		}
@@ -332,10 +366,14 @@ func ComputeInsights(records []RequestRecord) TrafficInsights {
 	return ins
 }
 
-// ExtractUsageFromJSON inspects only numeric usage counters in an OpenAI or
-// Anthropic JSON response or SSE data payload. It never retains message text.
+// ExtractUsageFromJSON inspects only numeric usage counters in an OpenAI,
+// Anthropic, or Gemini JSON response or SSE data payload. It never retains message text.
 func ExtractUsageFromJSON(raw []byte, dst *TokenUsage) {
-	if dst == nil || len(raw) == 0 || !strings.Contains(string(raw), "usage") {
+	if dst == nil || len(raw) == 0 {
+		return
+	}
+	s := string(raw)
+	if !strings.Contains(s, "usage") && !strings.Contains(s, "usageMetadata") {
 		return
 	}
 	var env struct {
@@ -346,6 +384,7 @@ func ExtractUsageFromJSON(raw []byte, dst *TokenUsage) {
 		Message *struct {
 			Usage *usageShape `json:"usage"`
 		} `json:"message"`
+		UsageMetadata *geminiUsageShape `json:"usageMetadata"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return
@@ -356,6 +395,31 @@ func ExtractUsageFromJSON(raw []byte, dst *TokenUsage) {
 	}
 	if env.Message != nil {
 		applyUsageShape(env.Message.Usage, dst)
+	}
+	applyGeminiUsageShape(env.UsageMetadata, dst)
+}
+
+type geminiUsageShape struct {
+	PromptTokenCount        *int64 `json:"promptTokenCount"`
+	CandidatesTokenCount    *int64 `json:"candidatesTokenCount"`
+	CachedContentTokenCount *int64 `json:"cachedContentTokenCount"`
+}
+
+func applyGeminiUsageShape(u *geminiUsageShape, dst *TokenUsage) {
+	if u == nil {
+		return
+	}
+	if u.PromptTokenCount != nil && *u.PromptTokenCount >= 0 {
+		v := *u.PromptTokenCount
+		dst.InputTokens = &v
+	}
+	if u.CandidatesTokenCount != nil && *u.CandidatesTokenCount >= 0 {
+		v := *u.CandidatesTokenCount
+		dst.OutputTokens = &v
+	}
+	if u.CachedContentTokenCount != nil && *u.CachedContentTokenCount >= 0 {
+		v := *u.CachedContentTokenCount
+		dst.CacheReadTokens = &v
 	}
 }
 

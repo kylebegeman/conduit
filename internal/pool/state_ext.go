@@ -49,6 +49,9 @@ type persistedRuntimeState struct {
 
 type persistedAccountMemory struct {
 	FailureCount  int            `json:"failureCount,omitempty"`
+	LoginRejected bool           `json:"loginRejected,omitempty"`
+	RateLimited   bool           `json:"rateLimited,omitempty"`
+	LastError     string         `json:"lastError,omitempty"`
 	PausedUntil   string         `json:"pausedUntil,omitempty"`
 	LastRecheckAt string         `json:"lastRecheckAt,omitempty"`
 	KnownModels   []string       `json:"knownModels,omitempty"`
@@ -236,9 +239,16 @@ func (c *Controller) loadDurableExtensionsLocked() {
 	if raw, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
 		var saved PolicySettings
 		if err := json.Unmarshal(raw, &saved); err == nil && saved.IntervalSeconds >= 30 {
+			if saved.ResetWindowMinutes < 1 {
+				saved.ResetWindowMinutes = 120
+			}
+			if saved.ResetMinRemainingPercent < 1 {
+				saved.ResetMinRemainingPercent = 20
+			}
+			saved = clonePolicySettings(saved)
 			c.settings = saved
 			c.settingsRev = hashSettings(saved)
-			c.snapshot.Settings = saved
+			c.snapshot.Settings = clonePolicySettings(saved)
 			c.snapshot.SettingsRevision = c.settingsRev
 		}
 	}
@@ -274,8 +284,17 @@ func (c *Controller) loadDurableExtensionsLocked() {
 			for name, entry := range saved.Entries {
 				rt := c.ensureRuntimeLocked(name)
 				rt.FailureCount = entry.FailureCount
-				rt.KnownModels = append([]string(nil), entry.KnownModels...)
-				rt.Applied = entry.Applied
+				rt.LoginRejected = entry.LoginRejected
+				rt.RateLimited = entry.RateLimited
+				if entry.LastError != "" {
+					rt.LastError = entry.LastError
+				}
+				if len(entry.KnownModels) > 0 {
+					rt.KnownModels = mergeModelLists(rt.KnownModels, entry.KnownModels)
+				}
+				if entry.Applied != nil {
+					rt.Applied = entry.Applied
+				}
 				if entry.PausedUntil != "" {
 					if t, err := time.Parse(time.RFC3339, entry.PausedUntil); err == nil {
 						rt.PausedUntil = &t
@@ -332,9 +351,12 @@ func (c *Controller) persistRuntimeLocked() {
 	}
 	for name, rt := range c.runtime {
 		entry := persistedAccountMemory{
-			FailureCount: rt.FailureCount,
-			KnownModels:  append([]string(nil), rt.KnownModels...),
-			Applied:      rt.Applied,
+			FailureCount:  rt.FailureCount,
+			LoginRejected: rt.LoginRejected,
+			RateLimited:   rt.RateLimited,
+			LastError:     rt.LastError,
+			KnownModels:   append([]string(nil), rt.KnownModels...),
+			Applied:       rt.Applied,
 		}
 		if rt.PausedUntil != nil {
 			entry.PausedUntil = rt.PausedUntil.UTC().Format(time.RFC3339)
@@ -531,4 +553,21 @@ func (c *Controller) evaluateWatchesLocked(accounts []AccountStatus, now time.Ti
 // Management returns the underlying CLIProxyAPI ManagementClient (or nil if disabled).
 func (c *Controller) Management() *ManagementClient {
 	return c.mgmt
+}
+
+// RemoveAccount cleans up local display names, overrides, and runtime memory for
+// a credential removed via CLIProxyAPI, then schedules an immediate sync pass.
+func (c *Controller) RemoveAccount(name string) {
+	c.mu.Lock()
+	delete(c.metadata.DisplayNames, name)
+	delete(c.runtime, name)
+	kept, dropped := DropOverrides(c.overrides, func(o Override) bool { return o.Account == name })
+	if len(dropped) > 0 {
+		c.overrides = kept
+		c.persistOverridesLocked()
+	}
+	c.persistMetadataLocked()
+	c.persistRuntimeLocked()
+	c.mu.Unlock()
+	c.TriggerSync()
 }

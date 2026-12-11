@@ -46,3 +46,30 @@ func TestUsageExtractionAndInsights(t *testing.T) {
 		t.Fatalf("unexpected thread summary: %+v", ins.Threads)
 	}
 }
+
+func TestGeminiUsageExtractionAddAndCacheHitRatio(t *testing.T) {
+	var g TokenUsage
+	ExtractUsageFromJSON([]byte(`{"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":250,"cachedContentTokenCount":600}}`), &g)
+	if g.InputTokens == nil || *g.InputTokens != 1000 || g.OutputTokens == nil || *g.OutputTokens != 250 || g.CacheReadTokens == nil || *g.CacheReadTokens != 600 {
+		t.Fatalf("unexpected gemini usage: %+v", g)
+	}
+
+	var acc TokenUsage
+	acc.Add(g)
+	acc.Add(g)
+	if acc.InputTokens == nil || *acc.InputTokens != 2000 || acc.OutputTokens == nil || *acc.OutputTokens != 500 {
+		t.Fatalf("unexpected accumulated usage: %+v", acc)
+	}
+
+	inOpenAI := int64(1000)
+	cachedOpenAI := int64(800)
+	ins := ComputeInsights([]RequestRecord{
+		{
+			Route: "/v1/responses", Status: "success", LatencyMs: 100,
+			InputTokens: &inOpenAI, CacheReadTokens: &cachedOpenAI,
+		},
+	})
+	if ins.CacheHitRatio == nil || *ins.CacheHitRatio < 0.79 || *ins.CacheHitRatio > 0.81 {
+		t.Fatalf("expected OpenAI inclusive cache hit ratio ~0.80, got %v", ins.CacheHitRatio)
+	}
+}

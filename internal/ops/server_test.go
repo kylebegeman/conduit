@@ -71,6 +71,18 @@ func TestOpsServerDemoEndpointsCSRFAndUIOverrides(t *testing.T) {
 		t.Fatalf("theme.css = %d %q", cssRec.Code, cssRec.Body.String())
 	}
 
+	// 4b. Large CSS override (> 64 KiB, <= 256 KiB) succeeds
+	largeCSS := ":root { /* " + strings.Repeat("a", 80*1024) + " */ --cd-accent: #123456; }"
+	largeBody, _ := json.Marshal(map[string]string{"themeCss": largeCSS})
+	largeReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8318/api/ui/config", strings.NewReader(string(largeBody)))
+	largeReq.Header.Set("Origin", "http://127.0.0.1:8318")
+	largeReq.Header.Set("X-Conduit-CSRF", dash.CSRFToken)
+	largeRec := httptest.NewRecorder()
+	srv.ServeHTTP(largeRec, largeReq)
+	if largeRec.Code != 200 {
+		t.Fatalf("save 80 KiB theme.css = %d %s", largeRec.Code, largeRec.Body.String())
+	}
+
 	// 5. /api/v1/usage and /api/v1/availability return version 1 contracts
 	for _, ep := range []string{"/api/v1/usage", "/api/v1/availability", "/api/v1/health", "/api/traffic", "/status"} {
 		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318"+ep, nil)

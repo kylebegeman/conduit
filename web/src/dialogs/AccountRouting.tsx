@@ -35,7 +35,7 @@ export function AccountRouting({ account }: { account: AccountStatus }) {
     lasts === "hour" ? { minutes: 60 } : lasts === "reset" && canEndAtReset ? { untilReset: true } : {};
   // Changing the credits switch on a live pin keeps the time the pin has left.
   const timeLeft = (): Pick<OverrideRequest, "minutes"> =>
-    manual?.until ? { minutes: Math.max(1, Math.ceil((Date.parse(manual.until) - now) / 60000)) } : {};
+    manual?.until ? { minutes: Math.max(1, Math.ceil((Date.parse(manual.until) - Date.now()) / 60000)) } : {};
 
   const creditsSwitch = (checked: boolean, onChange: (next: boolean) => void) => (
     <div className="cd-routing-credits">

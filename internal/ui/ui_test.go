@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestLoadOverridesKeepsDefaultsForOmittedFields(t *testing.T) {
@@ -134,5 +136,17 @@ func TestTopBandFollowsTheThemeUnlessChosenSinceVersion3(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "layout.json"), []byte(`{"version":2,"masthead":"dark","view":"bars"}`), 0o600)
 	if got := NewManager(dir).LoadOverrides().Layout.View; got != "bars" {
 		t.Errorf("an older layout lost its view: %q", got)
+	}
+}
+
+func TestNormalizeLayoutTitleRuneSafeTruncation(t *testing.T) {
+	// 85 multi-byte runes would split a UTF-8 sequence if truncated by byte length.
+	title := strings.Repeat("é", maxLayoutTitle+5)
+	got := normalizeLayout(LayoutConfig{Title: title}).Title
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncated title is invalid UTF-8: %q", got)
+	}
+	if len([]rune(got)) != maxLayoutTitle {
+		t.Fatalf("truncated rune length = %d, want %d", len([]rune(got)), maxLayoutTitle)
 	}
 }

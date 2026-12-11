@@ -9,8 +9,9 @@ export function ConnectSettings() {
   const { data, copy } = useConduit();
   const [client, setClient] = useState<Client>("t3");
   const [copied, setCopied] = useState<string | null>(null);
-  const gateway = `http://${data.gatewayAddr}`;
-  const control = `http://${data.controlAddr}`;
+  const gateway = data.gatewayAddr.includes("://") ? data.gatewayAddr : `http://${data.gatewayAddr}`;
+  const controlScheme = typeof window !== "undefined" && window.location.protocol === "https:" ? "https" : "http";
+  const control = data.controlAddr.includes("://") ? data.controlAddr : `${controlScheme}://${data.controlAddr}`;
 
   const block = (label: string, value: string) => (
     <CopyBlock
