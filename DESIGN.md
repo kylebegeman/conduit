@@ -181,6 +181,24 @@ components:
     textColor: "{colors.dark-text}"
     typography: "{typography.kpi}"
     padding: "2px 20px"
+  bar-search:
+    textColor: "{colors.dark-text-2}"
+    typography: "{typography.body}"
+    rounded: "{rounded.pill}"
+    padding: "0 8px 0 12px"
+    height: "36px"
+    width: "300px"
+  bar-check:
+    textColor: "{colors.dark-text-2}"
+    typography: "{typography.caption}"
+    rounded: "{rounded.pill}"
+    padding: "0 12px"
+    height: "36px"
+  bar-check-hover:
+    backgroundColor: "{colors.dark-panel-2}"
+    textColor: "{colors.dark-text}"
+  bar-check-stale:
+    textColor: "{colors.dark-warn}"
   routing-notice:
     textColor: "{colors.dark-text}"
     typography: "{typography.body}"
@@ -339,7 +357,7 @@ A softly tinted gray page under a near-black band, one accent that the user pick
 All color is consumed through Iris's roles (`--iris-ui-canvas`, `--iris-ui-panel`, `--iris-ui-panel-2`, `--iris-ui-border`, `--iris-ui-border-strong`, `--iris-ui-text`, `--iris-ui-text-2`, `--iris-ui-accent` and its family, `--iris-ui-ok`, `--iris-ui-warn`, `--iris-ui-danger`) and Conduit's data tokens in `web/src/styles/theme.css` (`--cd-weekly`, `--cd-weekly-quiet`, `--cd-session`, `--cd-session-quiet`, `--cd-track`, `--cd-critical`, `--cd-parked`, `--cd-parked-quiet`, `--cd-outline`, with `--cd-surface` naming the surface a drawing sits on). The data tokens are declared on the page, on every nested Iris theme and on the band, so each scope works them out from its own colors. Components and `app.css` never write a color as a hex value. The frontmatter records the default plum palette in the light theme, with the dark theme under `dark-` keys. Inside the default dark band every role resolves to its `dark-` value, and the three mixed neutrals (`parked`, `parked-quiet`, `outline`) are recorded as they resolve there, since the band is where they are drawn most.
 
 ### Primary
-- **Plum** (`accent`, dark theme and band `dark-accent`): the default accent, and the weekly allowance in every drawing (`--cd-weekly`). It also fills the primary button, the weekly table meter, the checked switch, the wordmark's mark and the focus outline, colors the "Burning now" line and the pin icon of the routing notice, and washes the band's corner at 20% strength. The browser-tab icon is the same mark, redrawn in the chosen accent. In the dark theme and in the band the accent becomes a pale tint and its ink turns dark.
+- **Plum** (`accent`, dark theme and band `dark-accent`): the default accent, and the weekly allowance in every drawing (`--cd-weekly`). It also fills the primary button, the weekly table meter, the checked switch, the wordmark's mark and the focus outline, colors the "Burning now" line, the pin icon of the routing notice and the small pin beside a pinned account's name, and washes the band's corner at 20% strength. The browser-tab icon is the same mark, redrawn in the chosen accent. In the dark theme and in the band the accent becomes a pale tint and its ink turns dark.
 - **Plum Deep** (`accent-deep`): the hover fill of the primary button.
 - **Plum Wash** (`accent-weak`): the full tint behind the provider the tabs are narrowed to, pressed icon buttons, and text selection.
 - **Queued Weekly** (`weekly-quiet`): the accent mixed 82% into the track, in oklab. It draws the weekly allowance of accounts waiting their turn, so the burning account is the strongest mark in its group while queued marks keep at least 3:1 against the track.
@@ -359,7 +377,7 @@ Identity colors, from the Iris identity ramp. Each provider keeps one, sampled b
 
 State colors. They are reserved for state and are never used as accents or decoration.
 - **Ready Green** (`ok`, `dark-ok`): the verdict dot and status labels when everything is ready.
-- **Warning Amber** (`warn`, `dark-warn`): on credits, held back, a stale freshness line, the word "Credits" in a drawing, and a headline figure that needs attention while the verdict itself is a warning.
+- **Warning Amber** (`warn`, `dark-warn`): on credits, held back, the freshness control when readings are stale, the word "Credits" in a drawing, and a headline figure that needs attention while the verdict itself is a warning.
 - **Critical Red** (`danger`, `dark-danger`, also `--cd-critical`): a weekly allowance at or under 15% left, a signed-out account and its word "Off", an exhausted account, a provider with nothing ready, and failure notices.
 - **Note Blue** (`note`): Iris's informational tone, available to notices.
 
@@ -395,7 +413,7 @@ One color goes in (`accent` in `layout.json`, or the picker in Settings) and the
 
 **The Identity Rule.** A disc names who something belongs to, one identity color per provider. It never changes with how the account is doing; state has its own colors and its own words.
 
-**The Neutral Boundary Rule.** No accent-colored lines or stripes along any view, group or component edge. Accent stays inside content, icons and filled surfaces; boundaries are neutral hairlines. A selected provider is a full tint, never an edge. The routing notice is parted from its neighbors by the same neutral hairline as everything else in the band; its accent is its icon. Focus outlines and the focused field edge are the system's focus mark, and the outline of an Iris badge in its own tone belongs to the whole badge; neither is an edge stripe.
+**The Neutral Boundary Rule.** No accent-colored lines or stripes along any view, group or component edge. Accent stays inside content, icons and filled surfaces; boundaries are neutral hairlines. A selected provider is a full tint, never an edge. The routing notice is parted from its neighbors by the same neutral hairline as everything else in the band; its accent is its icon, as the pin beside a pinned account's name is. Focus outlines and the focused field edge are the system's focus mark, and the outline of an Iris badge in its own tone belongs to the whole badge; neither is an edge stripe.
 
 ## Typography
 
@@ -415,9 +433,9 @@ One color goes in (`accent` in `layout.json`, or the picker in Settings) and the
 - **Wordmark** (700, 17px, tracking -0.015em): the product name in the top bar, set in type beside the mark.
 - **Name** (650, 15px, tracking -0.01em): provider names in a heading.
 - **Copy** (400, 15px, line-height 1.55, max 62ch): the verdict's supporting sentence. A word in a dial (Credits, Off, Unknown) is this size at weight 650.
-- **Body** (400, 14px, line-height 1.45): the document default and table cells. Emphasis inside rows is 600 or 650. The account name under a drawing is 14px at 600, the value above a column and a timeline reading are 14px at 650, and the routing notice is 14px.
+- **Body** (400, 14px, line-height 1.45): the document default and table cells. Emphasis inside rows is 600 or 650. The search field's word is 14px in quiet ink. The account name under a drawing is 14px at 600, the value above a column and a timeline reading are 14px at 650, and the routing notice is 14px.
 - **Control** (600, 14px): button labels. Tabs and segments are 600 at 13px.
-- **Caption** (400, 13px): secondary lines, tab introductions, table headers, freshness. Headline figure labels and a pack's account name are 600; a pack's own figure is 650.
+- **Caption** (400, 13px): secondary lines, tab introductions and table headers. Headline figure labels, the freshness control, the "How long" label and a pack's account name are 600; a pack's own figure is 650.
 - **Caption Small** (400, 12px, line-height 1.3): an account's status line, legend entries, figure captions, level labels and timeline day labels. "Burning now", Paused and Set aside are 650; warnings are 600.
 - **Mono** (12.5px, line-height 1.6 in editors): code, ids and addresses only.
 
@@ -433,7 +451,7 @@ One color goes in (`accent` in `layout.json`, or the picker in Settings) and the
 Two zones, both centered on a column at most 1360px wide with a fluid gutter of `clamp(16px, 4vw, 40px)`.
 
 1. **The band** runs the full width of the window and holds two parts on one surface.
-   - **Top bar**, 60px, sticky, with a hairline beneath. Wordmark and mark on the left (with a Demo badge in demo mode); on the right the freshness line, then search, the light and dark swap, Check usage (outline) and Settings (primary).
+   - **Top bar**, 60px, sticky, with a hairline beneath. Wordmark and mark on the left (with a Demo badge in demo mode). Beside the name, search, drawn as a field up to 300px wide with its shortcut. On the right, three things only: the freshness control, which is also the button that checks usage again; the light and dark swap; and Settings, the only filled button in the bar.
    - **Hero**, padded 38px above and 26px below, with a hairline beneath and 30px between its rows (20px while the routing notice is shown). The first row is the verdict on the left (0.78 of the width) and four headline figures on the right (1.22), aligned to their bottoms. While a manual routing rule is on, one notice line follows under a hairline. Under the next hairline comes the allowance: a head row with "Allowance left", the legend and the view switch, then the drawing.
 2. **The page** below the band, padded 30px above and 80px below: the tab list (Accounts, Models, Resets, Traffic, Activity), then exactly one tab's content, sitting directly on the page. When a provider is chosen in the band, a small scope line ("Showing Claude only" and a Show every provider button) sits level with the tab list on wide screens and above it at 760px and under.
 
@@ -478,7 +496,8 @@ The views tighten as the pool grows. The level comes from the total number of ac
 - **Tables to rows (under 700px):** tabs stop drawing tables and draw compact rows instead: each item is two short lines, the first saying what it is and its state, the second carrying labelled figures such as "Weekly 38%", with a hairline between items.
 - **Tab content (container under 780px):** table cell padding tightens to 10px.
 - **Tab row overflow (any width):** a tab row wider than the screen scrolls sideways and fades over its last 40px at each edge where more tabs continue. The fade follows the scroll position and disappears when everything fits or the end is reached.
-- **Header (760px and under):** the freshness line is hidden; the verdict steps to 30px, headline figures to 22px, the dial to 128px with a 30px reading, the plot to 140px and cells to 18px. **At 520px and under:** search steps aside, Check usage keeps its icon and accessible name but drops its label, the Demo badge shortens, tab padding tightens to 9px so all five tabs fit, and the name is never the thing that gives way. **At 380px and under:** Settings drops its word and keeps its place.
+- **Top bar (900px and under):** the search field gives up its words before anything else in the bar gives way: it keeps its icon and its outline and stays beside the name, so the right side keeps to its three controls. **At 520px and under:** search steps aside, the freshness control keeps its icon and accessible name but drops its words, the Demo badge shortens, tab padding tightens to 9px so all five tabs fit, and the name is never the thing that gives way. **At 380px and under:** Settings drops its word and keeps its place.
+- **Header (760px and under):** the verdict steps to 30px, headline figures to 22px, the dial to 128px with a 30px reading, the plot to 140px and cells to 18px.
 - **Settings (under 760px):** section tabs turn horizontal. Two-column forms collapse to one at 600px and under.
 
 ### Runtime customization
@@ -487,7 +506,7 @@ Customization is part of the system, not an escape hatch. Three plain files in `
 - `theme.css`: any `--iris-*` or `--cd-*` custom property.
 - `custom.css`: any other CSS, loaded last, so it wins.
 
-Because of this, every visual value must be a custom property, and new layout values belong in `web/src/styles/theme.css` as `--cd-` tokens. The grouped layout reads `--cd-dial-size` from the page before it sets out the dials, so a runtime override is honored. Saved appearance is applied before first paint so the page never flashes.
+Because of this, every visual value must be a custom property, and new layout values belong in `web/src/styles/theme.css` as `--cd-` tokens. The grouped layout reads `--cd-dial-size` and `--cd-plot-h` from the page before it sets out the dials or the bars, so density, the narrow steps and a runtime override are all honored. Saved appearance is applied before first paint so the page never flashes.
 
 ## Elevation & Depth
 
@@ -521,17 +540,20 @@ Iris components are used as shipped from `web/src/iris/react.tsx`; reach for one
 One surface for the top bar and the hero. Set to dark it is a nested Iris dark theme (`.iris-theme[data-theme="dark"]` with the page's palette), so every Iris component inside restyles itself without special cases. Set to match it uses the page theme's shell color. Its edges are neutral hairlines, and its only decoration is the accent wash behind the verdict.
 - **Verdict:** an 11px status dot in the state color, the headline at 44px, and one sentence in quiet ink. The dot has no color when the state is unknown. With no accounts yet, the verdict takes the whole row.
 - **Headline figures:** four figures in a row (Ready on plan, Next reset, Use it or lose it, and Credit reserve or Requests today), each a 13px label at weight 600, a 28px figure with an optional 14px unit, and a 12px caption. They are parted by a hairline on the leading side and are never boxed. A figure turns amber or red only when its own state calls for it and the verdict is not "ready"; under a ready verdict all four stay in ink.
-- **Top bar:** the mark is the only accent-colored element at rest besides the Settings button. The freshness line is caption text in quiet ink and turns amber when readings are stale or Conduit is not answering.
+- **Top bar:** the mark is the only accent-colored element at rest besides the Settings button, the one filled button in the bar.
+- **Search:** a button drawn as a field beside the name: a 36px pill with a hairline outline and no fill, a search icon, the word "Search" at 14px in quiet ink, and its shortcut (Command K, or Ctrl K) as a key at the far end. It opens the same list as the shortcut. Hover strengthens the outline and turns the text to ink.
+- **Freshness control:** how fresh the readings are and the button that checks them again, as one quiet control: a 36px pill with no outline and no fill, a refresh icon and "Checked 2m ago" at 13px, weight 600, in quiet ink with tabular figures. Hover takes the soft fill and ink. It turns amber when readings are stale or Conduit is not answering ("Not answering"), and reads "Checks are off" when they are. While checking, the icon turns (0.9s a turn, still under reduced motion) and the words read "Checking". Its tooltip gives the full sentence and says that pressing asks the providers again.
 
 ### Routing notice
-One line in the band, between the headline figures and the allowance, shown only while a manual rule is in force and not drawn at all while routing is automatic. A 16px pin icon in the accent, "Manual routing" at 14px and weight 650, then one short sentence per rule in quiet ink ("Codex uses only Pro Max, credits allowed", "Claude · Backup is paused, ends in 2h"), and on the right a small outline button, "Back to automatic". It is parted from the figures above by a neutral hairline and 20px of space. It has no fill, no border of its own and no state color: steering by hand is the reader's choice, not a warning.
+One line in the band, between the headline figures and the allowance, shown only while a manual rule is in force and not drawn at all while routing is automatic. A 16px pin icon in the accent, "Manual routing" at 14px and weight 650, then one short sentence per rule in quiet ink ("Codex is pinned to Pro Max and uses no other account, credits allowed, ends in 2h", "Claude · Work is paused"), and on the right a small outline button, "Back to automatic", which reads "Back to automatic for everything" when more than one rule is on. It is parted from the figures above by a neutral hairline and 20px of space. It has no fill, no border of its own and no state color: manual routing is the reader's choice, not a warning.
 
 ### Allowance (signature)
 The allowance, drawn the way the reader chose. A head row carries the section heading ("Allowance left" or "Allowance used"), a legend, and the view switch.
 - **Legend:** each view names only what it draws. Dials, Bars and Cells show 10px rounded squares for Weekly (accent) and 5-hour window (ember); Dials adds a 2px ink notch for the time left in the week. Timeline shows one entry, a short bar part filled, "Weekly, each bar ending at its reset".
 - **View switch:** an Iris segmented control with an icon and a label per view (Dials, Bars, Cells, Timeline). Choosing one redraws the allowance and saves `view` in `layout.json`. The same choice is offered in Settings.
-- **Provider heading (every view):** the provider's identity disc, its name with a small filter icon, its account count, and on the right the pooled figure (22px) over "left this week". The figure is omitted when the provider has one account, whose drawing already shows it, and in the Timeline, where every lane carries its own. The name is a button: pressing it tints the whole provider with the accent wash, deepens its tracks, swaps the icon for a close mark, and scopes every tab below to that provider. Pressing it again clears the scope.
-- **Account (Dials and Bars):** a button holding the drawing, the account's short name (14px, 600) and one status line (12px): "Burning now" in accent at 650, "On credits" or "Held back" in amber, "Signed out" or "Exhausted" in red, "Paused" or "Set aside" in quiet ink at 650, otherwise when it next resets in quiet ink. A pinned account says "Pinned, burning". Hover fills the slot; a tooltip gives the full reading; pressing opens the account's window.
+- **Provider heading (every view):** the provider's identity disc, its name with a small filter icon, its account count, and on the right the pooled figure (22px) over "left this week". While some of its accounts are parked the count reads "2 of 3 in use", and the pooled figure covers only the accounts in play, so it agrees with the rule in force. The figure is omitted when the provider has one account, whose drawing already shows it, and in the Timeline, where every lane carries its own. The name is a button: pressing it tints the whole provider with the accent wash, deepens its tracks, swaps the icon for a close mark, and scopes every tab below to that provider. Pressing it again clears the scope.
+- **Account (Dials and Bars):** a button holding the drawing, the account's short name (14px, 600) and one status line (12px): "Burning now" in accent at 650, "On credits" or "Held back" in amber, "Signed out" or "Exhausted" in red, "Paused" or "Set aside" in quiet ink at 650, otherwise when it next resets in quiet ink. A pinned account says "Pinned, burning" or "Pinned, on credits". Hover fills the slot; a tooltip gives the full reading; pressing opens the account's window.
+- **Pinned:** in every view, the account its provider is pinned to carries a 12px pin icon in the accent before its name. It keeps its data colors; the accounts set aside around it go neutral.
 - **Shared states:** the burning account is full strength and queued accounts use the quieter mixes. At or under 15% left the weekly mark turns critical red. A parked account's marks are neutral and its figure is quiet ink. A missing reading is never a mark at zero.
 - **A missing reading:** a dashed outline in `--cd-outline` where the mark would be, plus a word where the figure would be: "Off" in red for a signed-out account, "Unknown" in quiet ink for one with no reading yet. A real reading of zero is drawn as an empty track with the figure 0%, which is a different thing.
 - **Motion:** drawings ease in from empty on mount and ease to new values over 800ms with Iris's ease; color changes take 520ms. Cells fill one after another, 25ms apart, like a pack charging. Providers are placed on one fine grid, so a change of arrangement moves them without replaying their drawings. Reduced motion removes the transitions. Forced colors draw system borders on tracks and use Highlight for fills.
@@ -553,9 +575,9 @@ Iris's Avatar with initials, filled from the identity ramp: one color per provid
 
 ### Buttons
 - **Shape:** full pills, 36px tall (30px for small), 14px side padding, 600 weight labels, 7px between icon and label.
-- **Primary:** accent fill with on-accent text; hover goes to the deep accent. One per view: Settings in the top bar, Try again on the unreachable page, Save in a save bar, and the one action that undoes or sets a rule in the account window's Routing section.
-- **Outline:** paper fill with a strong hairline; hover takes the soft fill. Used for Check usage, Back to automatic and secondary actions.
-- **Plain, link and danger:** transparent at rest, soft fill on hover; danger uses red text and a red wash on hover. Link buttons are text only and carry the quick actions in a table row and the timeline's "Show all N".
+- **Primary:** accent fill with on-accent text; hover goes to the deep accent. One per view: Settings in the top bar, Try again on the unreachable page, Save in a save bar, and the one action that sets or undoes a rule in the account window's Routing section ("Pin: use only this account", "Resume", "Back to automatic for Codex").
+- **Outline:** paper fill with a strong hairline; hover takes the soft fill. Used for Back to automatic, the small buttons of the Routing column and secondary actions.
+- **Plain, link and danger:** transparent at rest, soft fill on hover; danger uses red text and a red wash on hover. Link buttons are text only and carry the timeline's "Show all N".
 - **Icon buttons:** 32px squares, 10px corners, quiet ink turning to ink on hover; pressed state takes the accent wash.
 - **Focus:** a 2px accent outline, offset 1px, following each control's own radius. Disabled is 50% opacity.
 
@@ -571,7 +593,7 @@ Iris's Avatar with initials, filled from the identity ramp: one color per provid
 - **Who:** a row that belongs to an account or provider leads with its identity disc, 12px from the name.
 - **Row link:** the name in a row opens its detail. It reads as plain ink at weight 600 until hovered or focused, then turns accent with an underline.
 - **Meter:** a 72px by 6px pill track with a fill and a tabular figure beside it. A weekly reading fills with the accent and a 5-hour reading with ember (`--cd-session`); a low weekly reading is critical red at or under 15%, and an unknown reading is a dashed empty track in `--cd-outline` with the word Unknown in quiet ink.
-- **Routing column (Accounts):** quick steering on the row itself, as text links. At rest "Use only" and "Pause" are quiet ink and turn accent on hover or focus, so the column stays quiet until wanted; an account under a rule shows the one link that undoes it, "Back to automatic" or "Resume". A parked account's State reads Paused or Set aside with a neutral dot, and the line under its name says why in the reader's own terms ("Set aside while Codex · Pro Max is the only one in use"). A signed-out account has no routing actions. An account alone in its provider is not offered "Use only".
+- **Routing column (Accounts):** quick steering on the row itself, as small outline buttons (30px) in a cell at least 212px wide, so the other columns stay put when a rule goes on or off. Each row offers what the account window would: "Use only", with a 13px pin icon, and "Pause" for an account in rotation; "Back to automatic for Codex" on the pinned row only; "Use only" on a set-aside row, to move the pin there; "Resume" on a paused row. A parked account's State reads Paused or Set aside with a neutral dot, and the line under its name says why in the reader's own terms ("Paused by you", "Set aside while Codex · Pro Max is the only one in use, until 2h from now"). A signed-out account has no routing actions. An account alone in its provider is not offered "Use only".
 - **Absent readings in words:** a provider that has no 5-hour window says "No 5-hour window" in quiet ink. It is never a figure, a dash or "None". A reading that exists but is missing says "Unknown".
 - **Summary figures:** a tab's own headline figures are the same open row as the hero's (22px), parted by hairlines with a hairline beneath. Not a card grid.
 - **Phone rows:** a ruled list that opens with a strong hairline; see Narrow layouts.
@@ -586,9 +608,9 @@ Iris's Avatar with initials, filled from the identity ramp: one color per provid
 ### Dialogs and the Settings window
 - **Style:** paper, 18px radius, hairline border, popover shadow, over a blurred scrim. Default width 560px; Settings is 960px wide with a fixed height so it does not resize as sections change.
 - **Content:** account and model windows carry a status line, a grid of meters, and sections with small 650 headings. In the account window the 5-hour meter and the 5-hour line of the recorded-readings chart are ember, unless that meter is itself running low. Tables inside dialogs stack into label and value pairs when narrow.
-- **Routing (account window):** a section of its own, absent for a signed-out account. It opens with one sentence saying what is in force (14px, quiet ink, the state in ink at 650, max 68ch): automatic, "Codex uses only this account", "Paused", or "Set aside", with when the rule ends. Automatic offers a segmented control for how long the rule lasts (Until I turn it off, For 1 hour, Until its weekly reset), a switch to allow credits where the provider has them, then "Use only this account" (primary) and "Pause this account" (outline). Under a rule, the primary button is the one that undoes it. Each rule is one click to set and one to undo.
+- **Routing (account window):** a section of its own, absent for a signed-out account. It opens with one sentence saying what is in force (14px, quiet ink, the state in ink at 650, max 68ch): automatic, "Pinned: Codex uses only this account", "Paused", or "Set aside", with when the rule ends. Automatic offers a visible label, "How long" (13px, 600, ink), over a segmented control (Until I turn it off, For 1 hour, Until its weekly reset), a switch to allow credits where the provider has them, then "Pin: use only this account" (primary) and "Pause this account" (outline). Under a rule, the primary button is the one that undoes it, and a set-aside account also offers "Pin this account instead". Each rule is one click to set and one to undo. The action is to pin, its state is Pinned, and the feature is Manual routing in every place it is named.
 - **Settings rows:** a ruled list, not a box: a strong hairline above the first row, hairlines between rows, nothing around them. Each row is a title, a line of help, and one control on the right.
-- **Steering by hand (Settings, Routing):** the first section of Routing. One row says "Routing is automatic" or how many manual rules are in force and lists them, with one outline button, "Back to automatic", disabled while there is nothing to undo.
+- **Manual routing (Settings, Routing):** the first section of Routing. One row says "Routing is automatic" or how many manual rules are in force and lists them ("Pinned: ...", "Paused: ..."). While a rule is on, the row carries one outline button, "Back to automatic for everything"; while routing is automatic it carries no control.
 
 ### Accent picker
 A row of 30px round swatches, one per preset, plus a custom swatch that shows a pencil inside a dashed neutral circle until a color is chosen. The selected swatch shows a check and a neutral ring drawn outside the color in ink; hover shows a strong hairline ring.
@@ -613,6 +635,8 @@ A row of 30px round swatches, one per preset, plus a custom swatch that shows a 
 - **Do** use state colors only where a state exists: red at or under 15% left, signed out, exhausted or nothing ready; amber for on credits, held back or stale; green for ready. Keep headline figures in ink under a ready verdict.
 - **Do** use Figtree at the fixed sizes: 44px verdict, 34px dial reading, 28px headline figures, 22px pooled figure, 18px section, 15px names, 14px body, 13px and 12px captions.
 - **Do** let `web/src/views/layout.ts` set out providers and accounts from the measured width and the account count, and keep every drawing the same size across providers.
+- **Do** call the feature Manual routing, the action Pin and the state Pinned, in every place they are named, and mark the pinned account with the pin icon in every view.
+- **Do** keep the right side of the top bar to three things, with Settings the only filled button.
 - **Do** say what a fold hides: a "Show all N" control names the accounts in a state behind it.
 - **Do** keep one data view on screen at a time below the band and open detail in a dialog.
 - **Do** check every change in both themes, with the band dark and matching, in each allowance view, with a non-plum accent (cobalt included), in compact density, at 390px wide, with a manual rule on, and with a large pool (`/?scenario=many`, `fleet`, `swarm`).
@@ -633,6 +657,7 @@ A row of 30px round swatches, one per preset, plus a custom swatch that shows a 
 - **Don't** treat purple as the brand color or write its hex in a component or in `app.css`.
 - **Don't** add shadows to anything that sits on the page. Shadows belong to dialogs, tooltips, toasts, the save bar and the sliding thumb.
 - **Don't** set out the grouped views with fixed breakpoints or give one provider larger drawings than another.
+- **Don't** count a parked account in its provider's pooled figure while another account is in play.
 - **Don't** hide accounts behind a fold without saying how many and in what state.
 - **Don't** edit anything under `web/src/iris/` except `react.tsx`. Change the look in Conduit's own layer or in the runtime files.
 - **Don't** scale type with the viewport or introduce a second typeface.

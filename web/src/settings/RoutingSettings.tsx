@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { previewPolicy, savePolicy } from "../api";
-import { accountState, plural } from "../format";
+import { accountState, accountTitle, plural } from "../format";
 import { Button, ChangeBar, Notice, SettingsRow, SettingsSection, Switch } from "../iris/react";
-import { accountLabel } from "../model";
+import { accountLabel, findAccount } from "../model";
 import { useConduit } from "../store";
 import type { PolicyPreview, PolicySettings } from "../types";
 
@@ -76,7 +76,12 @@ export function RoutingSettings() {
           description={
             overrides.length
               ? overrides
-                  .map((rule) => `${rule.kind === "pin" ? "Pinned:" : "Paused:"} ${rule.account.replace(/\.json$/, "")}${rule.kind === "pin" && rule.allowCredits ? " (credits allowed)" : ""}`)
+                  .map((rule) => {
+                    // The same names the band and the tables use, never the file id.
+                    const account = findAccount(data, rule.account);
+                    const name = account ? accountTitle(account) : rule.account.replace(/\.json$/, "");
+                    return `${rule.kind === "pin" ? "Pinned:" : "Paused:"} ${name}${rule.kind === "pin" && rule.allowCredits ? " (credits allowed)" : ""}`;
+                  })
                   .join(", ")
               : "No account is pinned or paused."
           }

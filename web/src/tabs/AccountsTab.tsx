@@ -117,7 +117,8 @@ export function AccountsTab() {
     const manual = row.account.manual;
     // A manual rule is explained in the reader's own terms, with names rather than file ids.
     if (manual && manual.kind !== "pinned") {
-      const ends = manual.until ? `, until ${formatUntil(Date.parse(manual.until), now).replace(/^in /, "")} from now` : "";
+      // The band's own words for when a rule ends.
+      const ends = manual.until ? `, ends ${formatUntil(Date.parse(manual.until), now)}` : "";
       if (manual.kind === "paused") return `Paused by you${ends}`;
       const by = data.pool.accounts.find((account) => account.id === manual.by);
       return `Set aside while ${by ? accountTitle(by) : "another account"} is the only one in use${ends}`;

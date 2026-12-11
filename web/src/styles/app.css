@@ -1367,10 +1367,16 @@ body {
   font-size: var(--iris-t-small);
   font-weight: 650;
 }
+/* Two rules on one line are parted by a dot, so they never read as one sentence. */
+.cd-routing-text li + li::before {
+  content: "\00b7";
+  margin-right: 10px;
+  color: var(--iris-ui-text-2);
+}
 .cd-routing-text ul {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 18px;
+  gap: 2px 10px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -2073,14 +2079,11 @@ dialog.iris-dialog.cd-settings {
   /* The search field gives up its words before anything else in the bar gives way. */
   .cd-bar-search {
     flex: none;
-    margin-left: auto;
     padding: 0 10px;
   }
+  /* It stays beside the name, so the right side keeps to its three things. */
   .cd-bar-search > span {
     display: none;
-  }
-  .cd-bar-actions {
-    margin-left: 0;
   }
 }
 @media (max-width: 760px) {

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-11T17:50:35Z",
+  "generatedAt": "2026-12-11T18:30:00Z",
   "title": "Design System: Conduit",
   "extensions": {
     "colorMeta": {
@@ -395,7 +395,7 @@
       },
       "body": {
         "displayName": "Body",
-        "purpose": "Document default and table cells; account names under a drawing (600), column values and timeline readings (650), the routing notice.",
+        "purpose": "Document default and table cells; the search field's word, account names under a drawing (600), column values and timeline readings (650), the routing notice.",
         "cssVar": "--iris-t-small"
       },
       "control": {
@@ -408,7 +408,7 @@
       },
       "caption": {
         "displayName": "Caption",
-        "purpose": "Secondary lines, tab introductions, table headers, freshness, a pack's account name and figure.",
+        "purpose": "Secondary lines, tab introductions, table headers, the freshness control (600), a pack's account name and figure.",
         "cssVar": "--iris-t-caption"
       },
       "caption-sm": {
@@ -476,6 +476,11 @@
         "purpose": "The ten cells of a pack fill one after another, like a pack charging."
       },
       {
+        "name": "checking",
+        "value": "0.9s linear, repeating",
+        "purpose": "The refresh icon of the freshness control turns while usage is being checked; still under reduced motion."
+      },
+      {
         "name": "selection",
         "value": "520ms spring",
         "purpose": "The thumb sliding under the selected tab or segment, including the view switch (--iris-t-selection with --iris-ease-spring)."
@@ -491,6 +496,11 @@
         "name": "hero-stack",
         "value": "1120px",
         "purpose": "Headline figures move under the verdict."
+      },
+      {
+        "name": "search-words",
+        "value": "900px",
+        "purpose": "The top bar's search field gives up its words, keeps its icon and outline, and moves to the right beside the three controls."
       },
       {
         "name": "views-medium",
@@ -510,7 +520,7 @@
       {
         "name": "header-narrow",
         "value": "760px",
-        "purpose": "Freshness line hidden; verdict 30px, headline figures 22px, dial 128px with a 30px reading, plot 140px, cells 18px; scope line above tabs; Settings sections turn horizontal."
+        "purpose": "Verdict 30px, headline figures 22px, dial 128px with a 30px reading, plot 140px, cells 18px; scope line above tabs; Settings sections turn horizontal."
       },
       {
         "name": "rows",
@@ -535,7 +545,7 @@
       {
         "name": "phone",
         "value": "520px",
-        "purpose": "Search hidden, Check usage icon only, tab padding 9px, stat 19px. Under 520px of band the provider inset in Dials and Bars tightens from 14px to 10px."
+        "purpose": "Search steps aside, the freshness control keeps its icon and drops its words, tab padding 9px, stat 19px. Under 520px of band the provider inset in Dials and Bars tightens from 14px to 10px."
       },
       {
         "name": "smallest",
@@ -563,6 +573,22 @@
       "match": "class cd-band with data-band=\"match\"; background var(--iris-ui-shell); track mixed at 8%",
       "wash": "radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, var(--iris-ui-accent) 20%, transparent), transparent 58%)",
       "setting": "masthead in layout.json: dark (default) or match"
+    },
+    "topBar": {
+      "source": "web/src/components/TopBar.tsx, web/src/styles/app.css (Top bar)",
+      "left": "mark and wordmark, a Demo badge in demo mode, then search as a field (up to 300px, 12px after the name) with its shortcut key",
+      "right": [
+        "freshness control (also checks usage again)",
+        "light and dark swap",
+        "Settings, the only filled button"
+      ],
+      "freshness": {
+        "ready": "Checked 2m ago",
+        "checking": "Checking",
+        "offline": "Not answering",
+        "disabled": "Checks are off",
+        "warn": "amber when readings are stale or Conduit is not answering"
+      }
     },
     "dataColors": {
       "source": "web/src/styles/theme.css, declared on :root, .iris-theme and .cd-band",
@@ -698,14 +724,28 @@
       "sources": [
         "web/src/dialogs/AccountRouting.tsx",
         "web/src/components/RoutingNotice.tsx",
-        "web/src/tabs/AccountsTab.tsx (Routing column)",
-        "web/src/settings/RoutingSettings.tsx (Steering by hand)"
+        "web/src/tabs/AccountsTab.tsx (Routing column, steer)",
+        "web/src/settings/RoutingSettings.tsx (Manual routing)",
+        "web/src/model.ts (inPlay)"
       ],
-      "notice": "One line in the band between the headline figures and the allowance, only while a rule is on: accent pin icon, \"Manual routing\", one sentence per rule, an outline \"Back to automatic\" button. Parted by a neutral hairline; no fill, no border, no state color.",
+      "names": {
+        "feature": "Manual routing",
+        "action": "Pin: use only this account",
+        "state": "Pinned",
+        "others": [
+          "Pause this account",
+          "Paused",
+          "Set aside",
+          "Resume"
+        ]
+      },
+      "notice": "One line in the band between the headline figures and the allowance, only while a rule is on: accent pin icon, \"Manual routing\", one sentence per rule (\"Codex is pinned to Pro Max and uses no other account\"), and a small outline button, \"Back to automatic\", or \"Back to automatic for everything\" when more than one rule is on. Parted by a neutral hairline; no fill, no border, no state color.",
       "parked": "data-parked on a drawing: weekly marks in --cd-parked, 5-hour marks in --cd-parked-quiet, the figure in quiet ink, the status word Paused or Set aside in quiet ink at weight 650.",
-      "pinned": "The pinned account keeps its data colors and says \"Pinned, burning\" or \"Pinned, on credits\".",
-      "table": "A Routing column of text links: Use only and Pause in quiet ink that turn accent on hover or focus; Back to automatic or Resume once a rule applies.",
-      "settings": "\"Steering by hand\" is the first section of Settings, Routing: the rules in force and one \"Back to automatic\" button."
+      "pinned": "The pinned account keeps its data colors, says \"Pinned, burning\" or \"Pinned, on credits\", and carries a 12px accent pin icon before its name in every view.",
+      "heading": "While accounts are parked a provider's count reads \"N of M in use\" and its pooled figure averages only the accounts in play (all of them if none is in play).",
+      "table": "A Routing column of small outline buttons in a cell at least 212px wide: Use only (13px pin icon) and Pause for an account in rotation; Back to automatic for <provider> on the pinned row only; Use only on a set-aside row; Resume on a paused row; nothing for a signed-out account.",
+      "window": "A Routing section in the account window: what is in force in one sentence, a visible \"How long\" label over a segmented control, a credits switch where the provider has credits, then Pin: use only this account (primary) and Pause this account (outline).",
+      "settings": "\"Manual routing\" is the first section of Settings, Routing: the rules in force (\"Pinned: ...\", \"Paused: ...\") and, only while a rule is on, one outline button, \"Back to automatic for everything\"."
     },
     "identity": {
       "source": "web/src/components/Identity.tsx",
@@ -859,6 +899,14 @@
   },
   "components": [
     {
+      "name": "Top Bar",
+      "kind": "nav",
+      "refersTo": "top-bar",
+      "description": "The bar across the band: the name, search drawn as a field with its shortcut, then three things on the right. The freshness control is also the button that checks usage again, shown here fresh and stale; Settings is the only filled button.",
+      "html": "<header class=\"ds-bar\"><div class=\"ds-bar-brand\"><span class=\"ds-bar-mark\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 5h3c5 0 4 7 9 7h6\"/><path d=\"M3 12h18\"/><path d=\"M3 19h3c5 0 4-7 9-7\"/></svg></span><span>Conduit</span></div><button class=\"ds-bar-search\" aria-label=\"Search and commands\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg><span>Search</span><kbd>⌘K</kbd></button><div class=\"ds-bar-actions\"><button class=\"ds-bar-check\" aria-label=\"Check usage. Usage checked 2m ago\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8\"/><path d=\"M21 3v5h-5\"/><path d=\"M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16\"/><path d=\"M8 16H3v5\"/></svg><span>Checked 2m ago</span></button><button class=\"ds-bar-check\" data-tone=\"warn\" aria-label=\"Check usage. Usage checked 46m ago\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8\"/><path d=\"M21 3v5h-5\"/><path d=\"M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16\"/><path d=\"M8 16H3v5\"/></svg><span>Checked 46m ago</span></button><button class=\"ds-bar-theme\" aria-label=\"Switch to light theme\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z\"/></svg></button><button class=\"ds-bar-settings\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/></svg><span>Settings</span></button></div></header>",
+      "css": ".ds-bar { display: flex; align-items: center; gap: 16px; height: 60px; padding: 0 28px; border-bottom: 1px solid #3a3142; background: #17141d; color: #eee9f1; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; --ds-text-2: #b5aabb; --ds-hover: #33293e; --ds-accent: #c5a8dd; } .ds-bar-brand { display: flex; align-items: center; gap: 10px; flex: none; font-size: 17px; font-weight: 700; letter-spacing: -0.015em; white-space: nowrap; } .ds-bar-mark { display: inline-flex; color: var(--ds-accent); } .ds-bar-search { display: flex; flex: 0 1 300px; align-items: center; gap: 8px; min-width: 0; height: 36px; margin-left: 12px; padding: 0 8px 0 12px; border: 1px solid #3a3142; border-radius: 999px; background: transparent; color: var(--ds-text-2); font: 400 14px/1 Figtree, ui-sans-serif, system-ui, sans-serif; text-align: left; cursor: pointer; transition: border-color 160ms cubic-bezier(.22,1,.36,1), color 160ms cubic-bezier(.22,1,.36,1); } .ds-bar-search:hover { border-color: #6c6672; color: #eee9f1; } .ds-bar-search:focus-visible, .ds-bar-check:focus-visible, .ds-bar-theme:focus-visible, .ds-bar-settings:focus-visible { outline: 2px solid var(--ds-accent); outline-offset: 1px; } .ds-bar-search > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-bar-search > svg { flex: none; } .ds-bar-search kbd { padding: 2px 6px; border-radius: 6px; background: #33293e; color: var(--ds-text-2); font: 600 11px/1.4 Figtree, ui-sans-serif, system-ui, sans-serif; } .ds-bar-actions { display: flex; flex: none; align-items: center; gap: 6px; margin-left: auto; } .ds-bar-check { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border: 0; border-radius: 999px; background: transparent; color: var(--ds-text-2); font: 600 13px/1 Figtree, ui-sans-serif, system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1), color 160ms cubic-bezier(.22,1,.36,1); } .ds-bar-check:hover { background: var(--ds-hover); color: #eee9f1; } .ds-bar-check[data-tone=\"warn\"] { color: #f5c87b; } .ds-bar-check > svg { flex: none; } .ds-bar-check:active > svg { animation: ds-turn 0.9s linear infinite; } @keyframes ds-turn { to { transform: rotate(360deg); } } .ds-bar-theme { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: 10px; background: transparent; color: var(--ds-text-2); cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1), color 160ms cubic-bezier(.22,1,.36,1); } .ds-bar-theme:hover { background: var(--ds-hover); color: #eee9f1; } .ds-bar-settings { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--ds-accent); color: #2d173d; font: 600 14px/1 Figtree, ui-sans-serif, system-ui, sans-serif; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-bar-settings:hover { background: #dcc4ed; } @media (max-width: 900px) { .ds-bar-search { flex: none; margin-left: auto; padding: 0 10px; } .ds-bar-search > span, .ds-bar-search kbd { display: none; } .ds-bar-actions { margin-left: 0; } } @media (prefers-reduced-motion: reduce) { .ds-bar-check:active > svg { animation: none; } }"
+    },
+    {
       "name": "Band Hero",
       "kind": "custom",
       "refersTo": "band",
@@ -870,8 +918,8 @@
       "name": "Routing Notice",
       "kind": "custom",
       "refersTo": "routing-notice",
-      "description": "One line in the band while a manual rule is on: an accent pin, the rules in force as short sentences, and a small outline button back to automatic. Parted by a neutral hairline, never boxed, no state color.",
-      "html": "<div class=\"ds-routing-band\"><section class=\"ds-routing\" aria-label=\"Manual routing\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 17v5\"/><path d=\"M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z\"/></svg><div class=\"ds-routing-text\"><strong>Manual routing</strong><ul><li>Codex uses only Pro Max, credits allowed</li><li>Claude · Backup is paused, ends in 2h</li></ul></div><button class=\"ds-routing-back\">Back to automatic</button></section></div>",
+      "description": "One line in the band while a manual rule is on: an accent pin, the rules in force as short sentences, and a small outline button back to automatic (\"for everything\" when more than one rule is on). Parted by a neutral hairline, never boxed, no state color.",
+      "html": "<div class=\"ds-routing-band\"><section class=\"ds-routing\" aria-label=\"Manual routing\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 17v5\"/><path d=\"M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z\"/></svg><div class=\"ds-routing-text\"><strong>Manual routing</strong><ul><li>Codex is pinned to Pro Max and uses no other account, credits allowed, ends in 2h</li><li>Claude · Work is paused</li></ul></div><button class=\"ds-routing-back\">Back to automatic for everything</button></section></div>",
       "css": ".ds-routing-band { background-color: #17141d; background-image: radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, #c5a8dd 20%, transparent), transparent 58%); color: #eee9f1; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 14px; --ds-surface: #17141d; --ds-text-2: #b5aabb; --ds-line: #3a3142; --ds-line-strong: #6c6672; --ds-weekly: #c5a8dd; --ds-session: #ef9b63; --ds-track: color-mix(in oklab, #eee9f1 14%, #17141d); --ds-weekly-quiet: color-mix(in oklab, #c5a8dd 82%, var(--ds-track)); --ds-session-quiet: color-mix(in oklab, #ef9b63 92%, var(--ds-track)); --ds-critical: #ff8ca3; --ds-warn: #f5c87b; --ds-hover: #33293e; --ds-parked: color-mix(in oklab, #eee9f1 64%, #17141d); --ds-parked-quiet: color-mix(in oklab, #eee9f1 55%, #17141d); --ds-outline: color-mix(in oklab, #eee9f1 54%, #17141d); padding: 0 28px 20px; } .ds-routing { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding-top: 20px; border-top: 1px solid var(--ds-line); } .ds-routing > svg { flex: none; color: var(--ds-weekly); } .ds-routing-text { display: flex; flex: 1 1 320px; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; min-width: 0; } .ds-routing-text strong { font-size: 14px; font-weight: 650; } .ds-routing-text ul { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0; padding: 0; list-style: none; color: var(--ds-text-2); font-size: 14px; } .ds-routing-back { min-height: 30px; padding: 0 10px; border: 1px solid var(--ds-line-strong); border-radius: 999px; background: #25202d; color: #eee9f1; font: 600 13px/1 Figtree, ui-sans-serif, system-ui, sans-serif; white-space: nowrap; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-routing-back:hover { background: var(--ds-hover); } .ds-routing-back:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; }"
     },
     {
@@ -990,7 +1038,7 @@
       },
       {
         "name": "The Neutral Boundary Rule",
-        "body": "No accent-colored lines or stripes along any view, group or component edge. Accent stays inside content, icons and filled surfaces; boundaries are neutral hairlines. A selected provider is a full tint, never an edge. The routing notice is parted from its neighbors by the same neutral hairline as everything else in the band; its accent is its icon. Focus outlines and the focused field edge are the system's focus mark, and the outline of an Iris badge in its own tone belongs to the whole badge; neither is an edge stripe.",
+        "body": "No accent-colored lines or stripes along any view, group or component edge. Accent stays inside content, icons and filled surfaces; boundaries are neutral hairlines. A selected provider is a full tint, never an edge. The routing notice is parted from its neighbors by the same neutral hairline as everything else in the band; its accent is its icon, as the pin beside a pinned account's name is. Focus outlines and the focused field edge are the system's focus mark, and the outline of an Iris badge in its own tone belongs to the whole badge; neither is an edge stripe.",
         "section": "colors"
       },
       {
@@ -1032,6 +1080,8 @@
       "Do use state colors only where a state exists: red at or under 15% left, signed out, exhausted or nothing ready; amber for on credits, held back or stale; green for ready. Keep headline figures in ink under a ready verdict.",
       "Do use Figtree at the fixed sizes: 44px verdict, 34px dial reading, 28px headline figures, 22px pooled figure, 18px section, 15px names, 14px body, 13px and 12px captions.",
       "Do let `web/src/views/layout.ts` set out providers and accounts from the measured width and the account count, and keep every drawing the same size across providers.",
+      "Do call the feature Manual routing, the action Pin and the state Pinned, in every place they are named, and mark the pinned account with the pin icon in every view.",
+      "Do keep the right side of the top bar to three things, with Settings the only filled button.",
       "Do say what a fold hides: a \"Show all N\" control names the accounts in a state behind it.",
       "Do keep one data view on screen at a time below the band and open detail in a dialog.",
       "Do check every change in both themes, with the band dark and matching, in each allowance view, with a non-plum accent (cobalt included), in compact density, at 390px wide, with a manual rule on, and with a large pool (`/?scenario=many`, `fleet`, `swarm`).",
@@ -1052,6 +1102,7 @@
       "Don't treat purple as the brand color or write its hex in a component or in `app.css`.",
       "Don't add shadows to anything that sits on the page. Shadows belong to dialogs, tooltips, toasts, the save bar and the sliding thumb.",
       "Don't set out the grouped views with fixed breakpoints or give one provider larger drawings than another.",
+      "Don't count a parked account in its provider's pooled figure while another account is in play.",
       "Don't hide accounts behind a fold without saying how many and in what state.",
       "Don't edit anything under `web/src/iris/` except `react.tsx`. Change the look in Conduit's own layer or in the runtime files.",
       "Don't scale type with the viewport or introduce a second typeface.",
