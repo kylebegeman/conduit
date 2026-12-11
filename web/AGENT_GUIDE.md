@@ -77,6 +77,7 @@ Every view can be linked:
 | `/?settings=routing` | The Settings window at a section |
 | `/?account=<id>` or `/?model=<id>` | An account or model detail |
 | `/?scenario=attention` | A demo scenario (`healthy`, `credits`, `attention`, `stale`, `empty`) |
+| `/?scenario=fleet` | A large demo pool: `many` (24 accounts), `fleet` (40), `swarm` (64) |
 
 ## 3. Where things live
 
@@ -158,7 +159,9 @@ Honor `scope` (a provider or `null`) so the pool board can narrow it.
    reset times and `burning`. `views/shared.tsx` has the provider heading, the grouped
    layout that dials and bars use, and the wording helpers. Inside that grouped layout
    `--cd-slot` is the width one account gets, so a drawing sized from it is the same size
-   for every provider.
+   for every provider. `views/layout.ts` decides how providers and accounts are set out
+   as the pool grows; `usePoolDensity()` tells a view how crowded the pool is (`roomy`,
+   `snug`, `dense`), so it can tighten its own drawing.
 2. Add it to `VIEWS` in `src/prefs.ts`, and to `COMPONENTS` and `ICONS` in
    `src/components/Allowance.tsx`.
 
@@ -201,3 +204,5 @@ go vet ./... && go test ./...
 
 Look at the result in both themes, in each allowance view, and at phone width (390px).
 The views, the tabs and the Settings window all have narrow layouts that are easy to break.
+Check a large pool too (`/?scenario=many`, `fleet`, `swarm`): someone with dozens of
+accounts should still get a band that fits a screen.

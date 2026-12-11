@@ -1,6 +1,7 @@
 import { AnimatedNumber } from "../iris/react";
 import type { PoolCell } from "../model";
 import { useConduit } from "../store";
+import type { Density } from "./layout";
 import { ProviderGroups, shown, useEntered, weeklyFigure } from "./shared";
 
 /**
@@ -8,10 +9,14 @@ import { ProviderGroups, shown, useEntered, weeklyFigure } from "./shared";
  * 5-hour window. The notch across the outer ring marks how much of the week itself is
  * left, so an arc that runs past its notch has allowance to spare.
  */
+// One line of dials: the dial itself, then the name and status under it. A crowded pool
+// drops the status line unless it has something to say.
+const lineHeight = (slot: number, _depth: number, density: Density) => (slot - 8) * 0.94 + (density === "dense" ? 46 : 64);
+
 export function DialsView() {
   const { layout } = useConduit();
   return (
-    <ProviderGroups label="Allowance dials by account">
+    <ProviderGroups label="Allowance dials by account" lineHeight={lineHeight}>
       {(cell) => <Dial cell={cell} showRemaining={layout.showRemaining} />}
     </ProviderGroups>
   );

@@ -359,47 +359,57 @@ body {
   font-size: var(--iris-t-caption-sm);
 }
 
-/* Providers side by side, each as wide as its accounts. Shared by dials and bars. The row
-   is a size container, so one account's width can be worked out from the row itself and
-   every drawing made the same size, whichever provider it belongs to. */
+/* Providers side by side, each as wide as its accounts. Shared by dials and bars. Which
+   providers share a row, how many accounts across each is set, and the width one account
+   gets (--cd-slot) are worked out in views/layout.ts from the room and the size of the
+   pool, so every drawing is the same size whichever provider it belongs to. */
 .cd-groups {
-  --cd-group-pad: 14px;
-  --cd-slot-gap: 4px;
-  container-type: inline-size;
+  /* Providers are placed on a fine grid by row and column (set inline), so they can change
+     rows without being rebuilt. */
   display: grid;
-  grid-template-columns: var(--cd-group-columns);
-  margin-inline: calc(var(--cd-group-pad) * -1);
+  row-gap: 12px;
+  margin-inline: calc(var(--cd-group-pad, 14px) * -1);
 }
 .cd-group {
-  /* One account's share of the row: the row, less every provider's padding and the gaps
-     between accounts, divided by the number of accounts. */
-  --cd-slot: calc(
-    (100cqw - var(--cd-count) * 2 * var(--cd-group-pad) - (var(--cd-total) - var(--cd-count)) * var(--cd-slot-gap)) /
-      var(--cd-total)
-  );
   position: relative;
   display: grid;
   align-content: start;
   gap: 12px;
   min-width: 0;
-  padding: 12px var(--cd-group-pad) 6px;
+  padding: 12px var(--cd-group-pad, 14px) 6px;
   border-radius: var(--cd-row-radius);
   transition: background-color var(--iris-ui-fast) var(--iris-ui-ease);
 }
 /* The line between two providers. It is its own element, so it stays straight where the
    group itself has rounded corners for its selected tint. */
-.cd-group + .cd-group::before,
+.cd-group:not([data-lead])::before,
+.cd-group:not([data-top])::after,
 .cd-pool + .cd-pool::before,
 .cd-tl-group + .cd-tl-group::before {
   content: "";
   position: absolute;
   background: var(--iris-ui-border);
 }
-.cd-group + .cd-group::before {
+/* Beside the provider before it on the same row. */
+.cd-group:not([data-lead])::before {
   left: 0;
   top: 10px;
   bottom: 6px;
   width: 1px;
+}
+/* And above every provider on a second or later row: the pieces join into one line that
+   stops at the content's edges. */
+.cd-group:not([data-top])::after {
+  top: -6px;
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+.cd-group[data-lead]:not([data-top])::after {
+  left: var(--cd-group-pad, 14px);
+}
+.cd-group[data-tail]:not([data-top])::after {
+  right: var(--cd-group-pad, 14px);
 }
 .cd-pool + .cd-pool::before,
 .cd-tl-group + .cd-tl-group::before {
@@ -418,6 +428,7 @@ body {
   --iris-ui-text-2: color-mix(in oklab, var(--iris-ui-text) 76%, var(--iris-ui-accent));
 }
 .cd-group[data-selected]::before,
+.cd-group[data-selected]::after,
 .cd-group[data-selected] + .cd-group::before,
 .cd-pool[data-selected]::before,
 .cd-pool[data-selected] + .cd-pool::before,
@@ -428,7 +439,7 @@ body {
 .cd-group-items {
   display: grid;
   grid-template-columns: repeat(var(--cd-n), minmax(0, 1fr));
-  gap: var(--cd-slot-gap);
+  gap: var(--cd-slot-gap, 4px);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -476,6 +487,22 @@ body {
   font-size: var(--iris-t-caption-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A crowded pool: tighter slots and smaller names. A very crowded one keeps the status
+   line only for an account with something to report. */
+.cd-groups:not([data-density="roomy"]) .cd-slot {
+  padding: 6px 2px 8px;
+}
+.cd-groups:not([data-density="roomy"]) .cd-slot-name {
+  margin-top: 6px;
+  font-size: var(--iris-t-caption);
+}
+.cd-groups[data-density="dense"] .cd-slot-name {
+  margin-top: 4px;
+  font-size: var(--iris-t-caption-sm);
+}
+.cd-groups[data-density="dense"] .cd-slot-status:not([data-tone]) {
+  display: none;
 }
 .cd-slot-status[data-tone="accent"],
 .cd-pack-status[data-tone="accent"],
@@ -595,7 +622,7 @@ body {
 }
 .cd-dial-figure small {
   color: var(--iris-ui-text-2);
-  font-size: var(--iris-t-small);
+  font-size: min(var(--iris-t-small), var(--cd-dial) * 0.14);
   font-weight: 650;
 }
 /* A state said in a word where the figure would be: Credits, Off, Unknown. */
@@ -628,8 +655,15 @@ body {
   align-items: flex-end;
   justify-content: center;
   gap: 6px;
-  height: var(--cd-plot-h);
+  /* Folded onto more lines, each plot is shorter. */
+  height: calc(var(--cd-plot-h) * var(--cd-plot-scale, 1));
   padding: var(--cd-plot-top) 0 1px;
+}
+.cd-groups[data-depth="2"] {
+  --cd-plot-scale: 0.7;
+}
+.cd-groups[data-depth="deep"] {
+  --cd-plot-scale: 0.52;
 }
 .cd-columns-plot::after,
 .cd-gridline {
@@ -696,6 +730,38 @@ body {
   font-variant-numeric: tabular-nums;
   line-height: 1;
   white-space: nowrap;
+  /* A halo in the surface color, so a level line never runs through the figure. */
+  text-shadow:
+    0 0 2px var(--cd-surface),
+    2px 0 var(--cd-surface),
+    -2px 0 var(--cd-surface),
+    0 2px var(--cd-surface),
+    0 -2px var(--cd-surface),
+    2px 2px var(--cd-surface),
+    -2px -2px var(--cd-surface),
+    2px -2px var(--cd-surface),
+    -2px 2px var(--cd-surface);
+}
+/* A crowded pool has no room beside or above its columns, so each figure sits under the
+   baseline instead, and only the full level keeps its label. */
+.cd-groups:not([data-density="roomy"]) .cd-columns-plot {
+  --cd-plot-top: 18px;
+  margin-bottom: 20px;
+}
+.cd-groups:not([data-density="roomy"]) .cd-column-value {
+  top: calc(100% + 6px);
+  bottom: auto;
+  font-size: var(--iris-t-caption-sm);
+  text-shadow: none;
+}
+.cd-groups:not([data-density="roomy"]) .cd-column-unknown .cd-column-value {
+  top: calc(100% + 7px);
+}
+.cd-groups:not([data-density="roomy"]) .cd-gridline[data-at="50"] small {
+  display: none;
+}
+.cd-groups:not([data-density="roomy"]) .cd-columns + .cd-slot-name {
+  margin-top: 2px;
 }
 /* Beside a 5-hour column the label is anchored to its own column's right edge: it stays
    centered while it fits, and a longer one grows to the left, never into its neighbour. */
@@ -749,11 +815,33 @@ body {
 .cd-pool > .iris-tooltip-anchor {
   grid-area: name;
 }
-/* One pack per account, in the same columns in every row. */
+/* One pack per account, in the same columns in every row. A crowded pool gets narrower
+   packs, so more fit across, and gives up the "burning now" column for the room. */
+.cd-board {
+  --cd-pack-min: 168px;
+}
+.cd-board[data-density="snug"] {
+  --cd-pack-min: 124px;
+  --cd-pack-gap: 16px;
+}
+.cd-board[data-density="dense"] {
+  --cd-pack-min: 96px;
+  --cd-pack-gap: 14px;
+  --cd-cell-gap: 2px;
+  --cd-cell-h: 18px;
+}
+.cd-board:not([data-density="roomy"]) .cd-pool {
+  grid-template-columns: minmax(150px, 190px) minmax(0, 1fr) 116px;
+  grid-template-areas: "name cells figure";
+  align-items: start;
+}
+.cd-board:not([data-density="roomy"]) .cd-pool-now {
+  display: none;
+}
 .cd-packs {
   grid-area: cells;
   display: grid;
-  grid-template-columns: repeat(var(--cd-widest, 3), minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--cd-pack-min), 1fr));
   gap: 12px var(--cd-pack-gap);
   min-width: 0;
   margin: 0;
@@ -771,6 +859,7 @@ body {
 .cd-pack {
   display: grid;
   flex: 1;
+  align-content: start;
   gap: 4px;
   min-width: 0;
   margin: -6px;
@@ -830,11 +919,11 @@ body {
   border: 1px dashed var(--cd-outline);
   background: transparent;
 }
+/* Under the cells: the account's name and its own figure, then its state if it has one. */
 .cd-pack-label {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
-  justify-content: space-between;
   gap: 0 8px;
   min-width: 0;
   margin-top: 3px;
@@ -853,11 +942,26 @@ body {
 .cd-pack[data-carrying] .cd-pack-name {
   font-weight: 650;
 }
+.cd-pack-figure {
+  color: var(--iris-ui-text);
+  font-size: var(--iris-t-caption);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.cd-pack[data-tone="blocked"] .cd-pack-figure {
+  color: var(--iris-ui-danger);
+}
 .cd-pack-status {
+  grid-column: 1 / -1;
+  overflow: hidden;
   color: var(--iris-ui-text-2);
   font-size: var(--iris-t-caption-sm);
-  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+.cd-board[data-density="dense"] .cd-pack-name,
+.cd-board[data-density="dense"] .cd-pack-figure {
+  font-size: var(--iris-t-caption-sm);
 }
 .cd-pool-figure {
   grid-area: figure;
@@ -951,10 +1055,20 @@ body {
 .cd-tl-group > .cd-phead .cd-phead-figure {
   display: none;
 }
+.cd-tl-lanes {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+}
 .cd-tl-group ul {
+  width: 100%;
   margin: 0;
   padding: 0;
   list-style: none;
+}
+/* "Show all": under the names, in a very crowded pool. */
+.cd-tl-more {
+  margin-top: 4px;
 }
 .cd-tl-lane {
   padding: 4px 0;
@@ -1078,13 +1192,52 @@ body {
   font-size: var(--iris-t-caption-sm);
 }
 
+/* A crowded pool: one-line lanes. The disc goes (the provider's heading already says
+   whose these are), a state sits beside the name, and the date is left to the tooltip. */
+.cd-timeline:not([data-density="roomy"]) {
+  --cd-lane-h: 20px;
+  --cd-lane-bar: 10px;
+}
+.cd-timeline:not([data-density="roomy"]) .cd-tl-lane {
+  padding: 1px 0;
+}
+.cd-timeline:not([data-density="roomy"]) .cd-tl-name .iris-avatar {
+  display: none;
+}
+.cd-timeline:not([data-density="roomy"]) .cd-tl-name {
+  margin-block: -2px;
+  padding-block: 2px;
+}
+.cd-timeline:not([data-density="roomy"]) .cd-tl-name > span {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.cd-timeline:not([data-density="roomy"]) .cd-tl-name small {
+  flex: none;
+}
+.cd-timeline:not([data-density="roomy"]) .cd-tl-day {
+  top: -1px;
+  bottom: -1px;
+}
+.cd-timeline:not([data-density="roomy"]) .cd-tl-when {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.cd-timeline:not([data-density="roomy"]) .cd-tl-when strong {
+  font-size: var(--iris-t-caption);
+}
+.cd-timeline:not([data-density="roomy"]) .cd-tl-date {
+  display: none;
+}
+
 /* ----- The views on narrower screens ----- */
 
-@media (min-width: 681px) {
-  /* The levels are labelled once per row of accounts, on its first plot. */
-  .cd-group-items > li:nth-child(4n + 1) .cd-gridline small {
-    display: block;
-  }
+/* The levels are labelled once per line of accounts, on its first plot. */
+.cd-group-items > li[data-first] .cd-gridline small {
+  display: block;
 }
 @media (max-width: 1120px) {
   .cd-hero-top {
@@ -1096,20 +1249,7 @@ body {
     border-left: 0;
   }
 }
-/* Two providers to a row once one row is too tight, or when there are many accounts.
-   A slot is then a share of half the row, sized for the provider with the most accounts. */
 @media (max-width: 1040px) {
-  .cd-groups {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    row-gap: 14px;
-  }
-  .cd-group {
-    --cd-slot: calc((50cqw - 2 * var(--cd-group-pad) - (var(--cd-widest) - 1) * var(--cd-slot-gap)) / var(--cd-widest));
-  }
-  /* Two to a row: only the right-hand group of each pair keeps the line beside it. */
-  .cd-group:nth-child(odd)::before {
-    display: none;
-  }
   .cd-pool {
     grid-template-columns: minmax(140px, 180px) minmax(0, 1fr) auto;
     grid-template-areas:
@@ -1129,16 +1269,6 @@ body {
   .cd-tl-row {
     grid-template-columns: 160px minmax(0, 1fr) 176px;
   }
-}
-.cd-groups[data-wrap] {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  row-gap: 14px;
-}
-.cd-groups[data-wrap] .cd-group {
-  --cd-slot: calc((50cqw - 2 * var(--cd-group-pad) - (var(--cd-widest) - 1) * var(--cd-slot-gap)) / var(--cd-widest));
-}
-.cd-groups[data-wrap] .cd-group:nth-child(odd)::before {
-  display: none;
 }
 @media (max-width: 860px) {
   /* The heading goes above its lanes, and each lane puts its bar under its name. */
@@ -1190,60 +1320,6 @@ body {
   .cd-kpi .cd-kpi-caption {
     display: none;
   }
-  /* Providers stack. Two neighbours with one account each share a row, heading on top. */
-  .cd-groups,
-  .cd-groups[data-wrap] {
-    /* The page gutter is narrower here than the groups' own inset, so pull in less. */
-    --cd-group-pad: 10px;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    row-gap: 6px;
-  }
-  .cd-groups .cd-group {
-    /* Up to three accounts across, and every drawing sized for that. */
-    --cd-across: min(var(--cd-widest), 3);
-    --cd-slot: calc((100cqw - 2 * var(--cd-group-pad) - (var(--cd-across) - 1) * var(--cd-slot-gap)) / var(--cd-across));
-    grid-column: 1 / -1;
-  }
-  .cd-groups .cd-group[data-pair] {
-    grid-column: auto;
-  }
-  /* One to a row: the line moves above each group. */
-  .cd-groups .cd-group + .cd-group::before {
-    display: block;
-    top: 0;
-    bottom: auto;
-    left: var(--cd-group-pad);
-    right: var(--cd-group-pad);
-    width: auto;
-    height: 1px;
-  }
-  /* A pair's two lines meet in the middle. */
-  .cd-groups .cd-group[data-pair="start"]::before {
-    right: 0;
-  }
-  .cd-groups .cd-group[data-pair="end"]::before {
-    left: 0;
-  }
-  .cd-groups .cd-group[data-selected]::before,
-  .cd-groups .cd-group[data-selected] + .cd-group::before {
-    display: none;
-  }
-  .cd-group-items {
-    grid-template-columns: repeat(min(var(--cd-n), 3), minmax(0, 1fr));
-  }
-  .cd-group-items > li:nth-child(3n + 1) .cd-gridline small {
-    display: block;
-  }
-  /* A provider with one account and no neighbour to pair with sets its heading beside
-     its drawing, not above it. */
-  .cd-group[data-single]:not([data-pair]) {
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-  }
-  .cd-group[data-single]:not([data-pair]) .cd-group-items {
-    grid-template-columns: minmax(0, 1fr);
-    min-width: var(--cd-slot);
-  }
   .cd-board,
   .cd-tl-group {
     margin-inline: -10px;
@@ -1265,11 +1341,25 @@ body {
       "now now";
     row-gap: 12px;
   }
-  .cd-packs {
-    column-gap: 12px;
+  .cd-board {
+    --cd-pack-min: 100px;
+    --cd-pack-gap: 12px;
+    --cd-cell-gap: 2px;
   }
-  .cd-strip {
-    gap: 2px;
+  .cd-board[data-density="snug"] {
+    --cd-pack-min: 78px;
+    --cd-pack-gap: 10px;
+  }
+  .cd-board[data-density="dense"] {
+    --cd-pack-min: 62px;
+    --cd-pack-gap: 8px;
+    --cd-cell-gap: 1px;
+  }
+  .cd-board:not([data-density="roomy"]) .cd-pool {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "name figure"
+      "cells cells";
   }
   .cd-pool-now {
     grid-auto-flow: row;

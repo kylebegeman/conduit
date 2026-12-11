@@ -35,8 +35,71 @@ func ptrBool(v bool) *bool          { return &v }
 func ptrStr(v string) *string       { return &v }
 func ptrSlice(v []string) *[]string { return &v }
 
+// demoCrowds are the large pools: how many accounts each provider has in total. Every
+// scenario starts from the same eight accounts; these add generated ones on top, to show
+// what the dashboard does for someone running many subscriptions at once.
+var demoCrowds = map[string]map[pool.Provider]int{
+	"many":  {pool.ProviderClaude: 8, pool.ProviderCodex: 6, pool.ProviderAntigravity: 5, pool.ProviderXAI: 5},
+	"fleet": {pool.ProviderClaude: 14, pool.ProviderCodex: 12, pool.ProviderAntigravity: 8, pool.ProviderXAI: 6},
+	"swarm": {pool.ProviderClaude: 24, pool.ProviderCodex: 20, pool.ProviderAntigravity: 12, pool.ProviderXAI: 8},
+}
+
+// demoCrowdNames label the generated accounts. Past the end of the list they are numbered.
+var demoCrowdNames = []string{
+	"Stream", "Agents", "Research", "Night", "Bench", "Labs", "Ops", "Side", "Mobile", "Spare",
+	"Build", "Review", "Docs", "Tests", "Infra", "Design", "Evals", "Sandbox", "Family", "Travel",
+}
+
+// demoCrowdAccounts generates the extra accounts for one provider. The figures come from
+// the account's position alone, so every run draws the same pool.
+func demoCrowdAccounts(provider pool.Provider, label string, models []string, have, want int, usageAt *time.Time, now time.Time) []pool.AccountInput {
+	out := make([]pool.AccountInput, 0, max(0, want-have))
+	for n := have; n < want; n++ {
+		word := fmt.Sprintf("Pool %d", n+1)
+		if n-have < len(demoCrowdNames) {
+			word = demoCrowdNames[n-have]
+		}
+		slug := fmt.Sprintf("%s-%02d", provider, n+1)
+		sessionUsed := float64((n*37 + 11) % 97)
+		weeklyUsed := float64((n*53 + 29) % 95)
+		// Roughly one account in seven has used its whole week.
+		if n%7 == 5 {
+			weeklyUsed = 100
+		}
+		sessionAt := now.Add(time.Duration(20+(n*47)%280) * time.Minute).UnixMilli()
+		weeklyAt := now.Add(time.Duration(6+(n*31)%160) * time.Hour).UnixMilli()
+		usage := &pool.Usage{
+			Provider: provider,
+			Weekly:   &pool.UsageWindow{UsedPercent: weeklyUsed, ResetsAt: &weeklyAt},
+		}
+		switch provider {
+		case pool.ProviderClaude:
+			usage.ExtraUsageEnabled = ptrBool(false)
+			usage.Session = &pool.UsageWindow{UsedPercent: sessionUsed, ResetsAt: &sessionAt}
+		case pool.ProviderCodex:
+			usage.Plan = "pro"
+			usage.Session = &pool.UsageWindow{UsedPercent: sessionUsed, ResetsAt: &sessionAt}
+		case pool.ProviderAntigravity:
+			// Google reports its allowance per model; the weekly figure is the tightest of them.
+			usage.SupportedModels = models
+			usage.Session = &pool.UsageWindow{UsedPercent: sessionUsed, ResetsAt: &sessionAt}
+			for i, model := range models {
+				usage.Scoped = append(usage.Scoped, pool.ScopedLimit{Model: model, UsedPercent: math.Max(0, weeklyUsed-float64(i*25)), ResetsAt: &weeklyAt})
+			}
+		default:
+			usage.Windows = []pool.SubscriptionWindow{{ID: "weekly", Label: "Weekly", Kind: "weekly", UsedPercent: weeklyUsed, ResetsAt: &weeklyAt}}
+		}
+		out = append(out, pool.AccountInput{
+			Name: slug + ".json", DisplayName: label + " · " + word, Provider: provider,
+			Email: slug + "@example.test", Models: models, UsageAt: usageAt, Usage: usage,
+		})
+	}
+	return out
+}
+
 // BuildDemoData generates a rich multi-provider subscription pool dataset
-// across scenarios: "healthy" (default), "credits", "attention", "stale", "empty".
+// across scenarios: "healthy" (default), "credits", "attention", "stale", "empty",
+// and the large pools "many" (24 accounts), "fleet" (40) and "swarm" (64).
 func BuildDemoData(scenario string, now time.Time) DemoData {
 	if scenario == "" {
 		scenario = "healthy"
@@ -234,6 +297,25 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 		},
 	}
 
+	if crowd, ok := demoCrowds[scenario]; ok {
+		have := map[pool.Provider]int{}
+		for _, in := range inputs {
+			have[in.Provider]++
+		}
+		for _, group := range []struct {
+			provider pool.Provider
+			label    string
+			models   []string
+		}{
+			{pool.ProviderClaude, "Claude", claudeModels},
+			{pool.ProviderCodex, "Codex", codexModels},
+			{pool.ProviderAntigravity, "Google", geminiModels},
+			{pool.ProviderXAI, "xAI", grokModels},
+		} {
+			inputs = append(inputs, demoCrowdAccounts(group.provider, group.label, group.models, have[group.provider], crowd[group.provider], &usageAt, now)...)
+		}
+	}
+
 	decisions := pool.Decide(inputs, settings, now)
 	decByName := make(map[string]pool.Decision, len(decisions))
 	for _, d := range decisions {
@@ -360,7 +442,7 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 	}
 
 	activity := []telemetry.ActivityEvent{
-		{ID: "ev-1", At: now.Add(-2 * time.Minute).UTC().Format(time.RFC3339), Severity: "info", Category: "system", Title: "Burn order reconciled across 8 subscription accounts", Detail: "Claude · Studio (#1) and Codex · Pro Max (#1) lead their pools"},
+		{ID: "ev-1", At: now.Add(-2 * time.Minute).UTC().Format(time.RFC3339), Severity: "info", Category: "system", Title: fmt.Sprintf("Burn order reconciled across %d subscription accounts", len(inputs)), Detail: "Claude · Studio (#1) and Codex · Pro Max (#1) lead their pools"},
 		{ID: "ev-2", At: now.Add(-9 * time.Minute).UTC().Format(time.RFC3339), Severity: "warn", Category: "cooldown", Title: "Failover handled on gpt-6-astra", Detail: "Account cooled after HTTP 429; switched cleanly to next ready subscription", Model: "gpt-6-astra"},
 		{ID: "ev-3", At: now.Add(-14 * time.Minute).UTC().Format(time.RFC3339), Severity: "warn", Category: "policy", Title: "Refused forbidden Claude model from app-assistant", Detail: "Client policy restricts app-assistant to non-Claude allowlist", Client: "app-assistant", Model: "claude-opus-5-5"},
 	}

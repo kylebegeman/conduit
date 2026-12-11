@@ -1,11 +1,12 @@
 // What every allowance view shares: the wording for an account, the provider heading,
 // and the grouped layout that dials and bars both use.
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { ProviderDisc } from "../components/Identity";
 import { accountShortName, accountState, accountTitle, formatPercent, formatUntil, plural } from "../format";
 import { AnimatedNumber, Icon, Tooltip } from "../iris/react";
 import { isHeld, type PoolCell, type ProviderPool } from "../model";
 import { useConduit } from "../store";
+import { densityOf, layoutGroups, type Density } from "./layout";
 
 /** A figure as the page is set to show it: what is left, or what is used. Null stays null. */
 export const shown = (left: number | null, showRemaining: boolean) =>
@@ -18,16 +19,29 @@ export const shown = (left: number | null, showRemaining: boolean) =>
 export const weeklyFigure = (cell: PoolCell, showRemaining: boolean) =>
   cell.tone === "blocked" ? null : shown(cell.weeklyLeft, showRemaining);
 
-/** One short line under an account's name: what it is doing, or when it next refills. */
-export function cellStatus(cell: PoolCell, now: number): { text: string; tone?: "accent" | "warn" | "danger" } {
+/**
+ * One short line under an account's name: what it is doing, or when it next refills.
+ * `brief` is the wording for a crowded pool, where there is room for a word or two.
+ */
+export function cellStatus(cell: PoolCell, now: number, brief = false): { text: string; tone?: "accent" | "warn" | "danger" } {
   const account = cell.account;
-  if (cell.burning) return { text: "Burning now", tone: "accent" };
-  if (cell.carrying) return { text: "On credits", tone: "warn" };
+  if (cell.burning) return { text: brief ? "Burning" : "Burning now", tone: "accent" };
+  if (cell.carrying) return { text: brief ? "Credits" : "On credits", tone: "warn" };
   if (cell.tone === "blocked") return { text: "Signed out", tone: "danger" };
-  if (isHeld(account)) return { text: "Held back", tone: "warn" };
-  if (account.state !== "ready") return { text: accountState(account).word, tone: account.state === "exhausted" ? "danger" : "warn" };
+  if (isHeld(account)) return { text: brief ? "Held" : "Held back", tone: "warn" };
+  if (account.state !== "ready") {
+    const word = accountState(account).word;
+    return { text: brief ? word.replace(/^On /, "").replace(/^\w/, (letter) => letter.toUpperCase()) : word, tone: account.state === "exhausted" ? "danger" : "warn" };
+  }
   const next = [cell.sessionResetAt, cell.weeklyResetAt].filter((at): at is number => Boolean(at)).sort((a, b) => a - b)[0];
-  return { text: next ? `Resets ${formatUntil(next, now)}` : "No reset known" };
+  if (!next) return { text: brief ? "No reset" : "No reset known" };
+  return { text: brief ? formatUntil(next, now) : `Resets ${formatUntil(next, now)}` };
+}
+
+/** How crowded the pool is: the views tighten their drawings as it grows. */
+export function usePoolDensity(): Density {
+  const { pools } = useConduit();
+  return densityOf(pools.reduce((sum, pool) => sum + pool.cells.length, 0));
 }
 
 /** The full sentence for a tooltip and for screen readers. */
@@ -52,11 +66,18 @@ export function useEntered(): boolean {
   return entered;
 }
 
-/** A provider's heading: its disc and name (which filters the tabs below) and what is left across it. */
-export function ProviderHead({ pool }: { pool: ProviderPool }) {
+/**
+ * A provider's heading: its disc and name (which filters the tabs below) and what is left
+ * across it. Where the provider's column is `narrow`, the pooled figure moves under the
+ * name in place of the account count, which the drawings already show.
+ */
+export function ProviderHead({ pool, narrow = false }: { pool: ProviderPool; narrow?: boolean }) {
   const { scope, setScope, layout } = useConduit();
   const selected = scope === pool.provider;
   const figure = shown(pool.weeklyLeft, layout.showRemaining);
+  const side = layout.showRemaining ? "left" : "used";
+  // With one account, its own drawing already shows the only figure there is.
+  const pooled = pool.cells.length > 1;
   return (
     <header className="cd-phead">
       <Tooltip content={selected ? "Show every provider" : `Show only ${pool.label} below`}>
@@ -72,96 +93,160 @@ export function ProviderHead({ pool }: { pool: ProviderPool }) {
               {pool.label}
               <Icon name={selected ? "x" : "list-filter"} size={13} />
             </strong>
-            <small>{plural(pool.cells.length, "account")}</small>
+            <small>
+              {narrow && pooled && figure !== null ? `${formatPercent(figure)} ${side}` : plural(pool.cells.length, "account")}
+            </small>
           </span>
         </button>
       </Tooltip>
-      {/* With one account, its own drawing already shows the only figure there is. */}
-      {pool.cells.length > 1 ? (
+      {pooled && !narrow ? (
         <p className="cd-phead-figure">
           <strong>
             {figure === null ? "Unknown" : <AnimatedNumber value={figure} format={(value) => `${Math.round(value)}%`} />}
           </strong>
-          <small>{figure === null ? "no reading" : `${layout.showRemaining ? "left" : "used"} this week`}</small>
+          <small>{figure === null ? "no reading" : `${side} this week`}</small>
         </p>
       ) : null}
     </header>
   );
 }
 
+/** The room a grouped view has: its width, and the largest size a drawing is set to take. */
+function useFrame(ref: RefObject<HTMLDivElement | null>, refreshOn: unknown): { width: number; dial: number } {
+  const [frame, setFrame] = useState(() => ({ width: Math.min(window.innerWidth, 1360) - 80, dial: 140 }));
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const read = () => {
+      const width = element.clientWidth;
+      const dial = parseFloat(getComputedStyle(element).getPropertyValue("--cd-dial-size")) || 140;
+      setFrame((before) => (before.width === width && before.dial === dial ? before : { width, dial }));
+    };
+    read();
+    const observer = new ResizeObserver(read);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref, refreshOn]);
+  return frame;
+}
+
 /**
- * Providers side by side, each as wide as its number of accounts, with one item per account.
- * Dials and bars are the same layout with a different drawing in each slot.
+ * Providers side by side, with one item per account. Dials and bars are the same layout
+ * with a different drawing in each slot. How many providers share a row, and how many
+ * accounts across each is set, is worked out from the room and the size of the pool
+ * (layout.ts), so every drawing is the same size whichever provider it belongs to.
+ * `lineHeight` says how tall one line of accounts is for the drawing in use.
  */
-export function ProviderGroups({ label, children }: { label: string; children: (cell: PoolCell) => ReactNode }) {
+export function ProviderGroups({
+  label,
+  lineHeight,
+  children,
+}: {
+  label: string;
+  lineHeight: (slot: number, depth: number, density: Density) => number;
+  children: (cell: PoolCell) => ReactNode;
+}) {
   const { pools, scope, now, layout, openAccount } = useConduit();
-  // Each provider takes up to four slots across. The stylesheet works out one slot's width
-  // from these three numbers (see .cd-groups in app.css), so every drawing is the same size
-  // whichever provider it belongs to.
-  const slots = pools.map((pool) => Math.min(pool.cells.length, 4));
-  const total = slots.reduce((sum, count) => sum + count, 0);
-  const widest = Math.max(1, ...slots);
-  // On a phone, two neighbouring providers with one account each share a row.
-  const pairs: ("start" | "end" | undefined)[] = pools.map(() => undefined);
-  for (let index = 0; index < pools.length - 1; index += 1) {
-    if (slots[index] === 1 && slots[index + 1] === 1 && !pairs[index]) {
-      pairs[index] = "start";
-      pairs[index + 1] = "end";
-    }
-  }
+  const frame = useRef<HTMLDivElement>(null);
+  const { width, dial } = useFrame(frame, layout.density);
+  const density = usePoolDensity();
+  const counts = pools.map((pool) => pool.cells.length);
+  const key = counts.join(",");
+  // The row runs past the frame by a provider's own inset on each side, narrower on a phone.
+  const pad = width < 520 ? 10 : 14;
+  const gap = 4;
+  const plan = useMemo(
+    () =>
+      layoutGroups({
+        width: width + 2 * pad,
+        counts,
+        density,
+        pad,
+        gap,
+        ideal: dial + 8,
+        lineHeight: (slot, depth) => lineHeight(slot, depth, density),
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` stands for `counts`.
+    [width, key, density, pad, dial, lineHeight],
+  );
+  const brief = density !== "roomy";
+  // Every provider is a child of one grid and is placed on it by row and column, so a
+  // change of arrangement moves it without rebuilding it (and without replaying its drawing).
+  const UNITS = 1000;
+  const weight = (index: number) => plan.columns[index]! * plan.slot + (plan.columns[index]! - 1) * gap + 2 * pad;
+  const places = new Map<number, { row: number; start: number; span: number; lead: boolean; tail: boolean }>();
+  plan.rows.forEach((row, rowIndex) => {
+    const whole = row.reduce((sum, index) => sum + weight(index), 0);
+    let before = 0;
+    row.forEach((index, position) => {
+      const start = Math.round((before / whole) * UNITS);
+      before += weight(index);
+      const end = Math.round((before / whole) * UNITS);
+      places.set(index, { row: rowIndex, start: start + 1, span: end - start, lead: position === 0, tail: position === row.length - 1 });
+    });
+  });
   return (
-    <div
-      className="cd-groups"
-      data-wrap={total > 9 || undefined}
-      style={
-        {
-          "--cd-total": total,
-          "--cd-count": pools.length,
-          "--cd-widest": widest,
-          // Columns in proportion to what each group holds: its slots, their gaps, its padding.
-          "--cd-group-columns": slots.map((count) => `minmax(0, ${count * 140 + (count - 1) * 4 + 28}fr)`).join(" "),
-        } as CSSProperties
-      }
-      role="group"
-      aria-label={label}
-    >
-      {pools.map((pool, index) => (
-        <section
-          key={pool.provider}
-          className="cd-group"
-          data-selected={scope === pool.provider || undefined}
-          data-single={pool.cells.length === 1 || undefined}
-          data-pair={pairs[index]}
-        >
-          <ProviderHead pool={pool} />
-          <ul className="cd-group-items" style={{ "--cd-n": Math.min(pool.cells.length, 4) } as CSSProperties}>
-            {pool.cells.map((cell) => {
-              const status = cellStatus(cell, now);
-              return (
-                <li key={cell.account.id}>
-                  <Tooltip content={cellSummary(cell, layout.showRemaining, now)}>
-                    <button
-                      type="button"
-                      className="cd-slot"
-                      data-burning={cell.burning || undefined}
-                      aria-label={`${accountTitle(cell.account)}. ${cellSummary(cell, layout.showRemaining, now)}`}
-                      onClick={() => openAccount(cell.account.id)}
-                    >
-                      {children(cell)}
-                      <span className="cd-slot-name" aria-hidden="true">
-                        {accountShortName(cell.account)}
-                      </span>
-                      <span className="cd-slot-status" data-tone={status.tone} aria-hidden="true">
-                        {status.text}
-                      </span>
-                    </button>
-                  </Tooltip>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ))}
+    <div ref={frame}>
+      <div
+        className="cd-groups"
+        data-density={density}
+        data-depth={plan.depth > 2 ? "deep" : plan.depth}
+        style={
+          {
+            "--cd-slot": `${plan.slot}px`,
+            "--cd-group-pad": `${pad}px`,
+            "--cd-slot-gap": `${gap}px`,
+            gridTemplateColumns: `repeat(${UNITS}, minmax(0, 1fr))`,
+          } as CSSProperties
+        }
+        role="group"
+        aria-label={label}
+      >
+        {pools.map((pool, index) => {
+          const place = places.get(index)!;
+          const across = plan.columns[index]!;
+          return (
+            <section
+              key={pool.provider}
+              className="cd-group"
+              data-selected={scope === pool.provider || undefined}
+              data-lead={place.lead || undefined}
+              data-tail={place.tail || undefined}
+              data-top={place.row === 0 || undefined}
+              style={{ gridRow: place.row + 1, gridColumn: `${place.start} / span ${place.span}` }}
+            >
+              {/* A heading with its pooled figure beside it needs about 200px. */}
+              <ProviderHead pool={pool} narrow={across * plan.slot + (across - 1) * gap < 200} />
+              <ul className="cd-group-items" style={{ "--cd-n": across } as CSSProperties}>
+                {pool.cells.map((cell, position) => {
+                  const status = cellStatus(cell, now, brief);
+                  return (
+                    <li key={cell.account.id} data-first={position % across === 0 || undefined}>
+                      <Tooltip content={cellSummary(cell, layout.showRemaining, now)}>
+                        <button
+                          type="button"
+                          className="cd-slot"
+                          data-burning={cell.burning || undefined}
+                          aria-label={`${accountTitle(cell.account)}. ${cellSummary(cell, layout.showRemaining, now)}`}
+                          onClick={() => openAccount(cell.account.id)}
+                        >
+                          {children(cell)}
+                          <span className="cd-slot-name" aria-hidden="true">
+                            {accountShortName(cell.account)}
+                          </span>
+                          <span className="cd-slot-status" data-tone={status.tone} aria-hidden="true">
+                            {status.text}
+                          </span>
+                        </button>
+                      </Tooltip>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          );
+        })}
+      </div>
     </div>
   );
 }

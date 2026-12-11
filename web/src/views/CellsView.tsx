@@ -4,7 +4,7 @@ import { accountShortName, accountTitle, formatPercent, formatUntil, plural } fr
 import { AnimatedNumber, Icon, Tooltip } from "../iris/react";
 import type { PoolCell, ProviderPool } from "../model";
 import { useConduit } from "../store";
-import { cellStatus, cellSummary, shown, useEntered, weeklyFigure } from "./shared";
+import { cellStatus, cellSummary, shown, useEntered, usePoolDensity, weeklyFigure } from "./shared";
 
 // Each account is a pack of ten cells: one cell is a tenth of the allowance.
 const UNITS = 10;
@@ -12,15 +12,14 @@ const UNITS = 10;
 /**
  * Cells: the pool as battery packs. One row per provider; inside it one pack per account,
  * left to right in the order Conduit will burn them. The top strip of ten cells is the
- * weekly allowance, the thinner strip under it the 5-hour window.
+ * weekly allowance, the thinner strip under it the 5-hour window. A crowded pool gets
+ * narrower packs, so more fit across (see .cd-board[data-density] in app.css).
  */
 export function CellsView() {
   const { pools } = useConduit();
-  // Every row has as many columns as the provider with the most accounts (up to four), so
-  // a pack is the same width in every row and the packs line up down the board.
-  const widest = Math.min(4, Math.max(1, ...pools.map((pool) => pool.cells.length)));
+  const density = usePoolDensity();
   return (
-    <div className="cd-board" role="group" aria-label="Allowance cells by provider" style={{ "--cd-widest": widest } as CSSProperties}>
+    <div className="cd-board" role="group" aria-label="Allowance cells by provider" data-density={density}>
       {pools.map((pool) => (
         <PoolRow key={pool.provider} pool={pool} />
       ))}
@@ -69,11 +68,19 @@ function PoolRow({ pool }: { pool: ProviderPool }) {
                   {cell.account.usage?.session && cell.tone !== "blocked" ? (
                     <Strip series="session" value={entered ? shown(cell.sessionLeft, showRemaining) : 0} empty={cell.sessionLeft === null} />
                   ) : null}
+                  {/* Every account shows its own figure; a state is said on a line of its own. */}
                   <span className="cd-pack-label" aria-hidden="true">
-                    <span className="cd-pack-name">{accountShortName(cell.account)}</span>
-                    <span className="cd-pack-status" data-tone={status.tone}>
-                      {cell.burning || status.tone ? status.text : formatPercent(weeklyFigure(cell, showRemaining))}
+                    <span className="cd-pack-name" data-tone={status.tone}>
+                      {accountShortName(cell.account)}
                     </span>
+                    <span className="cd-pack-figure">
+                      {cell.tone === "blocked" ? "Off" : formatPercent(weeklyFigure(cell, showRemaining))}
+                    </span>
+                    {status.tone ? (
+                      <span className="cd-pack-status" data-tone={status.tone}>
+                        {status.text}
+                      </span>
+                    ) : null}
                   </span>
                 </button>
               </Tooltip>

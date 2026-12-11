@@ -2,6 +2,7 @@ import type { CSSProperties } from "react";
 import { formatPercent } from "../format";
 import type { PoolCell } from "../model";
 import { useConduit } from "../store";
+import type { Density } from "./layout";
 import { ProviderGroups, shown, useEntered, weeklyFigure } from "./shared";
 
 /**
@@ -9,10 +10,16 @@ import { ProviderGroups, shown, useEntered, weeklyFigure } from "./shared";
  * narrow one beside it the 5-hour window, so heights compare across providers at a glance.
  * Lines mark the full allowance and half of it.
  */
+// One line of plots. Folded onto more lines, the plots get shorter (see --cd-plot-scale
+// in app.css), so a large pool does not become a very tall band.
+const PLOT = [176, 124, 92];
+const lineHeight = (_slot: number, depth: number, density: Density) =>
+  PLOT[Math.min(depth, PLOT.length) - 1]! + (density === "roomy" ? 62 : density === "snug" ? 78 : 62);
+
 export function BarsView() {
   const { layout } = useConduit();
   return (
-    <ProviderGroups label="Allowance bars by account">
+    <ProviderGroups label="Allowance bars by account" lineHeight={lineHeight}>
       {(cell) => <Columns cell={cell} showRemaining={layout.showRemaining} />}
     </ProviderGroups>
   );
@@ -27,7 +34,7 @@ function Columns({ cell, showRemaining }: { cell: PoolCell; showRemaining: boole
   return (
     <span className="cd-columns" data-tone={cell.tone} data-burning={cell.burning || undefined}>
       <span className="cd-columns-plot" aria-hidden="true">
-        {/* The full and half levels. Only the first account in a row shows their labels. */}
+        {/* The full and half levels. Only the first account on a line shows their labels. */}
         <span className="cd-gridline" data-at="100">
           <small>100%</small>
         </span>
