@@ -91,23 +91,83 @@ body {
   display: inline-flex;
   border-radius: var(--iris-radius-pill);
 }
-.cd-bar-fresh {
-  margin-left: auto;
+/* Search sits beside the name, drawn as a field: it opens the same list as Command-K. */
+.cd-bar-search {
+  display: flex;
+  flex: 0 1 300px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 36px;
+  margin-left: 12px;
+  padding: 0 8px 0 12px;
+  border: 1px solid var(--iris-ui-border);
+  border-radius: var(--iris-radius-pill);
+  background: transparent;
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-small);
+  text-align: left;
+  transition:
+    border-color var(--iris-ui-fast) var(--iris-ui-ease),
+    color var(--iris-ui-fast) var(--iris-ui-ease);
+}
+.cd-bar-search:hover {
+  border-color: var(--iris-ui-border-strong);
+  color: var(--iris-ui-text);
+}
+.cd-bar-search > span:not(.iris-shortcut) {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: var(--iris-ui-text-2);
-  font-size: var(--iris-t-caption);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cd-bar-fresh[data-tone="warn"] {
-  color: var(--iris-ui-warn);
+.cd-bar-search > svg {
+  flex: none;
 }
 .cd-bar-actions {
   display: flex;
   flex: none;
   align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+/* How fresh the readings are, and the button that checks them again, as one quiet control. */
+.cd-bar-check {
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--iris-radius-pill);
+  background: transparent;
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition:
+    background-color var(--iris-ui-fast) var(--iris-ui-ease),
+    color var(--iris-ui-fast) var(--iris-ui-ease);
+}
+.cd-bar-check:hover {
+  background: var(--iris-ui-hover);
+  color: var(--iris-ui-text);
+}
+.cd-bar-check[data-tone="warn"] {
+  color: var(--iris-ui-warn);
+}
+.cd-bar-check > svg {
+  flex: none;
+}
+.cd-bar-check[aria-busy] > svg {
+  animation: cd-turn 0.9s linear infinite;
+}
+@keyframes cd-turn {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 /* ---------- Hero ---------- */
@@ -2009,10 +2069,21 @@ dialog.iris-dialog.cd-settings {
 
 /* ---------- Narrow screens ---------- */
 
-@media (max-width: 760px) {
-  .cd-bar-fresh {
+@media (max-width: 900px) {
+  /* The search field gives up its words before anything else in the bar gives way. */
+  .cd-bar-search {
+    flex: none;
+    margin-left: auto;
+    padding: 0 10px;
+  }
+  .cd-bar-search > span {
     display: none;
   }
+  .cd-bar-actions {
+    margin-left: 0;
+  }
+}
+@media (max-width: 760px) {
   .cd-hero-inner {
     gap: 22px;
     padding-block: 24px 22px;
@@ -2058,17 +2129,19 @@ dialog.iris-dialog.cd-settings {
   .cd-bar-search {
     display: none;
   }
-  /* The label goes; the icon and the button's accessible name stay. */
-  .cd-bar-check .iris-btn-content > span,
-  .cd-bar-check .iris-btn-pending-label {
-    display: none;
-  }
+  /* The words go; the icon and the control's accessible name stay. */
   .cd-bar-check {
-    min-width: var(--iris-ui-control-h);
-    padding-inline: 0;
+    width: var(--iris-ui-control-h);
+    padding: 0;
+    justify-content: center;
   }
-  .cd-bar-check:not([data-pending]) .iris-btn-spinner {
-    display: none;
+  .cd-bar-check > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }
 
@@ -2086,6 +2159,9 @@ dialog.iris-dialog.cd-settings {
 /* ---------- Preferences ---------- */
 
 @media (prefers-reduced-motion: reduce) {
+  .cd-bar-check[aria-busy] > svg {
+    animation: none;
+  }
   .cd-strip i,
   .cd-meter-fill,
   .cd-dial-arc,

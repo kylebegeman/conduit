@@ -1,10 +1,14 @@
 import { formatAgo } from "../format";
-import { Badge, Button, Icon, IconButton, Tooltip, useMediaQuery } from "../iris/react";
+import { Badge, Button, Icon, IconButton, KeyboardShortcut, Tooltip, useMediaQuery } from "../iris/react";
 import { useConduit } from "../store";
 import { bandProps } from "./Hero";
 import { Mark } from "./Mark";
 
-/** The bar across the top: the name, how fresh the readings are, and the actions. */
+/**
+ * The bar across the top. Left: the name. Beside it: search, which is also Command-K.
+ * Right: three things only. How fresh the readings are, which is also the button that
+ * checks them again; the theme; and Settings.
+ */
 export function TopBar() {
   const { data, layout, now, offline, checking, checkUsage, openSettings, setPaletteOpen, saveLayout } = useConduit();
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -13,6 +17,8 @@ export function TopBar() {
   const dark = layout.appearance === "dark" || (layout.appearance === "system" && systemDark);
   const swap = dark ? "Switch to light theme" : "Switch to dark theme";
   const health = data.pool.health;
+  // One short phrase for the control, one full sentence for its tooltip and for assistive technology.
+  const fresh = offline ? "Not answering" : health.enabled ? `Checked ${formatAgo(health.lastSuccessAt, now)}` : "Checks are off";
   const freshness = offline
     ? "Conduit is not answering. Showing the last reading."
     : health.enabled
@@ -34,14 +40,25 @@ export function TopBar() {
             </Tooltip>
           ) : null}
         </div>
-        <p className="cd-bar-fresh" role="status" data-tone={offline || health.stale ? "warn" : undefined}>
-          {freshness}
-        </p>
+        <button type="button" className="cd-bar-search" aria-label="Search and commands" onClick={() => setPaletteOpen(true)}>
+          <Icon name="search" size={16} />
+          <span>Search</span>
+          <KeyboardShortcut keys={[mac ? "⌘K" : "Ctrl K"]} />
+        </button>
         <div className="cd-bar-actions">
-          <Tooltip content="Search and commands" shortcut={mac ? "⌘K" : "Ctrl K"} placement="bottom">
-            <IconButton label="Search and commands" className="cd-bar-search" onClick={() => setPaletteOpen(true)}>
-              <Icon name="search" size={18} />
-            </IconButton>
+          <Tooltip content={`${freshness}. Press to ask your providers again.`} placement="bottom">
+            <button
+              type="button"
+              className="cd-bar-check"
+              aria-label={`Check usage. ${freshness}`}
+              aria-busy={checking || undefined}
+              data-tone={offline || health.stale ? "warn" : undefined}
+              disabled={checking}
+              onClick={() => void checkUsage()}
+            >
+              <Icon name="refresh-cw" size={15} />
+              <span role="status">{checking ? "Checking" : fresh}</span>
+            </button>
           </Tooltip>
           <Tooltip content={swap} placement="bottom">
             <IconButton
@@ -51,19 +68,6 @@ export function TopBar() {
             >
               <Icon name={dark ? "sun" : "moon"} size={18} />
             </IconButton>
-          </Tooltip>
-          <Tooltip content="Ask your providers for fresh usage" placement="bottom">
-            <Button
-              variant="outline"
-              className="cd-bar-check"
-              aria-label="Check usage"
-              pending={checking}
-              pendingLabel="Checking"
-              onClick={() => void checkUsage()}
-            >
-              <Icon name="refresh-cw" size={15} />
-              <span>Check usage</span>
-            </Button>
           </Tooltip>
           <Button variant="primary" className="cd-bar-settings" onClick={() => openSettings()}>
             <Icon name="settings" size={16} />
