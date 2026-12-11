@@ -57,6 +57,8 @@ type Server struct {
 	demoMu       sync.Mutex
 	demoSettings *pool.PolicySettings
 	demoClients  *policy.MutablePoliciesFile
+	// demoOverrides holds the manual routing rules set while running with --demo.
+	demoOverrides []pool.Override
 }
 
 func NewServer(opts ServerOptions) *Server {
@@ -98,6 +100,16 @@ func NewServer(opts ServerOptions) *Server {
 		serviceName:  svc,
 		allowedHosts: allowedHosts,
 	}
+	if s.pool != nil && s.telemetry != nil {
+		// A manual routing rule that ends by itself is written to the activity log.
+		s.pool.OnOverrideEnded(func(o pool.Override) {
+			title := fmt.Sprintf("Pause on %s ended", o.Account)
+			if o.Kind == pool.OverridePin {
+				title = fmt.Sprintf("Pin on %s ended; %s is back to the automatic order", o.Account, providerName(o.Provider))
+			}
+			s.telemetry.RecordActivity(telemetry.ActivityEvent{Severity: "info", Category: "policy", Title: title})
+		})
+	}
 
 	mux := http.NewServeMux()
 	// Loom / T3 Code compatible operational API
@@ -108,6 +120,8 @@ func NewServer(opts ServerOptions) *Server {
 	mux.HandleFunc("GET /api/v1/readiness", s.handleV1Readiness)
 	mux.HandleFunc("POST /api/v1/refresh", s.requireMutation(s.handleV1Refresh))
 	mux.HandleFunc("POST /api/v1/recheck", s.requireMutation(s.handleV1Recheck))
+	mux.HandleFunc("GET /api/v1/overrides", s.handleOverridesGet)
+	mux.HandleFunc("POST /api/v1/overrides", s.requireMutation(s.handleOverridesPost))
 
 	// Dashboard control-room API
 	mux.HandleFunc("GET /api/dashboard", s.handleDashboard)
@@ -191,6 +205,10 @@ func (s *Server) demoFor(r *http.Request) DemoData {
 	}
 	if s.demoClients != nil {
 		data.ClientPols = *s.demoClients
+	}
+	if active := pool.ActiveOverrides(s.demoOverrides, s.nowFn()); len(active) > 0 {
+		overlayOverrides(data.Pool.Accounts, active, s.nowFn())
+		data.Availability = pool.ComputeAvailability(data.Pool.Accounts, s.nowFn())
 	}
 	return data
 }
@@ -435,6 +453,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 				{"name": "ollama", "kind": "ollama", "origin": "http://127.0.0.1:11434"},
 			},
 			"pool":         d.Pool,
+			"overrides":    s.currentOverrides(),
 			"availability": d.Availability,
 			"resetWindows": d.ResetWindows,
 			"cooldowns":    d.Cooldowns,
@@ -518,6 +537,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"gatewayAddr":  gwAddr,
 		"controlAddr":  ctrlAddr,
 		"upstreams":    upstreams,
+		"overrides":    s.currentOverrides(),
 		"pool":         poolSnap,
 		"availability": avail,
 		"resetWindows": resetWins,

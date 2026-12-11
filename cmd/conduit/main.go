@@ -52,6 +52,10 @@ func main() {
 		runBurn(args[1:])
 	case "explain":
 		runExplain(args[1:])
+	case "pin", "unpin", "pause", "resume":
+		runOverride(args[0], args[1:])
+	case "auto":
+		runOverride("clear", args[1:])
 	case "models":
 		runModels(args[1:])
 	case "dashboard":
@@ -87,6 +91,13 @@ Usage:
   conduit status [--json]         Show running gateway and subscription pool health
   conduit burn [--json]           Show automatic burn-order priorities, limits, and resets
   conduit explain <model>         Explain per-account model eligibility and next reset
+  conduit pin <account> [--credits] [--for 2h | --until-reset]
+                                  Route a whole provider through one account
+  conduit pause <account> [--for 2h | --until-reset]
+                                  Take one account out of rotation
+  conduit resume <account>        Put a paused account back
+  conduit unpin [provider]        Remove a pin
+  conduit auto [provider]         Remove every manual rule: back to the automatic order
   conduit models [--json]         List discovered models from Conduit
   conduit dashboard               Open the minimalist dashboard in your browser
   conduit run claude|codex [args] Launch a CLI session routed through Conduit

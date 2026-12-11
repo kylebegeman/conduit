@@ -16,34 +16,34 @@ import (
 )
 
 const (
-	maxHistoryPoints  = 20000
-	historyRetention  = 7 * 24 * time.Hour
-	refreshCooldown   = 60 * time.Second
-	recheckCooldown   = 10 * time.Minute
-	maxBackoff        = 24 * time.Hour
+	maxHistoryPoints = 20000
+	historyRetention = 7 * 24 * time.Hour
+	refreshCooldown  = 60 * time.Second
+	recheckCooldown  = 10 * time.Minute
+	maxBackoff       = 24 * time.Hour
 )
 
 type accountRuntimeState struct {
-	LastUsage       *Usage
-	LastUsageAt     *time.Time
-	FailureCount    int
-	PausedUntil     *time.Time
-	LastRecheckAt   *time.Time
-	KnownModels     []string
-	Applied         *AppliedPolicy
+	LastUsage     *Usage
+	LastUsageAt   *time.Time
+	FailureCount  int
+	PausedUntil   *time.Time
+	LastRecheckAt *time.Time
+	KnownModels   []string
+	Applied       *AppliedPolicy
 }
 
 // Controller is the single-owner scheduled pool collector and burn-order
 // reconciler for a CLIProxyAPI upstream.
 type Controller struct {
-	mu             sync.Mutex
-	mgmt           *ManagementClient
-	serviceName    string // "conduit" or "switchboard" in compat mode
-	settings       PolicySettings
-	settingsRev    string
-	stateDir       string
-	log            *slog.Logger
-	nowFn          func() time.Time
+	mu          sync.Mutex
+	mgmt        *ManagementClient
+	serviceName string // "conduit" or "switchboard" in compat mode
+	settings    PolicySettings
+	settingsRev string
+	stateDir    string
+	log         *slog.Logger
+	nowFn       func() time.Time
 
 	snapshot       PoolSnapshot
 	runtime        map[string]*accountRuntimeState
@@ -51,6 +51,11 @@ type Controller struct {
 	lastRefreshReq time.Time
 	inFlight       bool
 	wakeCh         chan struct{}
+	// overrides are the manual routing rules, kept in their own state file so they
+	// survive a restart whatever the configured policy says.
+	overrides []Override
+	// overrideEnded, when set, is told about each rule that ends by itself.
+	overrideEnded func(Override)
 }
 
 // NewController initializes a pool controller backed by stateDir.
@@ -118,7 +123,14 @@ func (c *Controller) Run(ctx context.Context) {
 		c.snapshot.Health.NextScheduledAt = nextAt.UTC().Format(time.RFC3339)
 		c.mu.Unlock()
 
-		timer := time.NewTimer(interval)
+		// A manual rule that ends before the next check is lifted when it ends, not later.
+		wait := interval
+		if end := c.nextOverrideEnd(); !end.IsZero() {
+			if until := end.Sub(c.nowFn()) + time.Second; until < wait {
+				wait = max(until, time.Second)
+			}
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -329,7 +341,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		})
 	}
 
-	decisions := Decide(inputs, settings, now)
+	decisions := ApplyOverrides(Decide(inputs, settings, now), c.liveOverrides(now), now)
 	decByName := make(map[string]Decision, len(decisions))
 	for _, d := range decisions {
 		decByName[d.Name] = d
@@ -407,6 +419,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			Cooldowns:        cred.Cooldowns,
 			Applied:          applied,
 			ApplyError:       applyErr,
+			Manual:           dec.Manual,
 		})
 	}
 
@@ -503,7 +516,7 @@ func (c *Controller) PreviewPolicy(candidate PolicySettings) PolicyPreview {
 			Reason:         a.Reason,
 		}
 	}
-	after := Decide(inputs, candidate, now)
+	after := ApplyOverrides(Decide(inputs, candidate, now), c.Overrides(), now)
 	changes := []PolicyChange{}
 	for _, d := range after {
 		b := beforeByName[d.Name]
@@ -618,6 +631,130 @@ func (c *Controller) loadStateLocked() {
 			c.history = hist
 		}
 	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "overrides.json")); err == nil {
+		var saved []Override
+		if err := json.Unmarshal(raw, &saved); err == nil {
+			c.overrides = saved
+		}
+	}
+}
+
+func (c *Controller) persistOverridesLocked() {
+	if c.stateDir == "" {
+		return
+	}
+	dir := filepath.Join(c.stateDir, "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	if b, err := json.MarshalIndent(c.overrides, "", "  "); err == nil {
+		_ = writePoolAtomic(filepath.Join(dir, "overrides.json"), b)
+	}
+}
+
+// Overrides returns the manual routing rules still in force.
+func (c *Controller) Overrides() []Override {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return ActiveOverrides(c.overrides, c.nowFn())
+}
+
+// OnOverrideEnded registers a listener for rules that end by themselves.
+func (c *Controller) OnOverrideEnded(fn func(Override)) {
+	c.mu.Lock()
+	c.overrideEnded = fn
+	c.mu.Unlock()
+}
+
+// SetOverrides replaces the manual routing rules and saves them. The decisions are redone
+// over the last readings straight away, so every reader sees the change at once; the
+// collector is then woken to apply it upstream.
+func (c *Controller) SetOverrides(next []Override) {
+	c.mu.Lock()
+	now := c.nowFn()
+	c.overrides = ActiveOverrides(next, now)
+	c.persistOverridesLocked()
+	decisions := ApplyOverrides(Decide(inputsOf(c.snapshot.Accounts), c.settings, now), c.overrides, now)
+	byName := make(map[string]Decision, len(decisions))
+	for _, d := range decisions {
+		byName[d.Name] = d
+	}
+	accounts := make([]AccountStatus, len(c.snapshot.Accounts))
+	copy(accounts, c.snapshot.Accounts)
+	for i := range accounts {
+		if d, ok := byName[accounts[i].Name]; ok {
+			accounts[i].State = d.State
+			accounts[i].Priority = d.Priority
+			accounts[i].ExcludedModels = d.ExcludedModels
+			accounts[i].Reason = d.Reason
+			accounts[i].Manual = d.Manual
+		}
+	}
+	c.snapshot.Accounts = accounts
+	c.persistStateLocked()
+	c.mu.Unlock()
+	select {
+	case c.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+// inputsOf rebuilds the decision inputs from the accounts of a snapshot.
+func inputsOf(accounts []AccountStatus) []AccountInput {
+	inputs := make([]AccountInput, 0, len(accounts))
+	for _, a := range accounts {
+		var usageAt *time.Time
+		if a.UsageAt != nil {
+			if t, err := time.Parse(time.RFC3339, *a.UsageAt); err == nil {
+				usageAt = &t
+			}
+		}
+		inputs = append(inputs, AccountInput{
+			Name:          a.Name,
+			DisplayName:   a.DisplayName,
+			Provider:      a.Provider,
+			Email:         a.Email,
+			Models:        a.Models,
+			ModelsError:   a.ModelsError,
+			Usage:         a.Usage,
+			UsageAt:       usageAt,
+			Error:         a.Error,
+			LoginRejected: a.LoginRejected,
+		})
+	}
+	return inputs
+}
+
+// liveOverrides drops the rules whose time is up, reports each one, and returns the rest.
+func (c *Controller) liveOverrides(now time.Time) []Override {
+	c.mu.Lock()
+	kept, ended := DropOverrides(c.overrides, func(o Override) bool { return o.Expired(now) })
+	if len(ended) > 0 {
+		c.overrides = kept
+		c.persistOverridesLocked()
+	}
+	notify := c.overrideEnded
+	out := append([]Override(nil), kept...)
+	c.mu.Unlock()
+	if notify != nil {
+		for _, o := range ended {
+			notify(o)
+		}
+	}
+	return out
+}
+
+// nextOverrideEnd is when the soonest manual rule ends, or the zero time if none does.
+func (c *Controller) nextOverrideEnd() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var soonest time.Time
+	for _, o := range c.overrides {
+		if until, err := time.Parse(time.RFC3339, o.Until); err == nil && (soonest.IsZero() || until.Before(soonest)) {
+			soonest = until
+		}
+	}
+	return soonest
 }
 
 func (c *Controller) persistStateLocked() {

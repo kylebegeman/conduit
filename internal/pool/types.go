@@ -131,6 +131,8 @@ type AccountStatus struct {
 	Applied          *AppliedPolicy    `json:"applied,omitempty"`
 	ApplyError       string            `json:"applyError,omitempty"`
 	ResetCredits     *ResetCreditsInfo `json:"resetCredits,omitempty"`
+	// Manual is set when a manual routing rule bears on this account (see override.go).
+	Manual *ManualRule `json:"manual,omitempty"`
 }
 
 // Decision is the pure output of the burn-order policy engine for one account.
@@ -142,6 +144,8 @@ type Decision struct {
 	Priority       int          `json:"priority"`
 	ExcludedModels []string     `json:"excludedModels"`
 	Reason         string       `json:"reason"`
+	// Manual is set when a manual routing rule changed this decision.
+	Manual *ManualRule `json:"manual,omitempty"`
 }
 
 // PolicySettings controls burn-order credit preservation, polling cadence, and reset alerts.
