@@ -506,6 +506,7 @@ func runServe(args []string) {
 		}(srv)
 	}
 	wg.Wait()
+	polMgr.Flush()
 	telStore.Flush()
 	if hasManaged {
 		managedCancel()

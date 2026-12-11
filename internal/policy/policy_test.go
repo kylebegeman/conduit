@@ -3,6 +3,8 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -385,5 +387,53 @@ func TestLedgerGroupCommitDurabilityAndCrashRecovery(t *testing.T) {
 	got := ledger.Clients["worker"]
 	if got.Requests != 35 || got.Active != 0 || got.ReservedTokens != 0 || got.Tokens != 32*100+3*500 {
 		t.Fatalf("recovered worker counter = %+v, want requests=35 active=0 reserved=0 tokens=%d", got, 32*100+3*500)
+	}
+
+	// Simulate truncated journal tail + stale journal left behind after Flush() checkpoint.
+	cl2, _ := mgr2.Authenticate("worker-key")
+	l, rErr := mgr2.Admit(cl2, 300)
+	if rErr != nil {
+		t.Fatal(rErr)
+	}
+	actual2 := int64(125)
+	l.Settle(&actual2, true)
+	jPath := filepath.Join(dir, "state", "ledger.journal")
+	staleJournal, err := os.ReadFile(jPath)
+	if err != nil {
+		t.Fatalf("read journal: %v", err)
+	}
+	// Append a truncated partial JSON line (simulated power loss mid-write) and verify reload ignores it.
+	if err := os.WriteFile(jPath, append(staleJournal, []byte(`{"version":1,"day":"2026-12-11","cli`)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr3, err := NewManager(context.Background(), fc, func() time.Time { return now.Add(2 * time.Minute) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, l3 := mgr3.Snapshot()
+	if l3.Clients["worker"].Requests != 36 || l3.Clients["worker"].Tokens != 32*100+3*500+125 {
+		t.Fatalf("after truncated journal reload: %+v", l3.Clients["worker"])
+	}
+
+	// Flush checkpoints ledger.json with a higher Seq and removes ledger.journal.
+	// Even if a stale older journal file remained on disk, newer ledger.json wins by Seq.
+	cl3, _ := mgr3.Authenticate("worker-key")
+	l4, _ := mgr3.Admit(cl3, 200)
+	actual4 := int64(75)
+	l4.Settle(&actual4, true)
+	mgr3.Flush()
+	if _, err := os.Stat(jPath); !os.IsNotExist(err) {
+		t.Fatalf("expected Flush() to remove ledger.journal, err=%v", err)
+	}
+	if err := os.WriteFile(jPath, staleJournal, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr4, err := NewManager(context.Background(), fc, func() time.Time { return now.Add(3 * time.Minute) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, ledger4 := mgr4.Snapshot()
+	if ledger4.Clients["worker"].Requests != 37 || ledger4.Clients["worker"].Tokens != 32*100+3*500+125+75 {
+		t.Fatalf("newer checkpoint did not beat stale journal: %+v", ledger4.Clients["worker"])
 	}
 }

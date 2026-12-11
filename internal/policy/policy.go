@@ -686,8 +686,10 @@ type Manager struct {
 	lastUpdatedISO      string
 	ledgerPath          string
 	ledgerTmpPath       string
+	ledgerJournalPath   string
 	ledgerGen           uint64
 	ledgerPersisted     uint64
+	ledgerJCount        int
 	ledgerFlushing      bool
 	ledgerFlushCond     *sync.Cond
 	policiesPath        string
@@ -784,6 +786,7 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 		if err := os.MkdirAll(stateSubdir, 0o700); err == nil {
 			m.ledgerPath = filepath.Join(stateSubdir, "ledger.json")
 			m.ledgerTmpPath = m.ledgerPath + ".tmp"
+			m.ledgerJournalPath = filepath.Join(stateSubdir, "ledger.journal")
 			m.loadLedgerLocked()
 		}
 		m.policiesPath = filepath.Join(fc.StateDir, "clients.json")
@@ -1335,36 +1338,72 @@ func (m *Manager) rolloverDayLocked(now time.Time) {
 	}
 }
 
+type persistedLedger struct {
+	LedgerSnapshot
+	Seq uint64 `json:"seq,omitempty"`
+}
+
 func (m *Manager) loadLedgerLocked() {
 	if m.ledgerPath == "" {
 		return
 	}
-	raw, err := os.ReadFile(m.ledgerPath)
-	if err != nil {
+	var base persistedLedger
+	hasBase := false
+	if raw, err := os.ReadFile(m.ledgerPath); err == nil {
+		if err := json.Unmarshal(raw, &base); err == nil && base.Clients != nil {
+			hasBase = true
+		}
+	}
+	var jBest persistedLedger
+	hasJournal := false
+	if m.ledgerJournalPath != "" {
+		if raw, err := os.ReadFile(m.ledgerJournalPath); err == nil {
+			for _, line := range bytes.Split(raw, []byte{'\n'}) {
+				trimmed := bytes.TrimSpace(line)
+				if len(trimmed) == 0 {
+					continue
+				}
+				var cand persistedLedger
+				if err := json.Unmarshal(trimmed, &cand); err == nil && cand.Clients != nil {
+					if !hasJournal || cand.Seq >= jBest.Seq {
+						jBest = cand
+						hasJournal = true
+					}
+					m.ledgerJCount++
+				}
+			}
+		}
+	}
+	if !hasBase && !hasJournal {
 		return
 	}
-	var saved LedgerSnapshot
-	if err := json.Unmarshal(raw, &saved); err != nil || saved.Clients == nil {
-		return
+	winner := base
+	if hasJournal && (!hasBase || jBest.Seq > base.Seq || (jBest.Seq == 0 && base.Seq == 0)) {
+		winner = jBest
 	}
+	if winner.Seq > m.ledgerGen {
+		m.ledgerGen = winner.Seq
+		m.ledgerPersisted = winner.Seq
+	}
+
 	now := m.nowFn()
 	today := now.UTC().Format("2006-01-02")
-	if saved.Day != today {
+	if winner.Day != today {
 		return
 	}
 	// Recover abandoned active reservations from prior crashes while retaining conservative charges.
 	recovered := false
-	for name, c := range saved.Clients {
+	for name, c := range winner.Clients {
 		if c.Active > 0 || c.ReservedTokens > 0 {
-			saved.RecoveredReservations += c.Active
+			winner.RecoveredReservations += c.Active
 			c.Tokens += c.ReservedTokens
 			c.Active = 0
 			c.ReservedTokens = 0
-			saved.Clients[name] = c
+			winner.Clients[name] = c
 			recovered = true
 		}
 	}
-	m.ledger = saved
+	m.ledger = winner.LedgerSnapshot
 	m.ledgerDayNum = utcDayNumber(now)
 	for name := range m.clients {
 		if _, ok := m.ledger.Clients[name]; !ok {
@@ -1373,7 +1412,13 @@ func (m *Manager) loadLedgerLocked() {
 	}
 	if recovered {
 		m.ledger.UpdatedAt = m.formatUpdatedAtLocked(now)
+		m.ledgerGen++
 		m.saveLedgerLocked()
+		m.ledgerPersisted = m.ledgerGen
+		m.ledgerJCount = 0
+		if m.ledgerJournalPath != "" {
+			_ = os.Remove(m.ledgerJournalPath)
+		}
 	}
 }
 
@@ -1381,20 +1426,59 @@ func (m *Manager) saveLedgerLocked() {
 	if m.ledgerPath == "" {
 		return
 	}
-	data, err := json.Marshal(m.ledger)
+	data, err := json.Marshal(persistedLedger{LedgerSnapshot: m.ledger, Seq: m.ledgerGen})
 	if err != nil {
 		return
 	}
 	_ = writeLedgerAtomic(m.ledgerPath, m.ledgerTmpPath, data)
 }
 
-// flushLedger performs synchronous group-commit persistence of ledger.json outside
-// m.mu so concurrent Admit/Settle calls coalesce into a single atomic disk write
-// while preserving strict durability before returning.
+// Flush checkpoints any pending ledger journal entries cleanly into state/ledger.json.
+func (m *Manager) Flush() {
+	if m.ledgerPath == "" {
+		return
+	}
+	m.mu.Lock()
+	for m.ledgerFlushing {
+		m.ledgerFlushCond.Wait()
+	}
+	if m.ledgerJCount == 0 && m.ledgerPersisted >= m.ledgerGen {
+		m.mu.Unlock()
+		return
+	}
+	m.ledgerFlushing = true
+	writeGen := m.ledgerGen
+	data, err := json.Marshal(persistedLedger{LedgerSnapshot: m.ledger, Seq: writeGen})
+	path := m.ledgerPath
+	tmpPath := m.ledgerTmpPath
+	journalPath := m.ledgerJournalPath
+	m.mu.Unlock()
+
+	if err == nil {
+		if writeErr := writeLedgerAtomic(path, tmpPath, data); writeErr == nil && journalPath != "" {
+			_ = os.Remove(journalPath)
+		}
+	}
+
+	m.mu.Lock()
+	m.ledgerJCount = 0
+	if writeGen > m.ledgerPersisted {
+		m.ledgerPersisted = writeGen
+	}
+	m.ledgerFlushing = false
+	m.ledgerFlushCond.Broadcast()
+	m.mu.Unlock()
+}
+
+// flushLedger performs synchronous group-commit persistence of ledger state outside
+// m.mu using an append-only snapshot journal with periodic atomic checkpointing to
+// ledger.json, preserving strict fail-closed crash recovery before Admit/Settle returns.
 func (m *Manager) flushLedger(targetGen uint64) {
 	if m.ledgerPath == "" {
 		return
 	}
+	const compactEvery = 128
+
 	m.mu.Lock()
 	for {
 		if m.ledgerPersisted >= targetGen {
@@ -1407,22 +1491,57 @@ func (m *Manager) flushLedger(targetGen uint64) {
 		}
 		m.ledgerFlushing = true
 		writeGen := m.ledgerGen
-		data, err := json.Marshal(m.ledger)
+		compact := m.ledgerJournalPath == "" || m.ledgerJCount >= compactEvery-1
+		data, err := json.Marshal(persistedLedger{LedgerSnapshot: m.ledger, Seq: writeGen})
 		path := m.ledgerPath
 		tmpPath := m.ledgerTmpPath
+		journalPath := m.ledgerJournalPath
 		m.mu.Unlock()
 
 		if err == nil {
-			_ = writeLedgerAtomic(path, tmpPath, data)
+			if compact {
+				if writeErr := writeLedgerAtomic(path, tmpPath, data); writeErr == nil && journalPath != "" {
+					_ = os.Remove(journalPath)
+				}
+			} else {
+				data = append(data, '\n')
+				_ = appendLedgerFast(journalPath, data)
+			}
 		}
 
 		m.mu.Lock()
+		if compact {
+			m.ledgerJCount = 0
+		} else {
+			m.ledgerJCount++
+		}
 		if writeGen > m.ledgerPersisted {
 			m.ledgerPersisted = writeGen
 		}
 		m.ledgerFlushing = false
 		m.ledgerFlushCond.Broadcast()
 	}
+}
+
+func appendLedgerFast(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		if os.IsNotExist(err) {
+			if mkErr := os.MkdirAll(filepath.Dir(path), 0o700); mkErr != nil {
+				return mkErr
+			}
+			f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	_, wErr := f.Write(data)
+	cErr := f.Close()
+	if wErr != nil {
+		return wErr
+	}
+	return cErr
 }
 
 func writeLedgerAtomic(target, tmpPath string, data []byte) error {
