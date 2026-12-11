@@ -1,12 +1,13 @@
-import type { ComponentType, ReactNode } from "react";
+import { Suspense, lazy, type ComponentType, type ReactNode } from "react";
 import { SegmentedControl, useMediaQuery } from "../iris/react";
 import { VIEWS } from "../prefs";
 import { useConduit } from "../store";
 import type { AllowanceView } from "../types";
-import { BarsView } from "../views/BarsView";
-import { CellsView } from "../views/CellsView";
 import { DialsView } from "../views/DialsView";
-import { TimelineView } from "../views/TimelineView";
+
+const BarsView = lazy(() => import("../views/BarsView").then((m) => ({ default: m.BarsView })));
+const CellsView = lazy(() => import("../views/CellsView").then((m) => ({ default: m.CellsView })));
+const TimelineView = lazy(() => import("../views/TimelineView").then((m) => ({ default: m.TimelineView })));
 
 // One drawing per view. To add a view: write it in src/views/, list it in VIEWS (prefs.ts),
 // and add its component and icon here.
@@ -88,7 +89,9 @@ export function Allowance() {
           onChange={(view) => void saveLayout({ ...layout, view })}
         />
       </header>
-      <View />
+      <Suspense fallback={null}>
+        <View />
+      </Suspense>
     </section>
   );
 }

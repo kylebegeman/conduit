@@ -1,25 +1,25 @@
 // The tabs on the page. To add one: write a component in this folder that calls
-// useConduit() for its data, then add a line here. Order and visibility can be changed
-// at runtime in Settings or in ~/.config/conduit/ui/layout.json.
-import type { ComponentType } from "react";
+// useConduit() for its data, then add it to TAB_META (meta.ts) and here. Order and
+// visibility can be changed at runtime in Settings or in ~/.config/conduit/ui/layout.json.
+import { lazy, type ComponentType } from "react";
 import { AccountsTab } from "./AccountsTab";
-import { ActivityTab } from "./ActivityTab";
-import { ModelsTab } from "./ModelsTab";
-import { ResetsTab } from "./ResetsTab";
-import { TrafficTab } from "./TrafficTab";
+import { TAB_META, type TabMeta } from "./meta";
 
-export interface TabSpec {
-  id: string;
-  label: string;
-  /** One line shown in Settings and in the command palette. */
-  description: string;
+export { TAB_META, type TabMeta } from "./meta";
+
+export interface TabSpec extends TabMeta {
   component: ComponentType;
 }
 
-export const TABS: TabSpec[] = [
-  { id: "accounts", label: "Accounts", description: "Every account in burn order", component: AccountsTab },
-  { id: "models", label: "Models", description: "What can run, and which account serves it", component: ModelsTab },
-  { id: "resets", label: "Resets", description: "When each window refills", component: ResetsTab },
-  { id: "traffic", label: "Traffic", description: "Recent requests, latency and cache use", component: TrafficTab },
-  { id: "activity", label: "Activity", description: "Routing decisions and failures", component: ActivityTab },
-];
+const COMPONENTS: Record<string, ComponentType> = {
+  accounts: AccountsTab,
+  models: lazy(() => import("./ModelsTab").then((m) => ({ default: m.ModelsTab }))),
+  resets: lazy(() => import("./ResetsTab").then((m) => ({ default: m.ResetsTab }))),
+  traffic: lazy(() => import("./TrafficTab").then((m) => ({ default: m.TrafficTab }))),
+  activity: lazy(() => import("./ActivityTab").then((m) => ({ default: m.ActivityTab }))),
+};
+
+export const TABS: TabSpec[] = TAB_META.map((meta) => ({
+  ...meta,
+  component: COMPONENTS[meta.id]!,
+}));

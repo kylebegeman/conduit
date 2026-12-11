@@ -1,4 +1,5 @@
-import { Dialog, Icon, RenderBoundary, Tabs, Notice, Button, useMediaQuery, useRetained } from "../iris/react";
+import { Suspense } from "react";
+import { Dialog, Icon, RenderBoundary, Skeleton, Tabs, Notice, Button, useMediaQuery, useRetained } from "../iris/react";
 import { useConduit } from "../store";
 import { SETTINGS } from "./index";
 
@@ -39,7 +40,9 @@ export function SettingsDialog() {
                 </Notice>
               )}
             >
-              <Section />
+              <Suspense fallback={<Skeleton lines={5} height="24px" />}>
+                <Section />
+              </Suspense>
             </RenderBoundary>
           ) : null;
         }}

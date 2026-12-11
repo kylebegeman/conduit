@@ -2,16 +2,15 @@ import { useEffect, useMemo, useState } from "react";
 import { fetchLimitsHistory, requestRecheck } from "../api";
 import { AccountDisc } from "../components/Identity";
 import { accountState, accountTitle, formatAgo, formatUntil, formatWhen, plural, providerLabel, sentenceCase, shownPercent } from "../format";
+import { CapacityMeter } from "../iris/dashboard";
+import { DescriptionList, StatusLabel } from "../iris/patterns";
 import {
   Badge,
   Button,
-  CapacityMeter,
-  DescriptionList,
   Dialog,
   Icon,
   Notice,
   SegmentedControl,
-  StatusLabel,
   TimeSeriesChart,
   useRetained,
   type TimeSeriesPoint,

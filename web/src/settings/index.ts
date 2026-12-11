@@ -1,27 +1,25 @@
 // The sections of the Settings window. To add one: write a component in this folder,
-// then add a line here. `?settings=<id>` in the address bar opens straight to a section.
-import type { ComponentType } from "react";
-import type { IconName } from "../iris/react";
-import { AboutSettings } from "./AboutSettings";
-import { ClientsSettings } from "./ClientsSettings";
-import { ConnectSettings } from "./ConnectSettings";
-import { CustomizeSettings } from "./CustomizeSettings";
+// then add it to SETTINGS_META (meta.ts) and here. `?settings=<id>` opens straight to a section.
+import { lazy, type ComponentType } from "react";
 import { GeneralSettings } from "./GeneralSettings";
-import { RoutingSettings } from "./RoutingSettings";
+import { SETTINGS_META, type SettingsMeta } from "./meta";
 
-export interface SettingsSpec {
-  id: string;
-  label: string;
-  icon: IconName;
-  description: string;
+export { SETTINGS_META, type SettingsMeta } from "./meta";
+
+export interface SettingsSpec extends SettingsMeta {
   component: ComponentType;
 }
 
-export const SETTINGS: SettingsSpec[] = [
-  { id: "general", label: "General", icon: "sliders-horizontal", description: "Theme, accent color, density and tabs", component: GeneralSettings },
-  { id: "routing", label: "Routing", icon: "arrow-down-up", description: "Burn order rules and paid usage", component: RoutingSettings },
-  { id: "clients", label: "Clients", icon: "shield-check", description: "Keys, models and daily budgets", component: ClientsSettings },
-  { id: "connect", label: "Connect", icon: "link-2", description: "Addresses and client setup", component: ConnectSettings },
-  { id: "customize", label: "Customize", icon: "pencil-line", description: "Theme tokens and extra CSS", component: CustomizeSettings },
-  { id: "about", label: "About", icon: "info", description: "Version, usage checks and snapshot", component: AboutSettings },
-];
+const COMPONENTS: Record<string, ComponentType> = {
+  general: GeneralSettings,
+  routing: lazy(() => import("./RoutingSettings").then((m) => ({ default: m.RoutingSettings }))),
+  clients: lazy(() => import("./ClientsSettings").then((m) => ({ default: m.ClientsSettings }))),
+  connect: lazy(() => import("./ConnectSettings").then((m) => ({ default: m.ConnectSettings }))),
+  customize: lazy(() => import("./CustomizeSettings").then((m) => ({ default: m.CustomizeSettings }))),
+  about: lazy(() => import("./AboutSettings").then((m) => ({ default: m.AboutSettings }))),
+};
+
+export const SETTINGS: SettingsSpec[] = SETTINGS_META.map((meta) => ({
+  ...meta,
+  component: COMPONENTS[meta.id]!,
+}));

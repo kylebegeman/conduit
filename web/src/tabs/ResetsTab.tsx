@@ -3,7 +3,8 @@ import { AccountDisc } from "../components/Identity";
 import { Meter } from "../components/Meter";
 import { Figure, RowLine, RowList, useNarrow } from "../components/RowList";
 import { accountTitle, formatUntil, formatWhen, plural } from "../format";
-import { Badge, DataTable, EmptyState, Icon, type DataColumn } from "../iris/react";
+import { DataTable, type DataColumn } from "../iris/dashboard";
+import { Badge, EmptyState, Icon } from "../iris/react";
 import { upcomingResets, type UpcomingReset } from "../model";
 import { useConduit } from "../store";
 

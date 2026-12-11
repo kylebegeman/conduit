@@ -1,16 +1,17 @@
-import { useEffect, useRef } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { Palette } from "./components/Palette";
 import { Hero } from "./components/Hero";
 import { TopBar } from "./components/TopBar";
-import { AccountDialog } from "./dialogs/AccountDialog";
-import { ModelDialog } from "./dialogs/ModelDialog";
 import { providerLabel } from "./format";
 import { Button, EmptyState, Icon, Notice, RenderBoundary, Skeleton, Tabs } from "./iris/react";
 import { isBlocked } from "./model";
 import { visibleTabs } from "./prefs";
-import { SettingsDialog } from "./settings/SettingsDialog";
 import { ConduitProvider, useConduit } from "./store";
 import { TABS } from "./tabs";
+
+const AccountDialog = lazy(() => import("./dialogs/AccountDialog").then((m) => ({ default: m.AccountDialog })));
+const ModelDialog = lazy(() => import("./dialogs/ModelDialog").then((m) => ({ default: m.ModelDialog })));
+const SettingsDialog = lazy(() => import("./settings/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
 
 /**
  * The whole dashboard is this one page:
@@ -28,11 +29,27 @@ export function App() {
       <main className="cd-page">
         <DataTabs />
       </main>
-      <AccountDialog />
-      <ModelDialog />
-      <SettingsDialog />
+      <LazyDialogs />
       <Palette />
     </ConduitProvider>
+  );
+}
+
+function LazyDialogs() {
+  const { accountId, modelId, settings } = useConduit();
+  const [seenAccount, setSeenAccount] = useState(() => accountId !== null);
+  const [seenModel, setSeenModel] = useState(() => modelId !== null);
+  const [seenSettings, setSeenSettings] = useState(() => settings !== null);
+  if (accountId !== null && !seenAccount) setSeenAccount(true);
+  if (modelId !== null && !seenModel) setSeenModel(true);
+  if (settings !== null && !seenSettings) setSeenSettings(true);
+  if (!seenAccount && !seenModel && !seenSettings) return null;
+  return (
+    <Suspense fallback={null}>
+      {seenAccount ? <AccountDialog /> : null}
+      {seenModel ? <ModelDialog /> : null}
+      {seenSettings ? <SettingsDialog /> : null}
+    </Suspense>
   );
 }
 
@@ -104,7 +121,15 @@ function DataTabs() {
                 </Notice>
               )}
             >
-              <View />
+              <Suspense
+                fallback={
+                  <div className="cd-panel" aria-busy="true">
+                    <Skeleton lines={5} height="20px" />
+                  </div>
+                }
+              >
+                <View />
+              </Suspense>
             </RenderBoundary>
           ) : null;
         }}

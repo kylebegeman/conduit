@@ -2,20 +2,17 @@ import { useEffect, useMemo, useState } from "react";
 import { RowLine, RowList, useNarrow } from "../components/RowList";
 import { fetchTraffic } from "../api";
 import { formatAgo, formatCount, formatLatency, formatTokens, formatWhen, plural, requestState } from "../format";
+import { DataTable, type DataColumn } from "../iris/dashboard";
+import { DescriptionList, SearchField, StatusLabel } from "../iris/patterns";
 import {
   Button,
-  DataTable,
-  DescriptionList,
   Dialog,
   EmptyState,
   Icon,
   MetricCard,
-  SearchField,
   SegmentedControl,
   Skeleton,
-  StatusLabel,
   useRetained,
-  type DataColumn,
 } from "../iris/react";
 import { inferProviderFromModel, modelProviders } from "../model";
 import { useConduit } from "../store";

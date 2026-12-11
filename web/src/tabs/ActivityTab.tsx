@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { formatAgo, plural, providerLabel } from "../format";
-import { EmptyState, EventList, Icon, SegmentedControl, StatusDot, type EventListItem } from "../iris/react";
+import { EventList, type EventListItem } from "../iris/dashboard";
+import { StatusDot } from "../iris/patterns";
+import { EmptyState, Icon, SegmentedControl } from "../iris/react";
 import { inferProviderFromModel, modelProviders } from "../model";
 import { useConduit } from "../store";
 

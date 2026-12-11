@@ -3,7 +3,7 @@ import { Icon, IconButton, SegmentedControl, SettingsRow, SettingsSection, Switc
 import { VIEWS, orderedTabs, visibleTabs } from "../prefs";
 import { useConduit } from "../store";
 import { AccentPicker } from "./AccentPicker";
-import { TABS } from "../tabs";
+import { TAB_META } from "../tabs/meta";
 import type { LayoutConfig } from "../types";
 
 /** How the dashboard looks, its accent color and which tabs it shows. Every change saves as it is made. */
@@ -13,7 +13,7 @@ export function GeneralSettings() {
   const [title, setTitle] = useState(layout.title);
   useEffect(() => setTitle(layout.title), [layout.title]);
 
-  const known = TABS.map((tab) => tab.id);
+  const known = TAB_META.map((tab) => tab.id);
   const order = orderedTabs(layout, known);
   const shown = visibleTabs(layout, known);
 
@@ -117,7 +117,7 @@ export function GeneralSettings() {
 
       <SettingsSection title="Tabs" description="Which data views appear on the page, and in what order.">
         {order.map((id, index) => {
-          const tab = TABS.find((item) => item.id === id)!;
+          const tab = TAB_META.find((item) => item.id === id)!;
           const visible = !layout.hiddenTabs.includes(id);
           return (
             <SettingsRow
@@ -154,7 +154,7 @@ export function GeneralSettings() {
             label="Opening tab"
             value={shown.includes(layout.defaultTab) ? layout.defaultTab : shown[0]!}
             fit="content"
-            options={shown.map((id) => ({ value: id, label: TABS.find((item) => item.id === id)!.label }))}
+            options={shown.map((id) => ({ value: id, label: TAB_META.find((item) => item.id === id)!.label }))}
             onChange={(defaultTab) => set({ defaultTab })}
           />
         </SettingsRow>

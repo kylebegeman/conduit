@@ -1,6 +1,8 @@
 import { useMemo } from "react";
 import { formatUntil, modelState, providerLabel, sentenceCase } from "../format";
-import { DataTable, Dialog, StatusLabel, useRetained, type DataColumn } from "../iris/react";
+import { DataTable, type DataColumn } from "../iris/dashboard";
+import { StatusLabel } from "../iris/patterns";
+import { Dialog, useRetained } from "../iris/react";
 import { accountLabel } from "../model";
 import { useConduit } from "../store";
 import type { ModelAccountDecision, ModelAvailability } from "../types";

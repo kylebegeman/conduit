@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { reloadOverrideStylesheets, saveUIConfig } from "../api";
-import { Button, DescriptionList, SettingsRow, SettingsSection, TextArea } from "../iris/react";
+import { DescriptionList } from "../iris/patterns";
+import { Button, SettingsRow, SettingsSection, TextArea } from "../iris/react";
 import { useConduit } from "../store";
 
 const THEME_EXAMPLE = `:root {

@@ -1,5 +1,7 @@
 import { Fragment, useState } from "react";
-import { Button, CopyBlock, DescriptionList, Icon, SegmentedControl, SettingsRow, SettingsSection } from "../iris/react";
+import { CopyBlock } from "../iris/dashboard";
+import { DescriptionList } from "../iris/patterns";
+import { Button, Icon, SegmentedControl, SettingsRow, SettingsSection } from "../iris/react";
 import { useConduit } from "../store";
 
 type Client = "t3" | "cli" | "sdk" | "login";

@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import { formatAgo, formatWhen, plural } from "../format";
-import { DescriptionList, Icon, SegmentedControl, SettingsRow, SettingsSection, StatusLabel } from "../iris/react";
+import { DescriptionList, StatusLabel } from "../iris/patterns";
+import { Icon, SegmentedControl, SettingsRow, SettingsSection } from "../iris/react";
 import { useConduit } from "../store";
 
 const SCENARIOS = [
