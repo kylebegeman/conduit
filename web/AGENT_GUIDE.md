@@ -1,72 +1,167 @@
-# Conduit Dashboard — Agent Customization Guide
+# Conduit dashboard: guide for agents
 
-Conduit's dashboard is deliberately minimal, dependency-free (React + TypeScript + semantic CSS variables), and engineered so coding agents can reskin, rearrange, or extend it in seconds.
+The dashboard is one page (React, TypeScript, Vite) embedded in the Conduit binary.
+It is built to be changed. Most changes need no code at all.
 
-## 1. Zero-Rebuild Runtime Overrides (`~/.config/conduit/ui/`)
+## 1. Change it without rebuilding
 
-Edit these files directly (or via `POST /api/ui/config`) — refresh the browser to apply immediately with **zero compilation**:
+Conduit reads three plain files from `~/.config/conduit/ui/` on every page load.
+Edit them directly, or through `POST /api/ui/config`, then reload the browser.
 
-| File | Purpose |
+| File | What it controls |
 | --- | --- |
-| `~/.config/conduit/ui/theme.css` | Override any CSS variable from `web/src/tokens.css` (colors, accent, radius, font, spacing) |
-| `~/.config/conduit/ui/layout.json` | Control title, subtitle, `appearance` (`system`/`light`/`dark`), `density` (`comfortable`/`compact`), `showRemaining`, `navOrder`, `hiddenViews`, and `overviewGrid` widget order + 12-col `span` |
-| `~/.config/conduit/ui/custom.css` | Arbitrary CSS rules scoped cleanly to `.cd-*` classes |
+| `layout.json` | Title, theme, accent color, density, left or used figures, tab order and visibility |
+| `theme.css` | Design tokens: any `--iris-*` or `--cd-*` custom property |
+| `custom.css` | Any other CSS. Loaded last, so it wins |
 
-Example `theme.css`:
-```css
-:root {
-  --accent: #f59e0b;
-  --radius: 4px;
-}
-```
+`layout.json`:
 
-Example `layout.json` overview grid:
 ```json
 {
-  "version": 1,
-  "title": "My Pool",
-  "density": "compact",
-  "appearance": "dark",
+  "version": 2,
+  "title": "Conduit",
+  "appearance": "system",
+  "accent": "plum",
+  "density": "comfortable",
   "showRemaining": true,
-  "navOrder": ["overview", "limits", "resets", "models", "traffic", "clients", "connect", "settings"],
-  "hiddenViews": [],
-  "overviewGrid": [
-    { "id": "pool-summary", "span": 12, "enabled": true },
-    { "id": "burn-order", "span": 8, "enabled": true },
-    { "id": "reset-alerts", "span": 4, "enabled": true },
-    { "id": "traffic-summary", "span": 12, "enabled": true }
-  ]
+  "tabs": ["accounts", "models", "resets", "traffic", "activity"],
+  "hiddenTabs": [],
+  "defaultTab": "accounts"
 }
 ```
 
-## 2. Source Architecture (`web/src/`)
+`appearance` is `system`, `light` or `dark`. `accent` is `plum`, `cobalt` or any color
+written as `#rrggbb`. `density` is `comfortable` or `compact`. Any field may be left out. Tab ids the dashboard does not
+know are ignored, and tabs missing from `tabs` are appended.
 
-| File | Role |
-| --- | --- |
-| `src/tokens.css` | All semantic design tokens (light + dark + compact density) |
-| `src/base.css` | Minimalist layout, cards, dials, tables, badges, command palette |
-| `src/registry.ts` | Single typed registry of all **Views** and **Overview Widgets** |
-| `src/widgets/*.tsx` | Self-contained single-purpose Overview widgets |
-| `src/views/*.tsx` | Page views (`Overview`, `Limits`, `Resets`, `Models`, `Traffic`, `Clients`, `Connect`, `Settings`) |
-| `src/api.ts` | Typed client for `/api/dashboard`, `/api/traffic`, `/api/policy`, `/api/clients`, `/api/ui/config` |
+`theme.css`:
 
-### Adding a New Widget (2 steps)
-1. Create `web/src/widgets/MyWidget.tsx` accepting `WidgetProps`.
-2. Register its ID and component in `web/src/registry.ts` (`WIDGET_REGISTRY`).
-
-### Adding a New View (2 steps)
-1. Create `web/src/views/MyView.tsx` accepting `ViewProps`.
-2. Register it in `web/src/registry.ts` (`VIEW_REGISTRY`).
-
-## 3. Fast Local Iteration (No Real Subscriptions Needed)
-
-```sh
-# Terminal 1: start Conduit with synthetic multi-provider demo data
-go run ./cmd/conduit serve --demo
-
-# Terminal 2: live HMR dashboard dev server on http://127.0.0.1:8319
-npm --prefix web run dev
-
-# Build into Go binary's embedded filesystem (internal/ui/dist)
-npm --prefix web run build
+```css
+:root {
+  --iris-accent: #0a6b5c;      /* accent color, light theme */
+  --iris-radius-lg: 10px;      /* panel corners */
+  --iris-font-body: "Satoshi", sans-serif;
+  --cd-page-max: 1440px;       /* page width */
+  --cd-t-verdict: 40px;        /* headline size */
+}
 ```
+
+### Accent color
+
+`"accent": "#006a62"` in `layout.json` recolors the whole dashboard from one color:
+buttons, selection, the pool board, and a faint tint in the surfaces. `plum` (the
+default) and `cobalt` are Iris's own palettes. Any other color keeps its hue and
+strength, while lightness is set per role so text stays readable in both themes; the
+rules are in `src/styles/accent.css`. Presets shown in Settings are the `ACCENTS` list
+in `src/prefs.ts`. Green, amber and red mark status, so they make poor accents.
+
+To set exact colors instead, override the tokens themselves in `theme.css`:
+`--iris-accent`, `--iris-accent-hover`, `--iris-accent-soft` and `--iris-accent-ink`.
+
+Iris tokens are listed in `src/iris/tokens.css` (light, dark and cobalt blocks).
+Conduit's own tokens are in `src/styles/theme.css`.
+
+## 2. Addresses
+
+Every view can be linked:
+
+| Address | Opens |
+| --- | --- |
+| `/?tab=traffic` | A tab |
+| `/?provider=claude` | Every tab narrowed to one provider |
+| `/?settings=routing` | The Settings window at a section |
+| `/?account=<id>` or `/?model=<id>` | An account or model detail |
+| `/?scenario=attention` | A demo scenario (`healthy`, `credits`, `attention`, `stale`, `empty`) |
+
+## 3. Where things live
+
+```
+web/
+  index.html              Applies saved appearance before first paint
+  src/
+    main.tsx              Stylesheet order, then <App />
+    App.tsx               The page: TopBar, Verdict, PoolBoard, tabs
+    store.tsx             useConduit(): the payload, derived data and every action
+    model.ts              Pure functions: pools, burn order, verdict, upcoming resets
+    format.ts             Names, percentages, times, token counts
+    prefs.ts              layout.json defaults and how they reach the document
+    api.ts, types.ts      The control API and its shapes
+    components/           TopBar, Verdict, PoolBoard, Meter, Palette, Mark
+    tabs/                 One file per tab, listed in tabs/index.ts
+    settings/             One file per section, listed in settings/index.ts
+    dialogs/              Account and model detail
+    styles/theme.css      Conduit's tokens
+    styles/accent.css     Builds the accent family and neutrals from one chosen color
+    styles/app.css        Layout rules, in page order, all prefixed cd-
+    styles/fonts.css      Figtree (SIL OFL), files in src/fonts/
+    iris/                 Iris, copied in. Read-only except react.tsx
+```
+
+Rules of the road:
+
+- Components get everything from `useConduit()`. Nothing is passed down as props.
+- Arithmetic on the payload belongs in `model.ts`, wording and units in `format.ts`.
+- Use Iris components from `src/iris/react.tsx` before writing a new one.
+- Colors come from tokens. Never write a hex value in a component or in `app.css`.
+- A reading that is missing is shown as unknown, never as zero.
+- No accent-colored lines or stripes along an edge. Boundaries are neutral.
+- No em dashes in copy.
+
+## 4. Add a tab
+
+1. Create `src/tabs/SpendTab.tsx`:
+
+```tsx
+import { useConduit } from "../store";
+
+export function SpendTab() {
+  const { data, scope, layout, now } = useConduit();
+  return <div className="cd-panel">…</div>;
+}
+```
+
+2. Add one line to `TABS` in `src/tabs/index.ts`:
+
+```ts
+{ id: "spend", label: "Spend", description: "Credits spent this week", component: SpendTab },
+```
+
+It now appears in the tab strip, in Settings (order and visibility) and in `Cmd+K`.
+Honor `scope` (a provider or `null`) so the pool board can narrow it.
+
+## 5. Add a settings section
+
+1. Create `src/settings/AlertsSettings.tsx` using `SettingsSection` and `SettingsRow`.
+2. Add one line to `SETTINGS` in `src/settings/index.ts`, with an icon name from
+   `src/iris/icons.tsx`.
+
+Sections that change the layout call `saveLayout()` and save as you go. Sections that
+change routing or clients keep a draft and show a `ChangeBar` with Save.
+
+## 6. Bring another Iris component across
+
+Copy its source file from Iris into `src/iris/` unchanged, then export it from
+`src/iris/react.tsx`. The stylesheet is already complete. See `src/iris/NOTICE.md`.
+
+## 7. Run and check
+
+```bash
+# Terminal 1: synthetic data, no accounts needed
+go run ./cmd/conduit serve --demo --control-addr 127.0.0.1:8325
+
+# Terminal 2: live reload on http://127.0.0.1:8319
+CONDUIT_API_TARGET=http://127.0.0.1:8325 npm --prefix web run dev
+```
+
+Set `CONDUIT_STATE_DIR` to a scratch folder on the first command to keep experiments
+out of your real `~/.config/conduit`.
+
+Before finishing:
+
+```bash
+npm --prefix web run build     # type-checks, then writes internal/ui/dist
+go vet ./... && go test ./...
+```
+
+Look at the result in both themes and at phone width (390px). The board, the tabs and
+the Settings window all have narrow layouts that are easy to break.

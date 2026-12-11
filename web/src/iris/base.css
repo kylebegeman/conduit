@@ -1,0 +1,64 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  height: 100%;
+  font-family: var(--iris-ui-font-sans);
+  font-size: var(--iris-ui-fs-sm);
+  line-height: 1.45;
+  color: var(--iris-ui-text);
+  background: var(--iris-ui-chrome);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+body {
+  min-height: 100%;
+  margin: 0;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+a {
+  color: var(--iris-ui-accent-text);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+dl,
+dd {
+  margin: 0;
+}
+::selection {
+  background: var(--iris-ui-selection);
+}
+/* The outline follows each control's own radius; focus never reshapes a control. */
+:focus-visible {
+  outline: 2px solid var(--iris-ui-accent);
+  outline-offset: 1px;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--iris-ui-border-strong) transparent;
+}

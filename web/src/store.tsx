@@ -1,0 +1,251 @@
+// One shared state for the whole dashboard. Any component can call useConduit() to read
+// the latest payload, the derived pools and verdict, and the actions that change the page.
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import * as api from "./api";
+import { formatWhen } from "./format";
+import { ToastRegion, useToast, type ToastOptions } from "./iris/react";
+import { buildPools, buildVerdict, type ProviderPool, type Verdict } from "./model";
+import { applyLayout, normalizeLayout } from "./prefs";
+import type { DashboardPayload, LayoutConfig, Provider } from "./types";
+
+/** How often the page re-reads Conduit's cached state. This never contacts a provider. */
+const POLL_MS = 15_000;
+
+export interface Conduit {
+  data: DashboardPayload;
+  pools: ProviderPool[];
+  verdict: Verdict;
+  layout: LayoutConfig;
+  now: number;
+  /** True while the last read failed and the page is showing an older payload. */
+  offline: boolean;
+  /** Demo scenario from the address bar, when running `conduit serve --demo`. */
+  scenario: string | undefined;
+  setScenario: (scenario: string | undefined) => void;
+  tab: string | null;
+  setTab: (tab: string) => void;
+  /** The provider every tab is narrowed to, or null for all of them. */
+  scope: Provider | null;
+  setScope: (provider: Provider | null) => void;
+  accountId: string | null;
+  openAccount: (id: string | null) => void;
+  modelId: string | null;
+  openModel: (id: string | null) => void;
+  /** The open settings section, or null while the settings window is closed. */
+  settings: string | null;
+  openSettings: (section?: string) => void;
+  closeSettings: () => void;
+  paletteOpen: boolean;
+  setPaletteOpen: (open: boolean) => void;
+  reload: () => Promise<void>;
+  checking: boolean;
+  /** Asks the providers for fresh usage. Rate-limited by Conduit. */
+  checkUsage: () => Promise<void>;
+  saveLayout: (next: LayoutConfig) => Promise<void>;
+  notify: (options: ToastOptions) => void;
+  copy: (text: string, what: string) => Promise<void>;
+}
+
+const Context = createContext<Conduit | null>(null);
+
+export function useConduit(): Conduit {
+  const value = useContext(Context);
+  if (!value) throw new Error("useConduit must be used inside <ConduitProvider>");
+  return value;
+}
+
+const param = (name: string) => new URLSearchParams(location.search).get(name);
+
+function writeParams(values: Record<string, string | null | undefined>) {
+  const url = new URL(location.href);
+  for (const [name, value] of Object.entries(values)) {
+    if (value) url.searchParams.set(name, value);
+    else url.searchParams.delete(name);
+  }
+  history.replaceState(null, "", url);
+}
+
+export function ConduitProvider({
+  children,
+  loading,
+  failed,
+}: {
+  children: ReactNode;
+  loading: ReactNode;
+  failed: (message: string, retry: () => void) => ReactNode;
+}) {
+  const [data, setData] = useState<DashboardPayload | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const [scenario, setScenarioState] = useState<string | undefined>(() => param("scenario") ?? undefined);
+  const [tab, setTabState] = useState<string | null>(() => param("tab"));
+  const [scope, setScopeState] = useState<Provider | null>(() => param("provider") as Provider | null);
+  const [settings, setSettings] = useState<string | null>(() => param("settings"));
+  const [accountId, setAccountId] = useState<string | null>(() => param("account"));
+  const [modelId, setModelId] = useState<string | null>(() => param("model"));
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [draftLayout, setDraftLayout] = useState<LayoutConfig | null>(null);
+  const toasts = useToast();
+  const hasData = useRef(false);
+  // Reads are numbered so an older one can never overwrite a newer one. Without this, a
+  // poll that started just before a save could land after it and undo the change on screen.
+  const lastRequest = useRef(0);
+  const lastApplied = useRef(0);
+
+  const load = useCallback(async () => {
+    const request = ++lastRequest.current;
+    try {
+      const next = await api.fetchDashboard(scenario);
+      if (request < lastApplied.current) return;
+      lastApplied.current = request;
+      hasData.current = true;
+      setData(next);
+      setOffline(false);
+      setError(null);
+    } catch (cause) {
+      setOffline(true);
+      if (!hasData.current) setError(cause instanceof Error ? cause.message : "Conduit did not answer.");
+    }
+    setNow(Date.now());
+  }, [scenario]);
+
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void load();
+    }, POLL_MS);
+    const onVisible = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [load]);
+
+  const layout = useMemo(() => draftLayout ?? normalizeLayout(data?.ui.layout), [draftLayout, data?.ui.layout]);
+  useEffect(() => applyLayout(layout), [layout]);
+
+  const pools = useMemo(() => (data ? buildPools(data.pool.accounts) : []), [data]);
+  const verdict = useMemo<Verdict>(
+    () => (data ? buildVerdict(data, pools, now) : { tone: "unknown", headline: "", detail: "" }),
+    [data, pools, now],
+  );
+
+  const notify = toasts.show;
+
+  const value = useMemo<Conduit | null>(() => {
+    if (!data) return null;
+    return {
+      data,
+      pools,
+      verdict,
+      layout,
+      now,
+      offline,
+      scenario,
+      setScenario: (next) => {
+        writeParams({ scenario: next });
+        setScenarioState(next);
+      },
+      tab,
+      setTab: (next) => {
+        writeParams({ tab: next });
+        setTabState(next);
+      },
+      scope: scope && pools.some((pool) => pool.provider === scope) ? scope : null,
+      setScope: (next) => {
+        writeParams({ provider: next });
+        setScopeState(next);
+      },
+      accountId,
+      openAccount: (id) => {
+        writeParams({ account: id });
+        setAccountId(id);
+      },
+      modelId,
+      openModel: (id) => {
+        writeParams({ model: id });
+        setModelId(id);
+      },
+      settings,
+      openSettings: (section = "general") => {
+        writeParams({ settings: section });
+        setSettings(section);
+      },
+      closeSettings: () => {
+        writeParams({ settings: null });
+        setSettings(null);
+      },
+      paletteOpen,
+      setPaletteOpen,
+      reload: load,
+      checking,
+      checkUsage: async () => {
+        setChecking(true);
+        try {
+          const result = await api.requestRefresh(data.csrfToken, scenario);
+          if (result.accepted) {
+            // Readings arrive a moment after the request is accepted.
+            await new Promise((resolve) => window.setTimeout(resolve, 1200));
+            await load();
+            notify({ message: "Usage checked with your providers", tone: "ok" });
+          } else {
+            notify({
+              message: "Usage was checked a moment ago",
+              description: result.nextAllowedAt
+                ? `Conduit spaces out checks. The next one is allowed at ${formatWhen(result.nextAllowedAt)}.`
+                : "Conduit spaces out checks so providers are not asked too often.",
+            });
+          }
+        } catch (cause) {
+          notify({
+            message: "Could not check usage",
+            description: cause instanceof Error ? cause.message : undefined,
+            tone: "danger",
+          });
+        } finally {
+          setChecking(false);
+        }
+      },
+      saveLayout: async (next) => {
+        setDraftLayout(next);
+        try {
+          const saved = await api.saveUIConfig(data.csrfToken, { layout: next });
+          // The save's answer is the newest truth; any read still in flight is now stale.
+          lastApplied.current = ++lastRequest.current;
+          setData((current) => (current ? { ...current, ui: saved } : current));
+          setDraftLayout(null);
+        } catch (cause) {
+          notify({
+            message: "Applied for this session only",
+            description: cause instanceof Error ? cause.message : "The layout could not be saved to disk.",
+            tone: "warn",
+          });
+        }
+      },
+      notify,
+      copy: async (text, what) => {
+        try {
+          await navigator.clipboard.writeText(text);
+          notify({ message: `Copied ${what}`, tone: "ok", duration: 2500 });
+        } catch {
+          notify({ message: "Could not copy", description: "Select the text and copy it by hand.", tone: "warn" });
+        }
+      },
+    };
+  }, [
+    data, pools, verdict, layout, now, offline, scenario, tab, scope, accountId, modelId, settings,
+    paletteOpen, checking, load, notify,
+  ]);
+
+  return (
+    <>
+      {value ? <Context.Provider value={value}>{children}</Context.Provider> : error ? failed(error, () => void load()) : loading}
+      <ToastRegion items={toasts.items} onDismiss={toasts.dismiss} />
+    </>
+  );
+}

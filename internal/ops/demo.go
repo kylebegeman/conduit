@@ -29,10 +29,10 @@ type DemoData struct {
 	HistoryByAcct map[string][]pool.HistoryPoint
 }
 
-func ptrI64(v int64) *int64       { return &v }
-func ptrF64(v float64) *float64   { return &v }
-func ptrBool(v bool) *bool        { return &v }
-func ptrStr(v string) *string     { return &v }
+func ptrI64(v int64) *int64         { return &v }
+func ptrF64(v float64) *float64     { return &v }
+func ptrBool(v bool) *bool          { return &v }
+func ptrStr(v string) *string       { return &v }
 func ptrSlice(v []string) *[]string { return &v }
 
 // BuildDemoData generates a rich multi-provider subscription pool dataset
@@ -282,7 +282,10 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 
 		// Synthesize 24h smooth history for the recorded-reading scrubber.
 		if in.Usage != nil {
-			pts := make([]pool.HistoryPoint, 0, 24)
+			// A week of hourly readings that end on the account's current figures: the
+			// weekly allowance climbs steadily and the 5-hour window refills every five hours.
+			const historyHours = 7 * 24
+			pts := make([]pool.HistoryPoint, 0, historyHours)
 			baseSess := 0.0
 			if in.Usage.Session != nil {
 				baseSess = in.Usage.Session.UsedPercent
@@ -291,18 +294,17 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 			if in.Usage.Weekly != nil {
 				baseWeek = in.Usage.Weekly.UsedPercent
 			}
-			for step := 23; step >= 0; step-- {
-				at := now.Add(-time.Duration(step) * time.Hour).UnixMilli()
-				frac := float64(23-step) / 23.0
-				wk := math.Max(0, math.Round((baseWeek*(0.55+0.45*frac))*10)/10)
-				ss := math.Max(0, math.Round((baseSess*(0.3+0.7*math.Mod(frac*3, 1.0)))*10)/10)
-				pts = append(pts, pool.HistoryPoint{
-					Account:     in.Name,
-					Provider:    in.Provider,
-					At:          at,
-					SessionUsed: ptrF64(ss),
-					WeeklyUsed:  ptrF64(wk),
-				})
+			for back := historyHours - 1; back >= 0; back-- {
+				at := now.Add(-time.Duration(back) * time.Hour).UnixMilli()
+				weekFrac := 1 - float64(back)/float64(historyHours)
+				windowFrac := 1 - float64(back%5)/5
+				wk := math.Round(baseWeek*(0.08+0.92*weekFrac)*10) / 10
+				ss := math.Round(baseSess*windowFrac*10) / 10
+				point := pool.HistoryPoint{Account: in.Name, Provider: in.Provider, At: at, WeeklyUsed: ptrF64(wk)}
+				if in.Usage.Session != nil {
+					point.SessionUsed = ptrF64(ss)
+				}
+				pts = append(pts, point)
 			}
 			historyByAcct[in.Name] = pts
 		}
@@ -318,7 +320,7 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 	traffic := []telemetry.RequestRecord{
 		{
 			ID: "req-1001", StartedAt: now.Add(-40 * time.Second).UTC().Format(time.RFC3339), CompletedAt: now.Add(-38 * time.Second).UTC().Format(time.RFC3339),
-			LatencyMs: 1840, Client: "t3-code", Device: "dorothy", ThreadKey: th1, Method: "POST", Route: "/v1/messages", Transport: "http",
+			LatencyMs: 1840, Client: "t3-code", Device: "workstation", ThreadKey: th1, Method: "POST", Route: "/v1/messages", Transport: "http",
 			Upstream: "cliproxy", Model: "claude-opus-5-5", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
 			InputTokens: ptrI64(4200), OutputTokens: ptrI64(1180), CacheReadTokens: ptrI64(38400), CacheWriteTokens: ptrI64(2100),
 		},
@@ -336,7 +338,7 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 		},
 		{
 			ID: "req-1004", StartedAt: now.Add(-9 * time.Minute).UTC().Format(time.RFC3339), CompletedAt: now.Add(-537 * time.Second).UTC().Format(time.RFC3339),
-			LatencyMs: 2650, Client: "personal", Device: "dorothy", ThreadKey: th3, Method: "POST", Route: "/v1/responses", Transport: "http",
+			LatencyMs: 2650, Client: "personal", Device: "workstation", ThreadKey: th3, Method: "POST", Route: "/v1/responses", Transport: "http",
 			Upstream: "cliproxy", Model: "gpt-6-astra", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 2, Failovers: 1,
 			InputTokens: ptrI64(9100), OutputTokens: ptrI64(1420), CacheReadTokens: ptrI64(6800),
 			RouteAttempts: []telemetry.RouteAttempt{

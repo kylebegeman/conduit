@@ -17,55 +17,42 @@ var embeddedDist embed.FS
 
 const maxOverrideBytes = 256 << 10 // 256 KiB
 
-// LayoutWidget configures one card/widget inside a dashboard view.
-type LayoutWidget struct {
-	ID      string `json:"id"`
-	Span    int    `json:"span,omitempty"` // 1..12 grid columns
-	Enabled bool   `json:"enabled"`
-}
+const (
+	maxLayoutTabs    = 32
+	maxLayoutTabName = 64
+	maxLayoutTitle   = 80
+)
 
-// LayoutConfig controls the minimalist dashboard's visible navigation, overview
-// widget layout, density, and custom branding—editable via ~/.config/conduit/ui/layout.json
-// or the in-app Customize drawer without rebuilding Conduit.
+// LayoutConfig is the dashboard's saved appearance and tab arrangement. It lives in
+// ~/.config/conduit/ui/layout.json, where it can be edited by hand, by an agent or from
+// the dashboard's Settings window, and takes effect on reload without rebuilding Conduit.
+//
+// Tab IDs are owned by the dashboard (web/src/tabs/index.ts). The server stores them
+// as given: an ID it has never heard of is kept, so a newer dashboard's tabs survive.
 type LayoutConfig struct {
-	Version        int            `json:"version"`
-	Title          string         `json:"title"`
-	Subtitle       string         `json:"subtitle,omitempty"`
-	Density        string         `json:"density"`        // compact | comfortable
-	Appearance     string         `json:"appearance"`     // system | light | dark
-	ShowRemaining  bool           `json:"showRemaining"`  // remaining % vs used %
-	NavOrder       []string       `json:"navOrder"`       // ordered view IDs
-	HiddenViews    []string       `json:"hiddenViews"`    // view IDs hidden from nav
-	OverviewGrid   []LayoutWidget `json:"overviewGrid"`   // ordered widgets on Overview
+	Version       int      `json:"version"`
+	Title         string   `json:"title"`
+	Appearance    string   `json:"appearance"`    // system | light | dark
+	Accent        string   `json:"accent"`        // plum | cobalt | any color as #rrggbb
+	Density       string   `json:"density"`       // comfortable | compact
+	ShowRemaining bool     `json:"showRemaining"` // allowance left (true) or used (false)
+	Tabs          []string `json:"tabs"`          // tab IDs in display order
+	HiddenTabs    []string `json:"hiddenTabs"`    // tab IDs left off the page
+	DefaultTab    string   `json:"defaultTab"`    // tab shown on load
 }
 
-// DefaultLayout returns the clean, minimalist default dashboard configuration.
+// DefaultLayout returns the dashboard's default configuration.
 func DefaultLayout() LayoutConfig {
 	return LayoutConfig{
-		Version:       1,
+		Version:       2,
 		Title:         "Conduit",
-		Subtitle:      "Subscription Pool & Gateway",
-		Density:       "comfortable",
 		Appearance:    "system",
+		Accent:        "plum",
+		Density:       "comfortable",
 		ShowRemaining: true,
-		NavOrder: []string{
-			"overview",
-			"limits",
-			"resets",
-			"models",
-			"traffic",
-			"clients",
-			"connect",
-			"settings",
-		},
-		HiddenViews: []string{},
-		OverviewGrid: []LayoutWidget{
-			{ID: "pool-summary", Span: 12, Enabled: true},
-			{ID: "burn-order", Span: 7, Enabled: true},
-			{ID: "reset-alerts", Span: 5, Enabled: true},
-			{ID: "traffic-summary", Span: 6, Enabled: true},
-			{ID: "client-budgets", Span: 6, Enabled: true},
-		},
+		Tabs:          []string{"accounts", "models", "resets", "traffic", "activity"},
+		HiddenTabs:    []string{},
+		DefaultTab:    "accounts",
 	}
 }
 
@@ -106,7 +93,8 @@ func (m *Manager) LoadOverrides() OverrideBundle {
 		return bundle
 	}
 	if raw, err := readBounded(filepath.Join(m.overridesDir, "layout.json")); err == nil {
-		var parsed LayoutConfig
+		// Decode onto the defaults, so a hand-written file may leave any field out.
+		parsed := DefaultLayout()
 		if err := json.Unmarshal(raw, &parsed); err == nil {
 			bundle.Layout = normalizeLayout(parsed)
 		}
@@ -238,28 +226,67 @@ func writeAsset(w http.ResponseWriter, name string, data []byte) {
 
 func normalizeLayout(in LayoutConfig) LayoutConfig {
 	def := DefaultLayout()
-	if in.Version == 0 {
-		in.Version = 1
-	}
-	if strings.TrimSpace(in.Title) == "" {
+	in.Version = def.Version
+	in.Title = strings.TrimSpace(in.Title)
+	if in.Title == "" {
 		in.Title = def.Title
 	}
-	if in.Density != "compact" && in.Density != "comfortable" {
-		in.Density = def.Density
+	if len(in.Title) > maxLayoutTitle {
+		in.Title = in.Title[:maxLayoutTitle]
 	}
 	if in.Appearance != "system" && in.Appearance != "light" && in.Appearance != "dark" {
 		in.Appearance = def.Appearance
 	}
-	if len(in.NavOrder) == 0 {
-		in.NavOrder = def.NavOrder
+	in.Accent = strings.ToLower(strings.TrimSpace(in.Accent))
+	if in.Accent != "plum" && in.Accent != "cobalt" && !isHexColor(in.Accent) {
+		in.Accent = def.Accent
 	}
-	if in.HiddenViews == nil {
-		in.HiddenViews = []string{}
+	if in.Density != "compact" && in.Density != "comfortable" {
+		in.Density = def.Density
 	}
-	if len(in.OverviewGrid) == 0 {
-		in.OverviewGrid = def.OverviewGrid
+	in.Tabs = cleanTabIDs(in.Tabs)
+	if len(in.Tabs) == 0 {
+		in.Tabs = def.Tabs
+	}
+	in.HiddenTabs = cleanTabIDs(in.HiddenTabs)
+	in.DefaultTab = strings.TrimSpace(in.DefaultTab)
+	if in.DefaultTab == "" || len(in.DefaultTab) > maxLayoutTabName {
+		in.DefaultTab = def.DefaultTab
 	}
 	return in
+}
+
+// isHexColor reports whether s is a color written as #rrggbb. The value is placed into the
+// page as a CSS custom property, so nothing looser than six hex digits is accepted.
+func isHexColor(s string) bool {
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for _, c := range s[1:] {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// cleanTabIDs trims, de-duplicates and bounds a list of tab IDs. It never returns nil,
+// so the JSON the dashboard reads always holds an array.
+func cleanTabIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || len(id) > maxLayoutTabName || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+		if len(out) == maxLayoutTabs {
+			break
+		}
+	}
+	return out
 }
 
 func readBounded(target string) ([]byte, error) {

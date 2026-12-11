@@ -1,0 +1,44 @@
+/* Conduit's tokens.
+   Iris supplies the palette, the themes and the component styles (../iris/tokens.css).
+   This file holds only what is specific to Conduit. Every value is a custom property, so
+   any of them, and any Iris token, can be overridden without a rebuild in
+   ~/.config/conduit/ui/theme.css. */
+:root {
+  /* Type. Figtree is bundled; Iris's own Satoshi cannot be redistributed. */
+  --iris-font-body: "Figtree", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --iris-font-display: var(--iris-font-body);
+
+  /* Page frame */
+  --cd-page-max: 1240px;
+  --cd-gutter: clamp(16px, 4vw, 40px);
+  --cd-bar-h: 60px;
+  --cd-page-gap: 28px;
+
+  /* Type scale. Fixed sizes: a working screen does not grow with the window. */
+  --cd-t-verdict: 32px;
+  --cd-t-figure: 26px;
+  --cd-t-name: 16px;
+
+  /* The pool board */
+  --cd-row-pad: 16px;
+  --cd-cell-h: 12px;
+  --cd-cell-gap: 4px;
+  --cd-cell-track: var(--iris-ui-panel-2);
+  /* Accounts waiting their turn are drawn quieter than the one being burned, but still
+     clear of the empty track: about 3:1 against it in either theme. */
+  --cd-cell-fill: color-mix(in oklab, var(--iris-ui-accent) 64%, var(--iris-ui-panel-2));
+  --cd-cell-fill-burning: var(--iris-ui-accent);
+  --cd-cell-fill-low: var(--iris-ui-warn);
+
+  /* Table meters */
+  --cd-meter-w: 72px;
+  --cd-meter-h: 6px;
+}
+
+:root[data-density="compact"] {
+  --cd-page-gap: 20px;
+  --cd-t-verdict: 26px;
+  --cd-t-figure: 22px;
+  --cd-row-pad: 10px;
+  --cd-cell-h: 10px;
+}

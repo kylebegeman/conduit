@@ -4,7 +4,7 @@
 
 **Pool multiple AI subscriptions behind one endpoint, switch accounts automatically by limits and reset timing, and monitor everything from a minimalist dashboard.**
 
-One static Go binary with an embedded UI. Streamlined for T3 Code—works with Claude Code, Codex, SDKs, browser apps, and local runners. MIT.
+One static Go binary with an embedded UI. Streamlined for T3 Code, and works with Claude Code, Codex, SDKs, browser apps, and local runners. MIT.
 
 [Why Conduit](#why-conduit) · [Quick Start](#quick-start) · [Dashboard & Customization](#minimalist-customizable-dashboard) · [Configuration](#configuration) · [CLI](#cli-commands) · [License](#license)
 
@@ -22,8 +22,8 @@ Conduit sits on top of **[CLIProxyAPI](https://github.com/router-for-me/CLIProxy
 - **Hard Spend & Credit Protection (Zero Silent Paid Fallback)**: Protect Codex credits with model allowlists (e.g., light models only or full preserve), enforce a fail-closed guard on Claude paid extra usage, and preserve explicit `429` / `Retry-After` errors instead of silently falling back to paid API billing.
 - **Streamlined for T3 Code (Works Everywhere)**: Exposes `/v1/responses` (HTTP + WebSockets), `/v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens`, Gemini `/v1beta/models/*`, and cached `/api/v1/{availability,usage,health,readiness}` endpoints so T3 Code picks up real pooled availability without double-polling provider limits.
 - **Multi-Client Isolation & UTC Budgets**: Give personal sessions, background apps, and CI runners separate SHA-256 constant-time API keys, exact model/route allowlists, provider pinning, daily UTC request/token budgets, and **interactive reserved concurrency slots** so background jobs never starve your terminal or editor.
-- **Privacy-First Telemetry & Thread Attribution**: Tracks the last 500 completed requests—p50/p95 latency, failovers, cache-hit efficiency, and usage by hashed thread/session—while **never logging prompts, responses, or credentials**.
-- **Bonus — Local Runners & Browser CORS + Chrome PNA**: Route additional models to Ollama, LM Studio, or vLLM alongside your subscriptions, and connect browser-direct web apps (e.g. Corbelo) via strict origin allowlists and `Access-Control-Allow-Private-Network: true`.
+- **Privacy-First Telemetry & Thread Attribution**: Tracks the last 500 completed requests (p50/p95 latency, failovers, cache-hit efficiency, and usage by hashed thread/session) while **never logging prompts, responses, or credentials**.
+- **Bonus: Local Runners & Browser CORS + Chrome PNA**: Route additional models to Ollama, LM Studio, or vLLM alongside your subscriptions, and connect browser-direct web apps (e.g. Corbelo) via strict origin allowlists and `Access-Control-Allow-Private-Network: true`.
 
 ---
 
@@ -31,7 +31,7 @@ Conduit sits on top of **[CLIProxyAPI](https://github.com/router-for-me/CLIProxy
 
 ### 1. Preview the Dashboard in 5 Seconds (Demo Mode)
 
-Try the minimalist dashboard immediately with synthetic multi-provider subscriptions (Claude, Codex, Google, xAI)—no accounts or keys required:
+Try the minimalist dashboard immediately with synthetic multi-provider subscriptions (Claude, Codex, Google, xAI). No accounts or keys required:
 
 ```bash
 go run ./cmd/conduit serve --demo
@@ -82,36 +82,37 @@ docker run --rm -p 127.0.0.1:8317:8317 -p 127.0.0.1:8318:8318 \
 
 ## Minimalist, Customizable Dashboard
 
-Served directly from the single Go binary at `http://127.0.0.1:8318/` (`Cmd+K` to jump anywhere):
+One page, served by the same binary at `http://127.0.0.1:8318/`. It answers "how much is left" before you click anything:
 
-- **Overview**: Composable 12-column widget grid (pool KPIs, automatic burn order, expiring headroom & activity, recent traffic, client UTC budgets).
-- **Limits**: Per-account 5-hour and weekly SVG dials, scoped model bars, credit reserves, banked resets, and a 24h–7d recorded-reading history scrubber.
-- **Resets**: **Use it or lose it** expiring headroom notices, banked rate-limit resets, and upcoming refill schedules.
-- **Models**: Pool-wide eligibility (`available`, `restricted`, `unavailable`, `unknown`) with click-to-inspect per-account routing decisions and alternatives.
-- **Traffic**: p50/p95 latency, failovers, cache-hit share, opaque **Usage by Thread / Session**, and route-attempt details.
-- **Clients**: Interactive slot protection, daily UTC request/token limits, and live accounting.
-- **Connect & Settings**: Copyable T3 Code / Claude Code / Codex / browser recipes, offline **Preview-before-save** burn-order rules, anonymized snapshot export, and a live **Customize Dashboard** editor.
+- **A verdict in a sentence**: "Everything is ready", or what needs you and when it clears.
+- **The pool board**: one row per provider. Each account is a cell, drawn left to right in burn order and filled by what it has left, with the account being burned marked. Choose a provider to narrow everything below to it.
+- **Five tabs, one view at a time**: **Accounts** (burn order and why), **Models** (what can run, and which account serves it), **Resets** (what refills when, and what would go unused), **Traffic** (requests, latency, cache use and usage by thread, never prompts) and **Activity**.
+- **A Settings window** for everything that is not data: appearance, routing rules with preview before save, clients and budgets, connection recipes, theme files and an anonymized snapshot for bug reports.
+
+`Cmd+K` (`Ctrl+K`) jumps to any tab, setting, account or model. Every view has an address, such as `?tab=traffic&provider=claude` or `?settings=routing`.
+
+The look is [Iris](./web/src/iris/NOTICE.md), copied into this repository, with light and dark themes and an accent color you choose. Purple is the default.
 
 ### Built to Be Dead Simple for Agents to Customize
 
-Edit plain files in `~/.config/conduit/ui/` (or use **Settings → Customize Dashboard**) and refresh—**zero rebuild required**:
+Edit plain files in `~/.config/conduit/ui/` (or use **Settings**) and reload. No rebuild:
 
-- `~/.config/conduit/ui/layout.json` — title, subtitle, appearance (`system`/`light`/`dark`), density (`comfortable`/`compact`), remaining vs. used %, nav order/visibility, and Overview widget order + column spans.
-- `~/.config/conduit/ui/theme.css` — override any semantic CSS variable (`--accent`, `--bg`, `--surface`, `--radius`, `--font-sans`, etc.).
-- `~/.config/conduit/ui/custom.css` — arbitrary CSS overrides.
+- `layout.json`: title, theme (`system`, `light`, `dark`), accent color (`plum`, `cobalt`, or any `#rrggbb`), density, allowance shown as left or used, and which tabs appear in what order.
+- `theme.css`: override any design token, such as `--iris-accent`, `--iris-radius` or `--iris-font-body`.
+- `custom.css`: any other CSS, loaded last.
 
-For source-level widgets and views, see [web/AGENT_GUIDE.md](./web/AGENT_GUIDE.md).
+To change the dashboard itself, see [web/AGENT_GUIDE.md](./web/AGENT_GUIDE.md). A new tab or settings section is one file plus one line.
 
 ---
 
 ## Configuration
 
-Declarative config lives outside the repo at `~/.config/conduit/config.yaml` (override with `--config` or `CONDUIT_CONFIG`). Secrets resolve dynamically from OS Keychain (`keychain:service/account`), Linux Secret Service (`secret-service:service/account`), portable `store:service/account`, `systemd` `cred-dir:name`, `env:VAR`, or `file:/path`—never stored in plaintext config or argv.
+Declarative config lives outside the repo at `~/.config/conduit/config.yaml` (override with `--config` or `CONDUIT_CONFIG`). Secrets resolve dynamically from OS Keychain (`keychain:service/account`), Linux Secret Service (`secret-service:service/account`), portable `store:service/account`, `systemd` `cred-dir:name`, `env:VAR`, or `file:/path`. They are never stored in plaintext config or argv.
 
 Key sections in `config.yaml`:
 
 - `listeners.local` (`127.0.0.1:8317`, CORS + PNA), `listeners.control` (`127.0.0.1:8318`, embedded dashboard + `/api/v1/*`), and optional `listeners.restricted` (e.g. `127.0.0.1:8321` for Tailscale-forwarded app/CI clients).
-- `timeouts` (`response_header: 60s`, `stream_idle: 15m`, `drain_shutdown: 30s` — streaming turns never time out mid-response).
+- `timeouts` (`response_header: 60s`, `stream_idle: 15m`, `drain_shutdown: 30s`; streaming turns never time out mid-response).
 - `upstreams` (`cliproxyapi`, `openai`, `anthropic`, `ollama`) with optional `pool_controller` burn-order settings and optional `managed: true` child supervision.
 - `routes` (ordered model glob matching across upstreams).
 - `resources` (`max_concurrent`, `interactive_reserved`) and named `clients` (SHA-256 keys, route & model allowlists, provider pins, daily UTC budgets).

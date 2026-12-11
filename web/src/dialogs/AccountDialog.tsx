@@ -1,0 +1,226 @@
+import { useEffect, useMemo, useState } from "react";
+import { fetchLimitsHistory, requestRecheck } from "../api";
+import { accountState, accountTitle, formatAgo, formatUntil, formatWhen, plural, providerLabel, sentenceCase, shownPercent } from "../format";
+import {
+  Button,
+  CapacityMeter,
+  DescriptionList,
+  Dialog,
+  Icon,
+  Notice,
+  SegmentedControl,
+  StatusLabel,
+  TimeSeriesChart,
+  useRetained,
+  type TimeSeriesPoint,
+} from "../iris/react";
+import { LOW_PERCENT, burnPosition, findAccount, isBlocked } from "../model";
+import { useConduit } from "../store";
+import type { AccountStatus, HistoryPoint } from "../types";
+
+/** One account in full: its windows, its recent history, and why Conduit ranks it where it does. */
+export function AccountDialog() {
+  const { data, accountId, openAccount } = useConduit();
+  const account = findAccount(data, accountId ?? undefined) ?? null;
+  const shown = useRetained(account);
+  return (
+    <Dialog
+      open={Boolean(account)}
+      size="lg"
+      title={shown ? accountTitle(shown) : "Account"}
+      description={sentenceCase(shown?.reason) || undefined}
+      closeLabel="Close account"
+      onClose={() => openAccount(null)}
+    >
+      {shown ? <AccountDetail account={shown} /> : null}
+    </Dialog>
+  );
+}
+
+function AccountDetail({ account }: { account: AccountStatus }) {
+  const { data, pools, layout, now, scenario, notify, reload } = useConduit();
+  const [hours, setHours] = useState<"24" | "168">("24");
+  const [history, setHistory] = useState<HistoryPoint[] | null>(null);
+  const [cursor, setCursor] = useState<number | undefined>(undefined);
+  const [rechecking, setRechecking] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setHistory(null);
+    setCursor(undefined);
+    fetchLimitsHistory(account.id, Number(hours), scenario)
+      .then((points) => !cancelled && setHistory(points))
+      .catch(() => !cancelled && setHistory([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [account.id, hours, scenario]);
+
+  const points = useMemo<TimeSeriesPoint[]>(
+    () =>
+      (history ?? []).map((point) => ({
+        at: point.at,
+        values: {
+          session: shownPercent(point.sessionUsed, layout.showRemaining),
+          weekly: shownPercent(point.weeklyUsed, layout.showRemaining),
+        },
+      })),
+    [history, layout.showRemaining],
+  );
+
+  const state = accountState(account);
+  const usage = account.usage;
+  const position = burnPosition(pools, account.id);
+  const side = layout.showRemaining ? "left" : "used";
+
+  const meter = (label: string, used: number, resetsAt: number | null) => {
+    const remaining = 100 - used;
+    return (
+      <CapacityMeter
+        key={label}
+        label={`${label} ${side}`}
+        value={shownPercent(used, layout.showRemaining)}
+        tone={remaining <= 0 ? "danger" : remaining <= LOW_PERCENT ? "warn" : "accent"}
+        description={resetsAt ? `Resets ${formatUntil(resetsAt, now)}, ${formatWhen(resetsAt, now)}` : "No reset time known"}
+      />
+    );
+  };
+
+  async function recheck() {
+    setRechecking(true);
+    try {
+      await requestRecheck(data.csrfToken, account.id, scenario);
+      await reload();
+      notify({ message: `Rechecked ${accountTitle(account)}`, tone: "ok" });
+    } catch (cause) {
+      notify({
+        message: "Could not recheck this account",
+        description: cause instanceof Error ? cause.message : undefined,
+        tone: "danger",
+      });
+    } finally {
+      setRechecking(false);
+    }
+  }
+
+  return (
+    <>
+      {isBlocked(account) ? (
+        <Notice
+          tone="danger"
+          role="status"
+          icon={<Icon name="triangle-alert" size={16} />}
+          action={
+            <Button size="sm" variant="outline" pending={rechecking} pendingLabel="Rechecking" onClick={() => void recheck()}>
+              Recheck sign-in
+            </Button>
+          }
+        >
+          The provider rejected this account's sign-in. Sign in again through CLIProxyAPI, then recheck.
+        </Notice>
+      ) : null}
+
+      <div className="cd-dialog-status">
+        <StatusLabel word={state.word} tone={state.tone} reason={account.stale ? "stale reading" : undefined} />
+        <span className="cd-subtle">
+          {account.usageAt ? `Read ${formatAgo(account.usageAt, now)}` : "Not read yet"}
+        </span>
+      </div>
+
+      <div className="cd-meters">
+        {usage?.session ? meter("5-hour window", usage.session.usedPercent, usage.session.resetsAt) : null}
+        {usage?.weekly ? meter("Weekly allowance", usage.weekly.usedPercent, usage.weekly.resetsAt) : null}
+        {(usage?.scoped ?? []).map((scoped) => meter(`${scoped.model} limit`, scoped.usedPercent, scoped.resetsAt))}
+        {!usage ? <CapacityMeter label="Allowance" value={null} description="No usage reading yet." /> : null}
+      </div>
+
+      <section aria-labelledby="cd-history-title" className="cd-dialog-section">
+        <div className="cd-dialog-sectionhead">
+          <h3 id="cd-history-title" className="cd-dialog-heading">
+            Recorded readings
+          </h3>
+          <SegmentedControl
+            label="History range"
+            value={hours}
+            fit="content"
+            options={[
+              { value: "24", label: "24 hours" },
+              { value: "168", label: "7 days" },
+            ]}
+            onChange={setHours}
+          />
+        </div>
+        <TimeSeriesChart
+          label={`Percent ${side} over time for ${accountTitle(account)}`}
+          points={points}
+          series={[
+            { id: "weekly", label: `Weekly allowance ${side}`, tone: "primary" },
+            { id: "session", label: `5-hour window ${side}`, tone: "secondary" },
+          ]}
+          formatTime={(at) => formatWhen(at, now)}
+          formatValue={(value) => `${Math.round(value)}%`}
+          activeIndex={cursor}
+          onActiveIndexChange={setCursor}
+          empty={history === null ? "Reading history…" : "No readings recorded in this range yet."}
+        />
+      </section>
+
+      <DescriptionList>
+        <dt>Provider</dt>
+        <dd>
+          {providerLabel(account.provider)}
+          {usage?.plan ? `, ${usage.plan} plan` : ""}
+        </dd>
+        {account.email ? (
+          <>
+            <dt>Signed in as</dt>
+            <dd>{account.email}</dd>
+          </>
+        ) : null}
+        {position ? (
+          <>
+            <dt>Burn order</dt>
+            <dd>
+              {position.position} of {position.of}
+            </dd>
+          </>
+        ) : null}
+        <dt>Models</dt>
+        <dd>
+          {plural(account.models.length, "model")}
+          {account.excludedModels.length ? `, not serving ${account.excludedModels.join(", ")}` : ""}
+        </dd>
+        {usage?.credits ? (
+          <>
+            <dt>Credits</dt>
+            <dd>
+              {usage.credits.unlimited
+                ? "Unlimited"
+                : usage.credits.balance !== null
+                  ? `${usage.credits.balance} left`
+                  : usage.credits.hasCredits
+                    ? "Available"
+                    : "None"}
+              {usage.credits.overageLimitReached ? ", overage limit reached" : ""}
+            </dd>
+          </>
+        ) : null}
+        {account.resetCredits?.availableCount ? (
+          <>
+            <dt>Banked resets</dt>
+            <dd>
+              {account.resetCredits.availableCount}
+              {account.resetCredits.nextExpiresAt ? `, the next expires ${formatWhen(account.resetCredits.nextExpiresAt, now)}` : ""}
+            </dd>
+          </>
+        ) : null}
+        {usage?.extraUsageEnabled !== undefined && usage.extraUsageEnabled !== null ? (
+          <>
+            <dt>Paid extra usage</dt>
+            <dd>{usage.extraUsageEnabled ? "On" : "Off"}</dd>
+          </>
+        ) : null}
+      </DescriptionList>
+    </>
+  );
+}

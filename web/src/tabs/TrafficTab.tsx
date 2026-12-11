@@ -1,0 +1,291 @@
+import { useEffect, useMemo, useState } from "react";
+import { fetchTraffic } from "../api";
+import { formatAgo, formatCount, formatLatency, formatTokens, formatWhen, plural, requestState } from "../format";
+import {
+  Button,
+  DataTable,
+  DescriptionList,
+  Dialog,
+  EmptyState,
+  Icon,
+  MetricCard,
+  SearchField,
+  SegmentedControl,
+  Skeleton,
+  StatusLabel,
+  useRetained,
+  type DataColumn,
+} from "../iris/react";
+import { modelProviders } from "../model";
+import { useConduit } from "../store";
+import type { RequestRecord, ThreadSummary, TrafficPayload } from "../types";
+
+/** Recent requests through the gateway. Prompts and responses are never recorded. */
+export function TrafficTab() {
+  const { data, scope, scenario, now, openSettings } = useConduit();
+  const [traffic, setTraffic] = useState<TrafficPayload | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [view, setView] = useState<"requests" | "threads">("requests");
+  const [query, setQuery] = useState("");
+  const [openId, setOpenId] = useState<string | null>(null);
+
+  // Traffic rides the same clock as the page: it re-reads whenever the dashboard does.
+  useEffect(() => {
+    let cancelled = false;
+    fetchTraffic(scenario)
+      .then((next) => {
+        if (cancelled) return;
+        setTraffic(next);
+        setFailed(null);
+      })
+      .catch((cause) => {
+        if (!cancelled) setFailed(cause instanceof Error ? cause.message : "Traffic could not be read.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scenario, data.evaluatedAt]);
+
+  const providers = useMemo(() => modelProviders(data.availability), [data.availability]);
+  const records = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return (traffic?.records ?? [])
+      .filter((record) => !scope || (record.model ? providers.get(record.model) === scope : false))
+      .filter(
+        (record) =>
+          !needle ||
+          [record.model, record.client, record.status, record.route, record.reason].some((field) =>
+            field?.toLowerCase().includes(needle),
+          ),
+      );
+  }, [traffic, scope, providers, query]);
+
+  const open = traffic?.records.find((record) => record.id === openId) ?? null;
+  const shown = useRetained(open);
+
+  if (!traffic) {
+    return (
+      <div className="cd-panel">
+        {failed ? (
+          <EmptyState icon={<Icon name="triangle-alert" size={22} />} title="Traffic could not be read" heading="h3">
+            {failed}
+          </EmptyState>
+        ) : (
+          <Skeleton lines={6} height="1.2em" />
+        )}
+      </div>
+    );
+  }
+
+  const insights = traffic.insights;
+  const success = insights.totalRequests ? Math.round((insights.succeeded / insights.totalRequests) * 100) : null;
+
+  const requestColumns: DataColumn<RequestRecord>[] = [
+    {
+      id: "time",
+      label: "Time",
+      render: (record) => (
+        <button type="button" className="cd-rowlink cd-num" onClick={() => setOpenId(record.id)}>
+          {formatWhen(record.completedAt || record.startedAt, now)}
+        </button>
+      ),
+    },
+    { id: "client", label: "Client", render: (record) => record.client },
+    {
+      id: "model",
+      label: "Model",
+      render: (record) =>
+        record.model ? <span className="cd-code">{record.model}</span> : <span className="cd-subtle">None</span>,
+    },
+    {
+      id: "status",
+      label: "Result",
+      render: (record) => {
+        const state = requestState(record);
+        return (
+          <StatusLabel
+            word={state.word}
+            tone={state.tone}
+            reason={record.failovers ? plural(record.failovers, "failover") : undefined}
+          />
+        );
+      },
+    },
+    { id: "latency", label: "Latency", numeric: true, render: (record) => formatLatency(record.latencyMs) },
+    { id: "input", label: "Input", numeric: true, render: (record) => tokens(record.inputTokens) },
+    { id: "output", label: "Output", numeric: true, render: (record) => tokens(record.outputTokens) },
+    { id: "cached", label: "From cache", numeric: true, render: (record) => tokens(record.cacheReadTokens) },
+  ];
+
+  const threadColumns: DataColumn<ThreadSummary>[] = [
+    { id: "thread", label: "Thread", render: (thread) => <span className="cd-code">{thread.threadKey}</span> },
+    { id: "client", label: "Client", render: (thread) => thread.client },
+    { id: "requests", label: "Requests", numeric: true, render: (thread) => formatCount(thread.requests) },
+    { id: "input", label: "Input", numeric: true, render: (thread) => formatTokens(thread.inputTokens) },
+    { id: "output", label: "Output", numeric: true, render: (thread) => formatTokens(thread.outputTokens) },
+    { id: "cached", label: "From cache", numeric: true, render: (thread) => formatTokens(thread.cacheReadTokens) },
+    { id: "seen", label: "Last seen", render: (thread) => formatAgo(thread.lastSeenAt, now) },
+  ];
+
+  return (
+    <div className="cd-panel">
+      <div className="cd-stats" aria-label="Traffic summary">
+        <MetricCard variant="plain" size="sm" label="Requests" value={formatCount(insights.totalRequests)} />
+        <MetricCard variant="plain" size="sm" label="Succeeded" value={success === null ? "Unknown" : `${success}%`} />
+        <MetricCard variant="plain" size="sm" label="Typical latency" value={formatLatency(insights.latencyP50Ms)} />
+        <MetricCard variant="plain" size="sm" label="Slowest 5%" value={formatLatency(insights.latencyP95Ms)} />
+        <MetricCard
+          variant="plain"
+          size="sm"
+          label="Read from cache"
+          value={insights.cacheHitRatio === null ? "Unknown" : `${Math.round(insights.cacheHitRatio * 100)}%`}
+        />
+        <MetricCard variant="plain" size="sm" label="Failovers" value={formatCount(insights.failovers)} />
+      </div>
+      <div className="cd-panel-head">
+        <p>
+          The last {formatCount(traffic.retention.maxRecords)} requests are kept. Prompts and responses are never
+          recorded.
+        </p>
+        <div className="cd-panel-tools">
+          {view === "requests" ? (
+            <SearchField
+              label="Filter requests"
+              placeholder="Filter requests"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onClear={() => setQuery("")}
+            />
+          ) : null}
+          <SegmentedControl
+            label="Group traffic by"
+            value={view}
+            fit="content"
+            options={[
+              { value: "requests", label: "Requests" },
+              { value: "threads", label: "Threads" },
+            ]}
+            onChange={setView}
+          />
+        </div>
+      </div>
+      {view === "requests" ? (
+        <DataTable
+          caption="Recent requests"
+          columns={requestColumns}
+          rows={records}
+          rowKey={(record) => record.id}
+          responsive="stack"
+          stackBelow={700}
+          empty={
+            <EmptyState
+              icon={<Icon name="activity" size={22} />}
+              title={query || scope ? "No request matches" : "No requests yet"}
+              heading="h3"
+              action={
+                query || scope ? undefined : (
+                  <Button variant="outline" onClick={() => openSettings("connect")}>
+                    Open Connect
+                  </Button>
+                )
+              }
+            >
+              {query || scope
+                ? "Try a different filter, or show every provider."
+                : "Point a client at the gateway and its requests will be listed here."}
+            </EmptyState>
+          }
+        />
+      ) : (
+        <DataTable
+          caption="Usage by thread"
+          columns={threadColumns}
+          rows={insights.threads}
+          rowKey={(thread) => `${thread.client}:${thread.threadKey}`}
+          responsive="stack"
+          stackBelow={640}
+          empty={
+            <EmptyState icon={<Icon name="message-circle" size={22} />} title="No threads yet" heading="h3">
+              Clients that send a thread header are grouped here.
+            </EmptyState>
+          }
+        />
+      )}
+
+      <Dialog
+        open={Boolean(open)}
+        size="lg"
+        title="Request"
+        description={shown ? `${shown.method} ${shown.route}, ${formatWhen(shown.completedAt || shown.startedAt, now)}` : undefined}
+        closeLabel="Close request"
+        onClose={() => setOpenId(null)}
+      >
+        {shown ? <RequestDetail record={shown} /> : null}
+      </Dialog>
+    </div>
+  );
+}
+
+const tokens = (count: number | null) =>
+  count === null ? <span className="cd-subtle">Not reported</span> : formatTokens(count);
+
+function RequestDetail({ record }: { record: RequestRecord }) {
+  const state = requestState(record);
+  return (
+    <>
+      <DescriptionList>
+        <dt>Result</dt>
+        <dd>
+          <StatusLabel word={state.word} tone={state.tone} reason={`HTTP ${record.httpStatus}`} />
+        </dd>
+        {record.reason && record.reason !== "none" ? (
+          <>
+            <dt>Reason</dt>
+            <dd>{record.reason}</dd>
+          </>
+        ) : null}
+        <dt>Model</dt>
+        <dd>{record.model ? <span className="cd-code">{record.model}</span> : "None"}</dd>
+        <dt>Client</dt>
+        <dd>{[record.client, record.device].filter(Boolean).join(" on ")}</dd>
+        {record.threadKey ? (
+          <>
+            <dt>Thread</dt>
+            <dd className="cd-code">{record.threadKey}</dd>
+          </>
+        ) : null}
+        <dt>Sent to</dt>
+        <dd>{[record.upstream ?? "No upstream", record.transport].join(" over ")}</dd>
+        <dt>Latency</dt>
+        <dd>{formatLatency(record.latencyMs)}</dd>
+        <dt>Tokens</dt>
+        <dd>
+          {record.inputTokens === null && record.outputTokens === null
+            ? "Not reported"
+            : `${formatTokens(record.inputTokens ?? 0)} in, ${formatTokens(record.outputTokens ?? 0)} out, ${formatTokens(record.cacheReadTokens ?? 0)} read from cache`}
+        </dd>
+      </DescriptionList>
+      {record.routeAttempts?.length ? (
+        <section aria-labelledby="cd-attempts-title">
+          <h3 id="cd-attempts-title" className="cd-dialog-heading">
+            {plural(record.routeAttempts.length, "attempt")}
+          </h3>
+          <ol className="cd-plainlist">
+            {record.routeAttempts.map((attempt, index) => (
+              <li key={index}>
+                <span className="cd-strong">
+                  {attempt.upstream} over {attempt.transport}
+                </span>
+                <span>
+                  {attempt.status}
+                  {attempt.httpStatus ? `, HTTP ${attempt.httpStatus}` : ""}, {formatLatency(attempt.latencyMs)}
+                  {attempt.reason && attempt.reason !== "none" ? `, ${attempt.reason}` : ""}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      ) : null}
+    </>
+  );
+}

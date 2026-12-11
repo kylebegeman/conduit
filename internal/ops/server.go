@@ -422,28 +422,28 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	if s.demo {
 		d := s.demoFor(r)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"service":       s.serviceName,
-			"version":       proxy.Version,
-			"demo":          true,
-			"demoScenario":  d.Scenario,
-			"csrfToken":     s.csrfToken,
-			"evaluatedAt":   nowISO,
-			"gatewayAddr":   "127.0.0.1:8317",
-			"controlAddr":   "127.0.0.1:8318",
+			"service":      s.serviceName,
+			"version":      proxy.Version,
+			"demo":         true,
+			"demoScenario": d.Scenario,
+			"csrfToken":    s.csrfToken,
+			"evaluatedAt":  nowISO,
+			"gatewayAddr":  "127.0.0.1:8317",
+			"controlAddr":  "127.0.0.1:8318",
 			"upstreams": []map[string]any{
 				{"name": "cliproxy", "kind": "cliproxyapi", "origin": "http://127.0.0.1:8316"},
 				{"name": "ollama", "kind": "ollama", "origin": "http://127.0.0.1:11434"},
 			},
-			"pool":          d.Pool,
-			"availability":  d.Availability,
-			"resetWindows":  d.ResetWindows,
-			"cooldowns":     d.Cooldowns,
-			"clients":       d.ClientSum,
-			"clientPolicy":  d.ClientPols,
-			"clientRev":     d.ClientRev,
-			"ledger":        d.ClientLedger,
-			"activity":      d.Activity,
-			"ui":            uiBundle,
+			"pool":         d.Pool,
+			"availability": d.Availability,
+			"resetWindows": d.ResetWindows,
+			"cooldowns":    d.Cooldowns,
+			"clients":      d.ClientSum,
+			"clientPolicy": d.ClientPols,
+			"clientRev":    d.ClientRev,
+			"ledger":       d.ClientLedger,
+			"activity":     d.Activity,
+			"ui":           uiBundle,
 		})
 		return
 	}
@@ -560,9 +560,12 @@ func (s *Server) handleLimitsHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.demo {
 		d := s.demoFor(r)
-		pts := d.HistoryByAcct[account]
-		if pts == nil {
-			pts = []pool.HistoryPoint{}
+		cutoff := s.nowFn().Add(-time.Duration(hours) * time.Hour).UnixMilli()
+		pts := []pool.HistoryPoint{}
+		for _, point := range d.HistoryByAcct[account] {
+			if point.At >= cutoff {
+				pts = append(pts, point)
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"account": account, "hours": hours, "points": pts})
 		return

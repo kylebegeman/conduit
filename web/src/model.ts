@@ -1,0 +1,254 @@
+// Everything the page derives from the dashboard payload lives here, as plain functions.
+// Components read these results; none of them reach into the raw payload for arithmetic.
+import {
+  PROVIDER_ORDER,
+  accountShortName,
+  accountTitle,
+  formatDuration,
+  formatPercent,
+  plural,
+  providerLabel,
+} from "./format";
+import type { AccountStatus, DashboardPayload, ModelAvailability, Provider } from "./types";
+
+/** At or below this much left, an allowance reads as running low. */
+export const LOW_PERCENT = 15;
+
+export type CellTone = "normal" | "low" | "empty" | "blocked" | "unknown";
+
+/** One account inside its provider's pool. */
+export interface PoolCell {
+  account: AccountStatus;
+  /** Percent of the weekly allowance left, or null when there is no reading. */
+  weeklyLeft: number | null;
+  /** Percent of the 5-hour window left, or null when the provider has none or it is unread. */
+  sessionLeft: number | null;
+  /** True for the account new work is being sent to. */
+  burning: boolean;
+  tone: CellTone;
+}
+
+/** A provider's accounts in burn order, with what is left across them. */
+export interface ProviderPool {
+  provider: Provider;
+  label: string;
+  cells: PoolCell[];
+  burning: PoolCell | null;
+  /** With nothing ready, the account whose paid credits are carrying the provider. */
+  onCredits: PoolCell | null;
+  /** Average weekly allowance left across the accounts that have a reading. */
+  weeklyLeft: number | null;
+  nextReset: UpcomingReset | null;
+}
+
+export interface UpcomingReset {
+  id: string;
+  account: AccountStatus;
+  kind: "session" | "weekly" | "scoped";
+  /** "5-hour", "Weekly", or the model a scoped limit covers. */
+  window: string;
+  at: number;
+  /** Percent of the window that will go unused if nothing more is spent. */
+  unused: number;
+  /** Conduit flagged this window as worth spending before it resets. */
+  expiring: boolean;
+}
+
+export interface Verdict {
+  tone: "ok" | "warn" | "danger" | "unknown";
+  headline: string;
+  detail: string;
+}
+
+const left = (used: number | null | undefined) =>
+  used === null || used === undefined || !Number.isFinite(used) ? null : Math.min(100, Math.max(0, 100 - used));
+
+export const isBlocked = (account: AccountStatus) => Boolean(account.loginRejected) || account.state === "signed-out";
+
+function cellTone(account: AccountStatus, weeklyLeft: number | null): CellTone {
+  if (isBlocked(account)) return "blocked";
+  if (account.state === "exhausted" || account.state === "credits") return "empty";
+  if (weeklyLeft === null) return "unknown";
+  if (weeklyLeft <= 0) return "empty";
+  return weeklyLeft <= LOW_PERCENT ? "low" : "normal";
+}
+
+/** Accounts grouped by provider, each group in the order Conduit will burn them. */
+export function buildPools(accounts: readonly AccountStatus[]): ProviderPool[] {
+  const providers = [...new Set(accounts.map((account) => account.provider))].sort(
+    (a, b) => rank(a) - rank(b) || a.localeCompare(b),
+  );
+  return providers.map((provider) => {
+    const ordered = accounts
+      .filter((account) => account.provider === provider)
+      .sort((a, b) => b.priority - a.priority || accountTitle(a).localeCompare(accountTitle(b)));
+    const burningAccount = ordered.find((account) => account.state === "ready" && !isBlocked(account)) ?? null;
+    const cells = ordered.map<PoolCell>((account) => {
+      const weeklyLeft = isBlocked(account) ? 0 : left(account.usage?.weekly?.usedPercent);
+      return {
+        account,
+        weeklyLeft,
+        sessionLeft: left(account.usage?.session?.usedPercent),
+        burning: account === burningAccount,
+        tone: cellTone(account, weeklyLeft),
+      };
+    });
+    const known = cells.filter((cell) => cell.weeklyLeft !== null);
+    const resets = upcomingResets(ordered, []);
+    return {
+      provider,
+      label: providerLabel(provider),
+      cells,
+      burning: cells.find((cell) => cell.burning) ?? null,
+      onCredits: burningAccount
+        ? null
+        : (cells.find((cell) => cell.account.state === "credits" && !isBlocked(cell.account)) ?? null),
+      weeklyLeft: known.length ? known.reduce((sum, cell) => sum + (cell.weeklyLeft ?? 0), 0) / known.length : null,
+      nextReset: resets[0] ?? null,
+    };
+  });
+}
+
+function rank(provider: Provider): number {
+  const index = PROVIDER_ORDER.indexOf(provider);
+  return index < 0 ? PROVIDER_ORDER.length : index;
+}
+
+/** Every window that will reset, soonest first. */
+export function upcomingResets(
+  accounts: readonly AccountStatus[],
+  notices: DashboardPayload["resetWindows"],
+  now = Date.now(),
+): UpcomingReset[] {
+  const flagged = new Set(notices.map((notice) => `${notice.account}:${notice.window}`));
+  const out: UpcomingReset[] = [];
+  for (const account of accounts) {
+    const usage = account.usage;
+    if (!usage) continue;
+    const add = (kind: UpcomingReset["kind"], window: string, used: number, at: number | null) => {
+      if (!at || at <= now) return;
+      out.push({
+        id: `${account.id}:${kind}:${window}`,
+        account,
+        kind,
+        window,
+        at,
+        unused: left(used) ?? 0,
+        expiring: flagged.has(`${account.id}:${kind}`) || flagged.has(`${account.name}:${kind}`),
+      });
+    };
+    if (usage.session) add("session", "5-hour", usage.session.usedPercent, usage.session.resetsAt);
+    if (usage.weekly) add("weekly", "Weekly", usage.weekly.usedPercent, usage.weekly.resetsAt);
+    for (const scoped of usage.scoped ?? []) {
+      // A scoped limit that resets with the weekly window is the same event; list it once.
+      const sameAsWeekly = usage.weekly?.resetsAt && Math.abs((scoped.resetsAt ?? 0) - usage.weekly.resetsAt) < 60_000;
+      if (!sameAsWeekly) add("scoped", scoped.model, scoped.usedPercent, scoped.resetsAt);
+    }
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/** The page's one-line answer, worst news first. */
+export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPool[], now = Date.now()): Verdict {
+  const accounts = data.pool.accounts;
+  if (accounts.length === 0) {
+    return {
+      tone: "unknown",
+      headline: "No accounts connected yet",
+      detail: "Sign in to a subscription through CLIProxyAPI and it will appear here within a minute.",
+    };
+  }
+  const next = upcomingResets(accounts, data.resetWindows, now)[0];
+  const counts = `${plural(accounts.length, "account")} across ${plural(pools.length, "provider")}.`;
+  const summary = next
+    ? `${counts} Next reset: ${accountTitle(next.account)}'s ${windowWords(next)} in ${formatDuration(next.at, now)}.`
+    : counts;
+  const soonestReset = (group: readonly ProviderPool[]) =>
+    group
+      .map((pool) => pool.nextReset)
+      .filter((reset): reset is UpcomingReset => reset !== null)
+      .sort((a, b) => a.at - b.at)[0];
+  const nextWindow = (reset: UpcomingReset | undefined) =>
+    reset ? `The next ${providerLabel(reset.account.provider)} window resets in ${formatDuration(reset.at, now)}. ` : "";
+
+  const down = pools.filter((pool) => !pool.burning && !pool.onCredits);
+  if (down.length) {
+    return {
+      tone: "danger",
+      headline: `${listWords(down.map((pool) => pool.label))} ${down.length === 1 ? "has" : "have"} no account ready`,
+      detail: `${nextWindow(soonestReset(down))}${counts}`,
+    };
+  }
+  const paying = pools.filter((pool) => pool.onCredits);
+  if (paying.length) {
+    return {
+      tone: "warn",
+      headline: `${listWords(paying.map((pool) => pool.label))} ${paying.length === 1 ? "is" : "are"} running on credits`,
+      detail: `The weekly allowance is used up, so only the models you allowed can spend credits. ${nextWindow(soonestReset(paying))}${counts}`,
+    };
+  }
+  const blocked = accounts.filter(isBlocked);
+  if (blocked.length) {
+    return {
+      tone: "warn",
+      headline:
+        blocked.length === 1
+          ? `${accountTitle(blocked[0]!)} needs you to sign in again`
+          : `${blocked.length} accounts need you to sign in again`,
+      detail: `Everything else is ready. ${summary}`,
+    };
+  }
+  if (data.pool.health.stale || accounts.every((account) => account.stale)) {
+    return {
+      tone: "warn",
+      headline: "Usage readings are out of date",
+      detail: `Conduit is routing on its last reading. Check usage to refresh it. ${summary}`,
+    };
+  }
+  const low = pools.filter((pool) => pool.weeklyLeft !== null && pool.weeklyLeft <= LOW_PERCENT);
+  if (low.length) {
+    const first = low[0]!;
+    return {
+      tone: "warn",
+      headline: `${listWords(low.map((pool) => pool.label))} ${low.length === 1 ? "is" : "are"} running low`,
+      detail: `${formatPercent(first.weeklyLeft)} of this week's ${first.label} allowance is left. ${summary}`,
+    };
+  }
+  return { tone: "ok", headline: "Everything is ready", detail: summary };
+}
+
+function windowWords(reset: UpcomingReset): string {
+  if (reset.kind === "session") return "5-hour window";
+  if (reset.kind === "weekly") return "weekly allowance";
+  return `${reset.window} limit`;
+}
+
+function listWords(words: string[]): string {
+  if (words.length <= 1) return words[0] ?? "";
+  return `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+}
+
+/** Which provider serves a model, from the availability list, for scoping traffic and events. */
+export function modelProviders(models: readonly ModelAvailability[]): Map<string, Provider> {
+  return new Map(models.map((model) => [model.id, model.provider]));
+}
+
+/** Position in burn order within the account's provider, starting at 1. */
+export function burnPosition(pools: readonly ProviderPool[], accountId: string): { position: number; of: number } | null {
+  for (const pool of pools) {
+    const index = pool.cells.findIndex((cell) => cell.account.id === accountId);
+    if (index >= 0) return { position: index + 1, of: pool.cells.length };
+  }
+  return null;
+}
+
+export function findAccount(data: DashboardPayload, idOrName: string | undefined): AccountStatus | undefined {
+  if (!idOrName) return undefined;
+  return data.pool.accounts.find((account) => account.id === idOrName || account.name === idOrName);
+}
+
+export function accountLabel(data: DashboardPayload, idOrName: string | undefined, short = false): string {
+  const account = findAccount(data, idOrName);
+  if (!account) return idOrName ? idOrName.replace(/\.json$/, "") : "None";
+  return short ? accountShortName(account) : accountTitle(account);
+}

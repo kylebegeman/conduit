@@ -1,4 +1,6 @@
-import type { AccountState, AccountStatus, Provider } from "./types";
+import type { AccountStatus, ModelAvailability, Provider, RequestRecord } from "./types";
+
+export type Tone = "ok" | "warn" | "danger" | "accent";
 
 export const PROVIDER_NAMES: Record<Provider, string> = {
   claude: "Claude",
@@ -7,75 +9,156 @@ export const PROVIDER_NAMES: Record<Provider, string> = {
   xai: "xAI",
 };
 
-export function providerLabel(p: Provider | string): string {
-  return (PROVIDER_NAMES as Record<string, string>)[p] ?? p;
+/** Providers always list in this order, so a row never moves when the data changes. */
+export const PROVIDER_ORDER: Provider[] = ["claude", "codex", "antigravity", "xai"];
+
+export function providerLabel(provider: Provider | string): string {
+  return (PROVIDER_NAMES as Record<string, string>)[provider] ?? provider;
 }
 
-export function accountTitle(a: Pick<AccountStatus, "name" | "displayName">): string {
-  return a.displayName?.trim() || a.name.replace(/\.json$/, "");
+/** The account's full name: "Claude · Studio". */
+export function accountTitle(account: Pick<AccountStatus, "name" | "displayName">): string {
+  return account.displayName?.trim() || account.name.replace(/\.json$/, "");
 }
 
-export function stateTone(state: AccountState | string): "ok" | "warn" | "danger" | "info" | "neutral" {
-  switch (state) {
+/** The name without its provider, for places that already show the provider: "Studio". */
+export function accountShortName(account: Pick<AccountStatus, "name" | "displayName" | "provider">): string {
+  const title = accountTitle(account);
+  const prefix = `${providerLabel(account.provider)} · `;
+  return title.startsWith(prefix) ? title.slice(prefix.length) : title;
+}
+
+export function accountState(account: Pick<AccountStatus, "state" | "loginRejected">): { word: string; tone?: Tone } {
+  if (account.loginRejected || account.state === "signed-out") return { word: "Signed out", tone: "danger" };
+  switch (account.state) {
     case "ready":
-    case "available":
-    case "success":
-      return "ok";
+      return { word: "Ready", tone: "ok" };
     case "credits":
-    case "restricted":
+      return { word: "On credits", tone: "warn" };
     case "session-limited":
-    case "warn":
-      return "warn";
+      return { word: "5-hour limit", tone: "warn" };
     case "exhausted":
-    case "signed-out":
-    case "unavailable":
-    case "failed":
-    case "refused":
-    case "error":
-      return "danger";
+      return { word: "Exhausted", tone: "danger" };
     default:
-      return "info";
+      return { word: "Unknown" };
   }
 }
 
-export function formatReset(resetsAt: number | null | undefined, nowMs = Date.now()): string {
-  if (!resetsAt) return "—";
-  const diffMin = Math.round((resetsAt - nowMs) / 60_000);
-  if (diffMin <= 0) return "due now";
-  if (diffMin < 60) return `in ${diffMin}m`;
-  const hrs = Math.round(diffMin / 60);
-  if (hrs < 48) return `in ${hrs}h`;
-  return `in ${Math.round(hrs / 24)}d`;
+export function modelState(model: Pick<ModelAvailability, "state">): { word: string; tone?: Tone } {
+  switch (model.state) {
+    case "available":
+      return { word: "Available", tone: "ok" };
+    case "restricted":
+      return { word: "Restricted", tone: "warn" };
+    case "unavailable":
+      return { word: "Unavailable", tone: "danger" };
+    default:
+      return { word: "Unknown" };
+  }
 }
 
-export function formatRelativeISO(iso: string | null | undefined, nowMs = Date.now()): string {
-  if (!iso) return "—";
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return "—";
-  const diffSec = Math.max(0, Math.round((nowMs - ms) / 1000));
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const mins = Math.round(diffSec / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.round(mins / 60);
-  if (hrs < 48) return `${hrs}h ago`;
-  return `${Math.round(hrs / 24)}d ago`;
+export function requestState(record: Pick<RequestRecord, "status">): { word: string; tone?: Tone } {
+  switch (record.status) {
+    case "success":
+      return { word: "OK", tone: "ok" };
+    case "failed":
+      return { word: "Failed", tone: "danger" };
+    case "refused":
+      return { word: "Refused", tone: "warn" };
+    default:
+      return { word: "Aborted" };
+  }
 }
 
-export function formatTokens(n: number | null | undefined): string {
-  if (n === null || n === undefined) return "—";
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
+/** A used percentage, shown as what is left or what is used. Null stays unknown. */
+export function shownPercent(used: number | null | undefined, showRemaining: boolean): number | null {
+  if (used === null || used === undefined || !Number.isFinite(used)) return null;
+  const clamped = Math.min(100, Math.max(0, used));
+  return showRemaining ? 100 - clamped : clamped;
+}
+
+export function formatPercent(value: number | null | undefined): string {
+  return value === null || value === undefined ? "Unknown" : `${Math.round(value)}%`;
+}
+
+/** "in 52m", "in 18h", "in 4d". */
+export function formatUntil(at: number | null | undefined, now = Date.now()): string {
+  if (!at) return "Unknown";
+  const minutes = Math.round((at - now) / 60_000);
+  if (minutes <= 0) return "now";
+  if (minutes < 60) return `in ${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `in ${hours}h`;
+  return `in ${Math.round(hours / 24)}d`;
+}
+
+/** "52 minutes", "18 hours", "4 days", for use inside a sentence. */
+export function formatDuration(at: number | null | undefined, now = Date.now()): string {
+  if (!at) return "an unknown time";
+  const minutes = Math.round((at - now) / 60_000);
+  if (minutes <= 1) return "a minute";
+  if (minutes < 60) return `${minutes} minutes`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return hours === 1 ? "an hour" : `${hours} hours`;
+  const days = Math.round(hours / 24);
+  return `${days} days`;
+}
+
+const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const dayClock = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+const dateClock = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+/** A wall-clock time that says the day only when it is not today. */
+export function formatWhen(at: number | string | null | undefined, now = Date.now()): string {
+  if (at === null || at === undefined) return "Unknown";
+  const ms = typeof at === "string" ? Date.parse(at) : at;
+  if (!Number.isFinite(ms)) return "Unknown";
+  const date = new Date(ms);
+  const today = new Date(now);
+  if (date.toDateString() === today.toDateString()) return clock.format(date);
+  return Math.abs(ms - now) < 6 * 86_400_000 ? dayClock.format(date) : dateClock.format(date);
+}
+
+/** "just now", "2m ago", "3h ago". */
+export function formatAgo(at: string | number | null | undefined, now = Date.now()): string {
+  if (at === null || at === undefined) return "never";
+  const ms = typeof at === "string" ? Date.parse(at) : at;
+  if (!Number.isFinite(ms)) return "never";
+  const seconds = Math.max(0, Math.round((now - ms) / 1000));
+  if (seconds < 45) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours}h ago`;
+  return `${Math.round(hours / 24)}d ago`;
+}
+
+const trim = (value: number, digits: number) => String(Number(value.toFixed(digits)));
+
+/** 1,180 becomes 1.2K and 5,000,000 becomes 5M: short, with no trailing zeros. */
+export function formatTokens(count: number | null | undefined): string {
+  if (count === null || count === undefined) return "Unknown";
+  if (count >= 1_000_000) return `${trim(count / 1_000_000, count >= 10_000_000 ? 1 : 2)}M`;
+  if (count >= 1_000) return `${trim(count / 1_000, count >= 100_000 ? 0 : 1)}K`;
+  return String(count);
 }
 
 export function formatLatency(ms: number | null | undefined): string {
-  if (ms === null || ms === undefined) return "—";
-  if (ms < 1000) return `${ms} ms`;
+  if (ms === null || ms === undefined) return "Unknown";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
   return `${(ms / 1000).toFixed(1)} s`;
 }
 
-export function formatPct(used: number | null | undefined, showRemaining: boolean): string {
-  if (used === null || used === undefined) return "—";
-  const val = showRemaining ? Math.max(0, 100 - used) : used;
-  return `${Math.round(val)}%`;
+export function formatCount(count: number): string {
+  return new Intl.NumberFormat().format(count);
+}
+
+export function plural(count: number, one: string, many = `${one}s`): string {
+  return `${formatCount(count)} ${count === 1 ? one : many}`;
+}
+
+/** Capitalizes the first letter of a note that arrives in lower case. */
+export function sentenceCase(text: string | null | undefined): string {
+  const trimmed = (text ?? "").trim();
+  return trimmed ? trimmed.charAt(0).toUpperCase() + trimmed.slice(1) : "";
 }

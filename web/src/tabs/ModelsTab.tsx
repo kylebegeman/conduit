@@ -1,0 +1,104 @@
+import { useMemo, useState } from "react";
+import { PROVIDER_ORDER, formatUntil, modelState, plural, providerLabel } from "../format";
+import { DataTable, EmptyState, Icon, SearchField, StatusLabel, type DataColumn } from "../iris/react";
+import { accountLabel } from "../model";
+import { useConduit } from "../store";
+import type { ModelAvailability } from "../types";
+
+/** What can run right now, and which account will serve it. */
+export function ModelsTab() {
+  const { data, scope, now, openModel } = useConduit();
+  const [query, setQuery] = useState("");
+
+  const rows = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return data.availability
+      .filter((model) => !scope || model.provider === scope)
+      .filter((model) => !needle || model.id.toLowerCase().includes(needle) || providerLabel(model.provider).toLowerCase().includes(needle))
+      .sort(
+        (a, b) =>
+          PROVIDER_ORDER.indexOf(a.provider) - PROVIDER_ORDER.indexOf(b.provider) || a.id.localeCompare(b.id),
+      );
+  }, [data.availability, scope, query]);
+
+  const blocked = rows.filter((model) => model.state === "unavailable").length;
+
+  const columns: DataColumn<ModelAvailability>[] = [
+    {
+      id: "model",
+      label: "Model",
+      render: (model) => (
+        <button type="button" className="cd-rowlink cd-code" onClick={() => openModel(model.id)}>
+          {model.id}
+        </button>
+      ),
+    },
+    { id: "provider", label: "Provider", render: (model) => providerLabel(model.provider) },
+    {
+      id: "state",
+      label: "State",
+      render: (model) => {
+        const state = modelState(model);
+        return <StatusLabel word={state.word} tone={state.tone} />;
+      },
+    },
+    {
+      id: "serving",
+      label: "Served by",
+      render: (model) =>
+        model.primaryAccount ? accountLabel(data, model.primaryAccount) : <span className="cd-subtle">No account</span>,
+    },
+    {
+      id: "backups",
+      label: "Backups",
+      numeric: true,
+      render: (model) => {
+        const backups = Math.max(0, model.eligibleCount - (model.primaryAccount ? 1 : 0));
+        return backups ? backups : <span className="cd-subtle">None</span>;
+      },
+    },
+    {
+      id: "reset",
+      label: "Next reset",
+      render: (model) =>
+        model.nextResetAt ? (
+          <span className="cd-num">{formatUntil(model.nextResetAt, now)}</span>
+        ) : (
+          <span className="cd-subtle">Unknown</span>
+        ),
+    },
+  ];
+
+  return (
+    <div className="cd-panel">
+      <div className="cd-panel-head">
+        <p>
+          {plural(rows.length, "model")}
+          {blocked ? `, ${blocked} unavailable` : ""}. Choose a model to see why each account can or cannot serve it.
+        </p>
+        <div className="cd-panel-tools">
+          <SearchField
+            label="Filter models"
+            placeholder="Filter models"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onClear={() => setQuery("")}
+          />
+        </div>
+      </div>
+      <DataTable
+        caption="Models and the accounts serving them"
+        columns={columns}
+        rows={rows}
+        rowKey={(model) => model.id}
+        responsive="stack"
+        stackBelow={600}
+        empty={
+          <EmptyState icon={<Icon name="layers" size={22} />} title={query ? "No model matches" : "No models yet"} heading="h3">
+            {query ? `Nothing here contains "${query}".` : "Models appear once an account is connected and read."}
+          </EmptyState>
+        }
+      />
+    </div>
+  );
+}

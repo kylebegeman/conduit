@@ -1,0 +1,139 @@
+/* A chosen accent color.
+
+   One color goes in: `--cd-accent` on <html>, with data-accent="custom" (see ../prefs.ts,
+   and "accent" in ~/.config/conduit/ui/layout.json). Iris's whole accent family comes
+   out, for both themes, plus neutrals that carry a trace of the same hue, the way Iris's
+   own plum and cobalt palettes do.
+
+   Only the hue and the strength of the chosen color are kept. Lightness is set per role,
+   so text on the accent, and accent text on a panel, keep their contrast whatever is
+   picked: a pale yellow becomes a dark gold in the light theme rather than an unreadable
+   button. Each neutral below copies the lightness of the Iris plum token it replaces.
+
+   Plum and cobalt are Iris's own palettes and never pass through this file. A browser
+   without relative colors or light-dark() skips it and keeps plum. */
+@supports (color: oklch(from red l c h)) and (color: light-dark(red, blue)) {
+  :root[data-accent="custom"] {
+    /* The accent itself: dark enough for white text in light, a clear tint in dark. */
+    --iris-accent: light-dark(
+      oklch(from var(--cd-accent) clamp(0.3, l, 0.47) min(c, 0.19) h),
+      oklch(from var(--cd-accent) 0.79 min(c, 0.11) h)
+    );
+    --iris-accent-hover: light-dark(
+      oklch(from var(--cd-accent) calc(clamp(0.3, l, 0.47) - 0.08) min(c, 0.17) h),
+      oklch(from var(--cd-accent) 0.86 min(c, 0.085) h)
+    );
+    --iris-accent-ink: light-dark(#ffffff, oklch(from var(--cd-accent) 0.25 min(c, 0.07) h));
+    --iris-accent-soft: light-dark(
+      oklch(from var(--cd-accent) 0.905 min(c * 0.2, 0.026) h),
+      oklch(from var(--cd-accent) 0.32 min(c * 0.5, 0.06) h)
+    );
+    --iris-violet: var(--iris-accent);
+
+    /* Neutrals. Their color scales with the accent's, so a gray accent gives gray surfaces. */
+    --iris-bg: light-dark(
+      oklch(from var(--cd-accent) 0.953 min(c * 0.025, 0.003) h),
+      oklch(from var(--cd-accent) 0.212 min(c * 0.15, 0.018) h)
+    );
+    --iris-paper: light-dark(
+      oklch(from var(--cd-accent) 0.974 min(c * 0.015, 0.002) h),
+      oklch(from var(--cd-accent) 0.255 min(c * 0.2, 0.025) h)
+    );
+    --iris-band: light-dark(
+      oklch(from var(--cd-accent) 0.929 min(c * 0.07, 0.009) h),
+      oklch(from var(--cd-accent) 0.199 min(c * 0.15, 0.018) h)
+    );
+    --iris-soft: light-dark(
+      oklch(from var(--cd-accent) 0.918 min(c * 0.08, 0.01) h),
+      oklch(from var(--cd-accent) 0.301 min(c * 0.3, 0.039) h)
+    );
+    --iris-line: light-dark(
+      oklch(from var(--cd-accent) 0.885 min(c * 0.1, 0.012) h),
+      oklch(from var(--cd-accent) 0.33 min(c * 0.25, 0.032) h)
+    );
+    --iris-line-soft: light-dark(
+      oklch(from var(--cd-accent) 0.918 min(c * 0.07, 0.009) h),
+      oklch(from var(--cd-accent) 0.285 min(c * 0.2, 0.026) h)
+    );
+    --iris-line-mid: light-dark(
+      oklch(from var(--cd-accent) 0.861 min(c * 0.09, 0.0115) h),
+      oklch(from var(--cd-accent) 0.35 min(c * 0.11, 0.014) h)
+    );
+    --iris-line-strong: light-dark(
+      oklch(from var(--cd-accent) 0.67 min(c * 0.14, 0.017) h),
+      oklch(from var(--cd-accent) 0.52 min(c * 0.14, 0.018) h)
+    );
+    --iris-ink: light-dark(
+      oklch(from var(--cd-accent) 0.261 min(c * 0.14, 0.018) h),
+      oklch(from var(--cd-accent) 0.94 min(c * 0.1, 0.012) h)
+    );
+    --iris-muted: light-dark(
+      oklch(from var(--cd-accent) 0.504 min(c * 0.17, 0.022) h),
+      oklch(from var(--cd-accent) 0.753 min(c * 0.21, 0.027) h)
+    );
+    --iris-panel: color-mix(in srgb, var(--iris-paper) 90%, transparent);
+  }
+}
+
+/* ---------- The picker in Settings ---------- */
+
+.cd-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.cd-swatch {
+  position: relative;
+  display: inline-flex;
+  cursor: pointer;
+}
+/* The real control stays in the page for the keyboard and for screen readers. */
+.cd-swatch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.cd-swatch-dot {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--cd-swatch);
+  color: #ffffff;
+  /* A neutral ring, drawn outside the color, marks the choice. */
+  box-shadow: 0 0 0 2px var(--iris-ui-panel), 0 0 0 3px transparent;
+  transition: box-shadow var(--iris-ui-fast) var(--iris-ui-ease);
+}
+.cd-swatch-dot svg {
+  opacity: 0;
+  transition: opacity var(--iris-ui-fast) var(--iris-ui-ease);
+}
+.cd-swatch:hover .cd-swatch-dot {
+  box-shadow: 0 0 0 2px var(--iris-ui-panel), 0 0 0 3px var(--iris-ui-border-strong);
+}
+.cd-swatch input:checked + .cd-swatch-dot,
+.cd-swatch[data-selected] .cd-swatch-dot {
+  box-shadow: 0 0 0 2px var(--iris-ui-panel), 0 0 0 4px var(--iris-ui-text);
+}
+.cd-swatch input:checked + .cd-swatch-dot svg,
+.cd-swatch[data-selected] .cd-swatch-dot svg {
+  opacity: 1;
+}
+.cd-swatch input:focus-visible + .cd-swatch-dot {
+  outline: 2px solid var(--iris-ui-accent);
+  outline-offset: 5px;
+}
+/* The custom swatch shows a pencil until a color has been chosen. */
+.cd-swatch-custom .cd-swatch-dot[data-empty] {
+  border: 1px dashed var(--iris-ui-border-strong);
+  background: transparent;
+  color: var(--iris-ui-text-2);
+}
+.cd-swatch-custom .cd-swatch-dot[data-empty] svg {
+  opacity: 1;
+}

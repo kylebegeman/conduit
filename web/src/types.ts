@@ -112,6 +112,7 @@ export interface ModelAccountDecision {
   reasonCode: string;
   explanation: string;
   resetsAt: number | null;
+  readingAgeMs?: number;
 }
 
 export interface ModelAvailability {
@@ -203,22 +204,23 @@ export interface ActivityEvent {
   client?: string;
 }
 
-export interface LayoutWidget {
-  id: string;
-  span: number;
-  enabled: boolean;
-}
+export type Appearance = "system" | "light" | "dark";
+export type Density = "comfortable" | "compact";
 
+/** Mirrors internal/ui LayoutConfig, saved as ~/.config/conduit/ui/layout.json. */
 export interface LayoutConfig {
   version: number;
   title: string;
-  subtitle?: string;
-  density: "comfortable" | "compact";
-  appearance: "system" | "light" | "dark";
+  appearance: Appearance;
+  /** "plum" or "cobalt" (Iris's own palettes), or any color as #rrggbb. */
+  accent: string;
+  density: Density;
+  /** Show allowance as what is left (true) or what is used (false). */
   showRemaining: boolean;
-  navOrder: string[];
-  hiddenViews: string[];
-  overviewGrid: LayoutWidget[];
+  /** Tab ids in display order. Unknown ids are ignored; missing ones are appended. */
+  tabs: string[];
+  hiddenTabs: string[];
+  defaultTab: string;
 }
 
 export interface UIOverrideBundle {

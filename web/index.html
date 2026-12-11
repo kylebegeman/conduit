@@ -1,14 +1,33 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-palette="plum">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
     <title>Conduit</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2350236d' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5h3c5 0 4 7 9 7h6'/%3E%3Cpath d='M3 12h18'/%3E%3Cpath d='M3 19h3c5 0 4-7 9-7'/%3E%3C/svg%3E"
+    />
+    <script>
+      // Apply the last saved appearance before first paint, so the page never flashes.
+      // The saved copy mirrors ~/.config/conduit/ui/layout.json; see src/prefs.ts.
+      try {
+        var saved = JSON.parse(localStorage.getItem("conduit:appearance") || "{}");
+        var root = document.documentElement;
+        if (saved.appearance === "light" || saved.appearance === "dark") root.dataset.theme = saved.appearance;
+        if (/^#[0-9a-f]{6}$/i.test(saved.accent || "")) {
+          root.dataset.accent = "custom";
+          root.style.setProperty("--cd-accent", saved.accent);
+        } else if (saved.accent === "cobalt") root.dataset.palette = "cobalt";
+        if (saved.density === "compact") root.dataset.density = "compact";
+      } catch (error) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
-    <!-- Runtime user/agent CSS overrides loaded directly from ~/.config/conduit/ui/ -->
+    <!-- Runtime overrides from ~/.config/conduit/ui/, loaded last so they win. -->
     <link id="conduit-theme-override" rel="stylesheet" href="/ui/overrides/theme.css" />
     <link id="conduit-custom-override" rel="stylesheet" href="/ui/overrides/custom.css" />
   </body>

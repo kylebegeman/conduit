@@ -1,0 +1,113 @@
+import { useEffect, useMemo, useState } from "react";
+import { accountTitle, providerLabel } from "../format";
+import { CommandPalette, Icon, useMediaQuery, type CommandPaletteItem } from "../iris/react";
+import { visibleTabs } from "../prefs";
+import { SETTINGS } from "../settings";
+import { useConduit } from "../store";
+import { TABS } from "../tabs";
+
+/** Command-K: jump to any tab, settings section, provider, account or model. */
+export function Palette() {
+  const conduit = useConduit();
+  const { data, pools, layout, paletteOpen, setPaletteOpen } = conduit;
+  const [query, setQuery] = useState("");
+  const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
+  const dark = layout.appearance === "dark" || (layout.appearance === "system" && systemDark);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [setPaletteOpen]);
+
+  useEffect(() => {
+    if (!paletteOpen) setQuery("");
+  }, [paletteOpen]);
+
+  const items = useMemo<CommandPaletteItem[]>(() => {
+    const shown = visibleTabs(layout, TABS.map((tab) => tab.id));
+    return [
+      ...shown.map((id) => TABS.find((tab) => tab.id === id)!).map((tab) => ({
+        id: `tab:${tab.id}`,
+        group: "Go to",
+        label: tab.label,
+        description: tab.description,
+        onSelect: () => conduit.setTab(tab.id),
+      })),
+      {
+        id: "action:check",
+        group: "Actions",
+        label: "Check usage",
+        description: "Ask your providers for fresh usage",
+        icon: <Icon name="refresh-cw" size={16} />,
+        onSelect: () => void conduit.checkUsage(),
+      },
+      {
+        id: "action:theme",
+        group: "Actions",
+        label: dark ? "Switch to light theme" : "Switch to dark theme",
+        icon: <Icon name={dark ? "sun" : "moon"} size={16} />,
+        onSelect: () => void conduit.saveLayout({ ...layout, appearance: dark ? "light" : "dark" }),
+      },
+      {
+        id: "action:figures",
+        group: "Actions",
+        label: layout.showRemaining ? "Show allowance used" : "Show allowance left",
+        description: "Flip every figure between left and used",
+        onSelect: () => void conduit.saveLayout({ ...layout, showRemaining: !layout.showRemaining }),
+      },
+      ...(conduit.scope
+        ? [{ id: "scope:all", group: "Providers", label: "Show every provider", onSelect: () => conduit.setScope(null) }]
+        : []),
+      ...pools
+        .filter((pool) => pool.provider !== conduit.scope)
+        .map((pool) => ({
+          id: `scope:${pool.provider}`,
+          group: "Providers",
+          label: `Show only ${pool.label}`,
+          onSelect: () => conduit.setScope(pool.provider),
+        })),
+      ...SETTINGS.map((section) => ({
+        id: `settings:${section.id}`,
+        group: "Settings",
+        label: section.label,
+        description: section.description,
+        icon: <Icon name={section.icon} size={16} />,
+        onSelect: () => conduit.openSettings(section.id),
+      })),
+      ...data.pool.accounts.map((account) => ({
+        id: `account:${account.id}`,
+        group: "Accounts",
+        label: accountTitle(account),
+        keywords: [providerLabel(account.provider), account.email ?? ""],
+        onSelect: () => conduit.openAccount(account.id),
+      })),
+      ...data.availability.map((model) => ({
+        id: `model:${model.id}`,
+        group: "Models",
+        label: model.id,
+        keywords: [providerLabel(model.provider)],
+        onSelect: () => conduit.openModel(model.id),
+      })),
+    ];
+  }, [conduit, data, pools, layout, dark]);
+
+  return (
+    <CommandPalette
+      open={paletteOpen}
+      query={query}
+      onQueryChange={setQuery}
+      items={items}
+      onClose={() => setPaletteOpen(false)}
+      title="Search Conduit"
+      inputLabel="Search tabs, settings, accounts and models"
+      placeholder="Search tabs, settings, accounts and models"
+      emptyMessage="Nothing matches that."
+    />
+  );
+}

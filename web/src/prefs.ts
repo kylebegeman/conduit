@@ -1,0 +1,90 @@
+// Layout preferences: how the saved layout.json becomes what is on screen.
+import type { LayoutConfig } from "./types";
+
+/**
+ * The accent colors offered in Settings. Plum and cobalt are Iris's own palettes; the rest
+ * are plain colors, and any other #rrggbb works the same way (see styles/accent.css).
+ * Green, amber and red are left out on purpose: the dashboard uses them for status.
+ */
+export const ACCENTS: readonly { value: string; label: string; color: string }[] = [
+  { value: "plum", label: "Plum", color: "#50236d" },
+  { value: "#4340bd", label: "Indigo", color: "#4340bd" },
+  { value: "cobalt", label: "Cobalt", color: "#275ac7" },
+  { value: "#006a62", label: "Teal", color: "#006a62" },
+  { value: "#8b2395", label: "Magenta", color: "#8b2395" },
+  { value: "#3f434c", label: "Graphite", color: "#3f434c" },
+];
+
+export const isHexColor = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
+
+export const DEFAULT_LAYOUT: LayoutConfig = {
+  version: 2,
+  title: "Conduit",
+  appearance: "system",
+  accent: "plum",
+  density: "comfortable",
+  showRemaining: true,
+  tabs: [],
+  hiddenTabs: [],
+  defaultTab: "accounts",
+};
+
+/** Fills anything a hand-written or older layout.json leaves out. */
+export function normalizeLayout(input: Partial<LayoutConfig> | null | undefined): LayoutConfig {
+  const layout = { ...DEFAULT_LAYOUT, ...(input ?? {}) };
+  if (!["system", "light", "dark"].includes(layout.appearance)) layout.appearance = "system";
+  if (layout.accent !== "plum" && layout.accent !== "cobalt" && !isHexColor(layout.accent)) layout.accent = "plum";
+  if (!["comfortable", "compact"].includes(layout.density)) layout.density = "comfortable";
+  if (!Array.isArray(layout.tabs)) layout.tabs = [];
+  if (!Array.isArray(layout.hiddenTabs)) layout.hiddenTabs = [];
+  if (typeof layout.title !== "string" || !layout.title.trim()) layout.title = DEFAULT_LAYOUT.title;
+  return layout;
+}
+
+/** Puts the appearance on the document, and remembers it so the next load paints correctly. */
+export function applyLayout(layout: LayoutConfig) {
+  const root = document.documentElement;
+  if (layout.appearance === "system") delete root.dataset.theme;
+  else root.dataset.theme = layout.appearance;
+  applyAccent(root, layout.accent);
+  if (layout.density === "compact") root.dataset.density = "compact";
+  else delete root.dataset.density;
+  document.title = layout.title;
+  try {
+    localStorage.setItem(
+      "conduit:appearance",
+      JSON.stringify({ appearance: layout.appearance, accent: layout.accent, density: layout.density }),
+    );
+  } catch {
+    // Private windows may refuse storage; the page still works, it only repaints once on load.
+  }
+}
+
+/**
+ * Plum and cobalt switch Iris's palette. Any other color is handed to styles/accent.css,
+ * which builds the accent family and matching neutrals from it. index.html repeats this
+ * before first paint, so keep the two in step.
+ */
+export function applyAccent(root: HTMLElement, accent: string) {
+  if (isHexColor(accent)) {
+    root.dataset.palette = "plum";
+    root.dataset.accent = "custom";
+    root.style.setProperty("--cd-accent", accent);
+    return;
+  }
+  root.dataset.palette = accent === "cobalt" ? "cobalt" : "plum";
+  delete root.dataset.accent;
+  root.style.removeProperty("--cd-accent");
+}
+
+/** The tab ids to show, in order: the saved order first, then any tab the layout has not heard of. */
+export function visibleTabs(layout: LayoutConfig, known: readonly string[]): string[] {
+  const ordered = [...layout.tabs.filter((id) => known.includes(id)), ...known.filter((id) => !layout.tabs.includes(id))];
+  const shown = ordered.filter((id) => !layout.hiddenTabs.includes(id));
+  return shown.length ? shown : ordered.slice(0, 1);
+}
+
+/** Every known tab in the saved order, including hidden ones, for the settings list. */
+export function orderedTabs(layout: LayoutConfig, known: readonly string[]): string[] {
+  return [...layout.tabs.filter((id) => known.includes(id)), ...known.filter((id) => !layout.tabs.includes(id))];
+}
