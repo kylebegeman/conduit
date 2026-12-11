@@ -235,7 +235,175 @@ func (c *Client) ProcessJSONBody(raw []byte, route string) (outBody []byte, publ
 	if !c.CanonicalizeJSON {
 		return c.processJSONBodyShallow(raw, route)
 	}
+	return c.processJSONBodyCanonical(raw, route)
+}
 
+func (c *Client) processJSONBodyCanonical(raw []byte, route string) (outBody []byte, publicModel string, err *RefusalError) {
+	if !json.Valid(raw) {
+		return nil, "", &RefusalError{
+			HTTPStatus: http.StatusBadRequest,
+			Reason:     "policy",
+			Type:       "invalid_request_error",
+			Message:    "A valid JSON object request body is required.",
+		}
+	}
+
+	checkOverrides := c.StrictRoutingFields || c.AllowedModels != nil
+	var stackTop [16]jsonMember
+	members := stackTop[:0]
+	hasOverride := false
+	modelIdx := -1
+	maxTokIdx := -1
+	maxOutIdx := -1
+	maxCmpIdx := -1
+
+	i := skipWS(raw, 0)
+	if i >= len(raw) || raw[i] != '{' {
+		return nil, "", &RefusalError{
+			HTTPStatus: http.StatusBadRequest,
+			Reason:     "policy",
+			Type:       "invalid_request_error",
+			Message:    "A valid JSON object request body is required.",
+		}
+	}
+	i = skipWS(raw, i+1)
+	if i < len(raw) && raw[i] != '}' {
+		order := 0
+		for {
+			if i >= len(raw) || raw[i] != '"' {
+				return c.processJSONBodyCanonicalFallback(raw, route)
+			}
+			kEnd, kOk := scanString(raw, i)
+			if !kOk {
+				return c.processJSONBodyCanonicalFallback(raw, route)
+			}
+			key := raw[i+1 : kEnd-1]
+			if bytes.IndexByte(key, '\\') >= 0 {
+				return c.processJSONBodyCanonicalFallback(raw, route)
+			}
+			j := skipWS(raw, kEnd)
+			if j >= len(raw) || raw[j] != ':' {
+				return c.processJSONBodyCanonicalFallback(raw, route)
+			}
+			vStart, vEnd, vOk := scanValue(raw, j+1)
+			if !vOk {
+				return c.processJSONBodyCanonicalFallback(raw, route)
+			}
+			idx := len(members)
+			members = append(members, jsonMember{
+				kStart: i + 1,
+				kEnd:   kEnd - 1,
+				vStart: vStart,
+				vEnd:   vEnd,
+				order:  order,
+			})
+			order++
+			switch string(key) {
+			case "model":
+				modelIdx = idx
+			case "fallbacks", "fallback_models", "model_provider", "provider", "providers":
+				if checkOverrides {
+					hasOverride = true
+				}
+			case "max_tokens":
+				maxTokIdx = idx
+			case "max_output_tokens":
+				maxOutIdx = idx
+			case "max_completion_tokens":
+				maxCmpIdx = idx
+			}
+			i = skipWS(raw, vEnd)
+			if i >= len(raw) {
+				return c.processJSONBodyCanonicalFallback(raw, route)
+			}
+			if raw[i] == ',' {
+				i = skipWS(raw, i+1)
+				continue
+			}
+			if raw[i] == '}' {
+				break
+			}
+			return c.processJSONBodyCanonicalFallback(raw, route)
+		}
+	}
+
+	if modelIdx >= 0 {
+		m := &members[modelIdx]
+		publicModel = strings.TrimSpace(decodeRawJSONString(raw[m.vStart:m.vEnd]))
+	}
+	if hasOverride {
+		return nil, publicModel, &RefusalError{
+			HTTPStatus: http.StatusForbidden,
+			Reason:     "policy",
+			Type:       "routing_override_forbidden",
+			Message:    "Caller-supplied routing override fields are not permitted for this client.",
+		}
+	}
+	if publicModel == "" && c.AllowedModels != nil {
+		return nil, "", &RefusalError{
+			HTTPStatus: http.StatusForbidden,
+			Reason:     "policy",
+			Type:       "model_not_allowed",
+			Message:    "An explicit allowlisted model ID is required.",
+		}
+	}
+
+	forwardedModel, rErr := c.ValidateModel(publicModel)
+	if rErr != nil {
+		return nil, publicModel, rErr
+	}
+
+	if forwardedModel != publicModel && publicModel != "" && modelIdx >= 0 {
+		b, mErr := json.Marshal(forwardedModel)
+		if mErr != nil {
+			return nil, publicModel, &RefusalError{
+				HTTPStatus: http.StatusBadRequest,
+				Reason:     "policy",
+				Type:       "invalid_request_error",
+				Message:    "Could not serialize canonical request body.",
+			}
+		}
+		members[modelIdx].overrideVal = b
+	}
+
+	if c.MaxOutputTokens > 0 {
+		var capBuf [24]byte
+		capBytes := strconv.AppendInt(capBuf[:0], int64(c.MaxOutputTokens), 10)
+		setCap := func(key string, idx int, requirePresent bool) {
+			if idx >= 0 {
+				m := &members[idx]
+				if cur, valid := asRawJSONInt(raw[m.vStart:m.vEnd]); !valid || cur <= 0 || cur > c.MaxOutputTokens {
+					if requirePresent || (valid && cur > c.MaxOutputTokens) {
+						m.overrideVal = capBytes
+					}
+				}
+			} else if requirePresent {
+				members = append(members, jsonMember{
+					order:       len(members),
+					keyLit:      key,
+					overrideVal: capBytes,
+				})
+			}
+		}
+		if route == "messages" {
+			setCap("max_tokens", maxTokIdx, true)
+		} else if route == "responses" {
+			setCap("max_output_tokens", maxOutIdx, true)
+		} else if route == "chat" {
+			setCap("max_tokens", maxTokIdx, false)
+			setCap("max_completion_tokens", maxCmpIdx, true)
+		}
+	}
+
+	out := make([]byte, 0, len(raw)+64)
+	canon, ok := emitCanonicalObject(out, raw, members, 1)
+	if !ok {
+		return c.processJSONBodyCanonicalFallback(raw, route)
+	}
+	return canon, publicModel, nil
+}
+
+func (c *Client) processJSONBodyCanonicalFallback(raw []byte, route string) (outBody []byte, publicModel string, err *RefusalError) {
 	var obj map[string]any
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()

@@ -437,3 +437,78 @@ func TestLedgerGroupCommitDurabilityAndCrashRecovery(t *testing.T) {
 		t.Fatalf("newer checkpoint did not beat stale journal: %+v", ledger4.Clients["worker"])
 	}
 }
+
+func TestProcessJSONBodyCanonicalParity(t *testing.T) {
+	allowed := []string{"gpt-6.2-sol", "claude-opus-4-6"}
+	cl := &Client{
+		Name:                "app",
+		AllowedModels:       &allowed,
+		ProviderPins:        map[string]string{"gpt-*": "office-codex/"},
+		MaxOutputTokens:     2048,
+		StrictRoutingFields: true,
+		CanonicalizeJSON:    true,
+	}
+	cl.compile()
+
+	cases := []struct {
+		name  string
+		route string
+		body  string
+	}{
+		{
+			name:  "unsorted nested with whitespace and numbers",
+			route: "chat",
+			body:  `{ "stream" : true , "temperature": 0.70, "model": "gpt-6.2-sol", "max_tokens": 9999, "messages": [ { "content": "hi <b>&</b> \"world\"\n", "role": "user" }, { "z": 1e5, "a": null, "b": false, "emptyObj": {}, "emptyArr": [] } ] }`,
+		},
+		{
+			name:  "duplicate keys top-level and nested",
+			route: "responses",
+			body:  `{"model":"bad-model","model":"gpt-6.2-sol","meta":{"k":"first","k":"second","a":1},"max_output_tokens":5000}`,
+		},
+		{
+			name:  "escaped key fallback",
+			route: "messages",
+			body:  `{"\u006dodel":"claude-opus-4-6","messages":[{"role":"user","content":"hello"}]}`,
+		},
+		{
+			name:  "unicode and line separators",
+			route: "chat",
+			body:  "{\"model\":\"gpt-6.2-sol\",\"text\":\"café \u2028 \u2029 <tag>\"}",
+		},
+		{
+			name:  "routing override rejected",
+			route: "chat",
+			body:  `{"model":"gpt-6.2-sol","provider":"evil"}`,
+		},
+		{
+			name:  "non-object json rejected",
+			route: "chat",
+			body:  `[1,2,3]`,
+		},
+		{
+			name:  "invalid json rejected",
+			route: "chat",
+			body:  `{"model":"gpt-6.2-sol",`,
+		},
+	}
+
+	for _, tc := range cases {
+		gotBody, gotModel, gotErr := cl.processJSONBodyCanonical([]byte(tc.body), tc.route)
+		wantBody, wantModel, wantErr := cl.processJSONBodyCanonicalFallback([]byte(tc.body), tc.route)
+		if (gotErr == nil) != (wantErr == nil) {
+			t.Fatalf("%s: err mismatch got=%v want=%v", tc.name, gotErr, wantErr)
+		}
+		if gotErr != nil {
+			if gotErr.HTTPStatus != wantErr.HTTPStatus || gotErr.Type != wantErr.Type {
+				t.Fatalf("%s: err details mismatch got=%+v want=%+v", tc.name, gotErr, wantErr)
+			}
+			continue
+		}
+		if gotModel != wantModel {
+			t.Fatalf("%s: model got=%q want=%q", tc.name, gotModel, wantModel)
+		}
+		if string(gotBody) != string(wantBody) {
+			t.Fatalf("%s: canonical JSON mismatch\ngot:  %s\nwant: %s", tc.name, gotBody, wantBody)
+		}
+	}
+}
