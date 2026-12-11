@@ -8,6 +8,8 @@ export { Button, IconButton } from "./components/actions/index.js";
 export { Badge, Notice, EmptyState, StatusIndicator } from "./components/feedback/index.js";
 export { type FieldProps, Field, type TextAreaProps, TextArea, Switch, Reveal } from "./components/fields/index.js";
 export { type SegmentedOption, SegmentedControl, type TabOption, Tabs } from "./components/segmented/index.js";
+export { Avatar } from "./components/avatar/index.js";
+export { spectrumColor } from "./spectrum.js";
 export { Dialog } from "./components/dialog/index.js";
 export { KeyboardKey, KeyboardShortcut } from "./components/shortcuts/index.js";
 export { SettingsSection, SettingsRow } from "./components/settings/index.js";

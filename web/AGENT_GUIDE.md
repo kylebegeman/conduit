@@ -10,7 +10,7 @@ Edit them directly, or through `POST /api/ui/config`, then reload the browser.
 
 | File | What it controls |
 | --- | --- |
-| `layout.json` | Title, theme, accent color, density, left or used figures, tab order and visibility |
+| `layout.json` | Title, theme, accent color, allowance view, top band, density, left or used figures, tab order and visibility |
 | `theme.css` | Design tokens: any `--iris-*` or `--cd-*` custom property |
 | `custom.css` | Any other CSS. Loaded last, so it wins |
 
@@ -23,6 +23,8 @@ Edit them directly, or through `POST /api/ui/config`, then reload the browser.
   "appearance": "system",
   "accent": "plum",
   "density": "comfortable",
+  "view": "dials",
+  "masthead": "dark",
   "showRemaining": true,
   "tabs": ["accounts", "models", "resets", "traffic", "activity"],
   "hiddenTabs": [],
@@ -31,7 +33,9 @@ Edit them directly, or through `POST /api/ui/config`, then reload the browser.
 ```
 
 `appearance` is `system`, `light` or `dark`. `accent` is `plum`, `cobalt` or any color
-written as `#rrggbb`. `density` is `comfortable` or `compact`. Any field may be left out. Tab ids the dashboard does not
+written as `#rrggbb`. `density` is `comfortable` or `compact`. `view` is how the allowance
+is drawn: `dials`, `bars`, `cells` or `timeline`. `masthead` is `dark` (the top of the
+page stays dark in either theme) or `match`. Any field may be left out. Tab ids the dashboard does not
 know are ignored, and tabs missing from `tabs` are appended.
 
 `theme.css`:
@@ -80,19 +84,26 @@ web/
   index.html              Applies saved appearance before first paint
   src/
     main.tsx              Stylesheet order, then <App />
-    App.tsx               The page: TopBar, Verdict, PoolBoard, tabs
+    App.tsx               The page: TopBar, Hero, tabs
     store.tsx             useConduit(): the payload, derived data and every action
-    model.ts              Pure functions: pools, burn order, verdict, upcoming resets
+    model.ts              Pure functions: pools, burn order, verdict, headline figures
     format.ts             Names, percentages, times, token counts
-    prefs.ts              layout.json defaults and how they reach the document
+    prefs.ts              layout.json defaults, the accent presets, the list of views
     api.ts, types.ts      The control API and its shapes
-    components/           TopBar, Verdict, PoolBoard, Meter, Palette, Mark
+    components/
+      TopBar, Hero        The band at the top: bar, verdict, headline figures, allowance
+      Allowance.tsx       The view switch and which view is drawn
+      Kpis, Verdict       The headline figures and the one-sentence answer
+      Identity.tsx        The colored discs that say whose something is
+      RowList, Meter      Phone rows and the small table meter
+      Palette, Mark       Command-K and the Conduit mark
+    views/                One file per allowance view: Dials, Bars, Cells, Timeline
     tabs/                 One file per tab, listed in tabs/index.ts
     settings/             One file per section, listed in settings/index.ts
     dialogs/              Account and model detail
-    styles/theme.css      Conduit's tokens
+    styles/theme.css      Conduit's tokens: sizes, and the colors of the drawings
     styles/accent.css     Builds the accent family and neutrals from one chosen color
-    styles/app.css        Layout rules, in page order, all prefixed cd-
+    styles/app.css        Layout and drawing rules, in page order, all prefixed cd-
     styles/fonts.css      Figtree (SIL OFL), files in src/fonts/
     iris/                 Iris, copied in. Read-only except react.tsx
 ```
@@ -105,6 +116,12 @@ Rules of the road:
 - Colors come from tokens. Never write a hex value in a component or in `app.css`.
 - A reading that is missing is shown as unknown, never as zero.
 - No accent-colored lines or stripes along an edge. Boundaries are neutral.
+- Nothing sits in a box. Zones are told apart by the band, by space and by hairlines.
+- The weekly allowance is the accent and the 5-hour window is ember (`--cd-weekly`,
+  `--cd-session`). Red means nearly gone. Identity discs say whose, never how it is doing.
+- The top band is a nested Iris dark theme (`.iris-theme[data-theme="dark"]`). A color
+  built from Iris tokens must be declared on `:root, .iris-theme` in `theme.css`, or the
+  band will keep the page's value.
 - No em dashes in copy.
 
 ## 4. Add a tab
@@ -129,7 +146,19 @@ export function SpendTab() {
 It now appears in the tab strip, in Settings (order and visibility) and in `Cmd+K`.
 Honor `scope` (a provider or `null`) so the pool board can narrow it.
 
-## 5. Add a settings section
+## 5. Add an allowance view
+
+1. Create `src/views/RingsView.tsx`. Read `pools` from `useConduit()`; each pool has its
+   accounts as `cells`, already in burn order, with `weeklyLeft`, `sessionLeft`, their
+   reset times and `burning`. `views/shared.tsx` has the provider heading, the grouped
+   layout that dials and bars use, and the wording helpers.
+2. Add it to `VIEWS` in `src/prefs.ts`, and to `COMPONENTS` and `ICONS` in
+   `src/components/Allowance.tsx`.
+
+It appears in the switch beside the allowance, in Settings and in `Cmd+K`, and
+`"view": "rings"` in `layout.json` selects it.
+
+## 6. Add a settings section
 
 1. Create `src/settings/AlertsSettings.tsx` using `SettingsSection` and `SettingsRow`.
 2. Add one line to `SETTINGS` in `src/settings/index.ts`, with an icon name from
@@ -138,12 +167,12 @@ Honor `scope` (a provider or `null`) so the pool board can narrow it.
 Sections that change the layout call `saveLayout()` and save as you go. Sections that
 change routing or clients keep a draft and show a `ChangeBar` with Save.
 
-## 6. Bring another Iris component across
+## 7. Bring another Iris component across
 
 Copy its source file from Iris into `src/iris/` unchanged, then export it from
 `src/iris/react.tsx`. The stylesheet is already complete. See `src/iris/NOTICE.md`.
 
-## 7. Run and check
+## 8. Run and check
 
 ```bash
 # Terminal 1: synthetic data, no accounts needed
@@ -163,5 +192,5 @@ npm --prefix web run build     # type-checks, then writes internal/ui/dist
 go vet ./... && go test ./...
 ```
 
-Look at the result in both themes and at phone width (390px). The board, the tabs and
-the Settings window all have narrow layouts that are easy to break.
+Look at the result in both themes, in each allowance view, and at phone width (390px).
+The views, the tabs and the Settings window all have narrow layouts that are easy to break.

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { fetchLimitsHistory, requestRecheck } from "../api";
+import { AccountDisc } from "../components/Identity";
 import { accountState, accountTitle, formatAgo, formatUntil, formatWhen, plural, providerLabel, sentenceCase, shownPercent } from "../format";
 import {
   Badge,
@@ -28,6 +29,7 @@ export function AccountDialog() {
     <Dialog
       open={Boolean(account)}
       size="lg"
+      marker={shown ? <AccountDisc account={shown} /> : undefined}
       title={shown ? accountTitle(shown) : "Account"}
       description={sentenceCase(shown?.reason) || undefined}
       closeLabel="Close account"

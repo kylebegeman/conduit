@@ -18,52 +18,59 @@ everything that is not data inside a settings window.
 
 ## Content
 
-- Top bar: wordmark, freshness, search, a light/dark swap, Check usage (asks providers), Settings.
-  The page re-reads Conduit's cached state on its own, so there is no manual refresh.
-- Verdict heading in plain language, with the next reset in a sentence.
-- Pool board: one row per provider.
+- Top bar: wordmark, freshness, search, a light/dark swap, Check usage, Settings.
+- Hero band: a verdict sentence, four headline figures, and the allowance.
+- The allowance has four views the reader switches between: Dials, Bars, Cells, Timeline.
 - Tabs: Accounts, Models, Resets, Traffic, Activity.
 - Settings window: General, Routing, Clients, Connect, Customize, About.
 
 ## Constraints
 
-- Must not be overwhelming: one data view at a time, detail in dialogs.
-- Unknown and stale readings are shown as such, never as zero.
+- Second round of direction, in the user's words: the first build was "pretty bland, kind
+  of like it's just a wall of text"; "Not a fan of the card structures. I think cards are
+  overused"; "allow you to view it as dials, view it as bar graphs, view it as other
+  different items ... and let the user choose between them"; "more rich visually"; with
+  Switchboard's dashboard as the example of richness.
+- No boxed panels on the page. Zones are told apart by the band, space and hairlines.
+- Unknown and stale readings are shown as such, never as zero. A signed-out account is
+  shown as off, not as empty.
 - Refresh never contacts a provider; Check usage is the only action that does.
-- Tabs, their order, accent color, appearance and density are runtime-customizable.
-- The accent color is the user's choice. Purple is the default. (Asked for during the build.)
-- A single header button swaps light and dark. The theme follows the system until it is
-  pressed. (Asked for during the build.)
+- The accent color, allowance view, top band, tabs, appearance and density are
+  runtime-customizable. Purple is the default accent.
+- A single header button swaps light and dark; the theme follows the system until pressed.
 - No decorative accent lines on edges. No em dashes in copy.
 
 ## Direction contract
 
-THESIS: The pool, read in one look. The page owns one idea, allowance drawn as cells:
-each provider is a row, each account a cell in burn order, filled by what it has left.
-It refuses the category default of a KPI card grid beside a sidebar of eleven views.
+THESIS: The allowance as instruments. The top of the page is one dark band where every
+account is drawn, not listed: a gauge, a column, a cell or a lane, the reader's choice.
+It refuses both the card grid of its predecessor and the text table it first shipped as.
 
-OWN-WORLD: Iris, copied in. An accent the user chooses (plum by default) on softly gray
-shell surfaces with paper panels, neutral hairline boundaries, 12px radii, one friendly
-geometric sans throughout, sliding-pill tabs and segmented controls. State colors appear
-only where state exists.
+OWN-WORLD: Iris, copied in. A full-width dark band (Iris's own dark theme, nested) with a
+wash of the chosen accent; below it the page in the reader's theme. Two data colors: the
+accent for the weekly allowance, Iris's ember for the 5-hour window. Identity discs in the
+Iris identity ramp (purple, red, orange, gold) per provider. Large numerals in one
+geometric sans, neutral hairlines, no boxes. State colors only where state exists.
 
-STORY: The visitor learns how much is left per provider, sees which account is burning
-and what resets next, then opens one tab for detail or Settings to change the rules.
+STORY: The visitor reads the verdict and four figures, sees every account's allowance at
+once in the view they prefer, spots the one being burned, then opens a tab for detail or
+Settings to change the rules.
 
-FIRST VIEWPORT: A 60px top bar: wordmark left; freshness, search, the light/dark swap,
-Check usage and a labelled Settings button right. Below it a plain-language verdict heading with the
-next reset in a sentence. Then the pool board: one aligned row per provider with its
-name, the cell bar, percent left this week and the burning account. Then the tab row and
-the first rows of the active table. Primary action: Settings, top right. Signature
-interaction: choosing a board row scopes every tab to that provider.
+FIRST VIEWPORT: A 60px top bar and the hero share one dark band. Left, the verdict at
+40px with one line of detail; right, four headline figures parted by hairlines. Under a
+rule, "Allowance left" with a legend and the view switch (Dials, Bars, Cells, Timeline),
+then the drawing: providers side by side, each with its identity disc, name and pooled
+figure over one drawing per account. Below the band, the tab row and the first table
+rows on the open page. Primary action: Settings, top right. Signature interaction: the
+view switch redraws the allowance; a provider's heading scopes every tab to it.
 
-FORM: Summary plus tabs with a T3-style settings window. seed: none (pinned) "a nice
-full screen single-page landing page", "a single dashboard page with really simple, nice
-tab at the top", "a new modal window, kind of like we have settings in T3", "use the
-Iris design system by copying the CSS and components we want over".
+FORM: Band of instruments over open tables, with a view switch. seed: none (pinned) "view
+it as dials, view it as bar graphs, view it as other different items ... and let the user
+choose between them", "Not a fan of the card structures", "more rich visually", "similar
+to Switchboard where we have different view options".
 
 FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance
 
 ## Open
 
-- No logo or mark exists; the wordmark is set in type.
+- No logo or mark beyond the drawn Conduit mark; the wordmark is set in type.

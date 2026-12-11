@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { ProviderDisc } from "../components/Identity";
 import { RowLine, RowList, useNarrow } from "../components/RowList";
 import { PROVIDER_ORDER, formatUntil, modelState, plural, providerLabel } from "../format";
 import { DataTable, EmptyState, Icon, SearchField, StatusLabel, type DataColumn } from "../iris/react";
@@ -35,7 +36,16 @@ export function ModelsTab() {
         </button>
       ),
     },
-    { id: "provider", label: "Provider", render: (model) => providerLabel(model.provider) },
+    {
+      id: "provider",
+      label: "Provider",
+      render: (model) => (
+        <span className="cd-who">
+          <ProviderDisc provider={model.provider} size="sm" />
+          {providerLabel(model.provider)}
+        </span>
+      ),
+    },
     {
       id: "state",
       label: "State",

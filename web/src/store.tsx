@@ -129,7 +129,7 @@ export function ConduitProvider({
   const layout = useMemo(() => draftLayout ?? normalizeLayout(data?.ui.layout), [draftLayout, data?.ui.layout]);
   useEffect(() => applyLayout(layout), [layout]);
 
-  const pools = useMemo(() => (data ? buildPools(data.pool.accounts) : []), [data]);
+  const pools = useMemo(() => (data ? buildPools(data.pool.accounts, now) : []), [data, now]);
   const verdict = useMemo<Verdict>(
     () => (data ? buildVerdict(data, pools, now) : { tone: "unknown", headline: "", detail: "" }),
     [data, pools, now],

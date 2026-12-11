@@ -84,12 +84,12 @@ docker run --rm -p 127.0.0.1:8317:8317 -p 127.0.0.1:8318:8318 \
 
 One page, served by the same binary at `http://127.0.0.1:8318/`. It answers "how much is left" before you click anything:
 
-- **A verdict in a sentence**: "Everything is ready", or what needs you and when it clears.
-- **The pool board**: one row per provider. Each account is a cell, drawn left to right in burn order and filled by what it has left, with the account being burned marked. Choose a provider to narrow everything below to it.
+- **A verdict in a sentence**: "Everything is ready", or what needs you and when it clears, beside four headline figures: accounts ready, the next reset, allowance about to go unused, and your credit reserve.
+- **The allowance, drawn the way you like**: switch between **Dials** (a gauge per account, weekly outside and 5-hour inside), **Bars**, **Cells** (each provider as a row of cells in burn order) and a **Timeline** of the week's resets. The account being burned is drawn at full strength. Choose a provider to narrow everything below to it.
 - **Five tabs, one view at a time**: **Accounts** (burn order and why), **Models** (what can run, and which account serves it), **Resets** (what refills when, and what would go unused), **Traffic** (requests, latency, cache use and usage by thread, never prompts) and **Activity**.
 - **A Settings window** for everything that is not data: appearance, routing rules with preview before save, clients and budgets, connection recipes, theme files and an anonymized snapshot for bug reports.
 
-`Cmd+K` (`Ctrl+K`) jumps to any tab, setting, account or model. Every view has an address, such as `?tab=traffic&provider=claude` or `?settings=routing`.
+`Cmd+K` (`Ctrl+K`) jumps to any tab, view, setting, account or model. Every view has an address, such as `?tab=traffic&provider=claude` or `?settings=routing`.
 
 The look is [Iris](./web/src/iris/NOTICE.md), copied into this repository, with light and dark themes and an accent color you choose. Purple is the default.
 
@@ -97,11 +97,11 @@ The look is [Iris](./web/src/iris/NOTICE.md), copied into this repository, with 
 
 Edit plain files in `~/.config/conduit/ui/` (or use **Settings**) and reload. No rebuild:
 
-- `layout.json`: title, theme (`system`, `light`, `dark`), accent color (`plum`, `cobalt`, or any `#rrggbb`), density, allowance shown as left or used, and which tabs appear in what order.
+- `layout.json`: title, theme (`system`, `light`, `dark`), accent color (`plum`, `cobalt`, or any `#rrggbb`), allowance view (`dials`, `bars`, `cells`, `timeline`), density, allowance shown as left or used, and which tabs appear in what order.
 - `theme.css`: override any design token, such as `--iris-accent`, `--iris-radius` or `--iris-font-body`.
 - `custom.css`: any other CSS, loaded last.
 
-To change the dashboard itself, see [web/AGENT_GUIDE.md](./web/AGENT_GUIDE.md). A new tab or settings section is one file plus one line.
+To change the dashboard itself, see [web/AGENT_GUIDE.md](./web/AGENT_GUIDE.md). A new tab, allowance view or settings section is one file plus a line or two.
 
 ---
 

@@ -206,6 +206,8 @@ export interface ActivityEvent {
 
 export type Appearance = "system" | "light" | "dark";
 export type Density = "comfortable" | "compact";
+/** How the allowance is drawn at the top of the page. */
+export type AllowanceView = "dials" | "bars" | "cells" | "timeline";
 
 /** Mirrors internal/ui LayoutConfig, saved as ~/.config/conduit/ui/layout.json. */
 export interface LayoutConfig {
@@ -215,6 +217,10 @@ export interface LayoutConfig {
   /** "plum" or "cobalt" (Iris's own palettes), or any color as #rrggbb. */
   accent: string;
   density: Density;
+  /** Which drawing of the allowance leads the page. */
+  view: AllowanceView;
+  /** The top of the page as a dark band in either theme ("dark"), or following the theme ("match"). */
+  masthead: "dark" | "match";
   /** Show allowance as what is left (true) or what is used (false). */
   showRemaining: boolean;
   /** Tab ids in display order. Unknown ids are ignored; missing ones are appended. */

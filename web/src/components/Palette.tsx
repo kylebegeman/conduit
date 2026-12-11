@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { accountTitle, providerLabel } from "../format";
 import { CommandPalette, Icon, useMediaQuery, type CommandPaletteItem } from "../iris/react";
-import { visibleTabs } from "../prefs";
+import { VIEWS, visibleTabs } from "../prefs";
 import { SETTINGS } from "../settings";
 import { useConduit } from "../store";
 import { TABS } from "../tabs";
@@ -47,6 +47,13 @@ export function Palette() {
         icon: <Icon name="refresh-cw" size={16} />,
         onSelect: () => void conduit.checkUsage(),
       },
+      ...VIEWS.filter((view) => view.id !== layout.view).map((view) => ({
+        id: `view:${view.id}`,
+        group: "Allowance view",
+        label: `Show allowance as ${view.label.toLowerCase()}`,
+        description: view.description,
+        onSelect: () => void conduit.saveLayout({ ...layout, view: view.id }),
+      })),
       {
         id: "action:theme",
         group: "Actions",

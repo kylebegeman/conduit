@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { AccountDisc } from "../components/Identity";
 import { Meter } from "../components/Meter";
 import { Figure, RowLine, RowList, useNarrow } from "../components/RowList";
 import { accountTitle, formatUntil, formatWhen, plural } from "../format";
@@ -40,9 +41,12 @@ export function ResetsTab() {
       id: "account",
       label: "Account",
       render: (reset) => (
-        <button type="button" className="cd-rowlink" onClick={() => openAccount(reset.account.id)}>
-          {accountTitle(reset.account)}
-        </button>
+        <span className="cd-who">
+          <AccountDisc account={reset.account} size="sm" />
+          <button type="button" className="cd-rowlink" onClick={() => openAccount(reset.account.id)}>
+            {accountTitle(reset.account)}
+          </button>
+        </span>
       ),
     },
     {

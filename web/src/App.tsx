@@ -1,8 +1,7 @@
 import { useEffect, useRef } from "react";
 import { Palette } from "./components/Palette";
-import { PoolBoard } from "./components/PoolBoard";
+import { Hero } from "./components/Hero";
 import { TopBar } from "./components/TopBar";
-import { Verdict } from "./components/Verdict";
 import { AccountDialog } from "./dialogs/AccountDialog";
 import { ModelDialog } from "./dialogs/ModelDialog";
 import { providerLabel } from "./format";
@@ -15,9 +14,9 @@ import { TABS } from "./tabs";
 
 /**
  * The whole dashboard is this one page:
- *   TopBar      name, freshness, Check usage, Settings
- *   Verdict     the answer in a sentence
- *   PoolBoard   what is left, one row per provider
+ *   TopBar      name, freshness, search, theme, Check usage, Settings
+ *   Hero        the band read in one look: verdict, headline figures, and the allowance
+ *               drawn as dials, bars, cells or a timeline (see components/Allowance.tsx)
  *   Tabs        one data view at a time (see tabs/index.ts)
  * Everything else lives in the Settings window (see settings/index.ts).
  */
@@ -25,9 +24,8 @@ export function App() {
   return (
     <ConduitProvider loading={<Loading />} failed={(message, retry) => <Unreachable message={message} retry={retry} />}>
       <TopBar />
+      <Hero />
       <main className="cd-page">
-        <Verdict />
-        <PoolBoard />
         <DataTabs />
       </main>
       <AccountDialog />
@@ -123,9 +121,7 @@ function Loading() {
     <main className="cd-page cd-page-loading" aria-busy="true" aria-label="Loading Conduit">
       <Skeleton width="min(420px, 70%)" height="34px" />
       <Skeleton width="min(620px, 90%)" height="16px" />
-      <div className="cd-board cd-board-loading">
-        <Skeleton lines={4} height="44px" />
-      </div>
+      <Skeleton lines={4} height="44px" />
       <Skeleton lines={5} height="20px" />
     </main>
   );

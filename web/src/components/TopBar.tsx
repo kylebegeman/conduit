@@ -1,6 +1,7 @@
 import { formatAgo } from "../format";
 import { Badge, Button, Icon, IconButton, Tooltip, useMediaQuery } from "../iris/react";
 import { useConduit } from "../store";
+import { bandProps } from "./Hero";
 import { Mark } from "./Mark";
 
 /** The bar across the top: the name, how fresh the readings are, and the actions. */
@@ -18,7 +19,7 @@ export function TopBar() {
       ? `Usage checked ${formatAgo(health.lastSuccessAt, now)}`
       : "Usage checks are off";
   return (
-    <header className="cd-bar">
+    <header {...bandProps(layout, "cd-bar")}>
       <div className="cd-bar-inner">
         <div className="cd-brand">
           <Mark />

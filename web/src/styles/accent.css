@@ -13,7 +13,9 @@
    Plum and cobalt are Iris's own palettes and never pass through this file. A browser
    without relative colors or light-dark() skips it and keeps plum. */
 @supports (color: oklch(from red l c h)) and (color: light-dark(red, blue)) {
-  :root[data-accent="custom"] {
+  /* The dark band at the top of the page is its own Iris theme scope, so it is named too. */
+  :root[data-accent="custom"],
+  :root[data-accent="custom"] .iris-theme {
     /* The accent itself: dark enough for white text in light, a clear tint in dark. */
     --iris-accent: light-dark(
       oklch(from var(--cd-accent) clamp(0.3, l, 0.47) min(c, 0.19) h),

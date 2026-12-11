@@ -1,5 +1,5 @@
 // Layout preferences: how the saved layout.json becomes what is on screen.
-import type { LayoutConfig } from "./types";
+import type { AllowanceView, LayoutConfig } from "./types";
 
 /**
  * The accent colors offered in Settings. Plum and cobalt are Iris's own palettes; the rest
@@ -15,6 +15,14 @@ export const ACCENTS: readonly { value: string; label: string; color: string }[]
   { value: "#3f434c", label: "Graphite", color: "#3f434c" },
 ];
 
+/** The ways the allowance can be drawn. The components live in src/views/. */
+export const VIEWS: readonly { id: AllowanceView; label: string; description: string }[] = [
+  { id: "dials", label: "Dials", description: "A gauge per account: weekly outside, 5-hour inside" },
+  { id: "bars", label: "Bars", description: "Columns per account on one baseline" },
+  { id: "cells", label: "Cells", description: "Each provider as a row of cells in burn order" },
+  { id: "timeline", label: "Timeline", description: "When each window resets across the next week" },
+];
+
 export const isHexColor = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
 
 export const DEFAULT_LAYOUT: LayoutConfig = {
@@ -23,6 +31,8 @@ export const DEFAULT_LAYOUT: LayoutConfig = {
   appearance: "system",
   accent: "plum",
   density: "comfortable",
+  view: "dials",
+  masthead: "dark",
   showRemaining: true,
   tabs: [],
   hiddenTabs: [],
@@ -35,6 +45,8 @@ export function normalizeLayout(input: Partial<LayoutConfig> | null | undefined)
   if (!["system", "light", "dark"].includes(layout.appearance)) layout.appearance = "system";
   if (layout.accent !== "plum" && layout.accent !== "cobalt" && !isHexColor(layout.accent)) layout.accent = "plum";
   if (!["comfortable", "compact"].includes(layout.density)) layout.density = "comfortable";
+  if (!VIEWS.some((view) => view.id === layout.view)) layout.view = "dials";
+  if (layout.masthead !== "match") layout.masthead = "dark";
   if (!Array.isArray(layout.tabs)) layout.tabs = [];
   if (!Array.isArray(layout.hiddenTabs)) layout.hiddenTabs = [];
   if (typeof layout.title !== "string" || !layout.title.trim()) layout.title = DEFAULT_LAYOUT.title;

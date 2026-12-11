@@ -12,40 +12,71 @@
   --cd-page-max: 1240px;
   --cd-gutter: clamp(16px, 4vw, 40px);
   --cd-bar-h: 60px;
-  --cd-page-gap: 28px;
 
   /* Type scale. Fixed sizes: a working screen does not grow with the window. */
-  --cd-t-verdict: 32px;
+  --cd-t-verdict: 40px;
+  --cd-t-kpi: 30px;
   --cd-t-figure: 26px;
+  --cd-t-dial: 28px;
+  --cd-t-section: 18px;
   --cd-t-brand: 17px;
-  --cd-t-name: 16px;
+  --cd-t-name: 15px;
   --cd-t-stat: 22px;
   --cd-t-stat-phone: 19px;
   --cd-t-code: 12.5px;
 
-  /* The pool board */
+  /* The drawings */
+  --cd-dial-size: 116px;
+  --cd-dial-stroke: 9;
+  --cd-dial-stroke-inner: 6;
+  --cd-plot-h: 150px;
+  --cd-column-w: 26px;
+  --cd-column-w-thin: 11px;
   --cd-row-pad: 16px;
-  --cd-row-radius: 13px;
-  /* Cells are blocks, not thin bars: the board is the one drawing on the page. */
+  --cd-row-radius: 14px;
   --cd-cell-h: 20px;
   --cd-cell-radius: 6px;
   --cd-cell-gap: 4px;
-  --cd-cell-track: var(--iris-ui-panel-2);
-  /* Accounts waiting their turn are drawn quieter than the one being burned, but stay
-     at least 3:1 against the empty track for every preset, in either theme. */
-  --cd-cell-fill: color-mix(in oklab, var(--iris-ui-accent) 76%, var(--iris-ui-panel-2));
-  --cd-cell-fill-burning: var(--iris-ui-accent);
-  --cd-cell-fill-low: var(--iris-ui-warn);
+  --cd-lane-h: 28px;
 
   /* Table meters */
   --cd-meter-w: 72px;
   --cd-meter-h: 6px;
 }
 
+/* Colors that are built from Iris's. They are declared on every scope that changes the
+   palette or the surface (the page, a nested Iris theme, the band at the top), so each
+   works them out from its own colors. */
+:root,
+.iris-theme,
+.cd-band {
+  /* The empty part of any drawing. */
+  --cd-track: var(--iris-ui-panel-2);
+  /* The weekly allowance: full strength for the account being burned, quieter for those
+     waiting, and still at least 3:1 against the track. */
+  --cd-weekly: var(--iris-ui-accent);
+  --cd-weekly-quiet: color-mix(in oklab, var(--iris-ui-accent) 82%, var(--cd-track));
+  /* The 5-hour window: Iris's ember, the accent's companion. */
+  --cd-session: var(--iris-ember);
+  --cd-session-quiet: color-mix(in oklab, var(--iris-ember) 92%, var(--cd-track));
+  /* Nearly gone. */
+  --cd-critical: var(--iris-ui-danger);
+
+  /* Kept for the cells view and for older overrides. */
+  --cd-cell-track: var(--cd-track);
+  --cd-cell-fill: var(--cd-weekly-quiet);
+  --cd-cell-fill-burning: var(--cd-weekly);
+  --cd-cell-fill-low: var(--cd-critical);
+}
+
 :root[data-density="compact"] {
-  --cd-page-gap: 20px;
-  --cd-t-verdict: 26px;
+  --cd-t-verdict: 32px;
+  --cd-t-kpi: 24px;
   --cd-t-figure: 22px;
+  --cd-t-dial: 24px;
+  --cd-dial-size: 98px;
+  --cd-plot-h: 118px;
   --cd-row-pad: 10px;
   --cd-cell-h: 14px;
+  --cd-lane-h: 24px;
 }

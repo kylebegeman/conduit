@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Icon, IconButton, SegmentedControl, SettingsRow, SettingsSection, Switch } from "../iris/react";
-import { orderedTabs, visibleTabs } from "../prefs";
+import { VIEWS, orderedTabs, visibleTabs } from "../prefs";
 import { useConduit } from "../store";
 import { AccentPicker } from "./AccentPicker";
 import { TABS } from "../tabs";
@@ -56,6 +56,31 @@ export function GeneralSettings() {
         >
           <AccentPicker value={layout.accent} onChange={(accent) => set({ accent })} />
         </SettingsRow>
+        <SettingsRow title="Allowance view" description="How the allowance is drawn at the top of the page. The same switch sits beside it there.">
+          <SegmentedControl
+            label="Allowance view"
+            value={layout.view}
+            fit="content"
+            options={VIEWS.map((view) => ({ value: view.id, label: view.label }))}
+            onChange={(view) => set({ view })}
+          />
+        </SettingsRow>
+        <SettingsRow
+          title="Top band"
+          description="Keep the top of the page dark in either theme, or let it follow the theme."
+          control={
+            <SegmentedControl
+              label="Top band"
+              value={layout.masthead}
+              fit="content"
+              options={[
+                { value: "dark", label: "Always dark" },
+                { value: "match", label: "Match theme" },
+              ]}
+              onChange={(masthead) => set({ masthead })}
+            />
+          }
+        />
         <SettingsRow
           title="Density"
           description="Compact fits more rows on screen."

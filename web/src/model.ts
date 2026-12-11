@@ -4,8 +4,11 @@ import {
   PROVIDER_ORDER,
   accountShortName,
   accountTitle,
+  formatCount,
   formatDuration,
   formatPercent,
+  formatShort,
+  formatTokens,
   plural,
   providerLabel,
 } from "./format";
@@ -23,12 +26,27 @@ export interface PoolCell {
   weeklyLeft: number | null;
   /** Percent of the 5-hour window left, or null when the provider has none or it is unread. */
   sessionLeft: number | null;
+  weeklyResetAt: number | null;
+  sessionResetAt: number | null;
+  /**
+   * How much of the window's time is still ahead, 0 to 100, or null when unknown. Set beside
+   * the allowance left, it says whether the allowance will outlast the window.
+   */
+  weeklyTimeLeft: number | null;
+  sessionTimeLeft: number | null;
   /** True for the account new work is being sent to. */
   burning: boolean;
   /** True for the account whose paid credits are carrying a provider with nothing ready. */
   carrying: boolean;
   tone: CellTone;
 }
+
+/** The two windows every view draws, by length. */
+export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+export const SESSION_MS = 5 * 60 * 60 * 1000;
+
+const timeLeft = (resetsAt: number | null | undefined, length: number, now: number) =>
+  resetsAt ? Math.min(100, Math.max(0, ((resetsAt - now) / length) * 100)) : null;
 
 /** A provider's accounts in burn order, with what is left across them. */
 export interface ProviderPool {
@@ -93,7 +111,7 @@ function cellTone(account: AccountStatus, weeklyLeft: number | null): CellTone {
 }
 
 /** Accounts grouped by provider, each group in the order Conduit will burn them. */
-export function buildPools(accounts: readonly AccountStatus[]): ProviderPool[] {
+export function buildPools(accounts: readonly AccountStatus[], now = Date.now()): ProviderPool[] {
   const providers = [...new Set(accounts.map((account) => account.provider))].sort(
     (a, b) => rank(a) - rank(b) || a.localeCompare(b),
   );
@@ -108,17 +126,23 @@ export function buildPools(accounts: readonly AccountStatus[]): ProviderPool[] {
       : (ordered.find((account) => account.state === "credits" && usable(account)) ?? null);
     const cells = ordered.map<PoolCell>((account) => {
       const weeklyLeft = isBlocked(account) ? 0 : left(account.usage?.weekly?.usedPercent);
+      const weeklyResetAt = account.usage?.weekly?.resetsAt ?? null;
+      const sessionResetAt = account.usage?.session?.resetsAt ?? null;
       return {
         account,
         weeklyLeft,
         sessionLeft: left(account.usage?.session?.usedPercent),
+        weeklyResetAt,
+        sessionResetAt,
+        weeklyTimeLeft: timeLeft(weeklyResetAt, WEEK_MS, now),
+        sessionTimeLeft: timeLeft(sessionResetAt, SESSION_MS, now),
         burning: account === burningAccount,
         carrying: account === creditAccount,
         tone: cellTone(account, weeklyLeft),
       };
     });
     const known = cells.filter((cell) => cell.weeklyLeft !== null);
-    const resets = upcomingResets(ordered, []);
+    const resets = upcomingResets(ordered, [], now);
     return {
       provider,
       label: providerLabel(provider),
@@ -286,3 +310,87 @@ export function accountLabel(data: DashboardPayload, idOrName: string | undefine
   if (!account) return idOrName ? idOrName.replace(/\.json$/, "") : "None";
   return short ? accountShortName(account) : accountTitle(account);
 }
+
+/** One of the headline figures under the verdict. */
+export interface Kpi {
+  id: string;
+  label: string;
+  value: string;
+  /** Set in smaller type after the value, such as "/ 8". */
+  unit?: string;
+  caption: string;
+  tone?: "warn" | "danger";
+}
+
+/** The four figures worth a glance: who is usable, what resets next, what is about to be lost, what is in reserve. */
+export function buildKpis(data: DashboardPayload, pools: readonly ProviderPool[], now = Date.now()): Kpi[] {
+  const accounts = data.pool.accounts;
+  const usable = accounts.filter((account) => account.state === "ready" && !isBlocked(account) && !isHeld(account));
+  const troubled = accounts.length - usable.length;
+  const next = upcomingResets(accounts, data.resetWindows, now)[0];
+  const expiring = upcomingResets(accounts, data.resetWindows, now)
+    .filter((reset) => reset.expiring)
+    .sort((a, b) => b.unused - a.unused);
+  const credits = accounts
+    .map((account) => account.usage?.credits)
+    .filter((credit) => credit && !credit.unlimited && typeof credit.balance === "number");
+  const requests = Object.values(data.ledger.clients).reduce((sum, client) => sum + client.requests, 0);
+  const tokens = Object.values(data.ledger.clients).reduce((sum, client) => sum + client.tokens, 0);
+
+  return [
+    {
+      id: "ready",
+      label: "Ready on plan",
+      value: String(usable.length),
+      unit: `/ ${accounts.length}`,
+      caption: troubled ? `${troubled} on credits, held or signed out` : "Every account is on its plan allowance",
+      tone: usable.length === 0 && accounts.length ? "danger" : troubled ? "warn" : undefined,
+    },
+    {
+      id: "next",
+      label: "Next reset",
+      value: next ? formatShort(next.at, now) : "None",
+      caption: next
+        ? `${accountTitle(next.account)}, ${next.kind === "scoped" ? `${next.window} limit` : next.window.toLowerCase()}`
+        : "No reset time known yet",
+    },
+    {
+      id: "expiring",
+      label: "Use it or lose it",
+      value: String(expiring.length),
+      unit: expiring.length === 1 ? "window" : "windows",
+      caption: expiring[0]
+        ? `${Math.round(expiring[0].unused)}% unused on ${accountTitle(expiring[0].account)}`
+        : "Nothing is about to go unused",
+      tone: expiring.length ? "warn" : undefined,
+    },
+    credits.length
+      ? {
+          id: "credits",
+          label: "Credit reserve",
+          value: formatCount(Math.round(credits.reduce((sum, credit) => sum + (credit?.balance ?? 0), 0))),
+          caption: `Across ${plural(credits.length, "account")}, spent only by rule`,
+        }
+      : {
+          id: "today",
+          label: "Requests today",
+          value: formatCount(requests),
+          caption: `${formatTokens(tokens)} tokens through the gateway`,
+        },
+  ];
+}
+
+/** Initials for an identity disc: "Pro Max" gives "PM", "Pro #2" gives "P2", "Studio" gives "S". */
+export function initials(name: string): string {
+  const words = name.replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
+  if (words.length === 0) return "?";
+  if (words.length === 1) return words[0]![0]!.toUpperCase();
+  return (words[0]![0]! + words[1]![0]!).toUpperCase();
+}
+
+/** Where a provider sits in the fixed provider order, for its identity color. */
+export function providerIndex(provider: Provider): number {
+  const index = PROVIDER_ORDER.indexOf(provider);
+  return index < 0 ? PROVIDER_ORDER.length - 1 : index;
+}
+

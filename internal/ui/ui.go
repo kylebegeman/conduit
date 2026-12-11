@@ -35,6 +35,8 @@ type LayoutConfig struct {
 	Appearance    string   `json:"appearance"`    // system | light | dark
 	Accent        string   `json:"accent"`        // plum | cobalt | any color as #rrggbb
 	Density       string   `json:"density"`       // comfortable | compact
+	View          string   `json:"view"`          // dials | bars | cells | timeline
+	Masthead      string   `json:"masthead"`      // dark | match
 	ShowRemaining bool     `json:"showRemaining"` // allowance left (true) or used (false)
 	Tabs          []string `json:"tabs"`          // tab IDs in display order
 	HiddenTabs    []string `json:"hiddenTabs"`    // tab IDs left off the page
@@ -49,6 +51,8 @@ func DefaultLayout() LayoutConfig {
 		Appearance:    "system",
 		Accent:        "plum",
 		Density:       "comfortable",
+		View:          "dials",
+		Masthead:      "dark",
 		ShowRemaining: true,
 		Tabs:          []string{"accounts", "models", "resets", "traffic", "activity"},
 		HiddenTabs:    []string{},
@@ -243,6 +247,15 @@ func normalizeLayout(in LayoutConfig) LayoutConfig {
 	}
 	if in.Density != "compact" && in.Density != "comfortable" {
 		in.Density = def.Density
+	}
+	// View names are owned by the dashboard (web/src/prefs.ts), like tab IDs: keep any
+	// short name, so a newer dashboard's views survive an older server.
+	in.View = strings.TrimSpace(in.View)
+	if in.View == "" || len(in.View) > maxLayoutTabName {
+		in.View = def.View
+	}
+	if in.Masthead != "dark" && in.Masthead != "match" {
+		in.Masthead = def.Masthead
 	}
 	in.Tabs = cleanTabIDs(in.Tabs)
 	if len(in.Tabs) == 0 {

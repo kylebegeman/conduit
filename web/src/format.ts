@@ -95,6 +95,17 @@ export function formatUntil(at: number | null | undefined, now = Date.now()): st
   return `in ${Math.round(hours / 24)}d`;
 }
 
+/** The bare distance to a time, for large figures: "52m", "18h", "4d". */
+export function formatShort(at: number | null | undefined, now = Date.now()): string {
+  if (!at) return "Unknown";
+  const minutes = Math.round((at - now) / 60_000);
+  if (minutes <= 0) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours}h`;
+  return `${Math.round(hours / 24)}d`;
+}
+
 /** "52 minutes", "18 hours", "4 days", for use inside a sentence. */
 export function formatDuration(at: number | null | undefined, now = Date.now()): string {
   if (!at) return "an unknown time";

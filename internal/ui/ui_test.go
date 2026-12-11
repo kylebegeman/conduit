@@ -47,12 +47,15 @@ func TestNormalizeLayoutRepairsBadValues(t *testing.T) {
 		Appearance: "neon",
 		Accent:     "teal; background:url(x)",
 		Density:    "huge",
+		View:       "  ",
+		Masthead:   "neon",
 		Tabs:       []string{" traffic ", "traffic", "", "future-tab", string(long)},
 		HiddenTabs: nil,
 		DefaultTab: "",
 	})
 	def := DefaultLayout()
-	if got.Title != def.Title || got.Appearance != def.Appearance || got.Accent != def.Accent || got.Density != def.Density {
+	if got.Title != def.Title || got.Appearance != def.Appearance || got.Accent != def.Accent || got.Density != def.Density ||
+		got.View != def.View || got.Masthead != def.Masthead {
 		t.Fatalf("bad values were not repaired: %+v", got)
 	}
 	// Unknown tab IDs are kept: the dashboard, not the server, decides which tabs exist.
@@ -72,6 +75,8 @@ func TestSaveOverridesRoundTrips(t *testing.T) {
 	manager := NewManager(dir)
 	layout := DefaultLayout()
 	layout.Accent = "#0f766e"
+	layout.View = "timeline"
+	layout.Masthead = "match"
 	layout.Tabs = []string{"traffic", "accounts"}
 	layout.HiddenTabs = []string{"activity"}
 	theme := ":root { --iris-accent: #0a6b5c; }"

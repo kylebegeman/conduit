@@ -1,4 +1,5 @@
 import { useMemo, type ReactNode } from "react";
+import { AccountDisc } from "../components/Identity";
 import { Figure, RowLine, RowList, useNarrow } from "../components/RowList";
 import { accountState, accountTitle, formatPercent, formatUntil, plural, sentenceCase, shownPercent } from "../format";
 import { Badge, Button, DataTable, EmptyState, Icon, StatusLabel, type DataColumn } from "../iris/react";
@@ -92,9 +93,12 @@ export function AccountsTab() {
       id: "account",
       label: "Account",
       render: (row) => (
-        <div className="cd-cellstack">
-          {name(row)}
-          {note(row) ? <span className="cd-subtle">{note(row)}</span> : null}
+        <div className="cd-who">
+          <AccountDisc account={row.account} />
+          <div className="cd-cellstack">
+            {name(row)}
+            {note(row) ? <span className="cd-subtle">{note(row)}</span> : null}
+          </div>
         </div>
       ),
     },
@@ -128,7 +132,15 @@ export function AccountsTab() {
         <RowList label="Accounts in burn order" rows={rows} rowKey={(row) => row.account.id} empty={null}>
           {(row) => (
             <>
-              <RowLine start={name(row)} end={state(row)} />
+              <RowLine
+                start={
+                  <span className="cd-who">
+                    <AccountDisc account={row.account} size="sm" />
+                    {name(row)}
+                  </span>
+                }
+                end={state(row)}
+              />
               <RowLine
                 start={
                   <>

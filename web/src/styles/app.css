@@ -1,6 +1,8 @@
-/* Conduit's layout. Components and colors come from Iris; these rules only place things.
-   Classes are prefixed cd- and grouped in page order: document, top bar, verdict,
-   pool board, tabs and panels, table cells, dialogs, settings, states. */
+/* Conduit's layout. Components and colors come from Iris; these rules place things and
+   draw the allowance. Nothing on this page sits in a box: zones are told apart by the band
+   at the top, by space, and by hairlines. Classes are prefixed cd- and grouped in page
+   order: document, band and top bar, hero, allowance views, tabs and tables, table cells,
+   dialogs, settings, states. */
 
 /* ---------- Document ---------- */
 
@@ -29,13 +31,31 @@ body {
   white-space: nowrap;
 }
 
+/* ---------- The band ---------- */
+
+/* The top bar and the hero share one surface. Set to "dark" it is a nested Iris dark theme,
+   so everything inside restyles itself; set to "match" it follows the page. */
+.cd-band {
+  background-color: var(--cd-band-bg);
+  color: var(--iris-ui-text);
+  /* The empty part of a drawing is cut from the band's own surface, so it shows on either. */
+  --cd-track: color-mix(in oklab, var(--iris-ui-text) 14%, var(--cd-band-bg));
+}
+.cd-band[data-band="dark"] {
+  --cd-band-bg: var(--iris-band);
+}
+.cd-band[data-band="match"] {
+  --cd-band-bg: var(--iris-ui-shell);
+  /* On a light surface the track stays lighter, so every mark keeps 3:1 against it. */
+  --cd-track: color-mix(in oklab, var(--iris-ui-text) 8%, var(--cd-band-bg));
+}
+
 /* ---------- Top bar ---------- */
 
 .cd-bar {
   position: sticky;
   top: 0;
   z-index: 20;
-  background: var(--iris-ui-canvas);
   border-bottom: 1px solid var(--iris-ui-border);
 }
 .cd-bar-inner {
@@ -88,53 +108,534 @@ body {
   gap: 8px;
 }
 
-/* ---------- Page ---------- */
+/* ---------- Hero ---------- */
 
-.cd-page {
+/* A wash of the accent rises from the corner behind the verdict, so the band has depth
+   without a box or a border around anything in it. */
+.cd-hero {
+  background-image: radial-gradient(
+    110% 150% at 0% 0%,
+    color-mix(in oklab, var(--iris-ui-accent) 20%, transparent),
+    transparent 58%
+  );
+  border-bottom: 1px solid var(--iris-ui-border);
+}
+.cd-hero-inner {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--cd-page-gap);
+  gap: 30px;
   max-width: var(--cd-page-max);
   margin: 0 auto;
-  padding: 36px var(--cd-gutter) 72px;
+  padding: 38px var(--cd-gutter) 26px;
 }
-
-/* ---------- Verdict ---------- */
+.cd-hero-top {
+  display: grid;
+  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
+  align-items: end;
+  gap: 28px 48px;
+}
 
 .cd-verdict h1 {
   font-size: var(--cd-t-verdict);
   font-weight: 650;
-  line-height: 1.15;
-  letter-spacing: -0.022em;
+  line-height: 1.08;
+  letter-spacing: -0.028em;
   text-wrap: balance;
 }
 .cd-verdict-dot {
-  width: 10px;
-  height: 10px;
-  margin-right: 12px;
-  vertical-align: 0.12em;
+  width: 11px;
+  height: 11px;
+  margin-right: 14px;
+  vertical-align: 0.14em;
 }
 .cd-verdict p {
-  max-width: 76ch;
-  margin-top: 8px;
+  max-width: 62ch;
+  margin-top: 12px;
   color: var(--iris-ui-text-2);
   font-size: var(--iris-t-copy);
   line-height: 1.55;
   text-wrap: pretty;
 }
 
-/* ---------- Pool board ---------- */
+/* Four headline figures, set large, parted by hairlines rather than boxed. */
+.cd-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.cd-kpi {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 0 2px 20px;
+  border-left: 1px solid var(--iris-ui-border);
+}
+.cd-kpi dt {
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption);
+  font-weight: 600;
+}
+.cd-kpi dd {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.cd-kpi dd strong {
+  font-size: var(--cd-t-kpi);
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: -0.03em;
+}
+.cd-kpi dd span {
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-small);
+  font-weight: 600;
+}
+.cd-kpi .cd-kpi-caption {
+  display: block;
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption-sm);
+  line-height: 1.4;
+}
+.cd-kpi[data-tone="warn"] dd strong {
+  color: var(--iris-ui-warn);
+}
+.cd-kpi[data-tone="danger"] dd strong {
+  color: var(--iris-ui-danger);
+}
+
+/* ---------- Allowance ---------- */
+
+.cd-allowance {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding-top: 24px;
+  border-top: 1px solid var(--iris-ui-border);
+}
+.cd-allowance-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+.cd-allowance-head > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 22px;
+}
+.cd-allowance-head h2 {
+  margin: 0;
+  font-size: var(--cd-t-section);
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+.cd-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption-sm);
+}
+.cd-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cd-legend li::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--cd-weekly);
+}
+.cd-legend li[data-series="session"]::before {
+  background: var(--cd-session);
+}
+/* The tick that marks how much of the week itself is left. */
+.cd-legend li[data-series="pace"]::before {
+  width: 2px;
+  height: 11px;
+  border-radius: 1px;
+  background: var(--iris-ui-text);
+}
+
+/* A provider's heading, shared by every view: its disc and name, and what is left across it. */
+.cd-phead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  /* One height for every provider, so the drawings beneath line up across groups. */
+  min-height: 46px;
+}
+.cd-phead > .iris-tooltip-anchor,
+.cd-pool > .iris-tooltip-anchor {
+  display: flex;
+  min-width: 0;
+}
+.cd-phead-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: -6px -8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  transition: background-color var(--iris-ui-fast) var(--iris-ui-ease);
+}
+.cd-phead-name:hover {
+  background: var(--iris-ui-hover);
+}
+.cd-phead-name > span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.cd-phead-name strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--cd-t-name);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.cd-phead-name small {
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption-sm);
+}
+/* The small mark beside a provider's name: it filters the tabs, or clears the filter. */
+.cd-phead-name svg {
+  flex: none;
+  color: var(--iris-ui-text-2);
+  transition: color var(--iris-ui-fast) var(--iris-ui-ease);
+}
+.cd-phead-name:hover svg,
+.cd-phead-name[aria-pressed="true"] svg {
+  color: var(--iris-ui-accent-text);
+}
+.cd-phead-figure {
+  display: grid;
+  flex: none;
+  justify-items: end;
+  gap: 2px;
+  text-align: right;
+}
+.cd-phead-figure strong {
+  font-size: var(--cd-t-figure);
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: -0.025em;
+}
+.cd-phead-figure small {
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption-sm);
+}
+
+/* Providers side by side, each as wide as its accounts. Shared by dials and bars. */
+.cd-groups {
+  display: grid;
+  grid-template-columns: var(--cd-group-columns);
+  margin-inline: -22px;
+}
+.cd-group {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px 22px 6px;
+  border-radius: var(--cd-row-radius);
+  transition: background-color var(--iris-ui-fast) var(--iris-ui-ease);
+}
+/* The line between two providers. It is its own element, so it stays straight where the
+   group itself has rounded corners for its selected tint. */
+.cd-group + .cd-group::before,
+.cd-pool + .cd-pool::before,
+.cd-tl-group + .cd-tl-group::before {
+  content: "";
+  position: absolute;
+  background: var(--iris-ui-border);
+}
+.cd-group + .cd-group::before {
+  left: 0;
+  top: 10px;
+  bottom: 6px;
+  width: 1px;
+}
+.cd-pool + .cd-pool::before,
+.cd-tl-group + .cd-tl-group::before {
+  top: 0;
+  left: 18px;
+  right: 18px;
+  height: 1px;
+}
+/* The provider the tabs are narrowed to: a full tint, never an edge. */
+.cd-group[data-selected],
+.cd-pool[data-selected],
+.cd-tl-group[data-selected] {
+  background: var(--iris-ui-accent-weak);
+  --cd-track: color-mix(in oklab, var(--iris-ui-accent) 16%, var(--iris-ui-panel));
+  --iris-ui-text-2: color-mix(in oklab, var(--iris-ui-text) 76%, var(--iris-ui-accent));
+}
+.cd-group[data-selected]::before,
+.cd-group[data-selected] + .cd-group::before,
+.cd-pool[data-selected]::before,
+.cd-pool[data-selected] + .cd-pool::before,
+.cd-tl-group[data-selected]::before,
+.cd-tl-group[data-selected] + .cd-tl-group::before {
+  display: none;
+}
+.cd-group-items {
+  display: grid;
+  grid-template-columns: repeat(var(--cd-n), minmax(0, 1fr));
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cd-group-items > li,
+.cd-group-items .iris-tooltip-anchor {
+  display: flex;
+  min-width: 0;
+}
+.cd-group-items .iris-tooltip-anchor {
+  flex: 1;
+}
+/* One account: its drawing, its name, and a line on what it is doing. */
+.cd-slot {
+  display: grid;
+  flex: 1;
+  justify-items: center;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 4px 10px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  text-align: center;
+  transition: background-color var(--iris-ui-fast) var(--iris-ui-ease);
+}
+.cd-slot:hover {
+  background: var(--iris-ui-hover);
+}
+.cd-slot-name {
+  max-width: 100%;
+  margin-top: 8px;
+  overflow: hidden;
+  color: var(--iris-ui-text);
+  font-size: var(--iris-t-caption);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cd-slot-status {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cd-slot-status[data-tone="accent"],
+.cd-tl-name small[data-tone="accent"] {
+  color: var(--iris-ui-accent-text);
+  font-weight: 650;
+}
+.cd-slot-status[data-tone="warn"],
+.cd-tl-name small[data-tone="warn"] {
+  color: var(--iris-ui-warn);
+  font-weight: 600;
+}
+.cd-slot-status[data-tone="danger"],
+.cd-tl-name small[data-tone="danger"] {
+  color: var(--iris-ui-danger);
+  font-weight: 600;
+}
+
+/* ----- Dials ----- */
+
+.cd-dial {
+  position: relative;
+  display: block;
+  width: min(100%, var(--cd-dial-size));
+  aspect-ratio: 1;
+  /* The arc opens at the bottom, so the drawing can sit closer to the name beneath it. */
+  margin-bottom: -6%;
+}
+.cd-dial svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.cd-dial-track,
+.cd-dial-arc {
+  fill: none;
+  stroke-linecap: round;
+  stroke-width: var(--cd-dial-stroke);
+}
+.cd-dial-inner {
+  stroke-width: var(--cd-dial-stroke-inner);
+}
+.cd-dial-track {
+  stroke: var(--cd-track);
+}
+.cd-dial-arc {
+  stroke: var(--cd-weekly-quiet);
+  transition:
+    stroke-dasharray var(--iris-t-data) var(--iris-ease),
+    stroke var(--iris-t-slow) var(--iris-ease);
+}
+.cd-dial-arc[data-series="session"] {
+  stroke: var(--cd-session-quiet);
+}
+.cd-dial[data-burning] .cd-dial-arc[data-series="weekly"] {
+  stroke: var(--cd-weekly);
+}
+.cd-dial[data-burning] .cd-dial-arc[data-series="session"] {
+  stroke: var(--cd-session);
+}
+.cd-dial[data-tone="low"] .cd-dial-arc[data-series="weekly"] {
+  stroke: var(--cd-critical);
+}
+.cd-dial[data-carrying] .cd-dial-track:not(.cd-dial-inner) {
+  stroke: var(--iris-ui-warn);
+  opacity: 0.5;
+}
+.cd-dial[data-tone="blocked"] .cd-dial-track,
+.cd-dial[data-tone="unknown"] .cd-dial-track {
+  opacity: 0.55;
+}
+.cd-dial-pace {
+  stroke: var(--iris-ui-text);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.cd-dial-reading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding-bottom: 3%;
+}
+.cd-dial-reading strong {
+  font-size: var(--cd-t-dial);
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: -0.035em;
+}
+.cd-dial-reading small {
+  margin-top: 0.5em;
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption);
+  font-weight: 600;
+}
+.cd-dial-unknown {
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption);
+  font-weight: 600;
+}
+.cd-dial[data-tone="blocked"] .cd-dial-unknown {
+  color: var(--iris-ui-danger);
+}
+
+/* ----- Bars ----- */
+
+.cd-columns {
+  display: block;
+  width: 100%;
+}
+/* Every plot shares one height, so columns compare across providers. Hairlines mark the
+   full and half levels; the baseline is the strongest line. */
+.cd-columns-plot {
+  --cd-plot-top: 24px;
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 5px;
+  height: var(--cd-plot-h);
+  padding-top: var(--cd-plot-top);
+  border-bottom: 1px solid var(--iris-ui-border-strong);
+}
+.cd-columns-plot::before,
+.cd-columns-plot::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: var(--cd-plot-top);
+  height: 1px;
+  background: var(--iris-ui-border);
+}
+.cd-columns-plot::after {
+  top: calc(var(--cd-plot-top) + (100% - var(--cd-plot-top)) / 2);
+}
+.cd-column {
+  position: relative;
+  z-index: 1;
+  width: var(--cd-column-w);
+  height: var(--cd-bar, 0%);
+  border-radius: 4px 4px 0 0;
+  background: var(--cd-weekly-quiet);
+  transition:
+    height var(--iris-t-data) var(--iris-ease),
+    background-color var(--iris-t-slow) var(--iris-ease);
+}
+.cd-column-thin {
+  width: var(--cd-column-w-thin);
+  background: var(--cd-session-quiet);
+}
+.cd-columns[data-burning] .cd-column[data-series="weekly"] {
+  background: var(--cd-weekly);
+}
+.cd-columns[data-burning] .cd-column[data-series="session"] {
+  background: var(--cd-session);
+}
+.cd-columns[data-tone="low"] .cd-column[data-series="weekly"] {
+  background: var(--cd-critical);
+}
+.cd-column-value {
+  position: absolute;
+  bottom: calc(100% + 5px);
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--iris-ui-text);
+  font-size: var(--iris-t-caption);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+/* No reading: an outlined, empty column, never a column at zero. */
+.cd-column-unknown {
+  height: 100%;
+  border: 1px dashed var(--iris-ui-border-strong);
+  border-bottom: 0;
+  background: transparent;
+}
+
+/* ----- Cells ----- */
 
 .cd-board {
   display: grid;
-  padding: 6px;
-  border: 1px solid var(--iris-ui-border);
-  border-radius: var(--iris-radius-lg);
-  background: var(--iris-ui-panel);
+  margin-inline: -18px;
 }
 .cd-pool {
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(120px, 160px) minmax(0, 1fr) 124px minmax(200px, 248px);
+  grid-template-columns: minmax(150px, 190px) minmax(0, 1fr) 124px minmax(200px, 248px);
   grid-template-areas: "name cells figure now";
   align-items: center;
   column-gap: 28px;
@@ -142,63 +643,13 @@ body {
   border-radius: var(--cd-row-radius);
   transition: background-color var(--iris-ui-fast) var(--iris-ui-ease);
 }
-.cd-pool[data-selected] {
-  background: var(--iris-ui-accent-weak);
-  --cd-cell-track: color-mix(in srgb, var(--iris-ui-accent) 14%, var(--iris-ui-panel));
-  /* On the tinted row, quiet text is drawn from the text color and the accent, not gray. */
-  --iris-ui-text-2: color-mix(in oklab, var(--iris-ui-text) 76%, var(--iris-ui-accent));
+.cd-pool > .iris-tooltip-anchor {
+  grid-area: name;
 }
-/* The tooltip wraps its trigger in an inline span; let the trigger fill its grid cell. */
-.cd-pool > .iris-tooltip-anchor,
 .cd-cell-item > .iris-tooltip-anchor {
   display: flex;
   min-width: 0;
 }
-.cd-pool > .iris-tooltip-anchor {
-  grid-area: name;
-}
-.cd-pool-name {
-  display: grid;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
-  margin: -8px -10px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  text-align: left;
-  transition: background-color var(--iris-ui-fast) var(--iris-ui-ease);
-}
-.cd-pool-name:hover {
-  background: var(--iris-ui-hover);
-}
-.cd-pool[data-selected] .cd-pool-name:hover {
-  background: color-mix(in srgb, var(--iris-ui-accent) 12%, transparent);
-}
-.cd-pool-name strong {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: var(--cd-t-name);
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-/* The small mark beside a provider's name: it filters the tabs, or clears the filter. */
-.cd-pool-name svg {
-  flex: none;
-  color: var(--iris-ui-text-2);
-  transition: color var(--iris-ui-fast) var(--iris-ui-ease);
-}
-.cd-pool-name:hover svg,
-.cd-pool[data-selected] .cd-pool-name svg {
-  color: var(--iris-ui-accent-text);
-}
-.cd-pool-name span {
-  color: var(--iris-ui-text-2);
-  font-size: var(--iris-t-caption);
-}
-
 .cd-cells {
   grid-area: cells;
   display: flex;
@@ -228,24 +679,24 @@ body {
   height: var(--cd-cell-h);
   overflow: hidden;
   border-radius: var(--cd-cell-radius);
-  background: var(--cd-cell-track);
+  background: var(--cd-track);
 }
 .cd-cell-fill {
   display: block;
   width: 100%;
   height: 100%;
   border-radius: inherit;
-  background: var(--cd-cell-fill);
+  background: var(--cd-weekly-quiet);
   transform-origin: left center;
   transition:
     transform var(--iris-t-data) var(--iris-ease),
     background-color var(--iris-t-slow) var(--iris-ease);
 }
 .cd-cell[data-burning] .cd-cell-fill {
-  background: var(--cd-cell-fill-burning);
+  background: var(--cd-weekly);
 }
 .cd-cell[data-tone="low"] .cd-cell-fill {
-  background: var(--cd-cell-fill-low);
+  background: var(--cd-critical);
 }
 /* No reading is its own state: a dashed, empty track, never a bar at zero. */
 .cd-cell[data-tone="unknown"] .cd-cell-track,
@@ -285,7 +736,6 @@ body {
   color: var(--iris-ui-text);
   font-weight: 650;
 }
-
 .cd-pool-figure {
   grid-area: figure;
   display: grid;
@@ -297,7 +747,7 @@ body {
   font-size: var(--cd-t-figure);
   font-weight: 650;
   line-height: 1;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
 }
 .cd-pool-figure > span,
 .cd-pool-now > span {
@@ -325,9 +775,205 @@ body {
   color: var(--iris-ui-warn);
 }
 
-@media (max-width: 1020px) {
+/* ----- Timeline ----- */
+
+.cd-timeline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.cd-tl-row {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr) 196px;
+  grid-template-areas: "name track when";
+  align-items: center;
+  column-gap: 24px;
+}
+.cd-tl-scale {
+  grid-area: track;
+  position: relative;
+  height: 18px;
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption-sm);
+}
+.cd-tl-scale span {
+  position: absolute;
+  top: 0;
+  padding-left: 6px;
+  white-space: nowrap;
+}
+.cd-tl-scale span:first-child {
+  padding-left: 0;
+  color: var(--iris-ui-text);
+  font-weight: 650;
+}
+.cd-tl-group {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  margin-inline: -18px;
+  padding: 10px 18px 6px;
+  border-radius: var(--cd-row-radius);
+}
+/* In the timeline a provider's heading is one compact line above its lanes. */
+.cd-tl-group > .cd-phead {
+  min-height: 0;
+  max-width: 200px;
+  margin-bottom: 4px;
+}
+.cd-tl-group > .cd-phead .cd-phead-figure,
+.cd-tl-group > .cd-phead small {
+  display: none;
+}
+.cd-tl-group > .cd-phead .iris-avatar {
+  width: 22px;
+  height: 22px;
+  font-size: 10px;
+}
+.cd-tl-group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cd-tl-lane {
+  padding: 3px 0;
+}
+.cd-tl-lane > .iris-tooltip-anchor {
+  grid-area: name;
+  display: flex;
+  min-width: 0;
+}
+.cd-tl-name {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: -4px -6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  transition: background-color var(--iris-ui-fast) var(--iris-ui-ease);
+}
+.cd-tl-name:hover {
+  background: var(--iris-ui-hover);
+}
+.cd-tl-name > span {
+  display: grid;
+  min-width: 0;
+}
+.cd-tl-name strong {
+  overflow: hidden;
+  font-size: var(--iris-t-caption);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cd-tl-name small {
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption-sm);
+}
+/* The week ahead. Day lines run the full height; each bar ends where its window resets. */
+.cd-tl-track {
+  grid-area: track;
+  position: relative;
+  height: var(--cd-lane-h);
+}
+.cd-tl-day {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  width: 1px;
+  background: var(--iris-ui-border);
+}
+.cd-tl-bar {
+  position: absolute;
+  left: 0;
+  bottom: 4px;
+  z-index: 1;
+  height: 12px;
+  min-width: 4px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--cd-track);
+  transition: width var(--iris-t-data) var(--iris-ease);
+}
+.cd-tl-bar-thin {
+  bottom: 20px;
+  height: 5px;
+  border-radius: 3px;
+}
+.cd-tl-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--cd-weekly-quiet);
+}
+.cd-tl-bar[data-series="session"] .cd-tl-fill {
+  background: var(--cd-session-quiet);
+}
+.cd-tl-lane[data-burning] .cd-tl-bar[data-series="weekly"] .cd-tl-fill {
+  background: var(--cd-weekly);
+}
+.cd-tl-lane[data-burning] .cd-tl-bar[data-series="session"] .cd-tl-fill {
+  background: var(--cd-session);
+}
+.cd-tl-lane[data-tone="low"] .cd-tl-bar[data-series="weekly"] .cd-tl-fill {
+  background: var(--cd-critical);
+}
+.cd-tl-none {
+  position: absolute;
+  left: 0;
+  bottom: 2px;
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption-sm);
+}
+.cd-tl-when {
+  grid-area: when;
+  display: grid;
+  gap: 1px;
+  text-align: right;
+}
+.cd-tl-when strong {
+  font-size: var(--iris-t-small);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.cd-tl-when strong span {
+  color: var(--iris-ui-text-2);
+  font-weight: 500;
+}
+.cd-tl-when small {
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption-sm);
+}
+
+/* ----- The views on narrower screens ----- */
+
+@media (max-width: 1120px) {
+  .cd-hero-top {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  .cd-kpi:first-child {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+/* Two providers to a row once one row is too tight, or when there are many accounts. */
+@media (max-width: 1040px) {
+  .cd-groups {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 14px;
+  }
+  /* Two to a row: only the right-hand group of each pair keeps the line beside it. */
+  .cd-group:nth-child(odd)::before {
+    display: none;
+  }
   .cd-pool {
-    grid-template-columns: minmax(110px, 150px) minmax(0, 1fr) auto;
+    grid-template-columns: minmax(140px, 180px) minmax(0, 1fr) auto;
     grid-template-areas:
       "name cells figure"
       ". now now";
@@ -340,7 +986,94 @@ body {
     gap: 10px;
   }
 }
-@media (max-width: 640px) {
+.cd-groups[data-wrap] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  row-gap: 14px;
+}
+.cd-groups[data-wrap] .cd-group:nth-child(odd)::before {
+  display: none;
+}
+@media (max-width: 860px) {
+  .cd-tl-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "name when"
+      "track track";
+    row-gap: 8px;
+  }
+  .cd-tl-axis {
+    display: none;
+  }
+  .cd-tl-lane {
+    padding: 9px 0;
+  }
+}
+@media (max-width: 680px) {
+  /* On a phone the four figures become one strip, figure over label, so the drawing below
+     still starts inside the first screen. Their captions are left to the tabs. */
+  .cd-kpi {
+    gap: 4px;
+    padding-left: 12px;
+  }
+  .cd-kpi dt {
+    order: 2;
+    font-size: var(--iris-t-caption-sm);
+    font-weight: 500;
+    line-height: 1.25;
+  }
+  .cd-kpi dd span {
+    font-size: var(--iris-t-caption-sm);
+  }
+  .cd-kpi .cd-kpi-caption {
+    display: none;
+  }
+  .cd-groups,
+  .cd-groups[data-wrap] {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 6px;
+  }
+  /* One to a row: the line moves above each group. */
+  .cd-groups .cd-group + .cd-group::before {
+    display: block;
+    top: 0;
+    bottom: auto;
+    left: 22px;
+    right: 22px;
+    width: auto;
+    height: 1px;
+  }
+  .cd-groups .cd-group[data-selected]::before,
+  .cd-groups .cd-group[data-selected] + .cd-group::before {
+    display: none;
+  }
+  .cd-group-items {
+    grid-template-columns: repeat(min(var(--cd-n), 3), minmax(0, 1fr));
+  }
+  /* The page gutter is narrower here than the groups' own inset, so pull in less. */
+  .cd-groups,
+  .cd-board,
+  .cd-tl-group {
+    margin-inline: -10px;
+  }
+  .cd-group,
+  .cd-pool,
+  .cd-tl-group {
+    padding-inline: 10px;
+  }
+  .cd-pool + .cd-pool::before,
+  .cd-tl-group + .cd-tl-group::before,
+  .cd-groups .cd-group + .cd-group::before {
+    left: 10px;
+    right: 10px;
+  }
+  /* A provider with one account sets its heading beside its drawing, not above it. */
+  .cd-group[data-single] {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .cd-group[data-single] .cd-group-items {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .cd-pool {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
@@ -348,7 +1081,6 @@ body {
       "cells cells"
       "now now";
     row-gap: 12px;
-    padding-inline: 12px;
   }
   .cd-pool-now {
     grid-auto-flow: row;
@@ -359,8 +1091,15 @@ body {
   }
 }
 
-/* ---------- Tabs and panels ---------- */
+/* ---------- Tabs and tables ---------- */
 
+.cd-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: var(--cd-page-max);
+  margin: 0 auto;
+  padding: 30px var(--cd-gutter) 80px;
+}
 .cd-data {
   position: relative;
   display: grid;
@@ -368,7 +1107,7 @@ body {
   gap: 12px;
 }
 .cd-tabs {
-  gap: 14px;
+  gap: 18px;
 }
 /* When the tab row is wider than the screen it scrolls, and fades where more tabs wait.
    App.tsx sets data-fade from the row's scroll position. */
@@ -401,13 +1140,11 @@ body {
   }
 }
 
+/* A tab's content sits on the page itself: a line of introduction, then the rows. */
 .cd-panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  padding: 8px 12px 12px;
-  border: 1px solid var(--iris-ui-border);
-  border-radius: var(--iris-radius-lg);
-  background: var(--iris-ui-panel);
+  container: cd-panel / inline-size;
 }
 .cd-panel-head {
   display: flex;
@@ -415,7 +1152,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 10px 20px;
-  padding: 10px 12px 8px;
+  padding: 0 0 12px;
 }
 .cd-panel-head > p {
   flex: 1 1 320px;
@@ -434,17 +1171,16 @@ body {
   width: 220px;
 }
 .cd-panel-notice {
-  margin: 4px 0 4px;
+  margin: 0 0 14px;
 }
 .cd-panel > .iris-event-list,
 .cd-panel > .iris-event-empty,
-.cd-panel > .iris-empty,
 .cd-panel > .iris-skeleton {
-  margin: 8px 12px 12px;
+  margin: 8px 0 12px;
 }
 .cd-panel-extra {
-  margin-top: 8px;
-  padding: 20px 12px 8px;
+  margin-top: 16px;
+  padding: 22px 0 8px;
   border-top: 1px solid var(--iris-ui-border);
 }
 .cd-panel-extra h3,
@@ -457,7 +1193,13 @@ body {
   margin-top: 4px;
 }
 
-/* The panel's own sentence introduces each table, so its caption is for screen readers only. */
+/* Tables sit on the page, so their sticky header takes the page color, and the first
+   rule under the header is the strongest line. */
+.cd-panel .iris-data-table th {
+  background: var(--iris-ui-canvas);
+  border-bottom-color: var(--iris-ui-border-strong);
+}
+/* The tab's own sentence introduces each table, so its caption is for screen readers only. */
 .cd-panel .iris-data-table caption,
 .cd-settings .iris-data-table caption,
 .iris-dialog-body > .iris-table-scroll .iris-data-table caption {
@@ -468,11 +1210,6 @@ body {
   padding: 0;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-/* Columns fit a narrow panel once the cell padding tightens. */
-.cd-panel {
-  container: cd-panel / inline-size;
 }
 @container cd-panel (max-width: 780px) {
   .iris-data-table th,
@@ -485,12 +1222,20 @@ body {
 .iris-table-scroll[data-stacked="true"] .iris-data-table td:last-child {
   padding-inline: 0;
 }
+/* Who a row belongs to: an identity disc beside the name. */
+.cd-who {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
 
 /* Phone rows (components/RowList.tsx): two short lines per item instead of a table. */
 .cd-rows {
   margin: 0;
-  padding: 0 12px;
+  padding: 0;
   list-style: none;
+  border-top: 1px solid var(--iris-ui-border-strong);
 }
 .cd-row {
   display: grid;
@@ -552,18 +1297,27 @@ body {
   color: var(--iris-ui-text-2);
 }
 
+/* A tab's own headline figures: the same open row as the hero's, a size down. */
 .cd-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: start;
-  gap: 4px;
-  margin-bottom: 4px;
-  padding: 4px 0 8px;
+  margin-bottom: 18px;
+  padding-bottom: 16px;
   border-bottom: 1px solid var(--iris-ui-border);
+}
+.cd-stats .iris-metric-card {
+  padding: 0 0 0 20px;
+  border-left: 1px solid var(--iris-ui-border);
+  border-radius: 0;
+}
+.cd-stats .iris-metric-card:first-child {
+  padding-left: 0;
+  border-left: 0;
 }
 .cd-stats .iris-metric-top {
   color: var(--iris-ui-text-2);
-  font-weight: 500;
+  font-weight: 600;
 }
 .cd-stats .iris-metric-value {
   font-size: var(--cd-t-stat);
@@ -580,7 +1334,7 @@ body {
     font-size: var(--cd-t-stat-phone);
   }
   .cd-stats .iris-metric-card {
-    padding-inline: 8px;
+    padding-left: 12px;
   }
 }
 
@@ -643,7 +1397,7 @@ body {
   transition: transform var(--iris-t-data) var(--iris-ease);
 }
 .cd-meter[data-tone="low"] .cd-meter-fill {
-  background: var(--iris-ui-warn);
+  background: var(--cd-critical);
 }
 .cd-meter[data-tone="empty"] .cd-meter-value {
   color: var(--iris-ui-text-2);
@@ -683,14 +1437,6 @@ body {
   clip-path: inset(50%);
   white-space: nowrap;
 }
-/* Iris draws a second series in its ember orange. Orange means a warning on this page,
-   so the second line here is a quiet tone of the text color, told apart by its dashes. */
-.cd-dialog-section .iris-chart-series[data-tone="secondary"] {
-  color: var(--iris-ui-text-2);
-}
-.cd-dialog-section .iris-chart-legend li[data-tone="secondary"] > span {
-  background: repeating-linear-gradient(to right, var(--iris-ui-text-2) 0 6px, transparent 6px 10px);
-}
 .cd-dialog-sectionhead {
   display: flex;
   flex-wrap: wrap;
@@ -715,6 +1461,16 @@ dialog.iris-dialog.cd-settings {
 }
 .cd-settings .iris-settings-section:last-child {
   margin-bottom: 0;
+}
+/* Settings rows are a ruled list, not a box: hairlines between rows and nothing around them. */
+.cd-settings .iris-settings-rows {
+  border: 0;
+  border-top: 1px solid var(--iris-ui-border-strong);
+  border-radius: 0;
+  background: transparent;
+}
+.cd-settings .iris-settings-row {
+  padding-inline: 0;
 }
 .cd-input {
   width: 220px;
@@ -814,9 +1570,6 @@ dialog.iris-dialog.cd-settings {
 .cd-page-loading {
   gap: 16px;
 }
-.cd-board-loading {
-  padding: 18px;
-}
 .cd-page-center {
   min-height: 70vh;
   place-content: center;
@@ -828,11 +1581,25 @@ dialog.iris-dialog.cd-settings {
   .cd-bar-fresh {
     display: none;
   }
+  .cd-hero-inner {
+    gap: 22px;
+    padding-block: 24px 22px;
+  }
+  .cd-hero-top {
+    gap: 20px;
+  }
+  .cd-allowance {
+    padding-top: 20px;
+  }
   .cd-page {
     padding-top: 24px;
   }
   :root {
-    --cd-t-verdict: 26px;
+    --cd-t-verdict: 30px;
+    --cd-t-kpi: 22px;
+    --cd-dial-size: 112px;
+    --cd-t-dial: 24px;
+    --cd-plot-h: 132px;
   }
 }
 @media (max-width: 520px) {
@@ -887,17 +1654,29 @@ dialog.iris-dialog.cd-settings {
 
 @media (prefers-reduced-motion: reduce) {
   .cd-cell-fill,
-  .cd-meter-fill {
+  .cd-meter-fill,
+  .cd-dial-arc,
+  .cd-column,
+  .cd-tl-bar {
     transition: none;
   }
 }
 @media (forced-colors: active) {
   .cd-cell-track,
-  .cd-meter-track {
+  .cd-meter-track,
+  .cd-tl-bar {
     border: 1px solid CanvasText;
   }
   .cd-cell-fill,
-  .cd-meter-fill {
+  .cd-meter-fill,
+  .cd-column,
+  .cd-tl-fill {
     background: Highlight;
+  }
+  .cd-dial-arc {
+    stroke: Highlight;
+  }
+  .cd-dial-track {
+    stroke: GrayText;
   }
 }
