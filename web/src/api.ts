@@ -59,8 +59,21 @@ async function postMutation<T>(path: string, csrf: string, body: unknown, scenar
   return parseJSON<T>(res);
 }
 
-export function requestRefresh(csrf: string, scenario?: string) {
-  return postMutation<{ accepted: boolean; nextAllowedAt?: string }>("/api/v1/refresh", csrf, {}, scenario);
+export async function requestRefresh(
+  csrf: string,
+  scenario?: string,
+): Promise<{ accepted: boolean; nextAllowedAt?: string }> {
+  const res = await fetch(`/api/v1/refresh${scenarioQuery(scenario)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Conduit-CSRF": csrf },
+    body: "{}",
+  });
+  // 429 is an answer, not a failure: Conduit spaces out its checks and says when the next is allowed.
+  if (res.status === 429) {
+    const body = (await res.json().catch(() => null)) as { nextAllowedAt?: string } | null;
+    return { accepted: false, nextAllowedAt: body?.nextAllowedAt };
+  }
+  return parseJSON(res);
 }
 
 export function requestRecheck(csrf: string, account: string, scenario?: string) {
