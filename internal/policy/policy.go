@@ -493,12 +493,12 @@ func (c *Client) processJSONBodyShallow(raw []byte, route string) (outBody []byt
 
 	checkOverrides := c.StrictRoutingFields || c.AllowedModels != nil
 	var (
-		hasOverride                     bool
-		modelSpan                       [2]int
-		modelCount                      int
+		hasOverride                        bool
+		modelSpan                          [2]int
+		modelCount                         int
 		maxTokSpan, maxOutSpan, maxCmpSpan [2]int
-		maxTokCnt, maxOutCnt, maxCmpCnt int
-		closeBraceIdx                   int
+		maxTokCnt, maxOutCnt, maxCmpCnt    int
+		closeBraceIdx                      int
 	)
 	ok, fb, closing := walkTopLevelObjectSpans(raw, func(key []byte, valStart, valEnd int) {
 		switch string(key) {

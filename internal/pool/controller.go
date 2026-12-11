@@ -50,17 +50,17 @@ type Controller struct {
 	log         *slog.Logger
 	nowFn       func() time.Time
 
-	snapshot        PoolSnapshot
-	snapshotAt      time.Time
-	availIdx        atomic.Pointer[availabilityIndex]
-	runtime         map[string]*accountRuntimeState
-	histBuf         []HistoryPoint
-	histHead        int
-	histCount       int
-	histSorted      bool
-	historyDirty    bool
-	stateDirReady   bool
-	lastRefreshReq  time.Time
+	snapshot       PoolSnapshot
+	snapshotAt     time.Time
+	availIdx       atomic.Pointer[availabilityIndex]
+	runtime        map[string]*accountRuntimeState
+	histBuf        []HistoryPoint
+	histHead       int
+	histCount      int
+	histSorted     bool
+	historyDirty   bool
+	stateDirReady  bool
+	lastRefreshReq time.Time
 	inFlight       bool
 	forceRefresh   bool
 	wakeCh         chan struct{}

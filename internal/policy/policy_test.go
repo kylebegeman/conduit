@@ -307,13 +307,13 @@ func TestProcessJSONBodyShallowParityAndEdgeCases(t *testing.T) {
 
 	// 7. SanitizeDevice parity
 	for rawDev, want := range map[string]string{
-		" MacBook-Pro ":          "macbook-pro",
-		"-leading-dash":          "",
-		"bad_underscore":         "",
-		strings.Repeat("a", 63):  strings.Repeat("a", 63),
-		strings.Repeat("a", 64):  "",
-		"":                       "",
-		"node01":                 "node01",
+		" MacBook-Pro ":         "macbook-pro",
+		"-leading-dash":         "",
+		"bad_underscore":        "",
+		strings.Repeat("a", 63): strings.Repeat("a", 63),
+		strings.Repeat("a", 64): "",
+		"":                      "",
+		"node01":                "node01",
 	} {
 		if got := SanitizeDevice(rawDev); got != want {
 			t.Errorf("SanitizeDevice(%q) = %q, want %q", rawDev, got, want)

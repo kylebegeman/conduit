@@ -213,9 +213,9 @@ func TestAppendAvailabilityJSONParity(t *testing.T) {
 		},
 		{
 			ID: "c3", Name: "c3", Provider: ProviderCodex, State: StateExhausted, Priority: -100,
-			Models: []string{"m-credit", "m-unavail", "m-cd"},
+			Models:    []string{"m-credit", "m-unavail", "m-cd"},
 			Cooldowns: []ProxyCooldown{{Scope: "model", Model: "m-cd", RetryAt: resetSoon, Reason: "rate-limit"}},
-			UsageAt: &usageAt, Usage: &Usage{Provider: ProviderCodex, Weekly: &UsageWindow{UsedPercent: 100, ResetsAt: &resetLater}},
+			UsageAt:   &usageAt, Usage: &Usage{Provider: ProviderCodex, Weekly: &UsageWindow{UsedPercent: 100, ResetsAt: &resetLater}},
 		},
 		{
 			ID: "cl1", Name: "cl1", Provider: ProviderClaude, State: StateUnknown, Priority: 0,

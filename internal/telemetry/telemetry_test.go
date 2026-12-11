@@ -106,10 +106,10 @@ func TestExtractUsageAndServiceTierEdgeCases(t *testing.T) {
 			wantTier:  "ultrafast",
 		},
 		{
-			name:      "top-level tier beats nested response tier",
-			raw:       `{"service_tier":"flex","response":{"service_tier":"priority","usage":{"input_tokens":1}}}`,
-			wantIn:    ptrI64(1),
-			wantTier:  "flex",
+			name:     "top-level tier beats nested response tier",
+			raw:      `{"service_tier":"flex","response":{"service_tier":"priority","usage":{"input_tokens":1}}}`,
+			wantIn:   ptrI64(1),
+			wantTier: "flex",
 		},
 		{
 			name:     "null usage and unknown tier",

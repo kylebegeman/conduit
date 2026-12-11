@@ -216,14 +216,14 @@ func parseUsageObject(raw []byte, dst *TokenUsage) bool {
 		return false
 	}
 	var (
-		inTok, hasIn               int64
-		promptTok, hasPrompt       int64
-		outTok, hasOut             int64
-		compTok, hasComp           int64
-		cacheRead, hasCacheRead    int64
-		cacheWrite, hasCacheWrite  int64
-		inDetails, promptDetails   []byte
-		parseErr                   bool
+		inTok, hasIn              int64
+		promptTok, hasPrompt      int64
+		outTok, hasOut            int64
+		compTok, hasComp          int64
+		cacheRead, hasCacheRead   int64
+		cacheWrite, hasCacheWrite int64
+		inDetails, promptDetails  []byte
+		parseErr                  bool
 	)
 	hasIn, hasPrompt, hasOut, hasComp, hasCacheRead, hasCacheWrite = -1, -1, -1, -1, -1, -1
 

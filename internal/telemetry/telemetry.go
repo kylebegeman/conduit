@@ -173,10 +173,10 @@ type Store struct {
 	mu sync.Mutex
 
 	// Circular ring buffers (oldest at head, count entries total).
-	records      []RequestRecord
-	recordJSON   [][]byte
-	recHead      int
-	recCount     int
+	records    []RequestRecord
+	recordJSON [][]byte
+	recHead    int
+	recCount   int
 
 	activity     []ActivityEvent
 	activityJSON [][]byte

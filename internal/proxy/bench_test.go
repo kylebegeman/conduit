@@ -24,10 +24,13 @@ type discardResponseWriter struct {
 	bytes  int64
 }
 
-func (d *discardResponseWriter) Header() http.Header         { return d.hdr }
-func (d *discardResponseWriter) WriteHeader(statusCode int)  { d.status = statusCode }
-func (d *discardResponseWriter) Write(p []byte) (int, error) { d.bytes += int64(len(p)); return len(p), nil }
-func (d *discardResponseWriter) Flush()                      {}
+func (d *discardResponseWriter) Header() http.Header        { return d.hdr }
+func (d *discardResponseWriter) WriteHeader(statusCode int) { d.status = statusCode }
+func (d *discardResponseWriter) Write(p []byte) (int, error) {
+	d.bytes += int64(len(p))
+	return len(p), nil
+}
+func (d *discardResponseWriter) Flush() {}
 
 func buildSampleSSEStream(events int) []byte {
 	var b bytes.Buffer
