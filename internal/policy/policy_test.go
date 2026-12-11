@@ -318,3 +318,72 @@ func TestProcessJSONBodyShallowParityAndEdgeCases(t *testing.T) {
 		}
 	}
 }
+
+func TestLedgerGroupCommitDurabilityAndCrashRecovery(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC)
+	fc := &config.FileConfig{
+		Version:  1,
+		StateDir: dir,
+		Listeners: config.ListenersConfig{
+			Local: config.LocalListenerConfig{Addr: "127.0.0.1:8317"},
+		},
+		Upstreams: map[string]config.UpstreamConfig{
+			"cliproxy": {Kind: "cliproxyapi", URL: "http://127.0.0.1:8316"},
+		},
+		Clients: map[string]config.ClientConfig{
+			"worker": {
+				Key:            "worker-key",
+				RequestsPerDay: 1000,
+				TokensPerDay:   1_000_000,
+			},
+		},
+	}
+	fc.ApplyDefaults()
+
+	mgr, err := NewManager(context.Background(), fc, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, ok := mgr.Authenticate("worker-key")
+	if !ok {
+		t.Fatal("auth failed")
+	}
+
+	// Run 32 concurrent Admit+Settle calls plus 3 unsettled leases simulating an in-flight crash.
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			lease, rErr := mgr.Admit(cl, 200)
+			if rErr != nil {
+				t.Errorf("admit: %v", rErr)
+				return
+			}
+			actual := int64(100)
+			lease.Settle(&actual, true)
+		}()
+	}
+	wg.Wait()
+
+	for i := 0; i < 3; i++ {
+		if _, rErr := mgr.Admit(cl, 500); rErr != nil {
+			t.Fatalf("unsettled admit %d: %v", i, rErr)
+		}
+	}
+
+	// Restart Manager from same StateDir without settling those 3 leases -> crash recovery!
+	mgr2, err := NewManager(context.Background(), fc, func() time.Time { return now.Add(time.Minute) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, ledger := mgr2.Snapshot()
+	if ledger.RecoveredReservations != 3 {
+		t.Fatalf("RecoveredReservations = %d, want 3", ledger.RecoveredReservations)
+	}
+	got := ledger.Clients["worker"]
+	if got.Requests != 35 || got.Active != 0 || got.ReservedTokens != 0 || got.Tokens != 32*100+3*500 {
+		t.Fatalf("recovered worker counter = %+v, want requests=35 active=0 reserved=0 tokens=%d", got, 32*100+3*500)
+	}
+}

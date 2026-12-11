@@ -681,7 +681,15 @@ type Manager struct {
 	activeTotalAtomic   atomic.Int64
 	activeInteractive   int
 	ledger              LedgerSnapshot
+	ledgerDayNum        int64
+	lastUpdatedSec      int64
+	lastUpdatedISO      string
 	ledgerPath          string
+	ledgerTmpPath       string
+	ledgerGen           uint64
+	ledgerPersisted     uint64
+	ledgerFlushing      bool
+	ledgerFlushCond     *sync.Cond
 	policiesPath        string
 	revision            string
 	nowFn               func() time.Time
@@ -694,18 +702,21 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	initNow := nowFn().UTC()
 	m := &Manager{
 		clients:             make(map[string]*Client, len(fc.Clients)),
 		defaultClient:       fc.Listeners.Local.DefaultClient,
 		maxConcurrent:       fc.Resources.MaxConcurrent,
 		interactiveReserved: fc.Resources.InteractiveReserved,
 		nowFn:               nowFn,
+		ledgerDayNum:        utcDayNumber(initNow),
 		ledger: LedgerSnapshot{
 			Version: 1,
-			Day:     nowFn().UTC().Format("2006-01-02"),
+			Day:     initNow.Format("2006-01-02"),
 			Clients: make(map[string]ClientCounter),
 		},
 	}
+	m.ledgerFlushCond = sync.NewCond(&m.mu)
 
 	seenDigests := make(map[[32]byte]string)
 	names := make([]string, 0, len(fc.Clients))
@@ -772,6 +783,7 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 		stateSubdir := filepath.Join(fc.StateDir, "state")
 		if err := os.MkdirAll(stateSubdir, 0o700); err == nil {
 			m.ledgerPath = filepath.Join(stateSubdir, "ledger.json")
+			m.ledgerTmpPath = m.ledgerPath + ".tmp"
 			m.loadLedgerLocked()
 		}
 		m.policiesPath = filepath.Join(fc.StateDir, "clients.json")
@@ -901,10 +913,10 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 		}
 	}
 
+	now := m.nowFn()
 	m.mu.Lock()
-	defer m.mu.Unlock()
 
-	m.rolloverDayLocked()
+	m.rolloverDayLocked(now)
 
 	clientName := "anonymous"
 	interactive := true
@@ -926,6 +938,7 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 
 	if m.maxConcurrent > 0 {
 		if m.activeTotal >= m.maxConcurrent {
+			m.mu.Unlock()
 			return nil, &RefusalError{
 				HTTPStatus: http.StatusTooManyRequests,
 				Reason:     "concurrency",
@@ -937,6 +950,7 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 			nonInteractiveSlots := m.maxConcurrent - m.interactiveReserved
 			activeNonInteractive := m.activeTotal - m.activeInteractive
 			if activeNonInteractive >= nonInteractiveSlots {
+				m.mu.Unlock()
 				return nil, &RefusalError{
 					HTTPStatus: http.StatusTooManyRequests,
 					Reason:     "concurrency",
@@ -949,6 +963,7 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 
 	counter := m.ledger.Clients[clientName]
 	if maxClientConc > 0 && counter.Active >= maxClientConc {
+		m.mu.Unlock()
 		return nil, &RefusalError{
 			HTTPStatus: http.StatusTooManyRequests,
 			Reason:     "concurrency",
@@ -957,6 +972,7 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 		}
 	}
 	if reqPerDay > 0 && counter.Requests >= reqPerDay {
+		m.mu.Unlock()
 		return nil, &RefusalError{
 			HTTPStatus: http.StatusTooManyRequests,
 			Reason:     "requests",
@@ -972,6 +988,7 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 		}
 		spent := counter.Tokens + counter.ReservedTokens
 		if spent >= tokPerDay || spent+effectiveReserve > tokPerDay {
+			m.mu.Unlock()
 			return nil, &RefusalError{
 				HTTPStatus: http.StatusTooManyRequests,
 				Reason:     "tokens",
@@ -990,14 +1007,19 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 	counter.Requests++
 	counter.ReservedTokens += effectiveReserve
 	m.ledger.Clients[clientName] = counter
-	m.ledger.UpdatedAt = m.nowFn().UTC().Format(time.RFC3339)
-	m.saveLedgerLocked()
+	m.ledger.UpdatedAt = m.formatUpdatedAtLocked(now)
+	m.ledgerGen++
+	targetGen := m.ledgerGen
+	leaseDay := m.ledger.Day
+	m.mu.Unlock()
+
+	m.flushLedger(targetGen)
 
 	return &Lease{
 		mgr:            m,
 		clientName:     clientName,
 		interactive:    interactive,
-		day:            m.ledger.Day,
+		day:            leaseDay,
 		reservedTokens: effectiveReserve,
 	}, nil
 }
@@ -1009,9 +1031,10 @@ func (l *Lease) Settle(actualTokens *int64, succeeded bool) {
 		return
 	}
 	m := l.mgr
+	now := m.nowFn()
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if l.settled {
+		m.mu.Unlock()
 		return
 	}
 	l.settled = true
@@ -1024,7 +1047,7 @@ func (l *Lease) Settle(actualTokens *int64, succeeded bool) {
 		m.activeInteractive--
 	}
 
-	m.rolloverDayLocked()
+	m.rolloverDayLocked(now)
 	counter := m.ledger.Clients[l.clientName]
 	if counter.Active > 0 {
 		counter.Active--
@@ -1045,8 +1068,12 @@ func (l *Lease) Settle(actualTokens *int64, succeeded bool) {
 		}
 	}
 	m.ledger.Clients[l.clientName] = counter
-	m.ledger.UpdatedAt = m.nowFn().UTC().Format(time.RFC3339)
-	m.saveLedgerLocked()
+	m.ledger.UpdatedAt = m.formatUpdatedAtLocked(now)
+	m.ledgerGen++
+	targetGen := m.ledgerGen
+	m.mu.Unlock()
+
+	m.flushLedger(targetGen)
 }
 
 // ClientReadinessInfo holds a race-safe snapshot of one client's policy,
@@ -1064,9 +1091,10 @@ type ClientReadinessInfo struct {
 // ClientReadiness returns a snapshot of a named client's policy and counters,
 // or (zero, false) if no client with that name exists.
 func (m *Manager) ClientReadiness(name string) (ClientReadinessInfo, bool) {
+	now := m.nowFn()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.rolloverDayLocked()
+	m.rolloverDayLocked(now)
 	cl, ok := m.clients[name]
 	if !ok {
 		return ClientReadinessInfo{}, false
@@ -1091,9 +1119,10 @@ func (m *Manager) ClientReadiness(name string) (ClientReadinessInfo, bool) {
 
 // Snapshot returns current policies, revision hash, and durable UTC ledger.
 func (m *Manager) Snapshot() (MutablePoliciesFile, string, LedgerSnapshot) {
+	now := m.nowFn()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.rolloverDayLocked()
+	m.rolloverDayLocked(now)
 	return m.currentMutableLocked(), m.revision, m.copyLedgerLocked()
 }
 
@@ -1271,8 +1300,31 @@ func (m *Manager) ClientSummaries() []ClientSummary {
 	return out
 }
 
-func (m *Manager) rolloverDayLocked() {
-	today := m.nowFn().UTC().Format("2006-01-02")
+func utcDayNumber(t time.Time) int64 {
+	sec := t.Unix()
+	if sec >= 0 {
+		return sec / 86400
+	}
+	return (sec - 86399) / 86400
+}
+
+func (m *Manager) formatUpdatedAtLocked(now time.Time) string {
+	sec := now.Unix()
+	if m.lastUpdatedISO != "" && sec == m.lastUpdatedSec {
+		return m.lastUpdatedISO
+	}
+	m.lastUpdatedSec = sec
+	m.lastUpdatedISO = now.UTC().Format(time.RFC3339)
+	return m.lastUpdatedISO
+}
+
+func (m *Manager) rolloverDayLocked(now time.Time) {
+	dayNum := utcDayNumber(now)
+	if dayNum == m.ledgerDayNum && m.ledger.Day != "" {
+		return
+	}
+	today := now.UTC().Format("2006-01-02")
+	m.ledgerDayNum = dayNum
 	if m.ledger.Day == today {
 		return
 	}
@@ -1295,7 +1347,8 @@ func (m *Manager) loadLedgerLocked() {
 	if err := json.Unmarshal(raw, &saved); err != nil || saved.Clients == nil {
 		return
 	}
-	today := m.nowFn().UTC().Format("2006-01-02")
+	now := m.nowFn()
+	today := now.UTC().Format("2006-01-02")
 	if saved.Day != today {
 		return
 	}
@@ -1312,13 +1365,14 @@ func (m *Manager) loadLedgerLocked() {
 		}
 	}
 	m.ledger = saved
+	m.ledgerDayNum = utcDayNumber(now)
 	for name := range m.clients {
 		if _, ok := m.ledger.Clients[name]; !ok {
 			m.ledger.Clients[name] = ClientCounter{}
 		}
 	}
 	if recovered {
-		m.ledger.UpdatedAt = m.nowFn().UTC().Format(time.RFC3339)
+		m.ledger.UpdatedAt = m.formatUpdatedAtLocked(now)
 		m.saveLedgerLocked()
 	}
 }
@@ -1327,11 +1381,77 @@ func (m *Manager) saveLedgerLocked() {
 	if m.ledgerPath == "" {
 		return
 	}
-	data, err := json.MarshalIndent(m.ledger, "", "  ")
+	data, err := json.Marshal(m.ledger)
 	if err != nil {
 		return
 	}
-	_ = atomicWriteFile(m.ledgerPath, data, 0o600)
+	_ = writeLedgerAtomic(m.ledgerPath, m.ledgerTmpPath, data)
+}
+
+// flushLedger performs synchronous group-commit persistence of ledger.json outside
+// m.mu so concurrent Admit/Settle calls coalesce into a single atomic disk write
+// while preserving strict durability before returning.
+func (m *Manager) flushLedger(targetGen uint64) {
+	if m.ledgerPath == "" {
+		return
+	}
+	m.mu.Lock()
+	for {
+		if m.ledgerPersisted >= targetGen {
+			m.mu.Unlock()
+			return
+		}
+		if m.ledgerFlushing {
+			m.ledgerFlushCond.Wait()
+			continue
+		}
+		m.ledgerFlushing = true
+		writeGen := m.ledgerGen
+		data, err := json.Marshal(m.ledger)
+		path := m.ledgerPath
+		tmpPath := m.ledgerTmpPath
+		m.mu.Unlock()
+
+		if err == nil {
+			_ = writeLedgerAtomic(path, tmpPath, data)
+		}
+
+		m.mu.Lock()
+		if writeGen > m.ledgerPersisted {
+			m.ledgerPersisted = writeGen
+		}
+		m.ledgerFlushing = false
+		m.ledgerFlushCond.Broadcast()
+	}
+}
+
+func writeLedgerAtomic(target, tmpPath string, data []byte) error {
+	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		if os.IsNotExist(err) {
+			if mkErr := os.MkdirAll(filepath.Dir(target), 0o700); mkErr != nil {
+				return mkErr
+			}
+			f, err = os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) currentMutableLocked() MutablePoliciesFile {
