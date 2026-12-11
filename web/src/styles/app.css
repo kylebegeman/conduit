@@ -172,14 +172,9 @@ body {
 
 /* ---------- Hero ---------- */
 
-/* A wash of the accent rises from the corner behind the verdict, so the band has depth
-   without a box or a border around anything in it. */
+/* The band is a flat surface: one tone, no gradient. The hairline under it is all that
+   parts it from the page. */
 .cd-hero {
-  background-image: radial-gradient(
-    110% 150% at 0% 0%,
-    color-mix(in oklab, var(--iris-ui-accent) 20%, transparent),
-    transparent 58%
-  );
   border-bottom: 1px solid var(--iris-ui-border);
 }
 .cd-hero-inner {

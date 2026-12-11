@@ -46,8 +46,8 @@ THESIS: The allowance as instruments. The top of the page is one band, in the pa
 account is drawn, not listed: a gauge, a column, a cell or a lane, the reader's choice.
 It refuses both the card grid of its predecessor and the text table it first shipped as.
 
-OWN-WORLD: Iris, copied in. A full-width band that follows the theme (or stays dark as a nested Iris dark theme) with a
-wash of the chosen accent; below it the page in the reader's theme. Two data colors: the
+OWN-WORLD: Iris, copied in. A full-width band that follows the theme (or stays dark as a nested Iris dark theme), flat,
+with no gradient; below it the page in the reader's theme. Two data colors: the
 accent for the weekly allowance, Iris's ember for the 5-hour window. Identity discs in the
 Iris identity ramp (purple, red, orange, gold) per provider. Large numerals in one
 geometric sans, neutral hairlines, no boxes. State colors only where state exists.
