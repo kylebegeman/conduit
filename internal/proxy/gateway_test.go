@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/kylebegeman/conduit/internal/config"
@@ -118,6 +119,27 @@ func TestMultiClientWebSocketClaudeGeminiAndTelemetry(t *testing.T) {
 
 	gw := httptest.NewServer(srv)
 	defer gw.Close()
+
+	// After a WebSocket client hangs up, its handler still settles the ledger and records
+	// the request, and both are written to the state directory. Wait for that to finish,
+	// so nothing is still writing there when the test's temp directory is removed.
+	t.Cleanup(func() {
+		settled := func() bool {
+			if mgr.ActiveRequests() > 0 {
+				return false
+			}
+			for _, rec := range tel.Records() {
+				if rec.Transport == "websocket" && rec.Status != "refused" {
+					return true
+				}
+			}
+			return false
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for !settled() && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
 
 	// 1. App client sees only its exact allowlist on /v1/models
 	req, _ := http.NewRequest(http.MethodGet, gw.URL+"/v1/models", nil)
