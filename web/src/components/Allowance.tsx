@@ -65,9 +65,16 @@ export function Allowance() {
       <header className="cd-allowance-head">
         <div>
           <h2 id="cd-allowance-title">Allowance {side}</h2>
+          {/* Each view names only what it draws. */}
           <ul className="cd-legend" aria-label="What the colors mean">
-            <li data-series="weekly">Weekly</li>
-            <li data-series="session">5-hour window</li>
+            {layout.view === "timeline" ? (
+              <li data-series="span">Weekly, each bar ending at its reset</li>
+            ) : (
+              <>
+                <li data-series="weekly">Weekly</li>
+                <li data-series="session">5-hour window</li>
+              </>
+            )}
             {layout.view === "dials" ? <li data-series="pace">Time {side} in the week</li> : null}
           </ul>
         </div>

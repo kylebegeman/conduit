@@ -77,11 +77,12 @@ function AccountDetail({ account }: { account: AccountStatus }) {
   const burning = pools.some((pool) => pool.burning?.account.id === account.id);
   const side = layout.showRemaining ? "left" : "used";
 
-  const meter = (label: string, used: number, resetsAt: number | null) => {
+  const meter = (label: string, used: number, resetsAt: number | null, series: "weekly" | "session" = "weekly") => {
     const remaining = 100 - used;
     return (
       <CapacityMeter
         key={label}
+        className={series === "session" ? "cd-capacity-session" : undefined}
         label={`${label} ${side}`}
         value={shownPercent(used, layout.showRemaining)}
         tone={remaining <= 0 ? "danger" : remaining <= LOW_PERCENT ? "warn" : "accent"}
@@ -136,7 +137,7 @@ function AccountDetail({ account }: { account: AccountStatus }) {
       </div>
 
       <div className="cd-meters">
-        {usage?.session ? meter("5-hour window", usage.session.usedPercent, usage.session.resetsAt) : null}
+        {usage?.session ? meter("5-hour window", usage.session.usedPercent, usage.session.resetsAt, "session") : null}
         {usage?.weekly ? meter("Weekly allowance", usage.weekly.usedPercent, usage.weekly.resetsAt) : null}
         {(usage?.scoped ?? []).map((scoped) => meter(`${scoped.model} limit`, scoped.usedPercent, scoped.resetsAt))}
         {!usage ? <CapacityMeter label="Allowance" value={null} description="No usage reading yet." /> : null}

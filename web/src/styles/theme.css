@@ -9,15 +9,16 @@
   --iris-font-display: var(--iris-font-body);
 
   /* Page frame */
-  --cd-page-max: 1240px;
+  --cd-page-max: 1360px;
   --cd-gutter: clamp(16px, 4vw, 40px);
   --cd-bar-h: 60px;
 
-  /* Type scale. Fixed sizes: a working screen does not grow with the window. */
-  --cd-t-verdict: 40px;
-  --cd-t-kpi: 30px;
-  --cd-t-figure: 26px;
-  --cd-t-dial: 28px;
+  /* Type scale. Fixed sizes: a working screen does not grow with the window. The dial's
+     figure is the largest number in the band after the verdict. */
+  --cd-t-verdict: 44px;
+  --cd-t-dial: 34px;
+  --cd-t-kpi: 28px;
+  --cd-t-figure: 22px;
   --cd-t-section: 18px;
   --cd-t-brand: 17px;
   --cd-t-name: 15px;
@@ -26,18 +27,23 @@
   --cd-t-code: 12.5px;
 
   /* The drawings */
-  --cd-dial-size: 116px;
+  --cd-dial-size: 140px;
   --cd-dial-stroke: 9;
   --cd-dial-stroke-inner: 6;
-  --cd-plot-h: 150px;
-  --cd-column-w: 26px;
-  --cd-column-w-thin: 11px;
+  --cd-plot-h: 176px;
+  --cd-column-w: 24px;
+  --cd-column-w-max: 44px;
+  --cd-column-w-thin: 10px;
+  --cd-column-w-thin-max: 17px;
   --cd-row-pad: 16px;
   --cd-row-radius: 14px;
-  --cd-cell-h: 20px;
-  --cd-cell-radius: 6px;
-  --cd-cell-gap: 4px;
-  --cd-lane-h: 28px;
+  --cd-cell-h: 22px;
+  --cd-cell-h-thin: 7px;
+  --cd-cell-radius: 4px;
+  --cd-cell-gap: 3px;
+  --cd-pack-gap: 22px;
+  --cd-lane-h: 30px;
+  --cd-lane-bar: 14px;
 
   /* Table meters */
   --cd-meter-w: 72px;
@@ -47,6 +53,23 @@
 /* Colors that are built from Iris's. They are declared on every scope that changes the
    palette or the surface (the page, a nested Iris theme, the band at the top), so each
    works them out from its own colors. */
+:root {
+  /* The surface a drawing sits on. The band sets its own (app.css). */
+  --cd-surface: var(--iris-ui-canvas);
+}
+:root,
+.iris-theme {
+  /* Iris's ember, the accent's companion. */
+  --cd-ember: var(--iris-ember);
+}
+/* Cobalt's light ember is nearly the same brown as its warning color. Turn it toward red
+   there, so the 5-hour window and a warning never share a color. Dark cobalt is already apart. */
+@supports (color: oklch(from red l c h)) {
+  :root[data-palette="cobalt"],
+  .iris-theme[data-palette="cobalt"] {
+    --cd-ember: light-dark(oklch(from var(--iris-ember) l c calc(h - 22)), var(--iris-ember));
+  }
+}
 :root,
 .iris-theme,
 .cd-band {
@@ -56,27 +79,25 @@
      waiting, and still at least 3:1 against the track. */
   --cd-weekly: var(--iris-ui-accent);
   --cd-weekly-quiet: color-mix(in oklab, var(--iris-ui-accent) 82%, var(--cd-track));
-  /* The 5-hour window: Iris's ember, the accent's companion. */
-  --cd-session: var(--iris-ember);
-  --cd-session-quiet: color-mix(in oklab, var(--iris-ember) 92%, var(--cd-track));
+  /* The 5-hour window. */
+  --cd-session: var(--cd-ember);
+  --cd-session-quiet: color-mix(in oklab, var(--cd-ember) 92%, var(--cd-track));
   /* Nearly gone. */
   --cd-critical: var(--iris-ui-danger);
-
-  /* Kept for the cells view and for older overrides. */
-  --cd-cell-track: var(--cd-track);
-  --cd-cell-fill: var(--cd-weekly-quiet);
-  --cd-cell-fill-burning: var(--cd-weekly);
-  --cd-cell-fill-low: var(--cd-critical);
+  /* The dashed outline that stands for "no reading": at least 3:1 on its surface. */
+  --cd-outline: color-mix(in oklab, var(--iris-ui-text) 54%, var(--cd-surface));
 }
 
 :root[data-density="compact"] {
-  --cd-t-verdict: 32px;
-  --cd-t-kpi: 24px;
-  --cd-t-figure: 22px;
-  --cd-t-dial: 24px;
-  --cd-dial-size: 98px;
-  --cd-plot-h: 118px;
+  --cd-t-verdict: 34px;
+  --cd-t-dial: 28px;
+  --cd-t-kpi: 23px;
+  --cd-t-figure: 20px;
+  --cd-dial-size: 112px;
+  --cd-plot-h: 132px;
   --cd-row-pad: 10px;
-  --cd-cell-h: 14px;
+  --cd-cell-h: 16px;
+  --cd-cell-h-thin: 5px;
   --cd-lane-h: 24px;
+  --cd-lane-bar: 12px;
 }

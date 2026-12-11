@@ -85,7 +85,7 @@ docker run --rm -p 127.0.0.1:8317:8317 -p 127.0.0.1:8318:8318 \
 One page, served by the same binary at `http://127.0.0.1:8318/`. It answers "how much is left" before you click anything:
 
 - **A verdict in a sentence**: "Everything is ready", or what needs you and when it clears, beside four headline figures: accounts ready, the next reset, allowance about to go unused, and your credit reserve.
-- **The allowance, drawn the way you like**: switch between **Dials** (a gauge per account, weekly outside and 5-hour inside), **Bars**, **Cells** (each provider as a row of cells in burn order) and a **Timeline** of the week's resets. The account being burned is drawn at full strength. Choose a provider to narrow everything below to it.
+- **The allowance, drawn the way you like**: switch between **Dials** (a gauge per account, weekly outside and 5-hour inside), **Bars**, **Cells** (each account as a pack of ten cells, in burn order) and a **Timeline** of the week's resets. The account being burned is drawn at full strength. Choose a provider to narrow everything below to it.
 - **Five tabs, one view at a time**: **Accounts** (burn order and why), **Models** (what can run, and which account serves it), **Resets** (what refills when, and what would go unused), **Traffic** (requests, latency, cache use and usage by thread, never prompts) and **Activity**.
 - **A Settings window** for everything that is not data: appearance, routing rules with preview before save, clients and budgets, connection recipes, theme files and an anonymized snapshot for bug reports.
 

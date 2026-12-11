@@ -1,18 +1,26 @@
+import type { CSSProperties } from "react";
 import { ProviderDisc } from "../components/Identity";
 import { accountShortName, accountTitle, formatPercent, formatUntil, plural } from "../format";
 import { AnimatedNumber, Icon, Tooltip } from "../iris/react";
 import type { PoolCell, ProviderPool } from "../model";
 import { useConduit } from "../store";
-import { cellSummary, shown, useEntered } from "./shared";
+import { cellStatus, cellSummary, shown, useEntered, weeklyFigure } from "./shared";
+
+// Each account is a pack of ten cells: one cell is a tenth of the allowance.
+const UNITS = 10;
 
 /**
- * Cells: the pool as a board. One row per provider; inside it one cell per account, left
- * to right in the order Conduit will burn them, each filled by its weekly allowance.
+ * Cells: the pool as battery packs. One row per provider; inside it one pack per account,
+ * left to right in the order Conduit will burn them. The top strip of ten cells is the
+ * weekly allowance, the thinner strip under it the 5-hour window.
  */
 export function CellsView() {
   const { pools } = useConduit();
+  // Every row has as many columns as the provider with the most accounts (up to four), so
+  // a pack is the same width in every row and the packs line up down the board.
+  const widest = Math.min(4, Math.max(1, ...pools.map((pool) => pool.cells.length)));
   return (
-    <div className="cd-board" role="group" aria-label="Allowance cells by provider">
+    <div className="cd-board" role="group" aria-label="Allowance cells by provider" style={{ "--cd-widest": widest } as CSSProperties}>
       {pools.map((pool) => (
         <PoolRow key={pool.provider} pool={pool} />
       ))}
@@ -42,28 +50,30 @@ function PoolRow({ pool }: { pool: ProviderPool }) {
         </button>
       </Tooltip>
 
-      <ul className="cd-cells" aria-label={`${pool.label} accounts in burn order`}>
+      <ul className="cd-packs" aria-label={`${pool.label} accounts in burn order`}>
         {pool.cells.map((cell) => {
-          const value = shown(cell.weeklyLeft, showRemaining);
+          const status = cellStatus(cell, now);
           return (
-            <li key={cell.account.id} className="cd-cell-item">
+            <li key={cell.account.id} className="cd-pack-item">
               <Tooltip content={cellSummary(cell, showRemaining, now)}>
                 <button
                   type="button"
-                  className="cd-cell"
+                  className="cd-pack"
                   data-tone={cell.tone}
                   data-burning={cell.burning || undefined}
                   data-carrying={cell.carrying || undefined}
                   aria-label={`${accountTitle(cell.account)}. ${cellSummary(cell, showRemaining, now)}`}
                   onClick={() => openAccount(cell.account.id)}
                 >
-                  <span className="cd-cell-track" aria-hidden="true">
-                    {value === null ? null : (
-                      <span className="cd-cell-fill" style={{ transform: `scaleX(${entered ? value / 100 : 0})` }} />
-                    )}
-                  </span>
-                  <span className="cd-cell-name" aria-hidden="true">
-                    {accountShortName(cell.account)}
+                  <Strip series="weekly" value={entered ? weeklyFigure(cell, showRemaining) : 0} empty={weeklyFigure(cell, showRemaining) === null} />
+                  {cell.account.usage?.session && cell.tone !== "blocked" ? (
+                    <Strip series="session" value={entered ? shown(cell.sessionLeft, showRemaining) : 0} empty={cell.sessionLeft === null} />
+                  ) : null}
+                  <span className="cd-pack-label" aria-hidden="true">
+                    <span className="cd-pack-name">{accountShortName(cell.account)}</span>
+                    <span className="cd-pack-status" data-tone={status.tone}>
+                      {cell.burning || status.tone ? status.text : formatPercent(weeklyFigure(cell, showRemaining))}
+                    </span>
                   </span>
                 </button>
               </Tooltip>
@@ -101,6 +111,18 @@ function PoolRow({ pool }: { pool: ProviderPool }) {
         )}
       </p>
     </div>
+  );
+}
+
+/** Ten cells. Each fills as its tenth of the figure is reached; the last one fills in part. */
+function Strip({ series, value, empty }: { series: "weekly" | "session"; value: number | null; empty: boolean }) {
+  return (
+    <span className="cd-strip" data-series={series} data-empty={empty || undefined} aria-hidden="true">
+      {Array.from({ length: UNITS }, (_, index) => {
+        const fill = value === null ? 0 : Math.min(1, Math.max(0, value / UNITS - index));
+        return <i key={index} style={{ "--cd-fill": fill } as CSSProperties} />;
+      })}
+    </span>
   );
 }
 

@@ -47,6 +47,7 @@ know are ignored, and tabs missing from `tabs` are appended.
   --iris-font-body: "Satoshi", sans-serif;
   --cd-page-max: 1440px;       /* page width */
   --cd-t-verdict: 40px;        /* headline size */
+  --cd-dial-size: 160px;       /* largest a dial may be */
 }
 ```
 
@@ -114,11 +115,15 @@ Rules of the road:
 - Arithmetic on the payload belongs in `model.ts`, wording and units in `format.ts`.
 - Use Iris components from `src/iris/react.tsx` before writing a new one.
 - Colors come from tokens. Never write a hex value in a component or in `app.css`.
-- A reading that is missing is shown as unknown, never as zero.
+- A reading that is missing is shown as unknown, never as zero: a dashed outline in
+  `--cd-outline` and a word (Off, Unknown) where the figure would be.
 - No accent-colored lines or stripes along an edge. Boundaries are neutral.
 - Nothing sits in a box. Zones are told apart by the band, by space and by hairlines.
 - The weekly allowance is the accent and the 5-hour window is ember (`--cd-weekly`,
-  `--cd-session`). Red means nearly gone. Identity discs say whose, never how it is doing.
+  `--cd-session`), in the drawings, the table meters and the account window alike. Red
+  means nearly gone. Identity discs say whose, never how it is doing.
+- State is said in words and in the status colors, and only when there is a state to
+  report. Under a "ready" verdict the headline figures stay neutral.
 - The top band is a nested Iris dark theme (`.iris-theme[data-theme="dark"]`). A color
   built from Iris tokens must be declared on `:root, .iris-theme` in `theme.css`, or the
   band will keep the page's value.
@@ -151,7 +156,9 @@ Honor `scope` (a provider or `null`) so the pool board can narrow it.
 1. Create `src/views/RingsView.tsx`. Read `pools` from `useConduit()`; each pool has its
    accounts as `cells`, already in burn order, with `weeklyLeft`, `sessionLeft`, their
    reset times and `burning`. `views/shared.tsx` has the provider heading, the grouped
-   layout that dials and bars use, and the wording helpers.
+   layout that dials and bars use, and the wording helpers. Inside that grouped layout
+   `--cd-slot` is the width one account gets, so a drawing sized from it is the same size
+   for every provider.
 2. Add it to `VIEWS` in `src/prefs.ts`, and to `COMPONENTS` and `ICONS` in
    `src/components/Allowance.tsx`.
 

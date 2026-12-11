@@ -57,7 +57,7 @@ once in the view they prefer, spots the one being burned, then opens a tab for d
 Settings to change the rules.
 
 FIRST VIEWPORT: A 60px top bar and the hero share one dark band. Left, the verdict at
-40px with one line of detail; right, four headline figures parted by hairlines. Under a
+44px with one line of detail; right, four headline figures parted by hairlines. Under a
 rule, "Allowance left" with a legend and the view switch (Dials, Bars, Cells, Timeline),
 then the drawing: providers side by side, each with its identity disc, name and pooled
 figure over one drawing per account. Below the band, the tab row and the first table

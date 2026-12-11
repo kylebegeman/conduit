@@ -205,11 +205,9 @@ export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPoo
       detail: "Sign in to a subscription through CLIProxyAPI and it will appear here within a minute.",
     };
   }
-  const next = upcomingResets(accounts, data.resetWindows, now)[0];
+  // The next reset is one of the headline figures beside the verdict, so it is not said twice.
   const counts = `${plural(accounts.length, "account")} across ${plural(pools.length, "provider")}.`;
-  const summary = next
-    ? `${counts} Next reset: ${accountTitle(next.account)}'s ${windowWords(next)} in ${formatDuration(next.at, now)}.`
-    : counts;
+  const summary = counts;
   const soonestReset = (group: readonly ProviderPool[]) =>
     group
       .map((pool) => pool.nextReset)
@@ -273,12 +271,6 @@ export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPoo
     };
   }
   return { tone: "ok", headline: "Everything is ready", detail: summary };
-}
-
-function windowWords(reset: UpcomingReset): string {
-  if (reset.kind === "session") return "5-hour window";
-  if (reset.kind === "weekly") return "weekly allowance";
-  return `${reset.window} limit`;
 }
 
 function listWords(words: string[]): string {

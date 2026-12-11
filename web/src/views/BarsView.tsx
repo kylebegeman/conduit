@@ -7,6 +7,7 @@ import { ProviderGroups, shown, useEntered, weeklyFigure } from "./shared";
 /**
  * Bars: every account on one baseline. The wide column is the weekly allowance and the
  * narrow one beside it the 5-hour window, so heights compare across providers at a glance.
+ * Lines mark the full allowance and half of it.
  */
 export function BarsView() {
   const { layout } = useConduit();
@@ -24,13 +25,27 @@ function Columns({ cell, showRemaining }: { cell: PoolCell; showRemaining: boole
   const session = shown(cell.sessionLeft, showRemaining);
   const height = (value: number | null) => ({ "--cd-bar": `${entered && value ? value : 0}%` }) as CSSProperties;
   return (
-    <span className="cd-columns" data-tone={cell.tone} data-burning={cell.burning || undefined} data-carrying={cell.carrying || undefined}>
+    <span className="cd-columns" data-tone={cell.tone} data-burning={cell.burning || undefined}>
       <span className="cd-columns-plot" aria-hidden="true">
+        {/* The full and half levels. Only the first account in a row shows their labels. */}
+        <span className="cd-gridline" data-at="100">
+          <small>100%</small>
+        </span>
+        <span className="cd-gridline" data-at="50">
+          <small>50</small>
+        </span>
         {weekly === null ? (
-          <span className="cd-column cd-column-unknown" />
+          // No figure to draw: an outlined, empty column with the reason written on it.
+          <span className="cd-column cd-column-unknown">
+            <span className="cd-column-value" data-tone={cell.tone === "blocked" ? "danger" : undefined}>
+              {cell.tone === "blocked" ? "Off" : "Unknown"}
+            </span>
+          </span>
         ) : (
           <span className="cd-column" data-series="weekly" style={height(weekly)}>
-            <span className="cd-column-value">{formatPercent(weekly)}</span>
+            <span className="cd-column-value" data-tone={cell.carrying ? "warn" : undefined}>
+              {cell.carrying ? "Credits" : formatPercent(weekly)}
+            </span>
           </span>
         )}
         {hasSession ? <span className="cd-column cd-column-thin" data-series="session" style={height(session)} /> : null}

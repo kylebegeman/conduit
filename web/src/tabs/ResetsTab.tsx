@@ -3,7 +3,7 @@ import { AccountDisc } from "../components/Identity";
 import { Meter } from "../components/Meter";
 import { Figure, RowLine, RowList, useNarrow } from "../components/RowList";
 import { accountTitle, formatUntil, formatWhen, plural } from "../format";
-import { Badge, DataTable, EmptyState, Icon, Notice, type DataColumn } from "../iris/react";
+import { Badge, DataTable, EmptyState, Icon, type DataColumn } from "../iris/react";
 import { upcomingResets, type UpcomingReset } from "../model";
 import { useConduit } from "../store";
 
@@ -58,7 +58,9 @@ export function ResetsTab() {
       id: "unused",
       label: "Unused at reset",
       // The bar always draws what is left here: this column is about what would be lost.
-      render: (reset) => <Meter used={100 - reset.unused} showRemaining plain />,
+      render: (reset) => (
+        <Meter used={100 - reset.unused} showRemaining plain series={reset.kind === "session" ? "session" : "weekly"} />
+      ),
     },
     {
       id: "flag",
@@ -75,17 +77,13 @@ export function ResetsTab() {
 
   return (
     <div className="cd-panel">
-      {expiring.length ? (
-        <Notice tone="warn" role="status" icon={<Icon name="alarm-clock" size={16} />} className="cd-panel-notice">
-          {expiring.length === 1
-            ? `${accountTitle(expiring[0]!.account)} has ${Math.round(expiring[0]!.unused)}% of its ${expiring[0]!.window.toLowerCase()} window unused, and it resets ${formatUntil(expiring[0]!.at, now)}.`
-            : `${plural(expiring.length, "window")} reset soon with allowance unused. Spend them first: ${expiring
-                .map((reset) => `${accountTitle(reset.account)} (${Math.round(reset.unused)}%)`)
-                .join(", ")}.`}
-        </Notice>
-      ) : null}
       <div className="cd-panel-head">
-        <p>{plural(rows.length, "window")} ahead, soonest first. Anything left when a window resets is lost.</p>
+        <p>
+          {plural(rows.length, "window")} ahead, soonest first. Anything left when a window resets is lost.
+          {expiring.length
+            ? ` ${plural(expiring.length, "window")} marked "Use it or lose it" ${expiring.length === 1 ? "resets" : "reset"} soon with allowance to spare.`
+            : ""}
+        </p>
       </div>
       {narrow ? (
         <RowList label="Upcoming resets" rows={rows} rowKey={(reset) => reset.id} empty={empty}>

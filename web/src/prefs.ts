@@ -19,8 +19,8 @@ export const ACCENTS: readonly { value: string; label: string; color: string }[]
 export const VIEWS: readonly { id: AllowanceView; label: string; description: string }[] = [
   { id: "dials", label: "Dials", description: "A gauge per account: weekly outside, 5-hour inside" },
   { id: "bars", label: "Bars", description: "Columns per account on one baseline" },
-  { id: "cells", label: "Cells", description: "Each provider as a row of cells in burn order" },
-  { id: "timeline", label: "Timeline", description: "When each window resets across the next week" },
+  { id: "cells", label: "Cells", description: "Each account as a pack of ten cells, in burn order" },
+  { id: "timeline", label: "Timeline", description: "When each weekly allowance resets over the next week" },
 ];
 
 export const isHexColor = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);

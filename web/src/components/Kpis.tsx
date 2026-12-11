@@ -4,13 +4,16 @@ import { useConduit } from "../store";
 
 /** The four headline figures. What each one counts is decided in buildKpis (model.ts). */
 export function Kpis() {
-  const { data, pools, now } = useConduit();
+  const { data, pools, now, verdict } = useConduit();
+  // A figure takes a warning color only when the verdict itself is a warning. Under
+  // "Everything is ready", an on-credits account or an expiring window is not an alarm.
+  const calm = verdict.tone === "ok";
   const items = useMemo(() => buildKpis(data, pools, now), [data, pools, now]);
   if (data.pool.accounts.length === 0) return null;
   return (
     <dl className="cd-kpis">
       {items.map((item) => (
-        <div key={item.id} className="cd-kpi" data-tone={item.tone}>
+        <div key={item.id} className="cd-kpi" data-tone={calm ? undefined : item.tone}>
           <dt>{item.label}</dt>
           <dd>
             <strong>{item.value}</strong>

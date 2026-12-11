@@ -95,23 +95,43 @@ export function ProviderHead({ pool }: { pool: ProviderPool }) {
  */
 export function ProviderGroups({ label, children }: { label: string; children: (cell: PoolCell) => ReactNode }) {
   const { pools, scope, now, layout, openAccount } = useConduit();
-  const total = pools.reduce((sum, pool) => sum + pool.cells.length, 0);
-  // One row while it fits; past nine accounts the groups wrap two to a row.
-  const columns = pools.map((pool) => `minmax(190px, ${pool.cells.length}fr)`).join(" ");
+  // Each provider takes up to four slots across. The stylesheet works out one slot's width
+  // from these three numbers (see .cd-groups in app.css), so every drawing is the same size
+  // whichever provider it belongs to.
+  const slots = pools.map((pool) => Math.min(pool.cells.length, 4));
+  const total = slots.reduce((sum, count) => sum + count, 0);
+  const widest = Math.max(1, ...slots);
+  // On a phone, two neighbouring providers with one account each share a row.
+  const pairs: ("start" | "end" | undefined)[] = pools.map(() => undefined);
+  for (let index = 0; index < pools.length - 1; index += 1) {
+    if (slots[index] === 1 && slots[index + 1] === 1 && !pairs[index]) {
+      pairs[index] = "start";
+      pairs[index + 1] = "end";
+    }
+  }
   return (
     <div
       className="cd-groups"
       data-wrap={total > 9 || undefined}
-      style={{ "--cd-group-columns": columns } as CSSProperties}
+      style={
+        {
+          "--cd-total": total,
+          "--cd-count": pools.length,
+          "--cd-widest": widest,
+          // Columns in proportion to what each group holds: its slots, their gaps, its padding.
+          "--cd-group-columns": slots.map((count) => `minmax(0, ${count * 140 + (count - 1) * 4 + 28}fr)`).join(" "),
+        } as CSSProperties
+      }
       role="group"
       aria-label={label}
     >
-      {pools.map((pool) => (
+      {pools.map((pool, index) => (
         <section
           key={pool.provider}
           className="cd-group"
           data-selected={scope === pool.provider || undefined}
           data-single={pool.cells.length === 1 || undefined}
+          data-pair={pairs[index]}
         >
           <ProviderHead pool={pool} />
           <ul className="cd-group-items" style={{ "--cd-n": Math.min(pool.cells.length, 4) } as CSSProperties}>

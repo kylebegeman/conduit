@@ -5,8 +5,8 @@ import { ProviderGroups, shown, useEntered, weeklyFigure } from "./shared";
 
 /**
  * Dials: one gauge per account. The outer arc is the weekly allowance, the inner arc the
- * 5-hour window, and the small tick on the outer arc marks how much of the week is left,
- * so an arc that runs past its tick has allowance to spare.
+ * 5-hour window. The notch across the outer ring marks how much of the week itself is
+ * left, so an arc that runs past its notch has allowance to spare.
  */
 export function DialsView() {
   const { layout } = useConduit();
@@ -19,6 +19,8 @@ export function DialsView() {
 
 // The arc sweeps three quarters of a circle, opening at the bottom.
 const SWEEP = 75;
+// Where a point along the sweep sits, as a rotation from twelve o'clock.
+const turn = (percent: number) => -135 + 2.7 * percent;
 
 function Dial({ cell, showRemaining }: { cell: PoolCell; showRemaining: boolean }) {
   const entered = useEntered();
@@ -28,12 +30,16 @@ function Dial({ cell, showRemaining }: { cell: PoolCell; showRemaining: boolean 
   const pace = shown(cell.weeklyTimeLeft, showRemaining);
   const arc = (value: number | null) => `${entered && value ? (SWEEP * value) / 100 : 0} 100`;
   return (
-    <span className="cd-dial" data-tone={cell.tone} data-burning={cell.burning || undefined} data-carrying={cell.carrying || undefined}>
+    <span className="cd-dial" data-tone={cell.tone} data-burning={cell.burning || undefined}>
       <svg viewBox="0 0 120 120" aria-hidden="true">
+        {/* A scale: a small mark outside the ring at each quarter. */}
+        {[0, 25, 50, 75, 100].map((mark) => (
+          <line key={mark} className="cd-dial-scale" x1="60" y1="1" x2="60" y2="3.5" transform={`rotate(${turn(mark)} 60 60)`} />
+        ))}
         <g transform="rotate(135 60 60)">
-          <circle className="cd-dial-track" cx="60" cy="60" r="50" pathLength="100" strokeDasharray={`${SWEEP} 100`} />
+          <circle className="cd-dial-track" cx="60" cy="60" r="49" pathLength="100" strokeDasharray={`${SWEEP} 100`} />
           {weekly ? (
-            <circle className="cd-dial-arc" data-series="weekly" cx="60" cy="60" r="50" pathLength="100" strokeDasharray={arc(weekly)} />
+            <circle className="cd-dial-arc" data-series="weekly" cx="60" cy="60" r="49" pathLength="100" strokeDasharray={arc(weekly)} />
           ) : null}
           {hasSession ? (
             <>
@@ -52,21 +58,31 @@ function Dial({ cell, showRemaining }: { cell: PoolCell; showRemaining: boolean 
             </>
           ) : null}
         </g>
+        {/* The time left in the week: a notch cut across the outer ring, edged so it reads
+            on the arc and on the empty track alike. */}
         {pace !== null && weekly !== null ? (
-          // A short mark just outside the ring, at the point the week's time has reached.
-          <line className="cd-dial-pace" x1="60" y1="0" x2="60" y2="5" transform={`rotate(${-135 + 2.7 * pace} 60 60)`} />
+          <g transform={`rotate(${turn(pace)} 60 60)`}>
+            <line className="cd-dial-pace-edge" x1="60" y1="5" x2="60" y2="17" />
+            <line className="cd-dial-pace" x1="60" y1="5" x2="60" y2="17" />
+          </g>
         ) : null}
       </svg>
       <span className="cd-dial-reading">
-        {weekly === null ? (
-          <span className="cd-dial-unknown">{cell.tone === "blocked" ? "Off" : "Unknown"}</span>
+        {cell.carrying ? (
+          <span className="cd-dial-word" data-tone="warn">
+            Credits
+          </span>
+        ) : weekly === null ? (
+          <span className="cd-dial-word" data-tone={cell.tone === "blocked" ? "danger" : undefined}>
+            {cell.tone === "blocked" ? "Off" : "Unknown"}
+          </span>
         ) : (
-          <>
+          <span className="cd-dial-figure">
             <strong>
               <AnimatedNumber value={weekly} format={(value) => String(Math.round(value))} />
             </strong>
             <small>%</small>
-          </>
+          </span>
         )}
       </span>
     </span>
