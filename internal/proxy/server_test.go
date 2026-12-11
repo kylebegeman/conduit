@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/telemetry"
 )
 
 func TestAccessLogUsesRegisteredRoute(t *testing.T) {
@@ -475,5 +476,23 @@ func TestModelDiscoveryPreservesConfiguredBasicAuthOnRelativeRedirect(t *testing
 		if srv.client.CheckRedirect(redirect, []*http.Request{start}) == nil {
 			t.Error("redirect accepted changed user information")
 		}
+	}
+}
+
+func TestStreamBodyWithUsageLongSSELineExceedingBuffer(t *testing.T) {
+	largeDelta := strings.Repeat("x", 32*1024)
+	stream := "data: {\"type\":\"response.completed\",\"payload\":\"" + largeDelta + "\",\"response\":{\"service_tier\":\"priority\",\"usage\":{\"input_tokens\":777,\"output_tokens\":88}}}\n\n"
+	rec := httptest.NewRecorder()
+	var usage telemetry.TokenUsage
+	var tier string
+	upAborted, clientClosed := streamBodyWithUsage(rec, strings.NewReader(stream), &usage, &tier, time.Second, func() {})
+	if upAborted || clientClosed {
+		t.Fatalf("unexpected abort: up=%v client=%v", upAborted, clientClosed)
+	}
+	if rec.Body.String() != stream {
+		t.Fatalf("forwarded bytes mismatch: got len=%d want len=%d", rec.Body.Len(), len(stream))
+	}
+	if usage.InputTokens == nil || *usage.InputTokens != 777 || usage.OutputTokens == nil || *usage.OutputTokens != 88 || tier != "priority" {
+		t.Fatalf("unexpected usage=%+v tier=%q", usage, tier)
 	}
 }

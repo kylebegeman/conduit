@@ -59,10 +59,8 @@ func (c CORSConfig) IsAllowed(origin string) bool {
 func (c CORSConfig) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
-		w.Header().Add("Vary", "Origin")
-		w.Header().Add("Vary", "Access-Control-Request-Method")
-		w.Header().Add("Vary", "Access-Control-Request-Headers")
-		w.Header().Add("Vary", "Access-Control-Request-Private-Network")
+		h := w.Header()
+		h["Vary"] = append(h["Vary"], "Origin", "Access-Control-Request-Method", "Access-Control-Request-Headers", "Access-Control-Request-Private-Network")
 
 		if origin != "" {
 			if !c.IsAllowed(origin) {

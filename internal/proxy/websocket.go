@@ -252,8 +252,7 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 	go func() {
 		errCh <- pumpWS(ctx, upConn, downConn, touchIdle, func(msg []byte) ([]byte, error) {
 			var frameUsage telemetry.TokenUsage
-			telemetry.ExtractUsageFromJSON(msg, &frameUsage)
-			obsTier := telemetry.ExtractServiceTier(msg)
+			obsTier := telemetry.ExtractUsageAndServiceTier(msg, &frameUsage, true)
 			var flushModel, flushReq, flushObs string
 			usageMu.Lock()
 			usage.Add(frameUsage)

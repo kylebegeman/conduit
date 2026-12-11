@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
@@ -240,15 +241,58 @@ func (s *Server) withAuth(route string, next authedHandler) http.HandlerFunc {
 	}
 }
 
+type ssePooledReader struct {
+	br *bufio.Reader
+	ir idleResetReader
+}
+
+var (
+	sseReaderPool = sync.Pool{
+		New: func() any {
+			return &ssePooledReader{
+				br: bufio.NewReaderSize(nil, 16*1024),
+			}
+		},
+	}
+	copyBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 32*1024)
+			return &b
+		},
+	}
+	sniffBufPool = sync.Pool{
+		New: func() any {
+			return new(bytes.Buffer)
+		},
+	}
+	sseDataPrefix = []byte("data:")
+	// Canonical MIME header names avoid textproto.CanonicalMIMEHeaderKey allocations on the hot path.
+	safeForwardHeaders = []string{
+		"X-Conduit-Session",
+		"Anthropic-Version",
+		"Anthropic-Beta",
+		"Anthropic-Dangerous-Direct-Browser-Access",
+		"X-App",
+		"X-Claude-Code-Session-Id",
+		"Openai-Beta",
+		"Originator",
+		"Session_id",
+		"Conversation_id",
+		"User-Agent",
+	}
+	sessionIDHeaders = []string{"Session_id", "Conversation_id", "X-Conduit-Session", "X-Loom-Thread-Id"}
+	threadKeyHeaders = []string{"X-Loom-Thread-Id", "X-Conduit-Session", "X-Claude-Code-Session-Id", "Session_id", "Conversation_id"}
+)
+
 func extractClientToken(r *http.Request, isGemini bool) (token string, conflict bool) {
 	var bearer string
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
-	if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+	if len(auth) >= 7 && strings.EqualFold(auth[:7], "bearer ") {
 		bearer = strings.TrimSpace(auth[7:])
 	}
-	altHeader := "X-API-Key"
+	altHeader := "X-Api-Key"
 	if isGemini {
-		altHeader = "x-goog-api-key"
+		altHeader = "X-Goog-Api-Key"
 	}
 	altKey := strings.TrimSpace(r.Header.Get(altHeader))
 	if bearer != "" && altKey != "" && bearer != altKey {
@@ -543,7 +587,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		rc = http.NewResponseController(w)
 		_ = rc.SetReadDeadline(time.Now().Add(s.fc.Timeouts.BodyRead.Duration))
 	}
-	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	bodyBytes, err := readBoundedBody(r.Body, r.ContentLength, maxBody)
 	if rc != nil {
 		_ = rc.SetReadDeadline(time.Time{})
 	}
@@ -713,7 +757,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		w.Header().Set("Content-Type", ct)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	isSSE := strings.Contains(strings.ToLower(ct), "text/event-stream")
+	isSSE := containsASCIIFold(ct, "text/event-stream")
 	if isSSE {
 		w.Header().Set("X-Accel-Buffering", "no")
 	}
@@ -882,30 +926,17 @@ func (s *Server) applyUpstreamHeaders(upReq, incoming *http.Request, up *router.
 
 	// Forward safe protocol & session headers; never forward x-forwarded-*,
 	// forwarded, x-switchboard-*, x-conduit-device, or x-loom-thread-id.
-	safeHeaders := []string{
-		"X-Conduit-Session",
-		"anthropic-version",
-		"anthropic-beta",
-		"anthropic-dangerous-direct-browser-access",
-		"x-app",
-		"x-claude-code-session-id",
-		"openai-beta",
-		"originator",
-		"session_id",
-		"conversation_id",
-		"user-agent",
-	}
-	for _, h := range safeHeaders {
+	for _, h := range safeForwardHeaders {
 		if v := strings.TrimSpace(incoming.Header.Get(h)); v != "" {
 			// Constrained non-interactive app clients don't pass session hierarchy headers.
-			if client != nil && !client.Interactive && (h == "x-claude-code-session-id" || h == "session_id" || h == "conversation_id") {
+			if client != nil && !client.Interactive && (h == "X-Claude-Code-Session-Id" || h == "Session_id" || h == "Conversation_id") {
 				continue
 			}
 			upReq.Header.Set(h, v)
 		}
 	}
 	for name, vals := range incoming.Header {
-		if strings.HasPrefix(strings.ToLower(name), "x-stainless-") && len(vals) > 0 {
+		if len(name) >= 12 && strings.EqualFold(name[:12], "x-stainless-") && len(vals) > 0 {
 			upReq.Header.Set(name, vals[0])
 		}
 	}
@@ -921,25 +952,118 @@ func (s *Server) applyUpstreamHeaders(upReq, incoming *http.Request, up *router.
 	if outKey != "" {
 		upReq.Header.Set("Authorization", "Bearer "+outKey)
 		if isGemini {
-			upReq.Header.Set("x-goog-api-key", outKey)
+			upReq.Header.Set("X-Goog-Api-Key", outKey)
 		} else if strings.HasSuffix(upReq.URL.Path, "/messages") ||
 			strings.HasSuffix(upReq.URL.Path, "/messages/count_tokens") ||
-			upReq.Header.Get("anthropic-version") != "" {
-			upReq.Header.Set("x-api-key", outKey)
+			upReq.Header.Get("Anthropic-Version") != "" {
+			upReq.Header.Set("X-Api-Key", outKey)
 		}
 	} else if !s.requireAuthFlag && (s.policies == nil || !s.policies.HasAuthClients()) {
 		if auth := strings.TrimSpace(incoming.Header.Get("Authorization")); auth != "" {
 			upReq.Header.Set("Authorization", auth)
 		}
-		if xKey := strings.TrimSpace(incoming.Header.Get("x-api-key")); xKey != "" {
-			upReq.Header.Set("x-api-key", xKey)
+		if xKey := strings.TrimSpace(incoming.Header.Get("X-Api-Key")); xKey != "" {
+			upReq.Header.Set("X-Api-Key", xKey)
 		}
 		if isGemini {
-			if gKey := strings.TrimSpace(incoming.Header.Get("x-goog-api-key")); gKey != "" {
-				upReq.Header.Set("x-goog-api-key", gKey)
+			if gKey := strings.TrimSpace(incoming.Header.Get("X-Goog-Api-Key")); gKey != "" {
+				upReq.Header.Set("X-Goog-Api-Key", gKey)
 			}
 		}
 	}
+}
+
+type idleResetReader struct {
+	src         io.Reader
+	timer       *time.Timer
+	idleTimeout time.Duration
+}
+
+func (ir *idleResetReader) Read(p []byte) (int, error) {
+	n, err := ir.src.Read(p)
+	if n > 0 && ir.timer != nil {
+		ir.timer.Reset(ir.idleTimeout)
+	}
+	return n, err
+}
+
+func readBoundedBody(r io.Reader, contentLength, maxBody int64) ([]byte, error) {
+	limit := maxBody + 1
+	initCap := int64(512)
+	if contentLength > 0 {
+		initCap = contentLength + 1
+		if initCap > limit {
+			initCap = limit
+		}
+		if initCap > 256<<10 {
+			initCap = 256 << 10
+		}
+	}
+	buf := make([]byte, 0, int(initCap))
+	for {
+		if int64(len(buf)) >= limit {
+			return buf, nil
+		}
+		if len(buf) == cap(buf) {
+			nextCap := cap(buf) * 2
+			if nextCap < 512 {
+				nextCap = 512
+			}
+			if int64(nextCap) > limit {
+				nextCap = int(limit)
+			}
+			grown := make([]byte, len(buf), nextCap)
+			copy(grown, buf)
+			buf = grown
+		}
+		avail := cap(buf) - len(buf)
+		rem := limit - int64(len(buf))
+		if int64(avail) > rem {
+			avail = int(rem)
+		}
+		n, err := r.Read(buf[len(buf) : len(buf)+avail])
+		buf = buf[:len(buf)+n]
+		if err != nil {
+			if err == io.EOF {
+				return buf, nil
+			}
+			return buf, err
+		}
+	}
+}
+
+func trimASCIISpace(b []byte) []byte {
+	start := 0
+	for start < len(b) && (b[start] == ' ' || b[start] == '\t' || b[start] == '\r' || b[start] == '\n') {
+		start++
+	}
+	end := len(b)
+	for end > start && (b[end-1] == ' ' || b[end-1] == '\t' || b[end-1] == '\r' || b[end-1] == '\n') {
+		end--
+	}
+	return b[start:end]
+}
+
+func containsASCIIFold(s, lowerNeedle string) bool {
+	n := len(lowerNeedle)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	first := lowerNeedle[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - ('a' - 'A')
+	}
+	for i := 0; i <= len(s)-n; i++ {
+		c := s[i]
+		if (c == first || c == firstUpper) && strings.EqualFold(s[i:i+n], lowerNeedle) {
+			return true
+		}
+	}
+	return false
 }
 
 // streamBodyWithUsage streams SSE bytes token-by-token with zero buffering while
@@ -948,30 +1072,45 @@ func (s *Server) applyUpstreamHeaders(upReq, incoming *http.Request, up *router.
 // Returns (upstreamAborted, clientClosed).
 func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage, observedTier *string, idleTimeout time.Duration, cancel context.CancelFunc) (upstreamAborted, clientClosed bool) {
 	var timer *time.Timer
+	pooled := sseReaderPool.Get().(*ssePooledReader)
 	if idleTimeout > 0 && cancel != nil {
 		timer = time.AfterFunc(idleTimeout, cancel)
 		defer timer.Stop()
+		pooled.ir = idleResetReader{src: src, timer: timer, idleTimeout: idleTimeout}
+		pooled.br.Reset(&pooled.ir)
+	} else {
+		pooled.br.Reset(src)
 	}
+	defer func() {
+		pooled.ir = idleResetReader{}
+		pooled.br.Reset(nil)
+		sseReaderPool.Put(pooled)
+	}()
 	flusher, canFlush := w.(http.Flusher)
-	reader := bufio.NewReaderSize(src, 8192)
+	reader := pooled.br
+
+	var longLine []byte
 	for {
-		line, err := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			if timer != nil {
-				timer.Reset(idleTimeout)
+		frag, err := reader.ReadSlice('\n')
+		var line []byte
+		if err == bufio.ErrBufferFull {
+			longLine = append(longLine[:0], frag...)
+			for err == bufio.ErrBufferFull {
+				frag, err = reader.ReadSlice('\n')
+				longLine = append(longLine, frag...)
 			}
-			if bytes.HasPrefix(line, []byte("data:")) {
-				hasUsage := bytes.Contains(line, []byte("usage")) || bytes.Contains(line, []byte("usageMetadata"))
-				hasTier := observedTier != nil && *observedTier == "" && bytes.Contains(line, []byte("service_tier"))
-				if hasUsage || hasTier {
-					payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
-					if hasUsage {
-						telemetry.ExtractUsageFromJSON(payload, usage)
-					}
-					if hasTier {
-						if t := telemetry.ExtractServiceTier(payload); t != "" {
-							*observedTier = t
-						}
+			line = longLine
+		} else {
+			line = frag
+		}
+
+		if len(line) > 0 {
+			if len(line) > len(sseDataPrefix) && bytes.HasPrefix(line, sseDataPrefix) {
+				payload := trimASCIISpace(line[len(sseDataPrefix):])
+				if len(payload) > 0 && payload[0] == '{' {
+					wantTier := observedTier != nil && *observedTier == ""
+					if t := telemetry.ExtractUsageAndServiceTier(payload, usage, wantTier); t != "" && wantTier {
+						*observedTier = t
 					}
 				}
 			}
@@ -998,12 +1137,23 @@ func copyJSONWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.To
 		defer timer.Stop()
 	}
 	flusher, canFlush := w.(http.Flusher)
-	buf := make([]byte, 8192)
+	bufPtr := copyBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer copyBufPool.Put(bufPtr)
+
 	// Keep only a bounded transient buffer (<= 256 KiB) strictly in-memory for
 	// JSON usage and service_tier extraction; never logged or stored.
-	var sniff bytes.Buffer
-	overflowed := false
+	sniff := sniffBufPool.Get().(*bytes.Buffer)
+	sniff.Reset()
 	const maxSniff = 256 << 10
+	defer func() {
+		sniff.Reset()
+		if sniff.Cap() <= maxSniff {
+			sniffBufPool.Put(sniff)
+		}
+	}()
+
+	overflowed := false
 	for {
 		n, err := src.Read(buf)
 		if n > 0 {
@@ -1029,10 +1179,9 @@ func copyJSONWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.To
 				return true, false
 			}
 			if !overflowed && sniff.Len() > 0 {
-				b := sniff.Bytes()
-				telemetry.ExtractUsageFromJSON(b, usage)
-				if observedTier != nil && *observedTier == "" {
-					*observedTier = telemetry.ExtractServiceTier(b)
+				wantTier := observedTier != nil && *observedTier == ""
+				if t := telemetry.ExtractUsageAndServiceTier(sniff.Bytes(), usage, wantTier); t != "" && wantTier {
+					*observedTier = t
 				}
 			}
 			return false, false
@@ -1041,13 +1190,20 @@ func copyJSONWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.To
 }
 
 func extractSessionIDs(r *http.Request) []string {
-	headers := []string{"session_id", "conversation_id", "X-Conduit-Session", "X-Loom-Thread-Id"}
-	seen := make(map[string]struct{}, len(headers))
-	out := make([]string, 0, len(headers))
-	for _, h := range headers {
+	var out []string
+	for _, h := range sessionIDHeaders {
 		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
-			if _, dup := seen[v]; !dup {
-				seen[v] = struct{}{}
+			dup := false
+			for _, existing := range out {
+				if existing == v {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				if out == nil {
+					out = make([]string, 0, len(sessionIDHeaders))
+				}
 				out = append(out, v)
 			}
 		}
@@ -1102,7 +1258,7 @@ func extractThreadKey(r *http.Request, c *policy.Client) string {
 	if c != nil && !c.AllowThreadHeader {
 		return ""
 	}
-	for _, h := range []string{"X-Loom-Thread-Id", "X-Conduit-Session", "x-claude-code-session-id", "session_id", "conversation_id"} {
+	for _, h := range threadKeyHeaders {
 		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
 			return telemetry.HashThreadKey(v)
 		}
