@@ -500,7 +500,7 @@
       {
         "name": "search-words",
         "value": "900px",
-        "purpose": "The top bar's search field gives up its words, keeps its icon and outline, and moves to the right beside the three controls."
+        "purpose": "The top bar's search field gives up its words, keeps its icon and outline, and stays beside the name."
       },
       {
         "name": "views-medium",
