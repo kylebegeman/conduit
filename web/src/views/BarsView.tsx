@@ -34,7 +34,7 @@ function Columns({ cell, showRemaining }: { cell: PoolCell; showRemaining: boole
   return (
     <span className="cd-columns" data-tone={cell.tone} data-burning={cell.burning || undefined}>
       <span className="cd-columns-plot" aria-hidden="true">
-        {/* The full and half levels. Only the first account on a line shows their labels. */}
+        {/* The full and half levels. Only a provider's first account shows their labels. */}
         <span className="cd-gridline" data-at="100">
           <small>100%</small>
         </span>

@@ -8,15 +8,16 @@ import { ProviderHead, cellStatus, cellSummary, useEntered, usePoolDensity, week
 
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 
-// In a very crowded pool each provider opens with this many lanes, the next to be burned.
-const OPENING_LANES = 6;
+// Past a dozen accounts each provider opens with this many lanes, the next to be burned,
+// so the whole week still fits one screen. A provider is not folded to hide a single lane.
+const OPENING_LANES = 4;
 
 /**
  * Timeline: the week ahead. Each account's bar runs from now to the moment its weekly
  * allowance resets, and is filled by what is still unspent, so a full bar that ends soon
  * is allowance about to be lost. The 5-hour window is too short to draw at this scale,
- * so it is left to the other views. A crowded pool gets one-line lanes, and a very
- * crowded one shows each provider's first few until asked for the rest.
+ * so it is left to the other views. Past a dozen accounts the lanes become one line each
+ * and every provider opens with its first few, until asked for the rest.
  */
 export function TimelineView() {
   const { pools, now, scope } = useConduit();
@@ -51,9 +52,11 @@ export function TimelineView() {
         </div>
       </div>
       {pools.map((pool) => {
-        const folds = density === "dense" && pool.cells.length > OPENING_LANES + 1;
+        const folds = density !== "roomy" && pool.cells.length > OPENING_LANES + 1;
         const expanded = open.includes(pool.provider);
         const cells = folds && !expanded ? pool.cells.slice(0, OPENING_LANES) : pool.cells;
+        // The control says what the fold is hiding: any account in a state is counted by name.
+        const hidden = folds ? stateCounts(pool.cells.slice(OPENING_LANES), now) : "";
         return (
           <section key={pool.provider} className="cd-tl-group" data-selected={scope === pool.provider || undefined}>
             <ProviderHead pool={pool} />
@@ -71,7 +74,9 @@ export function TimelineView() {
                   aria-expanded={expanded}
                   onClick={() => setOpen(expanded ? open.filter((id) => id !== pool.provider) : [...open, pool.provider])}
                 >
-                  {expanded ? `Show the first ${OPENING_LANES}` : `Show all ${plural(pool.cells.length, `${pool.label} account`)}`}
+                  {expanded
+                    ? `Show the first ${OPENING_LANES}`
+                    : `Show all ${plural(pool.cells.length, `${pool.label} account`)}${hidden ? `, ${hidden}` : ""}`}
                 </Button>
               ) : null}
             </div>
@@ -80,6 +85,16 @@ export function TimelineView() {
       })}
     </div>
   );
+}
+
+/** The states among some accounts, counted: "2 exhausted, 1 on credits". Empty when none has one. */
+function stateCounts(cells: readonly PoolCell[], now: number): string {
+  const counts = new Map<string, number>();
+  for (const cell of cells) {
+    const status = cellStatus(cell, now);
+    if (status.tone && !cell.burning) counts.set(status.text.toLowerCase(), (counts.get(status.text.toLowerCase()) ?? 0) + 1);
+  }
+  return [...counts].map(([word, count]) => `${count} ${word}`).join(", ");
 }
 
 function Lane({ cell, entered, dayStops }: { cell: PoolCell; entered: boolean; dayStops: number[] }) {

@@ -218,10 +218,10 @@ export function ProviderGroups({
               {/* A heading with its pooled figure beside it needs about 200px. */}
               <ProviderHead pool={pool} narrow={across * plan.slot + (across - 1) * gap < 200} />
               <ul className="cd-group-items" style={{ "--cd-n": across } as CSSProperties}>
-                {pool.cells.map((cell, position) => {
+                {pool.cells.map((cell) => {
                   const status = cellStatus(cell, now, brief);
                   return (
-                    <li key={cell.account.id} data-first={position % across === 0 || undefined}>
+                    <li key={cell.account.id}>
                       <Tooltip content={cellSummary(cell, layout.showRemaining, now)}>
                         <button
                           type="button"

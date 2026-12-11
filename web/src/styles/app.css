@@ -951,13 +951,11 @@ body {
 .cd-pack[data-tone="blocked"] .cd-pack-figure {
   color: var(--iris-ui-danger);
 }
+/* A state is never cut short: it wraps if it must. */
 .cd-pack-status {
   grid-column: 1 / -1;
-  overflow: hidden;
   color: var(--iris-ui-text-2);
   font-size: var(--iris-t-caption-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .cd-board[data-density="dense"] .cd-pack-name,
 .cd-board[data-density="dense"] .cd-pack-figure {
@@ -1198,8 +1196,15 @@ body {
   --cd-lane-h: 20px;
   --cd-lane-bar: 10px;
 }
+.cd-timeline:not([data-density="roomy"]) .cd-tl-group:not(.cd-tl-axis) {
+  padding-block: 6px 4px;
+}
 .cd-timeline:not([data-density="roomy"]) .cd-tl-lane {
   padding: 1px 0;
+}
+.cd-timeline:not([data-density="roomy"]) .cd-tl-more {
+  min-height: 24px;
+  margin-top: 2px;
 }
 .cd-timeline:not([data-density="roomy"]) .cd-tl-name .iris-avatar {
   display: none;
@@ -1235,8 +1240,8 @@ body {
 
 /* ----- The views on narrower screens ----- */
 
-/* The levels are labelled once per line of accounts, on its first plot. */
-.cd-group-items > li[data-first] .cd-gridline small {
+/* The levels are labelled once per provider, on its first plot. */
+.cd-group-items > li:first-child .cd-gridline small {
   display: block;
 }
 @media (max-width: 1120px) {
@@ -1346,14 +1351,12 @@ body {
     --cd-pack-gap: 12px;
     --cd-cell-gap: 2px;
   }
-  .cd-board[data-density="snug"] {
-    --cd-pack-min: 78px;
-    --cd-pack-gap: 10px;
-  }
+  /* Three across however large the pool: a pack is never narrower than its account's name. */
+  .cd-board[data-density="snug"],
   .cd-board[data-density="dense"] {
-    --cd-pack-min: 62px;
-    --cd-pack-gap: 8px;
-    --cd-cell-gap: 1px;
+    --cd-pack-min: 100px;
+    --cd-pack-gap: 12px;
+    --cd-cell-gap: 2px;
   }
   .cd-board:not([data-density="roomy"]) .cd-pool {
     grid-template-columns: minmax(0, 1fr) auto;
