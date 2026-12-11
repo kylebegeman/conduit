@@ -42,11 +42,11 @@ everything that is not data inside a settings window.
 
 ## Direction contract
 
-THESIS: The allowance as instruments. The top of the page is one dark band where every
+THESIS: The allowance as instruments. The top of the page is one band, in the page theme or dark on request, where every
 account is drawn, not listed: a gauge, a column, a cell or a lane, the reader's choice.
 It refuses both the card grid of its predecessor and the text table it first shipped as.
 
-OWN-WORLD: Iris, copied in. A full-width dark band (Iris's own dark theme, nested) with a
+OWN-WORLD: Iris, copied in. A full-width band that follows the theme (or stays dark as a nested Iris dark theme) with a
 wash of the chosen accent; below it the page in the reader's theme. Two data colors: the
 accent for the weekly allowance, Iris's ember for the 5-hour window. Identity discs in the
 Iris identity ramp (purple, red, orange, gold) per provider. Large numerals in one
@@ -56,7 +56,7 @@ STORY: The visitor reads the verdict and four figures, sees every account's allo
 once in the view they prefer, spots the one being burned, then opens a tab for detail or
 Settings to change the rules.
 
-FIRST VIEWPORT: A 60px top bar and the hero share one dark band. Left, the verdict at
+FIRST VIEWPORT: A 60px top bar and the hero share one band. Left, the verdict at
 44px with one line of detail; right, four headline figures parted by hairlines. Under a
 rule, "Allowance left" with a legend and the view switch (Dials, Bars, Cells, Timeline),
 then the drawing: providers side by side, each with its identity disc, name and pooled

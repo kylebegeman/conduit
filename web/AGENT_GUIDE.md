@@ -18,13 +18,13 @@ Edit them directly, or through `POST /api/ui/config`, then reload the browser.
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "title": "Conduit",
   "appearance": "system",
   "accent": "plum",
   "density": "comfortable",
   "view": "dials",
-  "masthead": "dark",
+  "masthead": "match",
   "showRemaining": true,
   "tabs": ["accounts", "models", "resets", "traffic", "activity"],
   "hiddenTabs": [],
@@ -34,8 +34,8 @@ Edit them directly, or through `POST /api/ui/config`, then reload the browser.
 
 `appearance` is `system`, `light` or `dark`. `accent` is `plum`, `cobalt` or any color
 written as `#rrggbb`. `density` is `comfortable` or `compact`. `view` is how the allowance
-is drawn: `dials`, `bars`, `cells` or `timeline`. `masthead` is `dark` (the top of the
-page stays dark in either theme) or `match`. Any field may be left out. Tab ids the dashboard does not
+is drawn: `dials`, `bars`, `cells` or `timeline`. `masthead` is `match` (the top of the
+page follows the theme) or `dark` (it stays dark in either theme). Any field may be left out. Tab ids the dashboard does not
 know are ignored, and tabs missing from `tabs` are appended.
 
 `theme.css`:
@@ -130,7 +130,8 @@ Rules of the road:
   is drawn in neutral (`--cd-parked`) with a plain word, never in a warning color.
 - Manual routing goes through `route()` from `useConduit()`, which posts to
   `/api/v1/overrides`, reloads and says what changed. `overrides` lists the rules in force.
-- The top band is a nested Iris dark theme (`.iris-theme[data-theme="dark"]`). A color
+- The top band follows the theme by default. Set to stay dark, it is a nested Iris dark
+  theme (`.iris-theme[data-theme="dark"]`). A color
   built from Iris tokens must be declared on `:root, .iris-theme` in `theme.css`, or the
   band will keep the page's value.
 - No em dashes in copy.

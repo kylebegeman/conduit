@@ -572,7 +572,7 @@
       "dark": "class iris-theme cd-band with data-band=\"dark\", data-theme=\"dark\" and the page's palette; background var(--iris-band)",
       "match": "class cd-band with data-band=\"match\"; background var(--iris-ui-shell); track mixed at 8%",
       "wash": "radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, var(--iris-ui-accent) 20%, transparent), transparent 58%)",
-      "setting": "masthead in layout.json: dark (default) or match"
+      "setting": "masthead in layout.json: match (default, follows the theme) or dark"
     },
     "topBar": {
       "source": "web/src/components/TopBar.tsx, web/src/styles/app.css (Top bar)",
@@ -1008,7 +1008,7 @@
       "State color only where a state exists. Under a ready verdict the headline figures stay neutral.",
       "The drawings scale from a handful of accounts to dozens without changing what they mean.",
       "One family, fixed sizes, large numerals.",
-      "Light and dark are equal citizens for the page; the band stays dark unless the reader sets it to match."
+      "Light and dark are equal citizens for the page and for the band, which follows the theme unless the reader sets it to stay dark."
     ],
     "rules": [
       {

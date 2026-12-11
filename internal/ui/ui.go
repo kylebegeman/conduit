@@ -36,7 +36,7 @@ type LayoutConfig struct {
 	Accent        string   `json:"accent"`        // plum | cobalt | any color as #rrggbb
 	Density       string   `json:"density"`       // comfortable | compact
 	View          string   `json:"view"`          // dials | bars | cells | timeline
-	Masthead      string   `json:"masthead"`      // dark | match
+	Masthead      string   `json:"masthead"`      // match (follows the theme) | dark
 	ShowRemaining bool     `json:"showRemaining"` // allowance left (true) or used (false)
 	Tabs          []string `json:"tabs"`          // tab IDs in display order
 	HiddenTabs    []string `json:"hiddenTabs"`    // tab IDs left off the page
@@ -46,13 +46,13 @@ type LayoutConfig struct {
 // DefaultLayout returns the dashboard's default configuration.
 func DefaultLayout() LayoutConfig {
 	return LayoutConfig{
-		Version:       2,
+		Version:       3,
 		Title:         "Conduit",
 		Appearance:    "system",
 		Accent:        "plum",
 		Density:       "comfortable",
 		View:          "dials",
-		Masthead:      "dark",
+		Masthead:      "match",
 		ShowRemaining: true,
 		Tabs:          []string{"accounts", "models", "resets", "traffic", "activity"},
 		HiddenTabs:    []string{},
@@ -230,6 +230,12 @@ func writeAsset(w http.ResponseWriter, name string, data []byte) {
 
 func normalizeLayout(in LayoutConfig) LayoutConfig {
 	def := DefaultLayout()
+	// Before version 3 the top band was dark unless changed, and nearly every saved layout
+	// carries that default rather than a choice. Such a layout takes the new default once:
+	// the band follows the theme. A layout saved since keeps whatever its owner picked.
+	if in.Version < 3 {
+		in.Masthead = def.Masthead
+	}
 	in.Version = def.Version
 	in.Title = strings.TrimSpace(in.Title)
 	if in.Title == "" {

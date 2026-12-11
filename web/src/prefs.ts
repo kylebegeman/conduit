@@ -26,13 +26,13 @@ export const VIEWS: readonly { id: AllowanceView; label: string; description: st
 export const isHexColor = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
 
 export const DEFAULT_LAYOUT: LayoutConfig = {
-  version: 2,
+  version: 3,
   title: "Conduit",
   appearance: "system",
   accent: "plum",
   density: "comfortable",
   view: "dials",
-  masthead: "dark",
+  masthead: "match",
   showRemaining: true,
   tabs: [],
   hiddenTabs: [],
@@ -46,7 +46,10 @@ export function normalizeLayout(input: Partial<LayoutConfig> | null | undefined)
   if (layout.accent !== "plum" && layout.accent !== "cobalt" && !isHexColor(layout.accent)) layout.accent = "plum";
   if (!["comfortable", "compact"].includes(layout.density)) layout.density = "comfortable";
   if (!VIEWS.some((view) => view.id === layout.view)) layout.view = "dials";
-  if (layout.masthead !== "match") layout.masthead = "dark";
+  // The top band follows the theme unless its owner chose dark. A layout from before
+  // version 3 carries the old default rather than a choice, so it takes the new one.
+  if (layout.masthead !== "dark" || (input?.version ?? 3) < 3) layout.masthead = "match";
+  layout.version = DEFAULT_LAYOUT.version;
   if (!Array.isArray(layout.tabs)) layout.tabs = [];
   if (!Array.isArray(layout.hiddenTabs)) layout.hiddenTabs = [];
   if (typeof layout.title !== "string" || !layout.title.trim()) layout.title = DEFAULT_LAYOUT.title;

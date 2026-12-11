@@ -6,8 +6,8 @@ import { RoutingNotice } from "./RoutingNotice";
 import { Verdict } from "./Verdict";
 
 /**
- * The top of the page is a band of its own: dark in either theme by default, so the
- * drawings read like instruments, or following the page theme when set to "match".
+ * The top of the page is a band of its own. It follows the page theme by default, and can
+ * be set to stay dark in either theme, so the drawings read like instruments.
  * A dark band is a nested Iris theme, so every component inside it restyles itself.
  */
 export function bandProps(layout: LayoutConfig, className: string) {

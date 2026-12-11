@@ -67,15 +67,15 @@ export function GeneralSettings() {
         </SettingsRow>
         <SettingsRow
           title="Top band"
-          description="Keep the top of the page dark in either theme, or let it follow the theme."
+          description="Let the top of the page follow the theme, or keep it dark in either theme."
           control={
             <SegmentedControl
               label="Top band"
               value={layout.masthead}
               fit="content"
               options={[
-                { value: "dark", label: "Always dark" },
                 { value: "match", label: "Match theme" },
+                { value: "dark", label: "Always dark" },
               ]}
               onChange={(masthead) => set({ masthead })}
             />

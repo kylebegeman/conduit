@@ -107,3 +107,32 @@ func TestNormalizeLayoutAccent(t *testing.T) {
 		}
 	}
 }
+
+func TestTopBandFollowsTheThemeUnlessChosenSinceVersion3(t *testing.T) {
+	if got := DefaultLayout().Masthead; got != "match" {
+		t.Fatalf("the top band should follow the theme by default, got %q", got)
+	}
+	for name, tc := range map[string]struct {
+		file string
+		want string
+	}{
+		"a layout saved while dark was the default follows the theme": {`{"version":2,"masthead":"dark","view":"bars"}`, "match"},
+		"a layout that chose dark since keeps it":                     {`{"version":3,"masthead":"dark"}`, "dark"},
+		"a hand-written layout with no version keeps its choice":      {`{"masthead":"dark"}`, "dark"},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "layout.json"), []byte(tc.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := NewManager(dir).LoadOverrides().Layout
+		if got.Masthead != tc.want || got.Version != 3 {
+			t.Errorf("%s: masthead %q version %d, want %q version 3", name, got.Masthead, got.Version, tc.want)
+		}
+	}
+	// The other choices in an older layout are kept.
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "layout.json"), []byte(`{"version":2,"masthead":"dark","view":"bars"}`), 0o600)
+	if got := NewManager(dir).LoadOverrides().Layout.View; got != "bars" {
+		t.Errorf("an older layout lost its view: %q", got)
+	}
+}
