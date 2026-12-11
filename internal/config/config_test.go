@@ -6,11 +6,11 @@ import (
 )
 
 func TestLoadFromEnvDefaultsAndValidation(t *testing.T) {
-	t.Setenv("CORBELO_PROXY_ADDR", "")
-	t.Setenv("CORBELO_PROXY_UPSTREAM_URL", "")
-	t.Setenv("CORBELO_PROXY_ALLOWED_ORIGINS", "")
-	t.Setenv("CORBELO_PROXY_MODELS", "gpt-5.4, qwen2.5-coder:14b ")
-	t.Setenv("CORBELO_PROXY_COOLDOWN_DEFAULT_SEC", "45")
+	t.Setenv("CONDUIT_ADDR", "")
+	t.Setenv("CONDUIT_UPSTREAM_URL", "")
+	t.Setenv("CONDUIT_ALLOWED_ORIGINS", "")
+	t.Setenv("CONDUIT_MODELS", "gpt-5.4, qwen2.5-coder:14b ")
+	t.Setenv("CONDUIT_COOLDOWN_DEFAULT_SEC", "45")
 
 	cfg := LoadFromEnv()
 	if cfg.ListenAddr != "127.0.0.1:8317" {

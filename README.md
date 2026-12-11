@@ -1,111 +1,92 @@
-<h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/lockup-dark.svg">
-    <img src="docs/readme/lockup-light.svg" alt="Corbelo Proxy" height="56">
-  </picture>
-</h1>
+<div align="center">
 
-<p align="center">
-  <strong>A local AI gateway for browser clients.</strong><br>
-  One static binary with no dependencies. Your prompts and keys stay on your computer. MIT.
-</p>
+# Conduit
 
-<p align="center">
-  <a href="#why-corbelo-proxy">Why</a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#connect-from-the-corbelo-editor">Connect</a> ·
-  <a href="#configuration-reference">Configuration</a> ·
-  <a href="#endpoints">Endpoints</a> ·
-  <a href="#license">License</a>
-</p>
+**A local AI gateway for browser clients.**
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/flow-dark.svg">
-    <img src="docs/readme/flow-light.svg" alt="Your client, the Corbelo editor or any compatible one, talks to Corbelo Proxy on 127.0.0.1:8317, which passes the request to your own models in Ollama, LM Studio, llama.cpp, vLLM or any compatible gateway." width="100%">
-  </picture>
-</p>
+One static Go binary with no dependencies. Your prompts and keys stay on your computer. MIT.
 
-A standalone, zero-dependency, MIT-licensed local AI gateway designed to work with the **Corbelo editor** (`https://create.corbelo.app` or self-hosted) as well as any OpenAI- or Anthropic-compatible client.
+[Why](#why-conduit) · [Quick start](#quick-start) · [Configuration](#configuration-reference) · [Endpoints](#endpoints) · [License](#license)
 
-## Why Corbelo Proxy?
+</div>
 
-When you use the hosted Corbelo editor in your browser, you may want to connect it to a local model runner (Ollama, LM Studio, llama.cpp, vLLM, or any OpenAI-compatible CLI/local proxy) running on your own machine:
+A standalone, zero-dependency, MIT-licensed local AI gateway for browser-direct connections to local OpenAI- and Anthropic-compatible model runners (Ollama, LM Studio, llama.cpp, vLLM, or any local gateway).
 
-- **Browser-Direct CORS + Chrome Private Network Access (PNA)**: Responds cleanly to browser preflights with an explicit origin allowlist and `Access-Control-Allow-Private-Network: true`, so `https://create.corbelo.app` can talk directly to `http://127.0.0.1:8317` without sending prompts or local keys through Corbelo servers.
-- **Zero-Buffering SSE Streaming**: Streams `/v1/responses`, `/v1/chat/completions`, and `/v1/messages` token-by-token.
-- **Session Affinity**: Forwards `X-Corbelo-Session` for sticky routing across local multi-worker gateways.
-- **Structured Cooldowns, Zero Silent Paid Fallback**: Preserves `429` / `503` + `Retry-After` + `X-Corbelo-Cooldown-Until` and refuses to silently fall back to paid API credentials.
-- **Privacy First**: Binds `127.0.0.1:8317` by default and never logs prompts, tool payloads, or API keys.
+## Why Conduit
+
+When a web application running in your browser needs to talk to a local model runner on your machine, browsers enforce CORS and Chrome Private Network Access (PNA) preflight checks that most local servers do not answer out of the box. Conduit sits on loopback and handles that boundary cleanly:
+
+- **Explicit CORS + Private Network Access (PNA):** Responds to browser preflights with an explicit origin allowlist and `Access-Control-Allow-Private-Network: true`, rejecting unlisted origins with `403` before dispatch.
+- **Zero-Buffering SSE Streaming:** Streams `/v1/responses`, `/v1/chat/completions`, and `/v1/messages` token-by-token.
+- **Session Affinity:** Forwards `X-Conduit-Session` for sticky routing across multi-worker gateways.
+- **Structured Cooldowns, Zero Silent Fallback:** Preserves `429` / `503` with `Retry-After` and `X-Conduit-Cooldown-Until` and never silently falls back to another provider.
+- **Privacy First:** Binds `127.0.0.1:8317` by default and never logs prompts, tool payloads, or API keys.
 
 ## Quick Start
 
 ### Download a Prebuilt Binary
 
-Download the archive for your OS and architecture (`darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`, or `windows/amd64`) from [GitHub Releases](https://github.com/braintreelabs/corbelo-proxy/releases), verify `checksums.txt`, and run:
+Download the archive for your OS and architecture (`darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`, or `windows/amd64`) from [GitHub Releases](https://github.com/kylebegeman/conduit/releases), verify `checksums.txt`, and run:
 
 ```bash
-./corbelo-proxy --upstream http://127.0.0.1:11434/v1
+./conduit \
+  --upstream http://127.0.0.1:11434/v1 \
+  --allowed-origins https://create.corbelo.app,http://localhost:3000
 ```
 
 ### Run with Docker
 
 ```bash
 docker run --rm -p 127.0.0.1:8317:8317 \
-  -e CORBELO_PROXY_ADDR=0.0.0.0:8317 \
-  -e CORBELO_PROXY_UPSTREAM_URL=http://host.docker.internal:11434/v1 \
-  ghcr.io/braintreelabs/corbelo-proxy:latest
+  -e CONDUIT_ADDR=0.0.0.0:8317 \
+  -e CONDUIT_UPSTREAM_URL=http://host.docker.internal:11434/v1 \
+  -e CONDUIT_ALLOWED_ORIGINS=https://create.corbelo.app,http://localhost:3000 \
+  ghcr.io/kylebegeman/conduit:latest
 ```
 
 Or build locally with Docker Compose:
 
 ```bash
-CORBELO_PROXY_UPSTREAM_URL=http://host.docker.internal:11434/v1 docker compose up --build
+CONDUIT_UPSTREAM_URL=http://host.docker.internal:11434/v1 docker compose up --build
 ```
 
 ### Run from Source with Go
 
 ```bash
 # Point at a local Ollama instance (default: http://127.0.0.1:11434/v1)
-go run ./cmd/corbelo-proxy
+go run ./cmd/conduit
 
-# Or point at LM Studio, vLLM, or any OpenAI-compatible gateway
-go run ./cmd/corbelo-proxy \
+# Or point at LM Studio, vLLM, or any OpenAI/Anthropic-compatible gateway
+go run ./cmd/conduit \
   --addr 127.0.0.1:8317 \
-  --upstream http://127.0.0.1:1234/v1
+  --upstream http://127.0.0.1:1234/v1 \
+  --allowed-origins https://create.corbelo.app,http://localhost:3000
 ```
 
 ### Build a Static Binary
 
 ```bash
-CGO_ENABLED=0 go build -o bin/corbelo-proxy ./cmd/corbelo-proxy
-./bin/corbelo-proxy --upstream http://127.0.0.1:11434/v1
+CGO_ENABLED=0 go build -o bin/conduit ./cmd/conduit
+./bin/conduit --upstream http://127.0.0.1:11434/v1
 ```
-
-## Connect from the Corbelo editor
-
-1. Open the editor and open the AI drawer (`Cmd/Ctrl + J`) -> **Settings** -> **CLI Proxy / Local**.
-2. Set **Base URL** to `http://127.0.0.1:8317/v1`.
-3. If you configured `CORBELO_PROXY_API_KEY`, enter that token as the optional Bearer key.
-4. Click **Discover Models**. The editor connects directly from your browser to your local `corbelo-proxy`.
 
 ## Configuration Reference
 
 | Environment Variable | Flag | Default | Description |
 | --- | --- | --- | --- |
-| `CORBELO_PROXY_ADDR` | `--addr` | `127.0.0.1:8317` | Bind address (keep loopback unless you add TLS/auth) |
-| `CORBELO_PROXY_UPSTREAM_URL` | `--upstream` | `http://127.0.0.1:11434/v1` | Upstream OpenAI/Anthropic-compatible base URL |
-| `CORBELO_PROXY_UPSTREAM_API_KEY` | none | *(empty)* | Optional Bearer / `x-api-key` sent to upstream |
-| `CORBELO_PROXY_API_KEY` | none | *(empty)* | Optional Bearer key required from incoming clients |
-| `CORBELO_PROXY_ALLOWED_ORIGINS` | `--allowed-origins` | `https://corbelo.app,https://create.corbelo.app,http://localhost:3000,http://127.0.0.1:3000` | Explicit browser CORS origin allowlist |
-| `CORBELO_PROXY_MODELS` | `--models` | *(empty)* | Optional comma-separated extra model IDs merged into `/v1/models` |
-| `CORBELO_PROXY_COOLDOWN_DEFAULT_SEC` | none | `30` | Fallback cooldown duration if upstream omits `Retry-After` |
-| `CORBELO_PROXY_TIMEOUT_SEC` | none | `300` | Upstream HTTP request timeout |
+| `CONDUIT_ADDR` | `--addr` | `127.0.0.1:8317` | Bind address (keep loopback unless you add TLS/auth) |
+| `CONDUIT_UPSTREAM_URL` | `--upstream` | `http://127.0.0.1:11434/v1` | Upstream OpenAI/Anthropic-compatible base URL |
+| `CONDUIT_UPSTREAM_API_KEY` | none | *(empty)* | Optional Bearer / `x-api-key` sent to upstream |
+| `CONDUIT_API_KEY` | none | *(empty)* | Optional Bearer / `x-api-key` required from incoming clients |
+| `CONDUIT_ALLOWED_ORIGINS` | `--allowed-origins` | `http://localhost:3000,http://127.0.0.1:3000` | Explicit browser CORS origin allowlist |
+| `CONDUIT_MODELS` | `--models` | *(empty)* | Optional comma-separated extra model IDs merged into `/v1/models` |
+| `CONDUIT_COOLDOWN_DEFAULT_SEC` | none | `30` | Fallback cooldown duration if upstream omits `Retry-After` |
+| `CONDUIT_TIMEOUT_SEC` | none | `300` | Upstream HTTP request timeout |
 
 ## Endpoints
 
 - `GET /healthz`: Readiness and active cooldown count (no secrets)
-- `GET /v1/models`: Discovers models from upstream `/models` merged with configured `CORBELO_PROXY_MODELS`
+- `GET /v1/models`: Discovers models from upstream `/models` merged with configured `CONDUIT_MODELS`
 - `POST /v1/responses`: OpenAI Responses API streaming and JSON passthrough
 - `POST /v1/chat/completions`: OpenAI Chat Completions streaming and JSON passthrough
 - `POST /v1/messages`: Anthropic Messages streaming and JSON passthrough

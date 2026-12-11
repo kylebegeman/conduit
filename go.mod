@@ -1,3 +1,3 @@
-module github.com/braintreelabs/corbelo-proxy
+module github.com/kylebegeman/conduit
 
 go 1.26.11

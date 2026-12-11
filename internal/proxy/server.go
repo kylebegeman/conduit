@@ -17,11 +17,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braintreelabs/corbelo-proxy/internal/config"
+	"github.com/kylebegeman/conduit/internal/config"
 )
 
 // Version is stamped at build time via -ldflags when cutting a release.
-var Version = "0.1.0"
+var Version = "0.2.0"
 
 // Server implements a lightweight, open-source, localhost-first OpenAI and
 // Anthropic-compatible AI proxy gateway with CORS + Private Network Access,
@@ -177,7 +177,7 @@ func (s *Server) logMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) logRequest(r *http.Request, status int, duration time.Duration, aborted bool) {
 	sessionTag := ""
-	if raw := strings.TrimSpace(r.Header.Get("X-Corbelo-Session")); raw != "" {
+	if raw := strings.TrimSpace(r.Header.Get("X-Conduit-Session")); raw != "" {
 		sum := sha256.Sum256([]byte(raw))
 		sessionTag = hex.EncodeToString(sum[:4])
 	}
@@ -210,7 +210,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":              true,
-		"service":         "corbelo-proxy",
+		"service":         "conduit",
 		"version":         Version,
 		"upstreamHost":    upstreamHost,
 		"authRequired":    s.cfg.ClientAPIKey != "",
@@ -355,11 +355,11 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, upstrea
 			fmt.Sprintf("Upstream returned HTTP %d", resp.StatusCode),
 		)
 		w.Header().Set("Retry-After", strconv.Itoa(retrySec))
-		w.Header().Set("X-Corbelo-Cooldown-Until", until.UTC().Format(time.RFC3339))
+		w.Header().Set("X-Conduit-Cooldown-Until", until.UTC().Format(time.RFC3339))
 	}
 
-	if session := strings.TrimSpace(r.Header.Get("X-Corbelo-Session")); session != "" {
-		w.Header().Set("X-Corbelo-Session", session)
+	if session := strings.TrimSpace(r.Header.Get("X-Conduit-Session")); session != "" {
+		w.Header().Set("X-Conduit-Session", session)
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)
@@ -384,8 +384,8 @@ func (s *Server) applyUpstreamHeaders(upReq, incoming *http.Request, hasJSONBody
 	if accept := incoming.Header.Get("Accept"); accept != "" {
 		upReq.Header.Set("Accept", accept)
 	}
-	if session := strings.TrimSpace(incoming.Header.Get("X-Corbelo-Session")); session != "" {
-		upReq.Header.Set("X-Corbelo-Session", session)
+	if session := strings.TrimSpace(incoming.Header.Get("X-Conduit-Session")); session != "" {
+		upReq.Header.Set("X-Conduit-Session", session)
 	}
 	if anthropicVersion := strings.TrimSpace(incoming.Header.Get("anthropic-version")); anthropicVersion != "" {
 		upReq.Header.Set("anthropic-version", anthropicVersion)
@@ -433,7 +433,7 @@ func streamBody(w http.ResponseWriter, src io.Reader) {
 
 func writeCooldownError(w http.ResponseWriter, retryAfterSec int, until time.Time, reason string) {
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfterSec))
-	w.Header().Set("X-Corbelo-Cooldown-Until", until.UTC().Format(time.RFC3339))
+	w.Header().Set("X-Conduit-Cooldown-Until", until.UTC().Format(time.RFC3339))
 	writeJSON(w, http.StatusTooManyRequests, map[string]any{
 		"error": map[string]any{
 			"message":          fmt.Sprintf("Model is cooling down (%s). Retry in %ds. No silent fallback was triggered.", reason, retryAfterSec),

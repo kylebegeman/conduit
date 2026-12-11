@@ -1,6 +1,6 @@
 bin/
 dist/
-/corbelo-proxy
+/conduit
 .env
 .env.local
 .DS_Store

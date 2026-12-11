@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/braintreelabs/corbelo-proxy/internal/config"
-	"github.com/braintreelabs/corbelo-proxy/internal/proxy"
+	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/proxy"
 )
 
 func main() {
@@ -28,7 +28,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("corbelo-proxy %s\n", proxy.Version)
+		fmt.Printf("conduit %s\n", proxy.Version)
 		return
 	}
 
@@ -70,7 +70,7 @@ func main() {
 	defer stop()
 
 	go func() {
-		logger.Info("corbelo-proxy listening",
+		logger.Info("conduit listening",
 			"addr", cfg.ListenAddr,
 			"allowed_origins", strings.Join(cfg.AllowedOrigins, ","),
 			"auth_required", cfg.ClientAPIKey != "",
@@ -86,5 +86,5 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
-	logger.Info("corbelo-proxy stopped")
+	logger.Info("conduit stopped")
 }

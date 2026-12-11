@@ -42,29 +42,29 @@ jobs:
             if [ "$GOOS" = "windows" ]; then
               EXT=".exe"
             fi
-            STAGE="dist/corbelo-proxy_${VERSION}_${GOOS}_${GOARCH}"
+            STAGE="dist/conduit_${VERSION}_${GOOS}_${GOARCH}"
             mkdir -p "$STAGE"
             CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build \
               -trimpath \
-              -ldflags="-s -w -X github.com/braintreelabs/corbelo-proxy/internal/proxy.Version=${VERSION}" \
-              -o "${STAGE}/corbelo-proxy${EXT}" \
-              ./cmd/corbelo-proxy
+              -ldflags="-s -w -X github.com/kylebegeman/conduit/internal/proxy.Version=${VERSION}" \
+              -o "${STAGE}/conduit${EXT}" \
+              ./cmd/conduit
             cp LICENSE README.md "$STAGE/"
             if [ "$GOOS" = "windows" ]; then
-              (cd dist && zip -q -r "corbelo-proxy_${VERSION}_${GOOS}_${GOARCH}.zip" "corbelo-proxy_${VERSION}_${GOOS}_${GOARCH}")
+              (cd dist && zip -q -r "conduit_${VERSION}_${GOOS}_${GOARCH}.zip" "conduit_${VERSION}_${GOOS}_${GOARCH}")
             else
-              tar -C dist -czf "dist/corbelo-proxy_${VERSION}_${GOOS}_${GOARCH}.tar.gz" "corbelo-proxy_${VERSION}_${GOOS}_${GOARCH}"
+              tar -C dist -czf "dist/conduit_${VERSION}_${GOOS}_${GOARCH}.tar.gz" "conduit_${VERSION}_${GOOS}_${GOARCH}"
             fi
             rm -rf "$STAGE"
           done
-          (cd dist && sha256sum corbelo-proxy_* > checksums.txt)
+          (cd dist && sha256sum conduit_* > checksums.txt)
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # v2
         with:
           generate_release_notes: true
           files: |
-            dist/corbelo-proxy_*.tar.gz
-            dist/corbelo-proxy_*.zip
+            dist/conduit_*.tar.gz
+            dist/conduit_*.zip
             dist/checksums.txt
 
   container:

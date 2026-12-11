@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/braintreelabs/corbelo-proxy/internal/config"
+	"github.com/kylebegeman/conduit/internal/config"
 )
 
 func TestAccessLogUsesRegisteredRoute(t *testing.T) {
@@ -59,7 +59,7 @@ func TestCORSPreflightAndPrivateNetworkAccess(t *testing.T) {
 	srv, err := NewServer(config.Config{
 		ListenAddr:     "127.0.0.1:8317",
 		UpstreamURL:    "http://127.0.0.1:11434/v1",
-		AllowedOrigins: []string{"https://create.corbelo.app", "http://localhost:3000"},
+		AllowedOrigins: []string{"https://app.example.com", "http://localhost:3000"},
 	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -67,9 +67,9 @@ func TestCORSPreflightAndPrivateNetworkAccess(t *testing.T) {
 
 	// Allowed origin with Chrome Private Network Access header
 	req := httptest.NewRequest(http.MethodOptions, "/v1/responses", nil)
-	req.Header.Set("Origin", "https://create.corbelo.app")
+	req.Header.Set("Origin", "https://app.example.com")
 	req.Header.Set("Access-Control-Request-Method", "POST")
-	req.Header.Set("Access-Control-Request-Headers", "Authorization, Content-Type, X-Corbelo-Session")
+	req.Header.Set("Access-Control-Request-Headers", "Authorization, Content-Type, X-Conduit-Session")
 	req.Header.Set("Access-Control-Request-Private-Network", "true")
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
@@ -77,7 +77,7 @@ func TestCORSPreflightAndPrivateNetworkAccess(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("expected 204 preflight, got %d", rec.Code)
 	}
-	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://create.corbelo.app" {
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://app.example.com" {
 		t.Fatalf("allow origin = %q", got)
 	}
 	if got := rec.Header().Get("Access-Control-Allow-Private-Network"); got != "true" {
@@ -109,7 +109,7 @@ func TestStreamingModelsAuthCooldownAndZeroBodyLogging(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"qwen2.5-coder:14b","owned_by":"ollama"},{"id":"gpt-5.4","owned_by":"gateway"}]}`)
 		case "/v1/responses":
-			if s := r.Header.Get("X-Corbelo-Session"); s != "" {
+			if s := r.Header.Get("X-Conduit-Session"); s != "" {
 				receivedSession.Store(s)
 			}
 			body, _ := io.ReadAll(r.Body)
@@ -128,7 +128,7 @@ func TestStreamingModelsAuthCooldownAndZeroBodyLogging(t *testing.T) {
 			if flusher != nil {
 				flusher.Flush()
 			}
-			_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Corbelo\"}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Conduit\"}\n\n")
 			if flusher != nil {
 				flusher.Flush()
 			}
@@ -189,16 +189,16 @@ func TestStreamingModelsAuthCooldownAndZeroBodyLogging(t *testing.T) {
 	}
 
 	// 4. Streaming SSE passthrough on /v1/responses + session affinity
-	secretPrompt := "SECRET_CAD_PROMPT_MUST_NOT_APPEAR_IN_LOGS"
+	secretPrompt := "SECRET_PROMPT_MUST_NOT_APPEAR_IN_LOGS"
 	req = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.4","stream":true,"input":"`+secretPrompt+`"}`))
 	req.Header.Set("Authorization", "Bearer local-client-key-987")
-	req.Header.Set("X-Corbelo-Session", "sess-corbelo-42")
+	req.Header.Set("X-Conduit-Session", "sess-conduit-42")
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Hello ") || !strings.Contains(rec.Body.String(), "Corbelo") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Hello ") || !strings.Contains(rec.Body.String(), "Conduit") {
 		t.Fatalf("responses stream = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if got, _ := receivedSession.Load().(string); got != "sess-corbelo-42" {
+	if got, _ := receivedSession.Load().(string); got != "sess-conduit-42" {
 		t.Fatalf("session affinity header not forwarded: %q", got)
 	}
 
@@ -216,8 +216,8 @@ func TestStreamingModelsAuthCooldownAndZeroBodyLogging(t *testing.T) {
 	req1.Header.Set("Authorization", "Bearer local-client-key-987")
 	rec1 := httptest.NewRecorder()
 	srv.ServeHTTP(rec1, req1)
-	if rec1.Code != http.StatusTooManyRequests || rec1.Header().Get("Retry-After") != "45" || rec1.Header().Get("X-Corbelo-Cooldown-Until") == "" {
-		t.Fatalf("first 429 = %d retry=%q until=%q", rec1.Code, rec1.Header().Get("Retry-After"), rec1.Header().Get("X-Corbelo-Cooldown-Until"))
+	if rec1.Code != http.StatusTooManyRequests || rec1.Header().Get("Retry-After") != "45" || rec1.Header().Get("X-Conduit-Cooldown-Until") == "" {
+		t.Fatalf("first 429 = %d retry=%q until=%q", rec1.Code, rec1.Header().Get("Retry-After"), rec1.Header().Get("X-Conduit-Cooldown-Until"))
 	}
 
 	// Immediate retry for same model is short-circuited by cooldown tracker (upstreamHits remains 1)
@@ -231,7 +231,7 @@ func TestStreamingModelsAuthCooldownAndZeroBodyLogging(t *testing.T) {
 
 	// 7. Zero prompt/secret logging guarantee
 	logs := logBuf.String()
-	for _, sensitive := range []string{secretPrompt, "local-client-key-987", "upstream-secret-token-xyz", "sess-corbelo-42"} {
+	for _, sensitive := range []string{secretPrompt, "local-client-key-987", "upstream-secret-token-xyz", "sess-conduit-42"} {
 		if strings.Contains(logs, sensitive) {
 			t.Fatalf("sensitive string %q leaked into logs:\n%s", sensitive, logs)
 		}
@@ -379,7 +379,7 @@ func TestInterruptedUpstreamStreamReachesClientAsReadError(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Corbelo-Session", "sample-session")
+	req.Header.Set("X-Conduit-Session", "sample-session")
 	resp, err := gateway.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)

@@ -23,4 +23,4 @@ jobs:
       - name: Test
         run: go test -race -count=1 ./...
       - name: Build static binary
-        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/corbelo-proxy ./cmd/corbelo-proxy
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/conduit ./cmd/conduit

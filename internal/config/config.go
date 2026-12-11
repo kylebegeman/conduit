@@ -9,16 +9,15 @@ import (
 	"time"
 )
 
-// DefaultAllowedOrigins permits browser-direct connections from hosted Corbelo
-// site and editor origins and local development servers.
+// DefaultAllowedOrigins permits browser-direct connections from local
+// development servers. Add hosted browser origins explicitly via
+// CONDUIT_ALLOWED_ORIGINS or --allowed-origins.
 var DefaultAllowedOrigins = []string{
-	"https://corbelo.app",
-	"https://create.corbelo.app",
 	"http://localhost:3000",
 	"http://127.0.0.1:3000",
 }
 
-// Config controls the local Corbelo Proxy HTTP gateway.
+// Config controls the local Conduit HTTP gateway.
 type Config struct {
 	ListenAddr      string
 	UpstreamURL     string
@@ -31,33 +30,33 @@ type Config struct {
 	MaxBodyBytes    int64
 }
 
-// LoadFromEnv loads configuration from CORBELO_PROXY_* environment variables
+// LoadFromEnv loads configuration from CONDUIT_* environment variables
 // with safe loopback-only defaults.
 func LoadFromEnv() Config {
-	listen := envOr("CORBELO_PROXY_ADDR", "127.0.0.1:8317")
-	upstream := envOr("CORBELO_PROXY_UPSTREAM_URL", "http://127.0.0.1:11434/v1")
-	origins := parseCSV(os.Getenv("CORBELO_PROXY_ALLOWED_ORIGINS"))
+	listen := envOr("CONDUIT_ADDR", "127.0.0.1:8317")
+	upstream := envOr("CONDUIT_UPSTREAM_URL", "http://127.0.0.1:11434/v1")
+	origins := parseCSV(os.Getenv("CONDUIT_ALLOWED_ORIGINS"))
 	if len(origins) == 0 {
 		origins = append([]string(nil), DefaultAllowedOrigins...)
 	}
-	cooldownSec := envInt("CORBELO_PROXY_COOLDOWN_DEFAULT_SEC", 30)
+	cooldownSec := envInt("CONDUIT_COOLDOWN_DEFAULT_SEC", 30)
 	if cooldownSec < 1 {
 		cooldownSec = 30
 	}
-	timeoutSec := envInt("CORBELO_PROXY_TIMEOUT_SEC", 300)
+	timeoutSec := envInt("CONDUIT_TIMEOUT_SEC", 300)
 	if timeoutSec < 5 {
 		timeoutSec = 300
 	}
 	return Config{
 		ListenAddr:      listen,
 		UpstreamURL:     strings.TrimRight(upstream, "/"),
-		UpstreamAPIKey:  strings.TrimSpace(os.Getenv("CORBELO_PROXY_UPSTREAM_API_KEY")),
-		ClientAPIKey:    strings.TrimSpace(os.Getenv("CORBELO_PROXY_API_KEY")),
+		UpstreamAPIKey:  strings.TrimSpace(os.Getenv("CONDUIT_UPSTREAM_API_KEY")),
+		ClientAPIKey:    strings.TrimSpace(os.Getenv("CONDUIT_API_KEY")),
 		AllowedOrigins:  origins,
-		StaticModels:    parseCSV(os.Getenv("CORBELO_PROXY_MODELS")),
+		StaticModels:    parseCSV(os.Getenv("CONDUIT_MODELS")),
 		DefaultCooldown: time.Duration(cooldownSec) * time.Second,
 		RequestTimeout:  time.Duration(timeoutSec) * time.Second,
-		MaxBodyBytes:    16 << 20, // 16 MiB (accommodates viewport screenshots)
+		MaxBodyBytes:    16 << 20, // 16 MiB (accommodates image/multimodal payloads)
 	}
 }
 

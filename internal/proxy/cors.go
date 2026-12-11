@@ -7,8 +7,8 @@ import (
 
 const (
 	corsAllowMethods = "GET, POST, OPTIONS"
-	corsAllowHeaders = "Authorization, Content-Type, X-Corbelo-Session, X-API-Key, anthropic-version"
-	corsExposeHeader = "Retry-After, X-Corbelo-Cooldown-Until, X-Corbelo-Session"
+	corsAllowHeaders = "Authorization, Content-Type, X-Conduit-Session, X-API-Key, anthropic-version"
+	corsExposeHeader = "Retry-After, X-Conduit-Cooldown-Until, X-Conduit-Session"
 )
 
 // CORSConfig manages explicit browser origin allowlisting and Chrome Private
