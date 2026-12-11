@@ -23,7 +23,7 @@ body {
 }
 .cd-code {
   font-family: var(--iris-font-mono);
-  font-size: 12.5px;
+  font-size: var(--cd-t-code);
 }
 .cd-nowrap {
   white-space: nowrap;
@@ -52,7 +52,7 @@ body {
   align-items: center;
   gap: 10px;
   min-width: 0;
-  font-size: 17px;
+  font-size: var(--cd-t-brand);
   font-weight: 700;
   letter-spacing: -0.015em;
   white-space: nowrap;
@@ -139,7 +139,7 @@ body {
   align-items: center;
   column-gap: 28px;
   padding: var(--cd-row-pad) 18px;
-  border-radius: 13px;
+  border-radius: var(--cd-row-radius);
   transition: background-color var(--iris-ui-fast) var(--iris-ui-ease);
 }
 .cd-pool[data-selected] {
@@ -370,6 +370,18 @@ body {
 .cd-tabs {
   gap: 14px;
 }
+/* When the tab row is wider than the screen it scrolls, and fades where more tabs wait.
+   App.tsx sets data-fade from the row's scroll position. */
+.cd-tabs > .iris-tab-list[data-fade="end"] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+}
+.cd-tabs > .iris-tab-list[data-fade="start"] {
+  mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent);
+}
+.cd-tabs > .iris-tab-list[data-fade="both"] {
+  mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent);
+}
+
 /* Sits level with the tab list on wide screens, above it on narrow ones. */
 .cd-scope {
   display: flex;
@@ -543,6 +555,7 @@ body {
 .cd-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
   gap: 4px;
   margin-bottom: 4px;
   padding: 4px 0 8px;
@@ -553,7 +566,7 @@ body {
   font-weight: 500;
 }
 .cd-stats .iris-metric-value {
-  font-size: 22px;
+  font-size: var(--cd-t-stat);
   font-weight: 650;
   letter-spacing: -0.02em;
   font-variant-numeric: normal;
@@ -564,7 +577,7 @@ body {
 }
 @media (max-width: 520px) {
   .cd-stats .iris-metric-value {
-    font-size: 19px;
+    font-size: var(--cd-t-stat-phone);
   }
   .cd-stats .iris-metric-card {
     padding-inline: 8px;
@@ -772,7 +785,7 @@ dialog.iris-dialog.cd-settings {
 }
 .cd-editor textarea {
   font-family: var(--iris-font-mono);
-  font-size: 12.5px;
+  font-size: var(--cd-t-code);
   line-height: 1.6;
   tab-size: 2;
 }
@@ -835,8 +848,6 @@ dialog.iris-dialog.cd-settings {
   }
   .cd-bar-actions {
     margin-left: auto;
-  }
-  .cd-bar-actions {
     gap: 6px;
   }
   /* Five tabs fit a phone's width once their padding tightens, so none is clipped. */

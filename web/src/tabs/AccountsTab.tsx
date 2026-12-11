@@ -74,11 +74,13 @@ export function AccountsTab() {
     </button>
   );
   const note = (row: Row) => (isNotable(row) && row.account.reason ? sentenceCase(row.account.reason) : null);
+  // Some providers have no 5-hour window at all. That is said in words, never as a figure.
+  const hasSession = (row: Row) => !row.account.usage || Boolean(row.account.usage.session);
   const session = (row: Row) =>
-    row.account.usage && !row.account.usage.session ? (
-      <span className="cd-subtle">None</span>
-    ) : (
+    hasSession(row) ? (
       percent(row.account.usage?.session?.usedPercent)
+    ) : (
+      <span className="cd-subtle cd-nowrap">No 5-hour window</span>
     );
 
   const columns: DataColumn<Row>[] = [
@@ -130,7 +132,11 @@ export function AccountsTab() {
               <RowLine
                 start={
                   <>
-                    <Figure label="5-hour">{session(row)}</Figure>
+                    {hasSession(row) ? (
+                      <Figure label="5-hour">{session(row)}</Figure>
+                    ) : (
+                      <span className="cd-figure">No 5-hour window</span>
+                    )}
                     <Figure label="Weekly">{percent(row.account.usage?.weekly?.usedPercent)}</Figure>
                   </>
                 }

@@ -17,10 +17,15 @@
   /* Type scale. Fixed sizes: a working screen does not grow with the window. */
   --cd-t-verdict: 32px;
   --cd-t-figure: 26px;
+  --cd-t-brand: 17px;
   --cd-t-name: 16px;
+  --cd-t-stat: 22px;
+  --cd-t-stat-phone: 19px;
+  --cd-t-code: 12.5px;
 
   /* The pool board */
   --cd-row-pad: 16px;
+  --cd-row-radius: 13px;
   /* Cells are blocks, not thin bars: the board is the one drawing on the page. */
   --cd-cell-h: 20px;
   --cd-cell-radius: 6px;

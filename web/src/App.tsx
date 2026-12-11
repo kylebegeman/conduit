@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Palette } from "./components/Palette";
 import { PoolBoard } from "./components/PoolBoard";
 import { TopBar } from "./components/TopBar";
@@ -43,8 +44,30 @@ function DataTabs() {
   const active = tab && shown.includes(tab) ? tab : shown.includes(layout.defaultTab) ? layout.defaultTab : shown[0]!;
   const attention = data.pool.accounts.filter(isBlocked).length;
 
+  // Whatever the tabs, their order or their badges, a row too wide for the screen scrolls,
+  // and fades at the edge where more tabs continue. See [data-fade] in styles/app.css.
+  const strip = useRef<HTMLElement>(null);
+  const stripKey = `${shown.join()}|${resetsExpiring}|${attention}`;
+  useEffect(() => {
+    const list = strip.current?.querySelector<HTMLElement>(".iris-tab-list");
+    if (!list) return;
+    const update = () => {
+      const before = list.scrollLeft > 2;
+      const after = list.scrollLeft + list.clientWidth < list.scrollWidth - 2;
+      list.dataset.fade = before && after ? "both" : after ? "end" : before ? "start" : "none";
+    };
+    update();
+    list.addEventListener("scroll", update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(list);
+    return () => {
+      list.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, [stripKey, active]);
+
   return (
-    <section className="cd-data" aria-label="Details">
+    <section className="cd-data" aria-label="Details" ref={strip}>
       {scope ? (
         <p className="cd-scope">
           <span>Showing {providerLabel(scope)} only</span>
