@@ -22,7 +22,7 @@ export function RoutingNotice() {
   const ends = (rule: Override) => (rule.until ? `, ends ${formatUntil(Date.parse(rule.until), now)}` : "");
   const sentence = (rule: Override) =>
     rule.kind === "pin"
-      ? `${providerLabel(rule.provider)} uses only ${name(rule.account)}${rule.allowCredits ? ", credits allowed" : ""}${ends(rule)}`
+      ? `${providerLabel(rule.provider)} is pinned to ${name(rule.account)} and uses no other account${rule.allowCredits ? ", credits allowed" : ""}${ends(rule)}`
       : `${providerLabel(rule.provider)} · ${name(rule.account)} is paused${ends(rule)}`;
 
   return (
@@ -47,7 +47,7 @@ export function RoutingNotice() {
           setLeaving(false);
         }}
       >
-        Back to automatic
+        {overrides.length > 1 ? "Back to automatic for everything" : "Back to automatic"}
       </Button>
     </section>
   );

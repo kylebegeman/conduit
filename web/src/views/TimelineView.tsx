@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from "react";
 import { AccountDisc } from "../components/Identity";
 import { accountShortName, accountTitle, formatPercent, formatUntil, formatWhen, plural } from "../format";
-import { Button, Tooltip } from "../iris/react";
+import { Button, Icon, Tooltip } from "../iris/react";
 import { WEEK_MS, type PoolCell } from "../model";
 import { useConduit } from "../store";
 import { ProviderHead, cellStatus, cellSummary, useEntered, usePoolDensity, weeklyFigure } from "./shared";
@@ -118,7 +118,10 @@ function Lane({ cell, entered, dayStops }: { cell: PoolCell; entered: boolean; d
         >
           <AccountDisc account={cell.account} size="sm" />
           <span>
-            <strong>{accountShortName(cell.account)}</strong>
+            <strong>
+              {cell.pinned ? <Icon name="pin" size={12} /> : null}
+              {accountShortName(cell.account)}
+            </strong>
             {/* Only a state is said here. When the week resets is said once, on the right. */}
             {status.tone ? <small data-tone={status.tone}>{status.text}</small> : null}
           </span>

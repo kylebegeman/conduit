@@ -44,7 +44,7 @@ function PoolRow({ pool }: { pool: ProviderPool }) {
               {pool.label}
               <Icon name={selected ? "x" : "list-filter"} size={13} />
             </strong>
-            <small>{plural(pool.cells.length, "account")}</small>
+            <small>{pool.inPlay < pool.cells.length ? `${pool.inPlay} of ${pool.cells.length} in use` : plural(pool.cells.length, "account")}</small>
           </span>
         </button>
       </Tooltip>
@@ -71,7 +71,8 @@ function PoolRow({ pool }: { pool: ProviderPool }) {
                   ) : null}
                   {/* Every account shows its own figure; a state is said on a line of its own. */}
                   <span className="cd-pack-label" aria-hidden="true">
-                    <span className="cd-pack-name" data-tone={status.tone}>
+                    <span className="cd-pack-name">
+                      {cell.pinned ? <Icon name="pin" size={12} /> : null}
                       {accountShortName(cell.account)}
                     </span>
                     <span className="cd-pack-figure">

@@ -1,7 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import { AccountDisc } from "../components/Identity";
 import { Figure, RowLine, RowList, useNarrow } from "../components/RowList";
-import { accountState, accountTitle, formatPercent, formatUntil, plural, sentenceCase, shownPercent } from "../format";
+import { accountState, accountTitle, formatPercent, formatUntil, plural, providerLabel, sentenceCase, shownPercent } from "../format";
 import { Badge, Button, DataTable, EmptyState, Icon, StatusLabel, type DataColumn } from "../iris/react";
 import { isNotable, type PoolCell } from "../model";
 import { useConduit } from "../store";
@@ -70,36 +70,41 @@ export function AccountsTab() {
     const reason = row.pinned ? "pinned" : row.account.stale ? "stale reading" : undefined;
     return <StatusLabel word={current.word} tone={current.tone} reason={reason} />;
   };
-  // One click on the row itself: steer to this account, pause it, or undo either. The
-  // account window has the same actions with a duration and the credits switch.
+  // One click on the row itself: pin this account, pause it, or undo either. The account
+  // window has the same actions with a duration and the credits switch. Each row offers
+  // what the window would: the way back sits on the pinned row, a set-aside row can take
+  // the pin instead, and a paused row resumes.
   const steer = (row: Row) => {
     const account = row.account;
     if (row.tone === "blocked") return null;
-    if (row.pinned || account.manual?.kind === "sidelined") {
-      return (
-        <Button size="sm" variant="link" onClick={() => void route({ op: "unpin", provider: account.provider })}>
-          Back to automatic
-        </Button>
-      );
-    }
-    if (account.manual?.kind === "paused") {
-      return (
-        <Button size="sm" variant="link" onClick={() => void route({ op: "resume", account: account.id })}>
-          Resume
-        </Button>
-      );
-    }
+    const provider = providerLabel(account.provider);
     const alone = (pools.find((pool) => pool.provider === account.provider)?.cells.length ?? 1) < 2;
+    const pin = (
+      <Button size="sm" variant="outline" aria-label={`Pin ${provider} to ${accountTitle(account)}`} onClick={() => void route({ op: "pin", account: account.id })}>
+        <Icon name="pin" size={13} />
+        Use only
+      </Button>
+    );
     return (
       <span className="cd-steer">
-        {alone ? null : (
-          <Button size="sm" variant="link" aria-label={`Use only ${accountTitle(account)}`} onClick={() => void route({ op: "pin", account: account.id })}>
-            Use only
+        {row.pinned ? (
+          <Button size="sm" variant="outline" onClick={() => void route({ op: "unpin", provider: account.provider })}>
+            Back to automatic for {provider}
           </Button>
+        ) : account.manual?.kind === "sidelined" ? (
+          pin
+        ) : account.manual?.kind === "paused" ? (
+          <Button size="sm" variant="outline" aria-label={`Resume ${accountTitle(account)}`} onClick={() => void route({ op: "resume", account: account.id })}>
+            Resume
+          </Button>
+        ) : (
+          <>
+            {alone ? null : pin}
+            <Button size="sm" variant="outline" aria-label={`Pause ${accountTitle(account)}`} onClick={() => void route({ op: "pause", account: account.id })}>
+              Pause
+            </Button>
+          </>
         )}
-        <Button size="sm" variant="link" aria-label={`Pause ${accountTitle(account)}`} onClick={() => void route({ op: "pause", account: account.id })}>
-          Pause
-        </Button>
       </span>
     );
   };

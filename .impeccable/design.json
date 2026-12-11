@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-11T00:00:00Z",
+  "generatedAt": "2026-12-11T17:50:35Z",
   "title": "Design System: Conduit",
   "extensions": {
     "colorMeta": {
@@ -63,13 +63,22 @@
           "oklch(0.74 0.105 45)",
           "oklch(0.85 0.068 45)",
           "oklch(0.95 0.030 45)"
-        ]
+        ],
+        "source": "var(--cd-ember), which is var(--iris-ember) except in cobalt's light theme"
       },
       "session-quiet": {
         "role": "secondary",
         "displayName": "Queued Ember",
-        "canonical": "color-mix(in oklab, var(--iris-ember) 92%, var(--cd-track))",
+        "canonical": "color-mix(in oklab, var(--cd-ember) 92%, var(--cd-track))",
         "cssVar": "--cd-session-quiet"
+      },
+      "session-cobalt": {
+        "role": "secondary",
+        "displayName": "Cobalt Ember",
+        "canonical": "light-dark(oklch(from var(--iris-ember) l c calc(h - 22)), var(--iris-ember))",
+        "cssVar": "--cd-ember",
+        "scope": ":root[data-palette=\"cobalt\"] and .iris-theme[data-palette=\"cobalt\"], inside @supports for relative colors",
+        "note": "Iris's light cobalt ember (#985315) sits beside its warning color (#865511); the hue is turned 22 degrees toward red so the 5-hour window and a warning never share a color. Dark cobalt (#ff9d5c) is left alone."
       },
       "accent-cobalt": {
         "role": "secondary",
@@ -250,6 +259,24 @@
         "cssVar": "--iris-ui-shell",
         "darkValue": "#17141d"
       },
+      "parked": {
+        "role": "neutral",
+        "displayName": "Parked",
+        "canonical": "color-mix(in oklab, var(--iris-ui-text) 64%, var(--cd-surface))",
+        "cssVar": "--cd-parked"
+      },
+      "parked-quiet": {
+        "role": "neutral",
+        "displayName": "Parked, 5-hour",
+        "canonical": "color-mix(in oklab, var(--iris-ui-text) 55%, var(--cd-surface))",
+        "cssVar": "--cd-parked-quiet"
+      },
+      "outline": {
+        "role": "neutral",
+        "displayName": "Missing Outline",
+        "canonical": "color-mix(in oklab, var(--iris-ui-text) 54%, var(--cd-surface))",
+        "cssVar": "--cd-outline"
+      },
       "canvas": {
         "role": "neutral",
         "displayName": "Shell Gray",
@@ -323,22 +350,22 @@
     "typographyMeta": {
       "verdict": {
         "displayName": "Verdict",
-        "purpose": "The page's one headline, the answer in a sentence. 30px at 760px and under; 32px in compact density.",
+        "purpose": "The page's one headline, the answer in a sentence. 30px at 760px and under; 34px in compact density.",
         "cssVar": "--cd-t-verdict"
-      },
-      "kpi": {
-        "displayName": "Headline Figure",
-        "purpose": "The four figures beside the verdict. 22px at 760px and under; 24px in compact density.",
-        "cssVar": "--cd-t-kpi"
       },
       "dial": {
         "displayName": "Dial Reading",
-        "purpose": "The numeral in the middle of a dial. 24px at 760px and under and in compact density.",
+        "purpose": "The numeral in the middle of a dial, never more than a quarter of the dial's width. 30px at 760px and under; 28px in compact density.",
         "cssVar": "--cd-t-dial"
+      },
+      "kpi": {
+        "displayName": "Headline Figure",
+        "purpose": "The four figures beside the verdict. 22px at 760px and under; 23px in compact density.",
+        "cssVar": "--cd-t-kpi"
       },
       "figure": {
         "displayName": "Figure",
-        "purpose": "The pooled percent beside a provider's heading and in a Cells row. 22px in compact density.",
+        "purpose": "The pooled percent beside a provider's heading and at the end of a Cells row. 20px in compact density.",
         "cssVar": "--cd-t-figure"
       },
       "stat": {
@@ -368,7 +395,7 @@
       },
       "body": {
         "displayName": "Body",
-        "purpose": "Document default and table cells.",
+        "purpose": "Document default and table cells; account names under a drawing (600), column values and timeline readings (650), the routing notice.",
         "cssVar": "--iris-t-small"
       },
       "control": {
@@ -381,12 +408,12 @@
       },
       "caption": {
         "displayName": "Caption",
-        "purpose": "Secondary lines, tab introductions, table headers, freshness, account names under a drawing.",
+        "purpose": "Secondary lines, tab introductions, table headers, freshness, a pack's account name and figure.",
         "cssVar": "--iris-t-caption"
       },
       "caption-sm": {
         "displayName": "Caption Small",
-        "purpose": "Account status lines, legend entries, figure captions, timeline day labels.",
+        "purpose": "Account status lines, legend entries, figure captions, level labels, timeline day labels.",
         "cssVar": "--iris-t-caption-sm"
       },
       "mono": {
@@ -436,12 +463,17 @@
       {
         "name": "slow",
         "value": "520ms",
-        "purpose": "A mark changing color, for example a weekly arc, column or cell going critical (--iris-t-slow)."
+        "purpose": "A mark changing color, for example a weekly arc or column going critical, and each cell of a pack filling (--iris-t-slow)."
       },
       {
         "name": "data",
         "value": "800ms",
-        "purpose": "Dial arcs, column heights, cell and meter fills and timeline bars easing to a new value, and easing in from empty on mount (--iris-t-data)."
+        "purpose": "Dial arcs, column heights, meter fills and timeline bars easing to a new value, and easing in from empty on mount (--iris-t-data)."
+      },
+      {
+        "name": "cell-stagger",
+        "value": "25ms per cell",
+        "purpose": "The ten cells of a pack fill one after another, like a pack charging."
       },
       {
         "name": "selection",
@@ -463,12 +495,12 @@
       {
         "name": "views-medium",
         "value": "1040px",
-        "purpose": "Dials and Bars: two providers to a row. Cells: the burning account moves to a second line."
+        "purpose": "Cells: the burning account moves to a second line. Timeline: the heading column narrows from 148px to 132px."
       },
       {
         "name": "timeline-stack",
         "value": "860px",
-        "purpose": "Timeline: day scale hidden; name and reading on one line, track beneath."
+        "purpose": "Timeline: heading above its lanes, day scale hidden; name and reading on one line, bar beneath."
       },
       {
         "name": "panel-tight",
@@ -478,7 +510,7 @@
       {
         "name": "header-narrow",
         "value": "760px",
-        "purpose": "Freshness line hidden; verdict 30px, headline figures 22px, dial 112px, plot 132px; scope line above tabs; Settings sections turn horizontal."
+        "purpose": "Freshness line hidden; verdict 30px, headline figures 22px, dial 128px with a 30px reading, plot 140px, cells 18px; scope line above tabs; Settings sections turn horizontal."
       },
       {
         "name": "rows",
@@ -488,7 +520,7 @@
       {
         "name": "views-phone",
         "value": "680px",
-        "purpose": "One provider to a row, at most three accounts across; headline figures become one strip without captions; Cells stack name and figure, cells, burning account."
+        "purpose": "Headline figures become one strip without captions; Cells stack name and figure, packs, burning account, with packs at least 100px wide (three across)."
       },
       {
         "name": "form",
@@ -503,7 +535,7 @@
       {
         "name": "phone",
         "value": "520px",
-        "purpose": "Search hidden, Check usage icon only, tab padding 9px, stat 19px."
+        "purpose": "Search hidden, Check usage icon only, tab padding 9px, stat 19px. Under 520px of band the provider inset in Dials and Bars tightens from 14px to 10px."
       },
       {
         "name": "smallest",
@@ -511,9 +543,9 @@
         "purpose": "Settings button icon only."
       },
       {
-        "name": "groups-wrap",
-        "value": "more than nine accounts in total",
-        "purpose": "Dials and Bars wrap two providers to a row at any width (data-wrap)."
+        "name": "groups",
+        "value": "measured width and account count",
+        "purpose": "Dials and Bars have no breakpoints: web/src/views/layout.ts sets providers into rows and accounts into lines from the room and the size of the pool."
       },
       {
         "name": "tab-overflow",
@@ -534,12 +566,17 @@
     },
     "dataColors": {
       "source": "web/src/styles/theme.css, declared on :root, .iris-theme and .cd-band",
+      "--cd-surface": "the surface a drawing sits on: var(--iris-ui-canvas) on the page, the band's background in the band, the accent wash on a selected provider",
+      "--cd-ember": "var(--iris-ember); in cobalt's light theme its hue is turned 22 degrees toward red",
       "--cd-weekly": "var(--iris-ui-accent): weekly allowance, account being burned",
       "--cd-weekly-quiet": "color-mix(in oklab, var(--iris-ui-accent) 82%, var(--cd-track)): weekly allowance, queued accounts",
-      "--cd-session": "var(--iris-ember): 5-hour window, account being burned",
-      "--cd-session-quiet": "color-mix(in oklab, var(--iris-ember) 92%, var(--cd-track)): 5-hour window, queued accounts",
-      "--cd-track": "var(--iris-ui-panel-2) on the page; in the band, ink mixed 14% (8% when matching) into the band surface",
-      "--cd-critical": "var(--iris-ui-danger): weekly allowance at or under 15% left"
+      "--cd-session": "var(--cd-ember): the 5-hour window everywhere (drawings, table meters, the account window's meter and chart)",
+      "--cd-session-quiet": "color-mix(in oklab, var(--cd-ember) 92%, var(--cd-track)): 5-hour window, queued accounts",
+      "--cd-track": "var(--iris-ui-panel-2) on the page; in the band, ink mixed 14% (8% when matching) into the band surface; accent mixed 16% into paper on a selected provider",
+      "--cd-critical": "var(--iris-ui-danger): weekly allowance at or under 15% left",
+      "--cd-parked": "color-mix(in oklab, var(--iris-ui-text) 64%, var(--cd-surface)): the weekly mark of a paused or set-aside account",
+      "--cd-parked-quiet": "color-mix(in oklab, var(--iris-ui-text) 55%, var(--cd-surface)): its 5-hour mark",
+      "--cd-outline": "color-mix(in oklab, var(--iris-ui-text) 54%, var(--cd-surface)): the dashed outline that stands for no reading"
     },
     "allowanceViews": {
       "source": "web/src/prefs.ts (VIEWS), web/src/components/Allowance.tsx, web/src/views/",
@@ -549,38 +586,126 @@
         {
           "id": "dials",
           "label": "Dials",
-          "description": "A gauge per account: weekly outside, 5-hour inside"
+          "description": "A gauge per account: weekly outside, 5-hour inside, a quarter scale and a notch for time left in the week"
         },
         {
           "id": "bars",
           "label": "Bars",
-          "description": "Columns per account on one baseline"
+          "description": "Columns per account on one baseline with labelled levels"
         },
         {
           "id": "cells",
           "label": "Cells",
-          "description": "Each provider as a row of cells in burn order"
+          "description": "Each provider as a row of packs in burn order: ten weekly cells over ten 5-hour cells"
         },
         {
           "id": "timeline",
           "label": "Timeline",
-          "description": "When each window resets across the next week"
+          "description": "Weekly bars only, each ending at its reset across the next week, the provider's heading beside its lanes"
         }
       ],
       "drawingTokens": {
-        "--cd-dial-size": "116px",
+        "--cd-dial-size": "140px",
         "--cd-dial-stroke": "9",
         "--cd-dial-stroke-inner": "6",
-        "--cd-plot-h": "150px",
-        "--cd-column-w": "26px",
-        "--cd-column-w-thin": "11px",
-        "--cd-cell-h": "20px",
-        "--cd-cell-radius": "6px",
-        "--cd-cell-gap": "4px",
-        "--cd-lane-h": "28px",
+        "--cd-plot-h": "176px",
+        "--cd-column-w": "24px",
+        "--cd-column-w-max": "44px",
+        "--cd-column-w-thin": "10px",
+        "--cd-column-w-thin-max": "17px",
+        "--cd-cell-h": "22px",
+        "--cd-cell-h-thin": "7px",
+        "--cd-cell-radius": "4px",
+        "--cd-cell-gap": "3px",
+        "--cd-pack-gap": "22px",
+        "--cd-lane-h": "30px",
+        "--cd-lane-bar": "14px",
         "--cd-row-pad": "16px",
-        "--cd-row-radius": "14px"
+        "--cd-row-radius": "14px",
+        "--cd-meter-w": "72px",
+        "--cd-meter-h": "6px"
+      },
+      "dial": {
+        "viewBox": "0 0 120 120",
+        "sweep": "three quarters of a circle, opening at the bottom",
+        "outerRadius": 49,
+        "innerRadius": 37,
+        "scale": "five 1-unit marks in quiet ink outside the ring at 0, 25, 50, 75 and 100",
+        "notch": "time left in the week: a 2px ink line over a 6px line in the surface color, cut across the outer ring",
+        "figure": "min(var(--cd-t-dial), a quarter of the dial)",
+        "words": [
+          "Credits (amber)",
+          "Off (red)",
+          "Unknown (quiet ink)"
+        ]
+      },
+      "missingReading": {
+        "rule": "A dashed outline in --cd-outline plus a word, never zero.",
+        "dials": "outer ring as a 1.25-unit dashed outline; Off or Unknown where the figure would be",
+        "bars": "full-height column with a 1px dashed outline and no foot; Off or Unknown above it",
+        "cells": "ten hollow cells with a 1px dashed outline; the figure reads Off for a signed-out account",
+        "timeline": "the bar as a 1px dashed outline; Unknown or Signed out where the reading would be",
+        "meter": "a dashed empty track and the word Unknown"
       }
+    },
+    "poolDensity": {
+      "source": "web/src/views/layout.ts (densityOf, layoutGroups), web/src/views/shared.tsx (ProviderGroups, usePoolDensity)",
+      "levels": [
+        {
+          "name": "roomy",
+          "accounts": "up to 12",
+          "slotMin": "88px",
+          "slotMost": "the drawing's own size",
+          "packMin": "168px",
+          "packGap": "22px"
+        },
+        {
+          "name": "snug",
+          "accounts": "13 to 32",
+          "slotMin": "80px",
+          "slotMost": "112px",
+          "packMin": "124px",
+          "packGap": "16px"
+        },
+        {
+          "name": "dense",
+          "accounts": "more than 32",
+          "slotMin": "64px",
+          "slotMost": "84px",
+          "packMin": "96px",
+          "packGap": "14px",
+          "cellGap": "2px",
+          "cellHeight": "18px"
+        }
+      ],
+      "grouped": "Dials and Bars: every way of folding a provider's accounts onto lines and wrapping providers onto rows is tried; those that keep the minimum slot are kept; the shortest band wins, with arrangements within an eighth of it counted equal and the largest drawing preferred. Roomy never folds a provider if it can be avoided. If nothing fits, one provider to a row and a slot of at least 40px.",
+      "constants": {
+        "groupPad": "14px (10px under 520px of band)",
+        "slotGap": "4px",
+        "narrowHeadingUnder": "200px",
+        "plotScaleDepth2": 0.7,
+        "plotScaleDeeper": 0.52
+      },
+      "timeline": "Past roomy: one-line lanes (20px lane, 10px bar), no lane disc, date left to the tooltip. A provider with more than five accounts opens with four lanes and a link, \"Show all N <provider> accounts\", followed by the counted states it hides; opened it reads \"Show the first 4\".",
+      "cells": "Past roomy the \"burning now\" column is dropped. At 680px and under packs are at least 100px wide at every level.",
+      "demo": {
+        "?scenario=many": "24 accounts",
+        "?scenario=fleet": "40 accounts",
+        "?scenario=swarm": "64 accounts"
+      }
+    },
+    "manualRouting": {
+      "sources": [
+        "web/src/dialogs/AccountRouting.tsx",
+        "web/src/components/RoutingNotice.tsx",
+        "web/src/tabs/AccountsTab.tsx (Routing column)",
+        "web/src/settings/RoutingSettings.tsx (Steering by hand)"
+      ],
+      "notice": "One line in the band between the headline figures and the allowance, only while a rule is on: accent pin icon, \"Manual routing\", one sentence per rule, an outline \"Back to automatic\" button. Parted by a neutral hairline; no fill, no border, no state color.",
+      "parked": "data-parked on a drawing: weekly marks in --cd-parked, 5-hour marks in --cd-parked-quiet, the figure in quiet ink, the status word Paused or Set aside in quiet ink at weight 650.",
+      "pinned": "The pinned account keeps its data colors and says \"Pinned, burning\" or \"Pinned, on credits\".",
+      "table": "A Routing column of text links: Use only and Pause in quiet ink that turn accent on hover or focus; Back to automatic or Resume once a rule applies.",
+      "settings": "\"Steering by hand\" is the first section of Settings, Routing: the rules in force and one \"Back to automatic\" button."
     },
     "identity": {
       "source": "web/src/components/Identity.tsx",
@@ -594,26 +719,30 @@
     },
     "density": {
       "comfortable": {
-        "--cd-t-verdict": "40px",
-        "--cd-t-kpi": "30px",
-        "--cd-t-figure": "26px",
-        "--cd-t-dial": "28px",
-        "--cd-dial-size": "116px",
-        "--cd-plot-h": "150px",
+        "--cd-t-verdict": "44px",
+        "--cd-t-dial": "34px",
+        "--cd-t-kpi": "28px",
+        "--cd-t-figure": "22px",
+        "--cd-dial-size": "140px",
+        "--cd-plot-h": "176px",
         "--cd-row-pad": "16px",
-        "--cd-cell-h": "20px",
-        "--cd-lane-h": "28px"
+        "--cd-cell-h": "22px",
+        "--cd-cell-h-thin": "7px",
+        "--cd-lane-h": "30px",
+        "--cd-lane-bar": "14px"
       },
       "compact": {
-        "--cd-t-verdict": "32px",
-        "--cd-t-kpi": "24px",
-        "--cd-t-figure": "22px",
-        "--cd-t-dial": "24px",
-        "--cd-dial-size": "98px",
-        "--cd-plot-h": "118px",
+        "--cd-t-verdict": "34px",
+        "--cd-t-dial": "28px",
+        "--cd-t-kpi": "23px",
+        "--cd-t-figure": "20px",
+        "--cd-dial-size": "112px",
+        "--cd-plot-h": "132px",
         "--cd-row-pad": "10px",
-        "--cd-cell-h": "14px",
-        "--cd-lane-h": "24px"
+        "--cd-cell-h": "16px",
+        "--cd-cell-h-thin": "5px",
+        "--cd-lane-h": "24px",
+        "--cd-lane-bar": "12px"
       }
     },
     "accentDerivation": {
@@ -733,41 +862,49 @@
       "name": "Band Hero",
       "kind": "custom",
       "refersTo": "band",
-      "description": "The top of the page: a dark band with an accent wash, holding the verdict and four headline figures parted by hairlines. Never boxed.",
-      "html": "<div class=\"ds-hero\"><section class=\"ds-hero-verdict\"><h1><span class=\"ds-hero-dot\"></span>Everything is ready</h1><p>Two providers have allowance left. The next reset is the Claude weekly window in 3 hours.</p></section><dl class=\"ds-hero-kpis\"><div class=\"ds-hero-kpi\"><dt>Ready on plan</dt><dd><strong>5</strong><span>/ 7</span></dd><dd class=\"ds-hero-cap\">2 on credits, held or signed out</dd></div><div class=\"ds-hero-kpi\"><dt>Next reset</dt><dd><strong>3h</strong></dd><dd class=\"ds-hero-cap\">work, weekly</dd></div><div class=\"ds-hero-kpi\" data-tone=\"warn\"><dt>Use it or lose it</dt><dd><strong>1</strong><span>window</span></dd><dd class=\"ds-hero-cap\">64% unused on personal</dd></div><div class=\"ds-hero-kpi\"><dt>Requests today</dt><dd><strong>1,284</strong></dd><dd class=\"ds-hero-cap\">3.2M tokens through the gateway</dd></div></dl></div>",
-      "css": ".ds-hero { background-color: #17141d; background-image: radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, #c5a8dd 20%, transparent), transparent 58%); color: #eee9f1; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 14px; --ds-text-2: #b5aabb; --ds-line: #3a3142; --ds-line-strong: #6c6672; --ds-weekly: #c5a8dd; --ds-session: #ef9b63; --ds-track: color-mix(in oklab, #eee9f1 14%, #17141d); --ds-weekly-quiet: color-mix(in oklab, #c5a8dd 82%, var(--ds-track)); --ds-session-quiet: color-mix(in oklab, #ef9b63 92%, var(--ds-track)); --ds-critical: #ff8ca3; --ds-warn: #f5c87b; --ds-hover: #33293e; display: grid; grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr); align-items: end; gap: 28px 48px; padding: 38px 28px 26px; border-bottom: 1px solid var(--ds-line); } .ds-hero-verdict h1 { margin: 0; font-size: 40px; font-weight: 650; line-height: 1.08; letter-spacing: -0.028em; text-wrap: balance; } .ds-hero-dot { display: inline-block; width: 11px; height: 11px; margin-right: 14px; border-radius: 50%; background: #91c9ab; vertical-align: 0.14em; } .ds-hero-verdict p { max-width: 62ch; margin: 12px 0 0; color: var(--ds-text-2); font-size: 15px; line-height: 1.55; text-wrap: pretty; } .ds-hero-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; } .ds-hero-kpi { display: grid; align-content: start; gap: 6px; min-width: 0; padding: 2px 0 2px 20px; border-left: 1px solid var(--ds-line); } .ds-hero-kpi dt { color: var(--ds-text-2); font-size: 13px; font-weight: 600; } .ds-hero-kpi dd { display: flex; align-items: baseline; gap: 6px; margin: 0; } .ds-hero-kpi dd strong { font-size: 30px; font-weight: 650; line-height: 1; letter-spacing: -0.03em; } .ds-hero-kpi dd span { color: var(--ds-text-2); font-size: 14px; font-weight: 600; } .ds-hero-kpi .ds-hero-cap { display: block; color: var(--ds-text-2); font-size: 12px; line-height: 1.4; } .ds-hero-kpi[data-tone=\"warn\"] dd strong { color: var(--ds-warn); } @media (max-width: 1120px) { .ds-hero { grid-template-columns: minmax(0, 1fr); align-items: start; } .ds-hero-kpi:first-child { padding-left: 0; border-left: 0; } }"
+      "description": "The top of the page: a dark band with an accent wash, holding the verdict and four headline figures parted by hairlines. Never boxed. Under a ready verdict every figure stays in ink.",
+      "html": "<div class=\"ds-hero\"><section class=\"ds-hero-verdict\"><h1><span class=\"ds-hero-dot\"></span>Everything is ready</h1><p>Two providers have allowance left. The next reset is the Claude weekly window in 3 hours.</p></section><dl class=\"ds-hero-kpis\"><div class=\"ds-hero-kpi\"><dt>Ready on plan</dt><dd><strong>5</strong><span>/ 7</span></dd><dd class=\"ds-hero-cap\">2 on credits, held or signed out</dd></div><div class=\"ds-hero-kpi\"><dt>Next reset</dt><dd><strong>3h</strong></dd><dd class=\"ds-hero-cap\">work, weekly</dd></div><div class=\"ds-hero-kpi\"><dt>Use it or lose it</dt><dd><strong>1</strong><span>window</span></dd><dd class=\"ds-hero-cap\">64% unused on personal</dd></div><div class=\"ds-hero-kpi\"><dt>Requests today</dt><dd><strong>1,284</strong></dd><dd class=\"ds-hero-cap\">3.2M tokens through the gateway</dd></div></dl></div>",
+      "css": ".ds-hero { background-color: #17141d; background-image: radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, #c5a8dd 20%, transparent), transparent 58%); color: #eee9f1; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 14px; --ds-text-2: #b5aabb; --ds-line: #3a3142; --ds-line-strong: #6c6672; --ds-weekly: #c5a8dd; --ds-session: #ef9b63; --ds-track: color-mix(in oklab, #eee9f1 14%, #17141d); --ds-weekly-quiet: color-mix(in oklab, #c5a8dd 82%, var(--ds-track)); --ds-session-quiet: color-mix(in oklab, #ef9b63 92%, var(--ds-track)); --ds-critical: #ff8ca3; --ds-warn: #f5c87b; --ds-hover: #33293e; display: grid; grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr); align-items: end; gap: 28px 48px; padding: 38px 28px 26px; border-bottom: 1px solid var(--ds-line); } .ds-hero-verdict h1 { margin: 0; font-size: 44px; font-weight: 650; line-height: 1.08; letter-spacing: -0.028em; text-wrap: balance; } .ds-hero-dot { display: inline-block; width: 11px; height: 11px; margin-right: 14px; border-radius: 50%; background: #91c9ab; vertical-align: 0.14em; } .ds-hero-verdict p { max-width: 62ch; margin: 12px 0 0; color: var(--ds-text-2); font-size: 15px; line-height: 1.55; text-wrap: pretty; } .ds-hero-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; } .ds-hero-kpi { display: grid; align-content: start; gap: 6px; min-width: 0; padding: 2px 20px; border-left: 1px solid var(--ds-line); } .ds-hero-kpi dt { color: var(--ds-text-2); font-size: 13px; font-weight: 600; } .ds-hero-kpi dd { display: flex; align-items: baseline; gap: 6px; margin: 0; } .ds-hero-kpi dd strong { font-size: 28px; font-weight: 650; line-height: 1; letter-spacing: -0.03em; } .ds-hero-kpi dd span { color: var(--ds-text-2); font-size: 14px; font-weight: 600; } .ds-hero-kpi .ds-hero-cap { display: block; color: var(--ds-text-2); font-size: 12px; line-height: 1.4; } .ds-hero-kpi:last-child { padding-right: 0; } .ds-hero-kpi[data-tone=\"warn\"] dd strong { color: var(--ds-warn); } .ds-hero-kpi[data-tone=\"danger\"] dd strong { color: var(--ds-critical); } @media (max-width: 1120px) { .ds-hero { grid-template-columns: minmax(0, 1fr); align-items: start; } .ds-hero-kpi:first-child { padding-left: 0; border-left: 0; } }"
+    },
+    {
+      "name": "Routing Notice",
+      "kind": "custom",
+      "refersTo": "routing-notice",
+      "description": "One line in the band while a manual rule is on: an accent pin, the rules in force as short sentences, and a small outline button back to automatic. Parted by a neutral hairline, never boxed, no state color.",
+      "html": "<div class=\"ds-routing-band\"><section class=\"ds-routing\" aria-label=\"Manual routing\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 17v5\"/><path d=\"M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z\"/></svg><div class=\"ds-routing-text\"><strong>Manual routing</strong><ul><li>Codex uses only Pro Max, credits allowed</li><li>Claude · Backup is paused, ends in 2h</li></ul></div><button class=\"ds-routing-back\">Back to automatic</button></section></div>",
+      "css": ".ds-routing-band { background-color: #17141d; background-image: radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, #c5a8dd 20%, transparent), transparent 58%); color: #eee9f1; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 14px; --ds-surface: #17141d; --ds-text-2: #b5aabb; --ds-line: #3a3142; --ds-line-strong: #6c6672; --ds-weekly: #c5a8dd; --ds-session: #ef9b63; --ds-track: color-mix(in oklab, #eee9f1 14%, #17141d); --ds-weekly-quiet: color-mix(in oklab, #c5a8dd 82%, var(--ds-track)); --ds-session-quiet: color-mix(in oklab, #ef9b63 92%, var(--ds-track)); --ds-critical: #ff8ca3; --ds-warn: #f5c87b; --ds-hover: #33293e; --ds-parked: color-mix(in oklab, #eee9f1 64%, #17141d); --ds-parked-quiet: color-mix(in oklab, #eee9f1 55%, #17141d); --ds-outline: color-mix(in oklab, #eee9f1 54%, #17141d); padding: 0 28px 20px; } .ds-routing { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding-top: 20px; border-top: 1px solid var(--ds-line); } .ds-routing > svg { flex: none; color: var(--ds-weekly); } .ds-routing-text { display: flex; flex: 1 1 320px; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; min-width: 0; } .ds-routing-text strong { font-size: 14px; font-weight: 650; } .ds-routing-text ul { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0; padding: 0; list-style: none; color: var(--ds-text-2); font-size: 14px; } .ds-routing-back { min-height: 30px; padding: 0 10px; border: 1px solid var(--ds-line-strong); border-radius: 999px; background: #25202d; color: #eee9f1; font: 600 13px/1 Figtree, ui-sans-serif, system-ui, sans-serif; white-space: nowrap; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-routing-back:hover { background: var(--ds-hover); } .ds-routing-back:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; }"
     },
     {
       "name": "Dials",
       "kind": "custom",
       "refersTo": "dial",
-      "description": "One gauge per account: weekly allowance on the outer arc in the accent, 5-hour window on the inner arc in ember, an ink tick for the time left in the week. Shows burning, queued and signed-out accounts under a provider heading.",
-      "html": "<section class=\"ds-dials\"><header class=\"ds-dials-head\"><button class=\"ds-dials-name\"><span class=\"ds-dials-disc\" style=\"background:#825aa5\">CL</span><span><strong>Claude</strong><small>3 accounts</small></span></button><p class=\"ds-dials-figure\"><strong>58%</strong><small>left this week</small></p></header><ul class=\"ds-dials-items\"><li><button class=\"ds-dials-slot\"><span class=\"ds-dial\" data-burning><svg viewBox=\"0 0 120 120\" aria-hidden=\"true\"><g transform=\"rotate(135 60 60)\"><circle class=\"ds-dial-track\" cx=\"60\" cy=\"60\" r=\"50\" pathLength=\"100\" stroke-dasharray=\"75 100\"/><circle class=\"ds-dial-arc\" data-series=\"weekly\" cx=\"60\" cy=\"60\" r=\"50\" pathLength=\"100\" stroke-dasharray=\"46.5 100\"/><circle class=\"ds-dial-track ds-dial-inner\" cx=\"60\" cy=\"60\" r=\"37\" pathLength=\"100\" stroke-dasharray=\"75 100\"/><circle class=\"ds-dial-arc ds-dial-inner\" data-series=\"session\" cx=\"60\" cy=\"60\" r=\"37\" pathLength=\"100\" stroke-dasharray=\"53.2 100\"/></g><line class=\"ds-dial-pace\" x1=\"60\" y1=\"0\" x2=\"60\" y2=\"5\" transform=\"rotate(-27 60 60)\"/></svg><span class=\"ds-dial-reading\"><strong>62</strong><small>%</small></span></span><span class=\"ds-dials-slot-name\">work</span><span class=\"ds-dials-slot-status\" data-tone=\"accent\">Burning now</span></button></li><li><button class=\"ds-dials-slot\"><span class=\"ds-dial\"><svg viewBox=\"0 0 120 120\" aria-hidden=\"true\"><g transform=\"rotate(135 60 60)\"><circle class=\"ds-dial-track\" cx=\"60\" cy=\"60\" r=\"50\" pathLength=\"100\" stroke-dasharray=\"75 100\"/><circle class=\"ds-dial-arc\" data-series=\"weekly\" cx=\"60\" cy=\"60\" r=\"50\" pathLength=\"100\" stroke-dasharray=\"66.0 100\"/><circle class=\"ds-dial-track ds-dial-inner\" cx=\"60\" cy=\"60\" r=\"37\" pathLength=\"100\" stroke-dasharray=\"75 100\"/><circle class=\"ds-dial-arc ds-dial-inner\" data-series=\"session\" cx=\"60\" cy=\"60\" r=\"37\" pathLength=\"100\" stroke-dasharray=\"75.0 100\"/></g><line class=\"ds-dial-pace\" x1=\"60\" y1=\"0\" x2=\"60\" y2=\"5\" transform=\"rotate(14 60 60)\"/></svg><span class=\"ds-dial-reading\"><strong>88</strong><small>%</small></span></span><span class=\"ds-dials-slot-name\">personal</span><span class=\"ds-dials-slot-status\">Resets in 2d</span></button></li><li><button class=\"ds-dials-slot\"><span class=\"ds-dial\" data-tone=\"blocked\"><svg viewBox=\"0 0 120 120\" aria-hidden=\"true\"><g transform=\"rotate(135 60 60)\"><circle class=\"ds-dial-track\" cx=\"60\" cy=\"60\" r=\"50\" pathLength=\"100\" stroke-dasharray=\"75 100\"/></g></svg><span class=\"ds-dial-reading\"><span class=\"ds-dial-unknown\">Off</span></span></span><span class=\"ds-dials-slot-name\">old</span><span class=\"ds-dials-slot-status\" data-tone=\"danger\">Signed out</span></button></li></ul></section>",
-      "css": ".ds-dials { background-color: #17141d; background-image: radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, #c5a8dd 20%, transparent), transparent 58%); color: #eee9f1; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 14px; --ds-text-2: #b5aabb; --ds-line: #3a3142; --ds-line-strong: #6c6672; --ds-weekly: #c5a8dd; --ds-session: #ef9b63; --ds-track: color-mix(in oklab, #eee9f1 14%, #17141d); --ds-weekly-quiet: color-mix(in oklab, #c5a8dd 82%, var(--ds-track)); --ds-session-quiet: color-mix(in oklab, #ef9b63 92%, var(--ds-track)); --ds-critical: #ff8ca3; --ds-warn: #f5c87b; --ds-hover: #33293e; max-width: 460px; padding: 16px 22px 10px; } .ds-dials-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; } .ds-dials-name { display: flex; align-items: center; gap: 10px; margin: -6px -8px; padding: 6px 8px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-dials-name:hover { background: var(--ds-hover); } .ds-dials-name:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; } .ds-dials-name > span:last-child { display: grid; gap: 1px; } .ds-dials-name strong { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; } .ds-dials-name small, .ds-dials-figure small { color: var(--ds-text-2); font-size: 12px; } .ds-dials-disc { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex: none; border-radius: 50%; color: #fff; font-size: 11.5px; font-weight: 650; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08); } .ds-dials-figure { display: grid; justify-items: end; gap: 2px; margin: 0; text-align: right; } .ds-dials-figure strong { font-size: 26px; font-weight: 650; line-height: 1; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; } .ds-dials-items { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 12px 0 0; padding: 0; list-style: none; } .ds-dials-slot { display: grid; justify-items: center; align-content: start; gap: 2px; width: 100%; padding: 8px 4px 10px; border: 0; border-radius: 12px; background: transparent; color: inherit; font: inherit; text-align: center; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-dials-slot:hover { background: var(--ds-hover); } .ds-dials-slot:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; } .ds-dials-slot-name { margin-top: 8px; font-size: 13px; font-weight: 600; } .ds-dials-slot-status { color: var(--ds-text-2); font-size: 12px; } .ds-dials-slot-status[data-tone=\"accent\"] { color: var(--ds-weekly); font-weight: 650; } .ds-dials-slot-status[data-tone=\"danger\"] { color: var(--ds-critical); font-weight: 600; } .ds-dial { position: relative; display: block; width: min(100%, 116px); aspect-ratio: 1; margin-bottom: -6%; } .ds-dial svg { display: block; width: 100%; height: 100%; overflow: visible; } .ds-dial-track, .ds-dial-arc { fill: none; stroke-linecap: round; stroke-width: 9; } .ds-dial-inner { stroke-width: 6; } .ds-dial-track { stroke: var(--ds-track); } .ds-dial-arc { stroke: var(--ds-weekly-quiet); transition: stroke-dasharray 800ms cubic-bezier(.22,1,.36,1), stroke 520ms cubic-bezier(.22,1,.36,1); } .ds-dial-arc[data-series=\"session\"] { stroke: var(--ds-session-quiet); } .ds-dial[data-burning] .ds-dial-arc[data-series=\"weekly\"] { stroke: var(--ds-weekly); } .ds-dial[data-burning] .ds-dial-arc[data-series=\"session\"] { stroke: var(--ds-session); } .ds-dial[data-tone=\"low\"] .ds-dial-arc[data-series=\"weekly\"] { stroke: var(--ds-critical); } .ds-dial[data-tone=\"blocked\"] .ds-dial-track, .ds-dial[data-tone=\"unknown\"] .ds-dial-track { opacity: 0.55; } .ds-dial-pace { stroke: #eee9f1; stroke-width: 2; stroke-linecap: round; } .ds-dial-reading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 1px; padding-bottom: 3%; } .ds-dial-reading strong { font-size: 28px; font-weight: 650; line-height: 1; letter-spacing: -0.035em; } .ds-dial-reading small { margin-top: 0.5em; color: var(--ds-text-2); font-size: 13px; font-weight: 600; } .ds-dial-unknown { color: var(--ds-text-2); font-size: 13px; font-weight: 600; } .ds-dial[data-tone=\"blocked\"] .ds-dial-unknown { color: var(--ds-critical); } @media (prefers-reduced-motion: reduce) { .ds-dial-arc { transition: none; } }"
+      "description": "One gauge per account: weekly allowance on the outer arc in the accent, 5-hour window on the inner arc in ember, a quarter scale outside the ring and a notch for the time left in the week. Shows burning, queued, parked and signed-out accounts under a provider heading.",
+      "html": "<section class=\"ds-dials\"><header class=\"ds-dials-head\"><button class=\"ds-dials-name\"><span class=\"ds-dials-disc\" style=\"background:#825aa5\">CL</span><span><strong>Claude</strong><small>4 accounts</small></span></button><p class=\"ds-dials-figure\"><strong>58%</strong><small>left this week</small></p></header><ul class=\"ds-dials-items\"><li><button class=\"ds-dials-slot\"><span class=\"ds-dial\" data-burning><svg viewBox=\"0 0 120 120\" aria-hidden=\"true\"><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(-135.0 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(-67.5 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(0.0 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(67.5 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(135.0 60 60)\"/><g transform=\"rotate(135 60 60)\"><circle class=\"ds-dial-track\" cx=\"60\" cy=\"60\" r=\"49\" pathLength=\"100\" stroke-dasharray=\"75 100\"/><circle class=\"ds-dial-arc\" data-series=\"weekly\" cx=\"60\" cy=\"60\" r=\"49\" pathLength=\"100\" stroke-dasharray=\"46.5 100\"/><circle class=\"ds-dial-track ds-dial-inner\" cx=\"60\" cy=\"60\" r=\"37\" pathLength=\"100\" stroke-dasharray=\"75 100\"/><circle class=\"ds-dial-arc ds-dial-inner\" data-series=\"session\" cx=\"60\" cy=\"60\" r=\"37\" pathLength=\"100\" stroke-dasharray=\"53.2 100\"/></g><g transform=\"rotate(-27.0 60 60)\"><line class=\"ds-dial-pace-edge\" x1=\"60\" y1=\"5\" x2=\"60\" y2=\"17\"/><line class=\"ds-dial-pace\" x1=\"60\" y1=\"5\" x2=\"60\" y2=\"17\"/></g></svg><span class=\"ds-dial-reading\"><span class=\"ds-dial-figure\"><strong>62</strong><small>%</small></span></span></span><span class=\"ds-dials-slot-name\">Work</span><span class=\"ds-dials-slot-status\" data-tone=\"accent\">Burning now</span></button></li><li><button class=\"ds-dials-slot\"><span class=\"ds-dial\"><svg viewBox=\"0 0 120 120\" aria-hidden=\"true\"><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(-135.0 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(-67.5 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(0.0 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(67.5 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(135.0 60 60)\"/><g transform=\"rotate(135 60 60)\"><circle class=\"ds-dial-track\" cx=\"60\" cy=\"60\" r=\"49\" pathLength=\"100\" stroke-dasharray=\"75 100\"/><circle class=\"ds-dial-arc\" data-series=\"weekly\" cx=\"60\" cy=\"60\" r=\"49\" pathLength=\"100\" stroke-dasharray=\"66.0 100\"/><circle class=\"ds-dial-track ds-dial-inner\" cx=\"60\" cy=\"60\" r=\"37\" pathLength=\"100\" stroke-dasharray=\"75 100\"/><circle class=\"ds-dial-arc ds-dial-inner\" data-series=\"session\" cx=\"60\" cy=\"60\" r=\"37\" pathLength=\"100\" stroke-dasharray=\"75.0 100\"/></g><g transform=\"rotate(13.5 60 60)\"><line class=\"ds-dial-pace-edge\" x1=\"60\" y1=\"5\" x2=\"60\" y2=\"17\"/><line class=\"ds-dial-pace\" x1=\"60\" y1=\"5\" x2=\"60\" y2=\"17\"/></g></svg><span class=\"ds-dial-reading\"><span class=\"ds-dial-figure\"><strong>88</strong><small>%</small></span></span></span><span class=\"ds-dials-slot-name\">Personal</span><span class=\"ds-dials-slot-status\">Resets in 2d</span></button></li><li><button class=\"ds-dials-slot\"><span class=\"ds-dial\" data-parked><svg viewBox=\"0 0 120 120\" aria-hidden=\"true\"><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(-135.0 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(-67.5 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(0.0 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(67.5 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(135.0 60 60)\"/><g transform=\"rotate(135 60 60)\"><circle class=\"ds-dial-track\" cx=\"60\" cy=\"60\" r=\"49\" pathLength=\"100\" stroke-dasharray=\"75 100\"/><circle class=\"ds-dial-arc\" data-series=\"weekly\" cx=\"60\" cy=\"60\" r=\"49\" pathLength=\"100\" stroke-dasharray=\"51.8 100\"/><circle class=\"ds-dial-track ds-dial-inner\" cx=\"60\" cy=\"60\" r=\"37\" pathLength=\"100\" stroke-dasharray=\"75 100\"/><circle class=\"ds-dial-arc ds-dial-inner\" data-series=\"session\" cx=\"60\" cy=\"60\" r=\"37\" pathLength=\"100\" stroke-dasharray=\"66.0 100\"/></g><g transform=\"rotate(-54.0 60 60)\"><line class=\"ds-dial-pace-edge\" x1=\"60\" y1=\"5\" x2=\"60\" y2=\"17\"/><line class=\"ds-dial-pace\" x1=\"60\" y1=\"5\" x2=\"60\" y2=\"17\"/></g></svg><span class=\"ds-dial-reading\"><span class=\"ds-dial-figure\"><strong>69</strong><small>%</small></span></span></span><span class=\"ds-dials-slot-name\">Backup</span><span class=\"ds-dials-slot-status\" data-tone=\"quiet\">Paused</span></button></li><li><button class=\"ds-dials-slot\"><span class=\"ds-dial\" data-tone=\"blocked\"><svg viewBox=\"0 0 120 120\" aria-hidden=\"true\"><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(-135.0 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(-67.5 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(0.0 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(67.5 60 60)\"/><line class=\"ds-dial-scale\" x1=\"60\" y1=\"1\" x2=\"60\" y2=\"3.5\" transform=\"rotate(135.0 60 60)\"/><g transform=\"rotate(135 60 60)\"><circle class=\"ds-dial-track\" cx=\"60\" cy=\"60\" r=\"49\" pathLength=\"100\" stroke-dasharray=\"75 100\"/></g></svg><span class=\"ds-dial-reading\"><span class=\"ds-dial-word\" data-tone=\"danger\">Off</span></span></span><span class=\"ds-dials-slot-name\">Old</span><span class=\"ds-dials-slot-status\" data-tone=\"danger\">Signed out</span></button></li></ul></section>",
+      "css": ".ds-dials { background-color: #17141d; background-image: radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, #c5a8dd 20%, transparent), transparent 58%); color: #eee9f1; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 14px; --ds-surface: #17141d; --ds-text-2: #b5aabb; --ds-line: #3a3142; --ds-line-strong: #6c6672; --ds-weekly: #c5a8dd; --ds-session: #ef9b63; --ds-track: color-mix(in oklab, #eee9f1 14%, #17141d); --ds-weekly-quiet: color-mix(in oklab, #c5a8dd 82%, var(--ds-track)); --ds-session-quiet: color-mix(in oklab, #ef9b63 92%, var(--ds-track)); --ds-critical: #ff8ca3; --ds-warn: #f5c87b; --ds-hover: #33293e; --ds-parked: color-mix(in oklab, #eee9f1 64%, #17141d); --ds-parked-quiet: color-mix(in oklab, #eee9f1 55%, #17141d); --ds-outline: color-mix(in oklab, #eee9f1 54%, #17141d); max-width: 680px; padding: 16px 14px 10px; } .ds-dials-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; } .ds-dials-name { display: flex; align-items: center; gap: 10px; margin: -6px -8px; padding: 6px 8px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-dials-name:hover { background: var(--ds-hover); } .ds-dials-name:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; } .ds-dials-name > span:last-child { display: grid; gap: 1px; } .ds-dials-name strong { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; } .ds-dials-name small, .ds-dials-figure small { color: var(--ds-text-2); font-size: 12px; } .ds-dials-disc { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex: none; border-radius: 50%; color: #fff; font-size: 11.5px; font-weight: 650; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08); } .ds-dials-figure { display: grid; justify-items: end; gap: 2px; margin: 0; text-align: right; } .ds-dials-figure strong { font-size: 22px; font-weight: 650; line-height: 1; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; } .ds-dials-items { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin: 12px 0 0; padding: 0; list-style: none; } .ds-dials-items > li { display: flex; min-width: 0; container-type: inline-size; } .ds-dials-slot { display: grid; flex: 1; justify-items: center; align-content: start; gap: 2px; min-width: 0; padding: 8px 4px 10px; border: 0; border-radius: 12px; background: transparent; color: inherit; font: inherit; text-align: center; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-dials-slot:hover { background: var(--ds-hover); } .ds-dials-slot:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; } .ds-dials-slot-name { margin-top: 8px; font-size: 14px; font-weight: 600; } .ds-dials-slot-status { color: var(--ds-text-2); font-size: 12px; } .ds-dials-slot-status[data-tone=\"accent\"] { color: var(--ds-weekly); font-weight: 650; } .ds-dials-slot-status[data-tone=\"quiet\"] { font-weight: 650; } .ds-dials-slot-status[data-tone=\"warn\"] { color: var(--ds-warn); font-weight: 600; } .ds-dials-slot-status[data-tone=\"danger\"] { color: var(--ds-critical); font-weight: 600; } .ds-dial { --ds-d: min(140px, 100cqw - 16px); position: relative; display: block; width: var(--ds-d); aspect-ratio: 1; margin-bottom: calc(var(--ds-d) * -0.06); } .ds-dial svg { display: block; width: 100%; height: 100%; overflow: visible; } .ds-dial-scale { stroke: var(--ds-text-2); stroke-width: 1; stroke-linecap: round; } .ds-dial-track, .ds-dial-arc { fill: none; stroke-linecap: round; stroke-width: 9; } .ds-dial-inner { stroke-width: 6; } .ds-dial-track { stroke: var(--ds-track); } .ds-dial-arc { stroke: var(--ds-weekly-quiet); transition: stroke-dasharray 800ms cubic-bezier(.22,1,.36,1), stroke 520ms cubic-bezier(.22,1,.36,1); } .ds-dial-arc[data-series=\"session\"] { stroke: var(--ds-session-quiet); } .ds-dial[data-burning] .ds-dial-arc[data-series=\"weekly\"] { stroke: var(--ds-weekly); } .ds-dial[data-burning] .ds-dial-arc[data-series=\"session\"] { stroke: var(--ds-session); } .ds-dial[data-tone=\"low\"] .ds-dial-arc[data-series=\"weekly\"] { stroke: var(--ds-critical); } .ds-dial[data-parked] .ds-dial-arc[data-series=\"weekly\"] { stroke: var(--ds-parked); } .ds-dial[data-parked] .ds-dial-arc[data-series=\"session\"] { stroke: var(--ds-parked-quiet); } .ds-dial[data-parked] .ds-dial-figure strong { color: var(--ds-text-2); } .ds-dial[data-tone=\"blocked\"] .ds-dial-track, .ds-dial[data-tone=\"unknown\"] .ds-dial-track { stroke: var(--ds-outline); stroke-width: 1.25; stroke-dasharray: 1.3 1.3; stroke-linecap: butt; } .ds-dial-pace-edge, .ds-dial-pace { vector-effect: non-scaling-stroke; } .ds-dial-pace-edge { stroke: var(--ds-surface); stroke-width: 6px; } .ds-dial-pace { stroke: #eee9f1; stroke-width: 2px; stroke-linecap: round; } .ds-dial-reading { position: absolute; inset: 0; display: grid; place-content: center; padding-bottom: 2%; } .ds-dial-figure { display: inline-flex; align-items: baseline; gap: 1px; } .ds-dial-figure strong { font-size: min(34px, calc(var(--ds-d) * 0.25)); font-weight: 650; line-height: 1; letter-spacing: -0.04em; } .ds-dial-figure small { color: var(--ds-text-2); font-size: min(14px, calc(var(--ds-d) * 0.14)); font-weight: 650; } .ds-dial-word { color: var(--ds-text-2); font-size: min(15px, calc(var(--ds-d) * 0.13)); font-weight: 650; letter-spacing: -0.01em; } .ds-dial-word[data-tone=\"warn\"] { color: var(--ds-warn); } .ds-dial-word[data-tone=\"danger\"] { color: var(--ds-critical); } @media (prefers-reduced-motion: reduce) { .ds-dial-arc { transition: none; } }"
     },
     {
       "name": "Bars",
       "kind": "custom",
       "refersTo": "column-weekly",
-      "description": "Every account on one baseline: a wide accent column for the weekly allowance, a narrow ember column for the 5-hour window. Shows burning, low and no-reading accounts.",
-      "html": "<section class=\"ds-bars\"><header class=\"ds-bars-head\"><button class=\"ds-bars-name\"><span class=\"ds-bars-disc\" style=\"background:#cf303e\">CO</span><span><strong>Codex</strong><small>3 accounts</small></span></button><p class=\"ds-bars-figure\"><strong>41%</strong><small>left this week</small></p></header><ul class=\"ds-bars-items\"><li><button class=\"ds-bars-slot\"><span class=\"ds-cols\" data-burning><span class=\"ds-cols-plot\"><span class=\"ds-col\" data-series=\"weekly\" style=\"height:74%\"><span class=\"ds-col-value\">74%</span></span><span class=\"ds-col ds-col-thin\" data-series=\"session\" style=\"height:52%\"></span></span></span><span class=\"ds-bars-slot-name\">main</span><span class=\"ds-bars-slot-status\" data-tone=\"accent\">Burning now</span></button></li><li><button class=\"ds-bars-slot\"><span class=\"ds-cols\" data-tone=\"low\"><span class=\"ds-cols-plot\"><span class=\"ds-col\" data-series=\"weekly\" style=\"height:9%\"><span class=\"ds-col-value\">9%</span></span><span class=\"ds-col ds-col-thin\" data-series=\"session\" style=\"height:80%\"></span></span></span><span class=\"ds-bars-slot-name\">lab</span><span class=\"ds-bars-slot-status\">Resets in 5h</span></button></li><li><button class=\"ds-bars-slot\"><span class=\"ds-cols\"><span class=\"ds-cols-plot\"><span class=\"ds-col ds-col-unknown\"></span></span></span><span class=\"ds-bars-slot-name\">spare</span><span class=\"ds-bars-slot-status\">No reset known</span></button></li></ul></section>",
-      "css": ".ds-bars { background-color: #17141d; background-image: radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, #c5a8dd 20%, transparent), transparent 58%); color: #eee9f1; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 14px; --ds-text-2: #b5aabb; --ds-line: #3a3142; --ds-line-strong: #6c6672; --ds-weekly: #c5a8dd; --ds-session: #ef9b63; --ds-track: color-mix(in oklab, #eee9f1 14%, #17141d); --ds-weekly-quiet: color-mix(in oklab, #c5a8dd 82%, var(--ds-track)); --ds-session-quiet: color-mix(in oklab, #ef9b63 92%, var(--ds-track)); --ds-critical: #ff8ca3; --ds-warn: #f5c87b; --ds-hover: #33293e; max-width: 460px; padding: 16px 22px 10px; } .ds-bars-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; } .ds-bars-name { display: flex; align-items: center; gap: 10px; margin: -6px -8px; padding: 6px 8px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-bars-name:hover { background: var(--ds-hover); } .ds-bars-name:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; } .ds-bars-name > span:last-child { display: grid; gap: 1px; } .ds-bars-name strong { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; } .ds-bars-name small, .ds-bars-figure small { color: var(--ds-text-2); font-size: 12px; } .ds-bars-disc { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex: none; border-radius: 50%; color: #fff; font-size: 11.5px; font-weight: 650; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08); } .ds-bars-figure { display: grid; justify-items: end; gap: 2px; margin: 0; text-align: right; } .ds-bars-figure strong { font-size: 26px; font-weight: 650; line-height: 1; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; } .ds-bars-items { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 12px 0 0; padding: 0; list-style: none; } .ds-bars-slot { display: grid; justify-items: center; align-content: start; gap: 2px; width: 100%; padding: 8px 4px 10px; border: 0; border-radius: 12px; background: transparent; color: inherit; font: inherit; text-align: center; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-bars-slot:hover { background: var(--ds-hover); } .ds-bars-slot:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; } .ds-bars-slot-name { margin-top: 8px; font-size: 13px; font-weight: 600; } .ds-bars-slot-status { color: var(--ds-text-2); font-size: 12px; } .ds-bars-slot-status[data-tone=\"accent\"] { color: var(--ds-weekly); font-weight: 650; } .ds-bars-slot-status[data-tone=\"danger\"] { color: var(--ds-critical); font-weight: 600; } .ds-cols { display: block; width: 100%; } .ds-cols-plot { --ds-plot-top: 24px; position: relative; display: flex; align-items: flex-end; justify-content: center; gap: 5px; height: 150px; padding-top: var(--ds-plot-top); box-sizing: border-box; border-bottom: 1px solid var(--ds-line-strong); } .ds-cols-plot::before, .ds-cols-plot::after { content: \"\"; position: absolute; inset-inline: 0; top: var(--ds-plot-top); height: 1px; background: var(--ds-line); } .ds-cols-plot::after { top: calc(var(--ds-plot-top) + (100% - var(--ds-plot-top)) / 2); } .ds-col { position: relative; z-index: 1; width: 26px; border-radius: 4px 4px 0 0; background: var(--ds-weekly-quiet); transition: height 800ms cubic-bezier(.22,1,.36,1), background-color 520ms cubic-bezier(.22,1,.36,1); } .ds-col-thin { width: 11px; background: var(--ds-session-quiet); } .ds-cols[data-burning] .ds-col[data-series=\"weekly\"] { background: var(--ds-weekly); } .ds-cols[data-burning] .ds-col[data-series=\"session\"] { background: var(--ds-session); } .ds-cols[data-tone=\"low\"] .ds-col[data-series=\"weekly\"] { background: var(--ds-critical); } .ds-col-value { position: absolute; bottom: calc(100% + 5px); left: 50%; transform: translateX(-50%); font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; } .ds-col-unknown { height: 100%; border: 1px dashed var(--ds-line-strong); border-bottom: 0; background: transparent; box-sizing: border-box; } @media (prefers-reduced-motion: reduce) { .ds-col { transition: none; } }"
+      "description": "Every account on one baseline with labelled levels: a column for the weekly allowance that widens with its slot, a narrower ember column for the 5-hour window. Shows burning, low, parked and no-reading accounts.",
+      "html": "<section class=\"ds-bars\"><header class=\"ds-bars-head\"><button class=\"ds-bars-name\"><span class=\"ds-bars-disc\" style=\"background:#cf303e\">CO</span><span><strong>Codex</strong><small>4 accounts</small></span></button><p class=\"ds-bars-figure\"><strong>41%</strong><small>left this week</small></p></header><ul class=\"ds-bars-items\"><li><button class=\"ds-bars-slot\"><span class=\"ds-cols\" data-burning><span class=\"ds-cols-plot\"><span class=\"ds-gridline\" data-at=\"100\"><small>100%</small></span><span class=\"ds-gridline\" data-at=\"50\"><small>50</small></span><span class=\"ds-col\" data-series=\"weekly\" style=\"height:74%\"><span class=\"ds-col-value\">74%</span></span><span class=\"ds-col ds-col-thin\" data-series=\"session\" style=\"height:52%\"></span></span></span><span class=\"ds-bars-slot-name\">Main</span><span class=\"ds-bars-slot-status\" data-tone=\"accent\">Burning now</span></button></li><li><button class=\"ds-bars-slot\"><span class=\"ds-cols\" data-tone=\"low\"><span class=\"ds-cols-plot\"><span class=\"ds-gridline\" data-at=\"100\"><small>100%</small></span><span class=\"ds-gridline\" data-at=\"50\"><small>50</small></span><span class=\"ds-col\" data-series=\"weekly\" style=\"height:9%\"><span class=\"ds-col-value\">9%</span></span><span class=\"ds-col ds-col-thin\" data-series=\"session\" style=\"height:80%\"></span></span></span><span class=\"ds-bars-slot-name\">Lab</span><span class=\"ds-bars-slot-status\">Resets in 5h</span></button></li><li><button class=\"ds-bars-slot\"><span class=\"ds-cols\" data-parked><span class=\"ds-cols-plot\"><span class=\"ds-gridline\" data-at=\"100\"><small>100%</small></span><span class=\"ds-gridline\" data-at=\"50\"><small>50</small></span><span class=\"ds-col\" data-series=\"weekly\" style=\"height:69%\"><span class=\"ds-col-value\">69%</span></span><span class=\"ds-col ds-col-thin\" data-series=\"session\" style=\"height:88%\"></span></span></span><span class=\"ds-bars-slot-name\">Pro #2</span><span class=\"ds-bars-slot-status\" data-tone=\"quiet\">Set aside</span></button></li><li><button class=\"ds-bars-slot\"><span class=\"ds-cols\" data-tone=\"unknown\"><span class=\"ds-cols-plot\"><span class=\"ds-gridline\" data-at=\"100\"><small>100%</small></span><span class=\"ds-gridline\" data-at=\"50\"><small>50</small></span><span class=\"ds-col ds-col-unknown\"><span class=\"ds-col-value\">Unknown</span></span></span></span><span class=\"ds-bars-slot-name\">Spare</span><span class=\"ds-bars-slot-status\">No reset known</span></button></li></ul></section>",
+      "css": ".ds-bars { background-color: #17141d; background-image: radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, #c5a8dd 20%, transparent), transparent 58%); color: #eee9f1; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 14px; --ds-surface: #17141d; --ds-text-2: #b5aabb; --ds-line: #3a3142; --ds-line-strong: #6c6672; --ds-weekly: #c5a8dd; --ds-session: #ef9b63; --ds-track: color-mix(in oklab, #eee9f1 14%, #17141d); --ds-weekly-quiet: color-mix(in oklab, #c5a8dd 82%, var(--ds-track)); --ds-session-quiet: color-mix(in oklab, #ef9b63 92%, var(--ds-track)); --ds-critical: #ff8ca3; --ds-warn: #f5c87b; --ds-hover: #33293e; --ds-parked: color-mix(in oklab, #eee9f1 64%, #17141d); --ds-parked-quiet: color-mix(in oklab, #eee9f1 55%, #17141d); --ds-outline: color-mix(in oklab, #eee9f1 54%, #17141d); max-width: 680px; padding: 16px 14px 10px; } .ds-bars-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; } .ds-bars-name { display: flex; align-items: center; gap: 10px; margin: -6px -8px; padding: 6px 8px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-bars-name:hover { background: var(--ds-hover); } .ds-bars-name:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; } .ds-bars-name > span:last-child { display: grid; gap: 1px; } .ds-bars-name strong { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; } .ds-bars-name small, .ds-bars-figure small { color: var(--ds-text-2); font-size: 12px; } .ds-bars-disc { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex: none; border-radius: 50%; color: #fff; font-size: 11.5px; font-weight: 650; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08); } .ds-bars-figure { display: grid; justify-items: end; gap: 2px; margin: 0; text-align: right; } .ds-bars-figure strong { font-size: 22px; font-weight: 650; line-height: 1; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; } .ds-bars-items { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin: 12px 0 0; padding: 0; list-style: none; } .ds-bars-items > li { display: flex; min-width: 0; container-type: inline-size; } .ds-bars-slot { display: grid; flex: 1; justify-items: center; align-content: start; gap: 2px; min-width: 0; padding: 8px 4px 10px; border: 0; border-radius: 12px; background: transparent; color: inherit; font: inherit; text-align: center; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-bars-slot:hover { background: var(--ds-hover); } .ds-bars-slot:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; } .ds-bars-slot-name { margin-top: 8px; font-size: 14px; font-weight: 600; } .ds-bars-slot-status { color: var(--ds-text-2); font-size: 12px; } .ds-bars-slot-status[data-tone=\"accent\"] { color: var(--ds-weekly); font-weight: 650; } .ds-bars-slot-status[data-tone=\"quiet\"] { font-weight: 650; } .ds-bars-slot-status[data-tone=\"warn\"] { color: var(--ds-warn); font-weight: 600; } .ds-bars-slot-status[data-tone=\"danger\"] { color: var(--ds-critical); font-weight: 600; } .ds-cols { display: block; width: 100%; } .ds-cols-plot { --ds-top: 26px; position: relative; display: flex; align-items: flex-end; justify-content: center; gap: 6px; height: 176px; padding: var(--ds-top) 0 1px; box-sizing: border-box; } .ds-cols-plot::after, .ds-gridline { position: absolute; inset-inline: -6px; height: 1px; background: var(--ds-line); } .ds-cols-plot::after { content: \"\"; bottom: 0; background: var(--ds-line-strong); } .ds-gridline[data-at=\"100\"] { top: var(--ds-top); } .ds-gridline[data-at=\"50\"] { top: calc(var(--ds-top) + (100% - var(--ds-top)) / 2); } .ds-gridline small { position: absolute; left: 6px; bottom: 3px; display: none; color: var(--ds-text-2); font-size: 12px; font-variant-numeric: tabular-nums; line-height: 1; } .ds-bars-items > li:first-child .ds-gridline small { display: block; } .ds-col { position: relative; z-index: 1; width: clamp(24px, 26%, 44px); border-radius: 5px 5px 0 0; background: var(--ds-weekly-quiet); transition: height 800ms cubic-bezier(.22,1,.36,1), background-color 520ms cubic-bezier(.22,1,.36,1); } .ds-col-thin { width: clamp(10px, 10%, 17px); border-radius: 3px 3px 0 0; background: var(--ds-session-quiet); } .ds-cols[data-burning] .ds-col[data-series=\"weekly\"] { background: var(--ds-weekly); } .ds-cols[data-burning] .ds-col[data-series=\"session\"] { background: var(--ds-session); } .ds-cols[data-tone=\"low\"] .ds-col[data-series=\"weekly\"] { background: var(--ds-critical); } .ds-cols[data-parked] .ds-col[data-series=\"weekly\"] { background: var(--ds-parked); } .ds-cols[data-parked] .ds-col[data-series=\"session\"] { background: var(--ds-parked-quiet); } .ds-cols[data-parked] .ds-col-value { color: var(--ds-text-2); } .ds-col-value { position: absolute; bottom: calc(100% + 6px); right: 0; min-width: 100%; text-align: center; font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1; white-space: nowrap; text-shadow: 0 0 2px var(--ds-surface), 2px 0 var(--ds-surface), -2px 0 var(--ds-surface), 0 2px var(--ds-surface), 0 -2px var(--ds-surface); } .ds-col-value[data-tone=\"warn\"] { color: var(--ds-warn); } .ds-col-value[data-tone=\"danger\"] { color: var(--ds-critical); } .ds-col-unknown { height: 100%; border: 1px dashed var(--ds-outline); border-bottom: 0; background: transparent; box-sizing: border-box; } .ds-col-unknown .ds-col-value:not([data-tone]) { color: var(--ds-text-2); } @media (prefers-reduced-motion: reduce) { .ds-col { transition: none; } }"
     },
     {
       "name": "Cells",
       "kind": "custom",
-      "refersTo": "pool-row",
-      "description": "A provider as one unboxed row: heading, one cell per account in burn order, the pooled figure, and the burning account. Shows burning, queued, low, unknown and signed-out cells.",
-      "html": "<div class=\"ds-pool\"><header class=\"ds-pool-head\"><button class=\"ds-pool-name\"><span class=\"ds-pool-disc\" style=\"background:#825aa5\">CL</span><span><strong>Claude</strong><small>5 accounts</small></span></button></header><ul class=\"ds-pool-cells\"><li><span class=\"ds-cell\" data-burning><span class=\"ds-cell-track\"><span class=\"ds-cell-fill\" style=\"transform:scaleX(.62)\"></span></span><span class=\"ds-cell-name\">work</span></span></li><li><span class=\"ds-cell\"><span class=\"ds-cell-track\"><span class=\"ds-cell-fill\" style=\"transform:scaleX(.88)\"></span></span><span class=\"ds-cell-name\">personal</span></span></li><li><span class=\"ds-cell\" data-tone=\"low\"><span class=\"ds-cell-track\"><span class=\"ds-cell-fill\" style=\"transform:scaleX(.12)\"></span></span><span class=\"ds-cell-name\">team</span></span></li><li><span class=\"ds-cell\" data-tone=\"unknown\"><span class=\"ds-cell-track\"></span><span class=\"ds-cell-name\">spare</span></span></li><li><span class=\"ds-cell\" data-tone=\"blocked\"><span class=\"ds-cell-track\"></span><span class=\"ds-cell-name\">old</span></span></li></ul><p class=\"ds-pool-figure\"><strong>54%</strong><small>left this week</small></p><p class=\"ds-pool-now\"><strong>Burning work</strong><span>5-hour window 71% left</span></p></div>",
-      "css": ".ds-pool { background-color: #17141d; background-image: radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, #c5a8dd 20%, transparent), transparent 58%); color: #eee9f1; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 14px; --ds-text-2: #b5aabb; --ds-line: #3a3142; --ds-line-strong: #6c6672; --ds-weekly: #c5a8dd; --ds-session: #ef9b63; --ds-track: color-mix(in oklab, #eee9f1 14%, #17141d); --ds-weekly-quiet: color-mix(in oklab, #c5a8dd 82%, var(--ds-track)); --ds-session-quiet: color-mix(in oklab, #ef9b63 92%, var(--ds-track)); --ds-critical: #ff8ca3; --ds-warn: #f5c87b; --ds-hover: #33293e; display: grid; grid-template-columns: minmax(150px, 190px) minmax(0, 1fr) 124px minmax(160px, 220px); align-items: center; column-gap: 28px; padding: 16px 18px; } .ds-pool-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; } .ds-pool-name { display: flex; align-items: center; gap: 10px; margin: -6px -8px; padding: 6px 8px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-pool-name:hover { background: var(--ds-hover); } .ds-pool-name:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; } .ds-pool-name > span:last-child { display: grid; gap: 1px; } .ds-pool-name strong { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; } .ds-pool-name small, .ds-pool-figure small { color: var(--ds-text-2); font-size: 12px; } .ds-pool-disc { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex: none; border-radius: 50%; color: #fff; font-size: 11.5px; font-weight: 650; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08); } .ds-pool-figure { display: grid; justify-items: end; gap: 2px; margin: 0; text-align: right; } .ds-pool-figure strong { font-size: 26px; font-weight: 650; line-height: 1; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; } .ds-pool-cells { display: flex; gap: 4px; min-width: 0; margin: 0; padding: 0; list-style: none; } .ds-pool-cells li { flex: 1 1 0; min-width: 0; } .ds-cell { display: grid; gap: 7px; padding: 5px 0; } .ds-cell-track { display: block; height: 20px; overflow: hidden; border-radius: 6px; background: var(--ds-track); box-sizing: border-box; } .ds-cell-fill { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--ds-weekly-quiet); transform-origin: left center; transition: transform 800ms cubic-bezier(.22,1,.36,1), background-color 520ms cubic-bezier(.22,1,.36,1); } .ds-cell[data-burning] .ds-cell-fill { background: var(--ds-weekly); } .ds-cell[data-tone=\"low\"] .ds-cell-fill { background: var(--ds-critical); } .ds-cell[data-tone=\"unknown\"] .ds-cell-track, .ds-cell[data-tone=\"blocked\"] .ds-cell-track { border: 1px dashed var(--ds-line-strong); background: transparent; } .ds-cell[data-tone=\"blocked\"] .ds-cell-track { border-color: var(--ds-critical); } .ds-cell-name { overflow: hidden; color: var(--ds-text-2); font-size: 12px; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; } .ds-cell[data-burning] .ds-cell-name { color: #eee9f1; font-weight: 650; } .ds-cell[data-tone=\"blocked\"] .ds-cell-name { color: var(--ds-critical); } .ds-pool-now { display: grid; gap: 2px; min-width: 0; margin: 0; } .ds-pool-now strong { font-size: 14px; font-weight: 600; } .ds-pool-now span { color: var(--ds-text-2); font-size: 13px; } @media (prefers-reduced-motion: reduce) { .ds-cell-fill { transition: none; } }"
+      "refersTo": "cell",
+      "description": "A provider as one unboxed row of packs in burn order: ten weekly cells over ten thin 5-hour cells, the account's name and figure beneath, then the pooled figure. Shows burning, queued, low and signed-out packs.",
+      "html": "<div class=\"ds-pool\"><button class=\"ds-pool-name\"><span class=\"ds-pool-disc\" style=\"background:#825aa5\">CL</span><span><strong>Claude</strong><small>4 accounts</small></span></button><ul class=\"ds-packs\"><li><button class=\"ds-pack\" data-burning><span class=\"ds-strip\" data-series=\"weekly\"><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:0.20\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i></span><span class=\"ds-strip\" data-series=\"session\"><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:0.10\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i></span><span class=\"ds-pack-label\"><span class=\"ds-pack-name\">Work</span><span class=\"ds-pack-figure\">62%</span><span class=\"ds-pack-status\" data-tone=\"accent\">Burning now</span></span></button></li><li><button class=\"ds-pack\"><span class=\"ds-strip\" data-series=\"weekly\"><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:0.80\"></i><i style=\"--f:0.00\"></i></span><span class=\"ds-strip\" data-series=\"session\"><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i></span><span class=\"ds-pack-label\"><span class=\"ds-pack-name\">Personal</span><span class=\"ds-pack-figure\">88%</span></span></button></li><li><button class=\"ds-pack\" data-tone=\"low\"><span class=\"ds-strip\" data-series=\"weekly\"><i style=\"--f:0.70\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i></span><span class=\"ds-strip\" data-series=\"session\"><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:1.00\"></i><i style=\"--f:0.00\"></i></span><span class=\"ds-pack-label\"><span class=\"ds-pack-name\">Stream</span><span class=\"ds-pack-figure\">7%</span></span></button></li><li><button class=\"ds-pack\" data-tone=\"blocked\"><span class=\"ds-strip\" data-series=\"weekly\" data-empty><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i><i style=\"--f:0.00\"></i></span><span class=\"ds-pack-label\"><span class=\"ds-pack-name\">Old</span><span class=\"ds-pack-figure\">Off</span><span class=\"ds-pack-status\" data-tone=\"danger\">Signed out</span></span></button></li></ul><p class=\"ds-pool-figure\"><strong>52%</strong><small>left this week</small></p></div>",
+      "css": ".ds-pool { background-color: #17141d; background-image: radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, #c5a8dd 20%, transparent), transparent 58%); color: #eee9f1; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 14px; --ds-surface: #17141d; --ds-text-2: #b5aabb; --ds-line: #3a3142; --ds-line-strong: #6c6672; --ds-weekly: #c5a8dd; --ds-session: #ef9b63; --ds-track: color-mix(in oklab, #eee9f1 14%, #17141d); --ds-weekly-quiet: color-mix(in oklab, #c5a8dd 82%, var(--ds-track)); --ds-session-quiet: color-mix(in oklab, #ef9b63 92%, var(--ds-track)); --ds-critical: #ff8ca3; --ds-warn: #f5c87b; --ds-hover: #33293e; --ds-parked: color-mix(in oklab, #eee9f1 64%, #17141d); --ds-parked-quiet: color-mix(in oklab, #eee9f1 55%, #17141d); --ds-outline: color-mix(in oklab, #eee9f1 54%, #17141d); display: grid; grid-template-columns: minmax(130px, 170px) minmax(0, 1fr) auto; align-items: start; column-gap: 28px; padding: 16px 18px; } .ds-pool-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; } .ds-pool-name { display: flex; align-items: center; gap: 10px; margin: -6px -8px; padding: 6px 8px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-pool-name:hover { background: var(--ds-hover); } .ds-pool-name:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; } .ds-pool-name > span:last-child { display: grid; gap: 1px; } .ds-pool-name strong { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; } .ds-pool-name small, .ds-pool-figure small { color: var(--ds-text-2); font-size: 12px; } .ds-pool-disc { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex: none; border-radius: 50%; color: #fff; font-size: 11.5px; font-weight: 650; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08); } .ds-pool-figure { display: grid; justify-items: end; gap: 2px; margin: 0; text-align: right; } .ds-pool-figure strong { font-size: 22px; font-weight: 650; line-height: 1; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; } .ds-pool-name { justify-self: start; } .ds-packs { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 12px 22px; min-width: 0; margin: 0; padding: 0; list-style: none; } .ds-packs > li { display: flex; min-width: 0; } .ds-pack { display: grid; flex: 1; align-content: start; gap: 4px; min-width: 0; margin: -6px; padding: 6px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-pack:hover { background: var(--ds-hover); } .ds-pack:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; } .ds-strip { --ds-unit: var(--ds-weekly-quiet); display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 3px; } .ds-strip i { display: block; height: 22px; border-radius: 4px; background: linear-gradient(to right, var(--ds-unit) calc(var(--f) * 100%), var(--ds-track) 0); } .ds-strip[data-series=\"session\"] { --ds-unit: var(--ds-session-quiet); } .ds-strip[data-series=\"session\"] i { height: 7px; border-radius: 2px; } .ds-pack[data-burning] .ds-strip { --ds-unit: var(--ds-weekly); } .ds-pack[data-burning] .ds-strip[data-series=\"session\"] { --ds-unit: var(--ds-session); } .ds-pack[data-tone=\"low\"] .ds-strip[data-series=\"weekly\"] { --ds-unit: var(--ds-critical); } .ds-pack[data-parked] .ds-strip[data-series=\"weekly\"] { --ds-unit: var(--ds-parked); } .ds-pack[data-parked] .ds-strip[data-series=\"session\"] { --ds-unit: var(--ds-parked-quiet); } .ds-strip[data-empty] i { border: 1px dashed var(--ds-outline); background: transparent; box-sizing: border-box; } .ds-pack-label { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 0 8px; margin-top: 3px; line-height: 1.35; } .ds-pack-name { overflow: hidden; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; } .ds-pack[data-burning] .ds-pack-name { font-weight: 650; } .ds-pack-figure { font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; } .ds-pack[data-tone=\"blocked\"] .ds-pack-figure { color: var(--ds-critical); } .ds-pack-status { grid-column: 1 / -1; color: var(--ds-text-2); font-size: 12px; } .ds-pack-status[data-tone=\"accent\"] { color: var(--ds-weekly); font-weight: 650; } .ds-pack-status[data-tone=\"quiet\"] { font-weight: 650; } .ds-pack-status[data-tone=\"warn\"] { color: var(--ds-warn); font-weight: 600; } .ds-pack-status[data-tone=\"danger\"] { color: var(--ds-critical); font-weight: 600; }"
     },
     {
-      "name": "Timeline Lane",
+      "name": "Timeline",
       "kind": "custom",
       "refersTo": "timeline-bar",
-      "description": "The week ahead for one account: an identity disc and status, a bar that ends where the weekly window resets and is filled by what is unspent, a thin ember bar for the 5-hour window, and the reading.",
-      "html": "<div class=\"ds-tl\"><div class=\"ds-tl-row ds-tl-axis\"><span></span><div class=\"ds-tl-scale\"><span style=\"left:0\">Now</span><span style=\"left:9%\">Sat</span><span style=\"left:23%\">Sun</span><span style=\"left:37%\">Mon</span><span style=\"left:52%\">Tue</span><span style=\"left:66%\">Wed</span><span style=\"left:80%\">Thu</span></div><span></span></div><div class=\"ds-tl-row ds-tl-lane\" data-burning><button class=\"ds-tl-name\"><span class=\"ds-tl-disc\" style=\"background:#825aa5\">WO</span><span><strong>work</strong><small data-tone=\"accent\">Burning now</small></span></button><div class=\"ds-tl-track\"><span class=\"ds-tl-day\" style=\"left:9%\"></span><span class=\"ds-tl-day\" style=\"left:23%\"></span><span class=\"ds-tl-day\" style=\"left:37%\"></span><span class=\"ds-tl-day\" style=\"left:52%\"></span><span class=\"ds-tl-day\" style=\"left:66%\"></span><span class=\"ds-tl-day\" style=\"left:80%\"></span><span class=\"ds-tl-bar ds-tl-bar-thin\" data-series=\"session\" style=\"width:3%\"><span class=\"ds-tl-fill\" style=\"width:71%\"></span></span><span class=\"ds-tl-bar\" data-series=\"weekly\" style=\"width:44%\"><span class=\"ds-tl-fill\" style=\"width:62%\"></span></span></div><p class=\"ds-tl-when\"><strong>62% <span>left</span></strong><small>resets in 3d, Mon 9:00</small></p></div><div class=\"ds-tl-row ds-tl-lane\"><button class=\"ds-tl-name\"><span class=\"ds-tl-disc\" style=\"background:#825aa5\">PE</span><span><strong>personal</strong><small>Resets in 5d</small></span></button><div class=\"ds-tl-track\"><span class=\"ds-tl-day\" style=\"left:9%\"></span><span class=\"ds-tl-day\" style=\"left:23%\"></span><span class=\"ds-tl-day\" style=\"left:37%\"></span><span class=\"ds-tl-day\" style=\"left:52%\"></span><span class=\"ds-tl-day\" style=\"left:66%\"></span><span class=\"ds-tl-day\" style=\"left:80%\"></span><span class=\"ds-tl-bar\" data-series=\"weekly\" style=\"width:72%\"><span class=\"ds-tl-fill\" style=\"width:88%\"></span></span></div><p class=\"ds-tl-when\"><strong>88% <span>left</span></strong><small>resets in 5d, Wed 14:00</small></p></div></div>",
-      "css": ".ds-tl { background-color: #17141d; background-image: radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, #c5a8dd 20%, transparent), transparent 58%); color: #eee9f1; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 14px; --ds-text-2: #b5aabb; --ds-line: #3a3142; --ds-line-strong: #6c6672; --ds-weekly: #c5a8dd; --ds-session: #ef9b63; --ds-track: color-mix(in oklab, #eee9f1 14%, #17141d); --ds-weekly-quiet: color-mix(in oklab, #c5a8dd 82%, var(--ds-track)); --ds-session-quiet: color-mix(in oklab, #ef9b63 92%, var(--ds-track)); --ds-critical: #ff8ca3; --ds-warn: #f5c87b; --ds-hover: #33293e; display: grid; gap: 6px; padding: 16px 18px; } .ds-tl-row { display: grid; grid-template-columns: 200px minmax(0, 1fr) 196px; align-items: center; column-gap: 24px; } .ds-tl-scale { position: relative; height: 18px; color: var(--ds-text-2); font-size: 12px; } .ds-tl-scale span { position: absolute; top: 0; padding-left: 6px; white-space: nowrap; } .ds-tl-scale span:first-child { padding-left: 0; color: #eee9f1; font-weight: 650; } .ds-tl-lane { padding: 3px 0; } .ds-tl-name { display: flex; align-items: center; gap: 10px; min-width: 0; margin: -4px -6px; padding: 4px 6px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-tl-name:hover { background: var(--ds-hover); } .ds-tl-name:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; } .ds-tl-name > span:last-child { display: grid; min-width: 0; } .ds-tl-name strong { font-size: 13px; font-weight: 600; } .ds-tl-name small { color: var(--ds-text-2); font-size: 12px; } .ds-tl-name small[data-tone=\"accent\"] { color: var(--ds-weekly); font-weight: 650; } .ds-tl-disc { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; flex: none; border-radius: 50%; color: #fff; font-size: 10.5px; font-weight: 650; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08); } .ds-tl-track { position: relative; height: 28px; } .ds-tl-day { position: absolute; top: -5px; bottom: -5px; width: 1px; background: var(--ds-line); } .ds-tl-bar { position: absolute; left: 0; bottom: 4px; z-index: 1; height: 12px; min-width: 4px; overflow: hidden; border-radius: 4px; background: var(--ds-track); transition: width 800ms cubic-bezier(.22,1,.36,1); } .ds-tl-bar-thin { bottom: 20px; height: 5px; border-radius: 3px; } .ds-tl-fill { display: block; height: 100%; border-radius: inherit; background: var(--ds-weekly-quiet); } .ds-tl-bar[data-series=\"session\"] .ds-tl-fill { background: var(--ds-session-quiet); } .ds-tl-lane[data-burning] .ds-tl-bar[data-series=\"weekly\"] .ds-tl-fill { background: var(--ds-weekly); } .ds-tl-lane[data-burning] .ds-tl-bar[data-series=\"session\"] .ds-tl-fill { background: var(--ds-session); } .ds-tl-when { display: grid; gap: 1px; margin: 0; text-align: right; } .ds-tl-when strong { font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; } .ds-tl-when strong span { color: var(--ds-text-2); font-weight: 500; } .ds-tl-when small { color: var(--ds-text-2); font-size: 12px; } @media (prefers-reduced-motion: reduce) { .ds-tl-bar { transition: none; } }"
+      "description": "The week ahead, weekly bars only: the provider's heading beside its lanes, each bar ending where the weekly window resets and filled by what is unspent. Shows burning, queued, parked and no-reading lanes.",
+      "html": "<div class=\"ds-tl\"><div class=\"ds-tl-group ds-tl-axis\"><span></span><div class=\"ds-tl-row\"><span></span><div class=\"ds-tl-scale\"><span style=\"left:0\">Now</span><span style=\"left:9%\">Sat</span><span style=\"left:23%\">Sun</span><span style=\"left:37%\">Mon</span><span style=\"left:52%\">Tue</span><span style=\"left:66%\">Wed</span><span style=\"left:80%\">Thu</span></div><span></span></div></div><section class=\"ds-tl-group\"><header class=\"ds-tl-head\"><button class=\"ds-tl-name\"><span class=\"ds-tl-disc ds-tl-disc-lg\" style=\"background:#825aa5\">CL</span><span><strong class=\"ds-tl-provider\">Claude</strong><small>4 accounts</small></span></button></header><ul class=\"ds-tl-lanes\"><li class=\"ds-tl-row ds-tl-lane\" data-burning><button class=\"ds-tl-name\"><span class=\"ds-tl-disc\" style=\"background:#825aa5\">WO</span><span><strong>Work</strong><small data-tone=\"accent\">Burning now</small></span></button><div class=\"ds-tl-track\"><span class=\"ds-tl-day\" style=\"left:9%\"></span><span class=\"ds-tl-day\" style=\"left:23%\"></span><span class=\"ds-tl-day\" style=\"left:37%\"></span><span class=\"ds-tl-day\" style=\"left:52%\"></span><span class=\"ds-tl-day\" style=\"left:66%\"></span><span class=\"ds-tl-day\" style=\"left:80%\"></span><span class=\"ds-tl-bar\" style=\"width:44%\"><span class=\"ds-tl-fill\" style=\"width:62%\"></span></span></div><p class=\"ds-tl-when\"><strong>62% <span>left</span></strong><small>resets in 3d, Mon 9:00</small></p></li><li class=\"ds-tl-row ds-tl-lane\"><button class=\"ds-tl-name\"><span class=\"ds-tl-disc\" style=\"background:#825aa5\">PE</span><span><strong>Personal</strong></span></button><div class=\"ds-tl-track\"><span class=\"ds-tl-day\" style=\"left:9%\"></span><span class=\"ds-tl-day\" style=\"left:23%\"></span><span class=\"ds-tl-day\" style=\"left:37%\"></span><span class=\"ds-tl-day\" style=\"left:52%\"></span><span class=\"ds-tl-day\" style=\"left:66%\"></span><span class=\"ds-tl-day\" style=\"left:80%\"></span><span class=\"ds-tl-bar\" style=\"width:72%\"><span class=\"ds-tl-fill\" style=\"width:88%\"></span></span></div><p class=\"ds-tl-when\"><strong>88% <span>left</span></strong><small>resets in 5d, Wed 14:00</small></p></li><li class=\"ds-tl-row ds-tl-lane\" data-parked><button class=\"ds-tl-name\"><span class=\"ds-tl-disc\" style=\"background:#825aa5\">BA</span><span><strong>Backup</strong><small data-tone=\"quiet\">Paused</small></span></button><div class=\"ds-tl-track\"><span class=\"ds-tl-day\" style=\"left:9%\"></span><span class=\"ds-tl-day\" style=\"left:23%\"></span><span class=\"ds-tl-day\" style=\"left:37%\"></span><span class=\"ds-tl-day\" style=\"left:52%\"></span><span class=\"ds-tl-day\" style=\"left:66%\"></span><span class=\"ds-tl-day\" style=\"left:80%\"></span><span class=\"ds-tl-bar\" style=\"width:30%\"><span class=\"ds-tl-fill\" style=\"width:69%\"></span></span></div><p class=\"ds-tl-when\"><strong>69% <span>left</span></strong><small>resets in 2d, Sun 8:00</small></p></li><li class=\"ds-tl-row ds-tl-lane\"><button class=\"ds-tl-name\"><span class=\"ds-tl-disc\" style=\"background:#825aa5\">SP</span><span><strong>Spare</strong></span></button><div class=\"ds-tl-track\"><span class=\"ds-tl-day\" style=\"left:9%\"></span><span class=\"ds-tl-day\" style=\"left:23%\"></span><span class=\"ds-tl-day\" style=\"left:37%\"></span><span class=\"ds-tl-day\" style=\"left:52%\"></span><span class=\"ds-tl-day\" style=\"left:66%\"></span><span class=\"ds-tl-day\" style=\"left:80%\"></span><span class=\"ds-tl-bar\" data-empty style=\"width:58%\"></span></div><p class=\"ds-tl-when\"><strong>Unknown</strong><small>resets in 4d, Tue 11:00</small></p></li></ul></section></div>",
+      "css": ".ds-tl { background-color: #17141d; background-image: radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, #c5a8dd 20%, transparent), transparent 58%); color: #eee9f1; font-family: Figtree, ui-sans-serif, system-ui, sans-serif; font-size: 14px; --ds-surface: #17141d; --ds-text-2: #b5aabb; --ds-line: #3a3142; --ds-line-strong: #6c6672; --ds-weekly: #c5a8dd; --ds-session: #ef9b63; --ds-track: color-mix(in oklab, #eee9f1 14%, #17141d); --ds-weekly-quiet: color-mix(in oklab, #c5a8dd 82%, var(--ds-track)); --ds-session-quiet: color-mix(in oklab, #ef9b63 92%, var(--ds-track)); --ds-critical: #ff8ca3; --ds-warn: #f5c87b; --ds-hover: #33293e; --ds-parked: color-mix(in oklab, #eee9f1 64%, #17141d); --ds-parked-quiet: color-mix(in oklab, #eee9f1 55%, #17141d); --ds-outline: color-mix(in oklab, #eee9f1 54%, #17141d); display: grid; padding: 12px 18px; } .ds-tl-group { display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: start; column-gap: 20px; padding: 8px 0; } .ds-tl-axis { padding-block: 0 2px; } .ds-tl-head { padding-top: 5px; } .ds-tl-lanes { margin: 0; padding: 0; list-style: none; } .ds-tl-row { display: grid; grid-template-columns: 150px minmax(0, 1fr) 170px; align-items: center; column-gap: 20px; } .ds-tl-scale { position: relative; height: 18px; color: var(--ds-text-2); font-size: 12px; } .ds-tl-scale span { position: absolute; top: 0; padding-left: 6px; white-space: nowrap; } .ds-tl-scale span:first-child { padding-left: 0; color: #eee9f1; font-weight: 650; } .ds-tl-lane { padding: 4px 0; } .ds-tl-name { display: flex; align-items: center; gap: 10px; min-width: 0; margin: -4px -6px; padding: 4px 6px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background-color 160ms cubic-bezier(.22,1,.36,1); } .ds-tl-name:hover { background: var(--ds-hover); } .ds-tl-name:focus-visible { outline: 2px solid var(--ds-weekly); outline-offset: 1px; } .ds-tl-name > span:last-child { display: grid; min-width: 0; } .ds-tl-name strong { font-size: 13px; font-weight: 600; } .ds-tl-name strong.ds-tl-provider { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; } .ds-tl-name small { color: var(--ds-text-2); font-size: 12px; } .ds-tl-name small[data-tone=\"accent\"] { color: var(--ds-weekly); font-weight: 650; } .ds-tl-name small[data-tone=\"quiet\"] { font-weight: 650; } .ds-tl-disc { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; flex: none; border-radius: 50%; color: #fff; font-size: 10.5px; font-weight: 650; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08); } .ds-tl-disc-lg { width: 34px; height: 34px; font-size: 11.5px; } .ds-tl-track { position: relative; align-self: stretch; min-height: 30px; } .ds-tl-day { position: absolute; top: -4px; bottom: -4px; width: 1px; background: var(--ds-line); } .ds-tl-bar { position: absolute; left: 0; top: calc(50% - 7px); z-index: 1; height: 14px; min-width: 6px; overflow: hidden; border-radius: 5px; background: var(--ds-track); box-sizing: border-box; transition: width 800ms cubic-bezier(.22,1,.36,1); } .ds-tl-fill { display: block; height: 100%; border-radius: inherit; background: var(--ds-weekly-quiet); } .ds-tl-lane[data-burning] .ds-tl-fill { background: var(--ds-weekly); } .ds-tl-lane[data-tone=\"low\"] .ds-tl-fill { background: var(--ds-critical); } .ds-tl-lane[data-parked] .ds-tl-fill { background: var(--ds-parked); } .ds-tl-lane[data-parked] .ds-tl-when strong { color: var(--ds-text-2); } .ds-tl-bar[data-empty] { border: 1px dashed var(--ds-outline); background: transparent; } .ds-tl-when { display: grid; gap: 1px; margin: 0; text-align: right; } .ds-tl-when strong { font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; } .ds-tl-when strong span { color: var(--ds-text-2); font-weight: 500; } .ds-tl-when small { color: var(--ds-text-2); font-size: 12px; } @media (prefers-reduced-motion: reduce) { .ds-tl-bar { transition: none; } }"
     },
     {
       "name": "Primary Button",
@@ -797,9 +934,9 @@
       "name": "Open Table Rows",
       "kind": "custom",
       "refersTo": "meter-track",
-      "description": "A tab's content on the open page: an introducing sentence, a header ruled with a strong hairline, then rows led by an identity disc, with a row link, a meter, a low reading and an unknown reading. No container.",
-      "html": "<div class=\"ds-open\"><p class=\"ds-open-head\">Every account in the order Conduit will burn them.</p><div class=\"ds-open-th\"><span>Account</span><span>Weekly</span></div><div class=\"ds-open-row\"><span class=\"ds-open-who\"><span class=\"ds-open-disc\" style=\"background:#35134f\">WO</span><button class=\"ds-open-link\">work@example.com</button></span><span class=\"ds-open-meter\"><span class=\"ds-open-track\"><span class=\"ds-open-fill\" style=\"transform:scaleX(.62)\"></span></span><span class=\"ds-open-value\">62%</span></span></div><div class=\"ds-open-row\"><span class=\"ds-open-who\"><span class=\"ds-open-disc\" style=\"background:#cf303e\">TE</span><button class=\"ds-open-link\">team@example.com</button></span><span class=\"ds-open-meter\" data-tone=\"low\"><span class=\"ds-open-track\"><span class=\"ds-open-fill\" style=\"transform:scaleX(.12)\"></span></span><span class=\"ds-open-value\">12%</span></span></div><div class=\"ds-open-row\"><span class=\"ds-open-who\"><span class=\"ds-open-disc\" style=\"background:#e66d17\">SP</span><button class=\"ds-open-link\">spare@example.com</button></span><span class=\"ds-open-meter\" data-unknown><span class=\"ds-open-track\"></span><span class=\"ds-open-value\">Unknown</span></span></div></div>",
-      "css": ".ds-open { display: grid; color: var(--iris-ui-text, #27222b); font: 400 14px/1.45 Figtree, ui-sans-serif, system-ui, sans-serif; } .ds-open-head { max-width: 76ch; margin: 0; padding: 0 0 12px; color: var(--iris-ui-text-2, #68616e); font-size: 13px; line-height: 1.5; } .ds-open-th { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--iris-ui-border-strong, #9a929c); color: var(--iris-ui-text-2, #68616e); font-size: 13px; font-weight: 500; } .ds-open-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--iris-ui-border, #dcd7df); } .ds-open-row:last-child { border-bottom: 0; } .ds-open-who { display: flex; align-items: center; gap: 12px; min-width: 0; } .ds-open-disc { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex: none; border-radius: 50%; color: #fff; font-size: 11.5px; font-weight: 650; letter-spacing: 0.01em; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08); } .ds-open-link { padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--iris-ui-text, #27222b); font: inherit; font-weight: 600; text-align: left; text-decoration: underline transparent; text-underline-offset: 3px; cursor: pointer; transition: color 160ms cubic-bezier(.22,1,.36,1), text-decoration-color 160ms cubic-bezier(.22,1,.36,1); } .ds-open-link:hover { color: var(--iris-ui-accent-text, #50236d); text-decoration-color: currentColor; } .ds-open-link:focus-visible { outline: 2px solid var(--iris-ui-accent, #50236d); outline-offset: 1px; } .ds-open-meter { display: inline-grid; grid-template-columns: 72px minmax(4ch, auto); align-items: center; gap: 10px; } .ds-open-track { display: block; height: 6px; overflow: hidden; border-radius: 999px; background: var(--iris-ui-panel-2, #e6e2e9); box-sizing: border-box; } .ds-open-fill { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--iris-ui-accent, #50236d); transform-origin: left center; transition: transform 800ms cubic-bezier(.22,1,.36,1); } .ds-open-meter[data-tone=\"low\"] .ds-open-fill { background: var(--iris-ui-danger, #b32342); } .ds-open-meter[data-unknown] .ds-open-track { border: 1px dashed var(--iris-ui-border-strong, #9a929c); background: transparent; } .ds-open-value { font-variant-numeric: tabular-nums; } .ds-open-meter[data-unknown] .ds-open-value { color: var(--iris-ui-text-2, #68616e); }"
+      "description": "A tab's content on the open page: an introducing sentence, a header ruled with a strong hairline, then rows led by an identity disc, with a row link and a meter. Shows a weekly reading, a 5-hour reading in ember, a low reading and an unknown reading. No container.",
+      "html": "<div class=\"ds-open\"><p class=\"ds-open-head\">Every account in the order Conduit will burn them.</p><div class=\"ds-open-th\"><span>Account</span><span>Weekly</span></div><div class=\"ds-open-row\"><span class=\"ds-open-who\"><span class=\"ds-open-disc\" style=\"background:#35134f\">WO</span><button class=\"ds-open-link\">work@example.com</button></span><span class=\"ds-open-meter\"><span class=\"ds-open-track\"><span class=\"ds-open-fill\" style=\"transform:scaleX(.62)\"></span></span><span class=\"ds-open-value\">62%</span></span></div><div class=\"ds-open-row\"><span class=\"ds-open-who\"><span class=\"ds-open-disc\" style=\"background:#35134f\">PE</span><button class=\"ds-open-link\">personal@example.com</button></span><span class=\"ds-open-meter\" data-series=\"session\"><span class=\"ds-open-track\"><span class=\"ds-open-fill\" style=\"transform:scaleX(.82)\"></span></span><span class=\"ds-open-value\">82%</span></span></div><div class=\"ds-open-row\"><span class=\"ds-open-who\"><span class=\"ds-open-disc\" style=\"background:#cf303e\">TE</span><button class=\"ds-open-link\">team@example.com</button></span><span class=\"ds-open-meter\" data-tone=\"low\"><span class=\"ds-open-track\"><span class=\"ds-open-fill\" style=\"transform:scaleX(.12)\"></span></span><span class=\"ds-open-value\">12%</span></span></div><div class=\"ds-open-row\"><span class=\"ds-open-who\"><span class=\"ds-open-disc\" style=\"background:#e66d17\">SP</span><button class=\"ds-open-link\">spare@example.com</button></span><span class=\"ds-open-meter\" data-unknown><span class=\"ds-open-track\"></span><span class=\"ds-open-value\">Unknown</span></span></div></div>",
+      "css": ".ds-open { display: grid; color: var(--iris-ui-text, #27222b); font: 400 14px/1.45 Figtree, ui-sans-serif, system-ui, sans-serif; } .ds-open-head { max-width: 76ch; margin: 0; padding: 0 0 12px; color: var(--iris-ui-text-2, #68616e); font-size: 13px; line-height: 1.5; } .ds-open-th { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--iris-ui-border-strong, #9a929c); color: var(--iris-ui-text-2, #68616e); font-size: 13px; font-weight: 500; } .ds-open-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--iris-ui-border, #dcd7df); } .ds-open-row:last-child { border-bottom: 0; } .ds-open-who { display: flex; align-items: center; gap: 12px; min-width: 0; } .ds-open-disc { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex: none; border-radius: 50%; color: #fff; font-size: 11.5px; font-weight: 650; letter-spacing: 0.01em; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08); } .ds-open-link { padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--iris-ui-text, #27222b); font: inherit; font-weight: 600; text-align: left; text-decoration: underline transparent; text-underline-offset: 3px; cursor: pointer; transition: color 160ms cubic-bezier(.22,1,.36,1), text-decoration-color 160ms cubic-bezier(.22,1,.36,1); } .ds-open-link:hover { color: var(--iris-ui-accent-text, #50236d); text-decoration-color: currentColor; } .ds-open-link:focus-visible { outline: 2px solid var(--iris-ui-accent, #50236d); outline-offset: 1px; } .ds-open-meter { display: inline-grid; grid-template-columns: 72px minmax(4ch, auto); align-items: center; gap: 10px; } .ds-open-track { display: block; height: 6px; overflow: hidden; border-radius: 999px; background: var(--iris-ui-panel-2, #e6e2e9); box-sizing: border-box; } .ds-open-fill { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--iris-ui-accent, #50236d); transform-origin: left center; transition: transform 800ms cubic-bezier(.22,1,.36,1); } .ds-open-meter[data-tone=\"low\"] .ds-open-fill { background: var(--iris-ui-danger, #b32342); } .ds-open-meter[data-series=\"session\"] .ds-open-fill { background: var(--cd-session, #b44417); } .ds-open-meter[data-unknown] .ds-open-track { border: 1px dashed var(--cd-outline, color-mix(in oklab, #27222b 54%, #f0eff1)); background: transparent; } .ds-open-value { font-variant-numeric: tabular-nums; } .ds-open-meter[data-unknown] .ds-open-value { color: var(--iris-ui-text-2, #68616e); }"
     },
     {
       "name": "Text Field",
@@ -812,14 +949,16 @@
   ],
   "narrative": {
     "northStar": "The One-Look Gauge",
-    "overview": "Conduit's dashboard is a single working page whose whole job is to answer \"how much is left\" before the reader has finished glancing at it. The top of the page is one full-width band of instruments: a verdict in a sentence, four headline figures, and the allowance, where every account is drawn and not listed. The reader chooses how it is drawn: as dials, bars, cells or a timeline. Below the band, one tab at a time sits on the open page as ruled rows, and a Settings window holds everything that is not data.\n\nThe visual world is Iris, copied into the repository under `web/src/iris/` and treated as read-only. Iris supplies the palettes, both themes, the semantic roles (`--iris-ui-*`), the ember companion color, the identity ramp and the components. Conduit adds a thin layer on top: its own tokens (prefix `--cd-`), an accent builder that derives a whole color family from one user-chosen color, layout rules and drawings (classes prefixed `cd-`), and Figtree as the bundled face. The band is dark in either page theme by default, built as a nested Iris dark theme with a wash of the accent rising from its corner, so the drawings read like lit instruments. The page beneath it follows the reader's theme. Nothing on the page sits in a box: zones are told apart by the band, by space and by neutral hairlines.\n\nThe system is built to be changed. Accent, appearance, the allowance view, the band, density, tab order and visibility, and any token can be changed at runtime from `~/.config/conduit/ui/` without a rebuild, so no value here should be read as a fixed brand color. Purple is the default accent, not the brand. The dashboard refuses both the category default of a KPI card grid and a wall of text: it draws the allowance, shows one data view at a time, and puts detail in dialogs.",
+    "overview": "Conduit's dashboard is a single working page whose whole job is to answer \"how much is left\" before the reader has finished glancing at it. The top of the page is one full-width band of instruments: a verdict in a sentence, four headline figures, and the allowance, where every account is drawn and not listed. The reader chooses how it is drawn: as dials, bars, cells or a timeline. Below the band, one tab at a time sits on the open page as ruled rows, and a Settings window holds everything that is not data.\n\nThe visual world is Iris, copied into the repository under `web/src/iris/` and treated as read-only. Iris supplies the palettes, both themes, the semantic roles (`--iris-ui-*`), the ember companion color, the identity ramp and the components. Conduit adds a thin layer on top: its own tokens (prefix `--cd-`), an accent builder that derives a whole color family from one user-chosen color, layout rules and drawings (classes prefixed `cd-`), and Figtree as the bundled face. The band is dark in either page theme by default, built as a nested Iris dark theme with a wash of the accent rising from its corner, so the drawings read like lit instruments. The page beneath it follows the reader's theme. Nothing on the page sits in a box: zones are told apart by the band, by space and by neutral hairlines.\n\nThe system is built to be changed and built to grow. Accent, appearance, the allowance view, the band, density, tab order and visibility, and any token can be changed at runtime from `~/.config/conduit/ui/` without a rebuild, so no value here should be read as a fixed brand color. Purple is the default accent, not the brand. The same four drawings hold a pool of three accounts or of sixty-four: the drawings shrink, fold and wrap from the measured width and the account count, and the band stays as short as it can. The dashboard refuses both the category default of a KPI card grid and a wall of text: it draws the allowance, shows one data view at a time, and puts detail in dialogs.",
     "keyCharacteristics": [
       "One band of instruments at the top: verdict, four figures, and every account's allowance drawn in the view the reader chose.",
       "Four interchangeable drawings of the same data (Dials, Bars, Cells, Timeline), with shared headings, wording and colors.",
-      "Two data colors: the accent for the weekly allowance, ember for the 5-hour window. The account being burned is full strength; queued accounts are quieter.",
+      "Two data colors: the accent for the weekly allowance, ember for the 5-hour window. The account being burned is full strength; queued accounts are quieter; an account the reader parked is neutral.",
       "Identity discs say whose something is, one color per provider. They never say how it is doing.",
       "No boxes on the page. The band, space and neutral hairlines do the separating.",
-      "Unknown is drawn as unknown and signed out as Off. Never a zero.",
+      "A missing reading is a dashed outline and a word (Off, Unknown). Never a zero.",
+      "State color only where a state exists. Under a ready verdict the headline figures stay neutral.",
+      "The drawings scale from a handful of accounts to dozens without changing what they mean.",
       "One family, fixed sizes, large numerals.",
       "Light and dark are equal citizens for the page; the band stays dark unless the reader sets it to match."
     ],
@@ -831,12 +970,17 @@
       },
       {
         "name": "The Two Data Colors Rule",
-        "body": "The accent is the weekly allowance and ember is the 5-hour window, in every view and in the legend. Strength says who is working: full strength for the account being burned, the quieter mix for accounts waiting. Do not add a third data color, and do not swap the two.",
+        "body": "The accent is the weekly allowance and ember is the 5-hour window, in every drawing, in the legend, in the table meters, in the account window and in its chart. Always read the 5-hour window through `--cd-session`, never through Iris's ember directly, so the cobalt correction holds. Strength says who is working: full strength for the account being burned, the quieter mix for accounts waiting. Do not add a third data color, and do not swap the two.",
         "section": "colors"
       },
       {
         "name": "The State Only Rule",
-        "body": "Green, amber and red mean ready, warning and critical. They are left out of the accent presets on purpose and are never used to decorate. Ember is not a state: it never marks a warning, and a warning is never drawn in ember.",
+        "body": "Green, amber and red mean ready, warning and critical, and appear only where that state exists. They are left out of the accent presets on purpose and are never used to decorate. Under a ready verdict the four headline figures stay in ink even when one of them counts accounts on credits or a window about to lapse: that is information, not an alarm. Ember is not a state: it never marks a warning, and a warning is never drawn in ember.",
+        "section": "colors"
+      },
+      {
+        "name": "The Parked Is Neutral Rule",
+        "body": "An account the reader paused, or one set aside while another is pinned, keeps its reading and loses its color: its marks take `--cd-parked` and `--cd-parked-quiet`, its figure takes quiet ink, and its status is the plain word Paused or Set aside at weight 650. Nothing is wrong with it, so it never takes amber or red, and it is not a third data color.",
         "section": "colors"
       },
       {
@@ -846,17 +990,17 @@
       },
       {
         "name": "The Neutral Boundary Rule",
-        "body": "No decorative accent lines or stripes along any view, group or component edge. Accent stays inside content, icons and filled surfaces; boundaries are neutral hairlines. A selected provider is a full tint, never an edge. Focus outlines and the focused field edge are the system's focus mark, not decoration, and the amber outline on a credit-carrying cell and the dashed red outline on a signed-out cell are state on a whole mark, not accent.",
+        "body": "No accent-colored lines or stripes along any view, group or component edge. Accent stays inside content, icons and filled surfaces; boundaries are neutral hairlines. A selected provider is a full tint, never an edge. The routing notice is parted from its neighbors by the same neutral hairline as everything else in the band; its accent is its icon. Focus outlines and the focused field edge are the system's focus mark, and the outline of an Iris badge in its own tone belongs to the whole badge; neither is an edge stripe.",
         "section": "colors"
       },
       {
         "name": "The Fixed Scale Rule",
-        "body": "Sizes are fixed pixels. Nothing scales with the viewport; the only changes are the stepped ones at narrow widths and in compact density. Every size is a token: Conduit's own are `--cd-t-verdict`, `--cd-t-kpi`, `--cd-t-dial`, `--cd-t-figure`, `--cd-t-stat`, `--cd-t-stat-phone`, `--cd-t-section`, `--cd-t-brand`, `--cd-t-name` and `--cd-t-code`, and the rest are Iris's `--iris-t-*`.",
+        "body": "Sizes are fixed pixels. Nothing scales with the viewport; the only changes are the stepped ones at narrow widths, in compact density, and in a crowded pool (names under a drawing step from 14px to 13px to 12px). The one figure that follows its drawing is the dial reading, capped at its token. Every size is a token: Conduit's own are `--cd-t-verdict`, `--cd-t-dial`, `--cd-t-kpi`, `--cd-t-figure`, `--cd-t-stat`, `--cd-t-stat-phone`, `--cd-t-section`, `--cd-t-brand`, `--cd-t-name` and `--cd-t-code`, and the rest are Iris's `--iris-t-*`.",
         "section": "typography"
       },
       {
         "name": "The Tabular Figures Rule",
-        "body": "Numbers that sit in columns or update in place (percentages, positions, meter values, column values, budgets) use tabular figures.",
+        "body": "Numbers that sit in columns or update in place (percentages, positions, meter values, column values, level labels, budgets) use tabular figures.",
         "section": "typography"
       },
       {
@@ -866,7 +1010,7 @@
       },
       {
         "name": "The No Box Rule",
-        "body": "Nothing on the page sits in a bordered or filled container: not a tab's content, not a provider, not a headline figure, not a settings row. Tell zones apart with the band, with space, and with a hairline between neighbors. Paper surfaces are for things that float: dialogs, the Settings window, tooltips.",
+        "body": "Nothing on the page sits in a bordered or filled container: not a tab's content, not a provider, not a headline figure, not the routing notice, not a settings row. Tell zones apart with the band, with space, and with a hairline between neighbors. Paper surfaces are for things that float: dialogs, the Settings window, tooltips, toasts.",
         "section": "elevation"
       },
       {
@@ -876,31 +1020,39 @@
       }
     ],
     "dos": [
-      "Do route every color through an Iris role (`--iris-ui-*`) or a Conduit data token (`--cd-weekly`, `--cd-session`, `--cd-track`, `--cd-critical`), and every Conduit value through a `--cd-` token, so the chosen accent, both themes, the band and runtime overrides keep working.",
-      "Do draw the weekly allowance in the accent and the 5-hour window in ember, in every view, with the burning account at full strength and queued accounts in the quieter mix.",
+      "Do route every color through an Iris role (`--iris-ui-*`) or a Conduit data token (`--cd-weekly`, `--cd-session`, `--cd-track`, `--cd-critical`, `--cd-parked`, `--cd-outline`), and every Conduit value through a `--cd-` token, so the chosen accent, both themes, the band and runtime overrides keep working.",
+      "Do draw the weekly allowance in the accent and the 5-hour window in `--cd-session`, in every drawing, meter and chart, with the burning account at full strength and queued accounts in the quieter mix.",
       "Do give every allowance view the shared provider heading, account wording and states from `web/src/views/shared.tsx`, so switching views changes the drawing and nothing else.",
-      "Do draw a missing or stale reading as its own state: a dashed or dimmed empty mark, the word Unknown, or a \"stale reading\" note. Draw a signed-out account as Off or Signed out.",
+      "Do draw a missing reading as a dashed outline in `--cd-outline` plus a word: Off for a signed-out account, Unknown for one with no reading. Mark a stale reading with a \"stale reading\" note.",
+      "Do draw a paused or set-aside account in neutral (`--cd-parked`, `--cd-parked-quiet`) with the plain word Paused or Set aside.",
       "Do say an absent window in words (\"No 5-hour window\"), never as a figure or \"None\".",
       "Do separate zones with the band, space and 1px neutral hairlines in `--iris-ui-border` or `--iris-ui-border-strong`.",
       "Do mark the selected provider with a full accent-wash tint across its whole group.",
       "Do use identity discs to say whose a row or heading is, one identity color per provider.",
-      "Do use state colors only for state: red at or under 15% left, signed out or nothing ready; amber for on credits, held back or stale; green for ready.",
-      "Do use Figtree at the fixed sizes: 40px verdict, 30px headline figures, 28px dial reading, 26px figure, 18px section, 15px names, 14px body, 13px and 12px captions.",
+      "Do use state colors only where a state exists: red at or under 15% left, signed out, exhausted or nothing ready; amber for on credits, held back or stale; green for ready. Keep headline figures in ink under a ready verdict.",
+      "Do use Figtree at the fixed sizes: 44px verdict, 34px dial reading, 28px headline figures, 22px pooled figure, 18px section, 15px names, 14px body, 13px and 12px captions.",
+      "Do let `web/src/views/layout.ts` set out providers and accounts from the measured width and the account count, and keep every drawing the same size across providers.",
+      "Do say what a fold hides: a \"Show all N\" control names the accounts in a state behind it.",
       "Do keep one data view on screen at a time below the band and open detail in a dialog.",
-      "Do check every change in both themes, with the band dark and matching, in each allowance view, with a non-plum accent, in compact density, and at 390px wide.",
+      "Do check every change in both themes, with the band dark and matching, in each allowance view, with a non-plum accent (cobalt included), in compact density, at 390px wide, with a manual rule on, and with a large pool (`/?scenario=many`, `fleet`, `swarm`).",
       "Do add an allowance view, a tab or a settings section by adding it to its registry, and honor the provider scope in every tab.",
       "Do write product copy in plain sentences without em dashes."
     ],
     "donts": [
-      "Don't draw decorative accent lines or stripes along any view, group or component edge. Accent stays inside content, icons and filled surfaces.",
+      "Don't draw accent-colored lines or stripes along any view, group or component edge. Accent stays inside content, icons and filled surfaces.",
       "Don't put anything on the page in a box, a card or a filled panel. Paper surfaces are for dialogs and other things that float.",
       "Don't show an unknown, stale or signed-out reading as zero, as an ordinary empty mark, or as a guess.",
+      "Don't draw a missing reading's outline in a state color. The dashes are neutral and the word carries the reason.",
+      "Don't give a parked account a warning color. Nothing is wrong with it.",
+      "Don't color a headline figure amber or red while the verdict is ready.",
       "Don't use em dashes in product copy.",
       "Don't add a KPI card grid, a sidebar of views, a second band, or a second data view beside the first. The dashboard must not be overwhelming.",
-      "Don't add a third data color, use ember for a warning, or use an identity color to show state.",
+      "Don't add a third data color, use ember for a warning, read Iris's ember directly for the 5-hour window, or use an identity color to show state.",
       "Don't use green, amber or red as an accent or as decoration, and don't offer them as accent presets.",
       "Don't treat purple as the brand color or write its hex in a component or in `app.css`.",
-      "Don't add shadows to anything that sits on the page. Shadows belong to dialogs, tooltips, the save bar and the sliding thumb.",
+      "Don't add shadows to anything that sits on the page. Shadows belong to dialogs, tooltips, toasts, the save bar and the sliding thumb.",
+      "Don't set out the grouped views with fixed breakpoints or give one provider larger drawings than another.",
+      "Don't hide accounts behind a fold without saying how many and in what state.",
       "Don't edit anything under `web/src/iris/` except `react.tsx`. Change the look in Conduit's own layer or in the runtime files.",
       "Don't scale type with the viewport or introduce a second typeface.",
       "Don't let the product name give way at narrow widths. Labels step aside before the name does."

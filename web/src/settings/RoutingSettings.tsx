@@ -68,22 +68,24 @@ export function RoutingSettings() {
   return (
     <>
       <SettingsSection
-        title="Steering by hand"
-        description="Conduit sets the burn order itself. To override it for a while, open an account and choose Use only this account or Pause, or use the Routing column in the Accounts tab."
+        title="Manual routing"
+        description="Conduit sets the burn order itself. To overrule it for a while, open an account and pin it (so its provider uses no other account) or pause it, or use the Routing column in the Accounts tab."
       >
         <SettingsRow
           title={overrides.length ? `${overrides.length === 1 ? "One manual rule is" : `${overrides.length} manual rules are`} in force` : "Routing is automatic"}
           description={
             overrides.length
               ? overrides
-                  .map((rule) => `${rule.kind === "pin" ? "Only" : "Paused:"} ${rule.account.replace(/\.json$/, "")}${rule.kind === "pin" && rule.allowCredits ? " (credits allowed)" : ""}`)
+                  .map((rule) => `${rule.kind === "pin" ? "Pinned:" : "Paused:"} ${rule.account.replace(/\.json$/, "")}${rule.kind === "pin" && rule.allowCredits ? " (credits allowed)" : ""}`)
                   .join(", ")
-              : "No pins or pauses are set."
+              : "No account is pinned or paused."
           }
           control={
-            <Button variant="outline" disabled={overrides.length === 0} onClick={() => void route({ op: "clear" })}>
-              Back to automatic
-            </Button>
+            overrides.length ? (
+              <Button variant="outline" onClick={() => void route({ op: "clear" })}>
+                Back to automatic for everything
+              </Button>
+            ) : undefined
           }
         />
       </SettingsSection>

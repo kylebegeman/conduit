@@ -58,7 +58,7 @@ export function AccountRouting({ account }: { account: AccountStatus }) {
       {manual?.kind === "pinned" ? (
         <>
           <p className="cd-routing-say">
-            <strong>{provider} uses only this account.</strong> Every other {provider} account is set aside.{until}
+            <strong>Pinned: {provider} uses only this account.</strong> Every other {provider} account is set aside.{until}
           </p>
           {hasCredits
             ? creditsSwitch(Boolean(manual.allowCredits), (next) =>
@@ -93,13 +93,19 @@ export function AccountRouting({ account }: { account: AccountStatus }) {
               Back to automatic for {provider}
             </Button>
             <Button variant="outline" pending={busy === "pin"} pendingLabel="Switching" onClick={() => void run("pin", { op: "pin", account: account.id })}>
-              Use only this account instead
+              Pin this account instead
             </Button>
           </div>
         </>
       ) : (
         <>
-          <p className="cd-routing-say">Conduit picks this account by its place in the burn order. You can steer it for a while.</p>
+          <p className="cd-routing-say">
+            Conduit picks this account by its place in the burn order. You can pin {provider} to it, so no other {provider} account is
+            used, or pause it.
+          </p>
+          <p className="cd-routing-label" aria-hidden="true">
+            How long
+          </p>
           <SegmentedControl<Lasts>
             label="How long the rule lasts"
             value={lasts}
@@ -120,7 +126,7 @@ export function AccountRouting({ account }: { account: AccountStatus }) {
                 pendingLabel="Switching"
                 onClick={() => void run("pin", { op: "pin", account: account.id, allowCredits: hasCredits && credits, ...duration() })}
               >
-                Use only this account
+                Pin: use only this account
               </Button>
             )}
             <Button variant="outline" pending={busy === "pause"} pendingLabel="Pausing" onClick={() => void run("pause", { op: "pause", account: account.id, ...duration() })}>

@@ -62,8 +62,13 @@ export interface ProviderPool {
   onCredits: PoolCell | null;
   /** Nothing is ready because a guard is holding every usable account, not for lack of allowance. */
   held: boolean;
-  /** Average weekly allowance left across the accounts that have a reading. */
+  /**
+   * Average weekly allowance left across the accounts in play that have a reading.
+   * Accounts the reader has parked are left out, so the figure agrees with the rule in force.
+   */
   weeklyLeft: number | null;
+  /** How many of the accounts are in play: not paused, and not set aside by a pin. */
+  inPlay: number;
   nextReset: UpcomingReset | null;
 }
 
@@ -154,7 +159,8 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now())
         tone: cellTone(account, weeklyLeft),
       };
     });
-    const known = cells.filter((cell) => cell.weeklyLeft !== null);
+    const inPlay = cells.filter((cell) => !cell.parked);
+    const known = (inPlay.length ? inPlay : cells).filter((cell) => cell.weeklyLeft !== null);
     const resets = upcomingResets(ordered, [], now);
     return {
       provider,
@@ -164,6 +170,7 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now())
       onCredits: cells.find((cell) => cell.carrying) ?? null,
       held: !burningAccount && !creditAccount && ordered.some(isHeld),
       weeklyLeft: known.length ? known.reduce((sum, cell) => sum + (cell.weeklyLeft ?? 0), 0) / known.length : null,
+      inPlay: inPlay.length,
       nextReset: resets[0] ?? null,
     };
   });
@@ -269,7 +276,12 @@ export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPoo
     return {
       tone: "warn",
       headline: `${listWords(paying.map((pool) => pool.label))} ${paying.length === 1 ? "is" : "are"} running on credits`,
-      detail: `The weekly allowance is used up, so only the models you allowed can spend credits. ${nextWindow(soonestReset(paying))}${counts}`,
+      // A pin with credits allowed lifts the model list for that account: say which rule applies.
+      detail: `The weekly allowance is used up, so ${
+        paying.every((pool) => pool.onCredits?.account.manual?.allowCredits)
+          ? "the pinned account is spending credits on every model, as you allowed"
+          : "only the models you allowed can spend credits"
+      }. ${nextWindow(soonestReset(paying))}${counts}`,
     };
   }
   const blocked = accounts.filter(isBlocked);

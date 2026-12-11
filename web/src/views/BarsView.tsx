@@ -10,11 +10,11 @@ import { ProviderGroups, shown, useEntered, weeklyFigure } from "./shared";
  * narrow one beside it the 5-hour window, so heights compare across providers at a glance.
  * Lines mark the full allowance and half of it.
  */
-// One line of plots. Folded onto more lines, the plots get shorter (see --cd-plot-scale
-// in app.css), so a large pool does not become a very tall band.
-const PLOT = [176, 124, 92];
-const lineHeight = (_slot: number, depth: number, density: Density) =>
-  PLOT[Math.min(depth, PLOT.length) - 1]! + (density === "roomy" ? 62 : density === "snug" ? 78 : 62);
+// One line of plots. Folded onto more lines the plots get shorter, by the same shares the
+// stylesheet uses (--cd-plot-scale in app.css), so a large pool does not become a very tall band.
+const SCALE = [1, 0.7, 0.52];
+const lineHeight = (_slot: number, depth: number, density: Density, plot: number) =>
+  plot * SCALE[Math.min(depth, SCALE.length) - 1]! + (density === "snug" ? 78 : 62);
 
 export function BarsView() {
   const { layout } = useConduit();

@@ -101,7 +101,11 @@ export function ProviderHead({ pool, narrow = false }: { pool: ProviderPool; nar
               <Icon name={selected ? "x" : "list-filter"} size={13} />
             </strong>
             <small>
-              {narrow && pooled && figure !== null ? `${formatPercent(figure)} ${side}` : plural(pool.cells.length, "account")}
+              {narrow && pooled && figure !== null
+                ? `${formatPercent(figure)} ${side}`
+                : pool.inPlay < pool.cells.length
+                  ? `${pool.inPlay} of ${pool.cells.length} in use`
+                  : plural(pool.cells.length, "account")}
             </small>
           </span>
         </button>
@@ -119,15 +123,17 @@ export function ProviderHead({ pool, narrow = false }: { pool: ProviderPool; nar
 }
 
 /** The room a grouped view has: its width, and the largest size a drawing is set to take. */
-function useFrame(ref: RefObject<HTMLDivElement | null>, refreshOn: unknown): { width: number; dial: number } {
-  const [frame, setFrame] = useState(() => ({ width: Math.min(window.innerWidth, 1360) - 80, dial: 140 }));
+function useFrame(ref: RefObject<HTMLDivElement | null>, refreshOn: unknown): { width: number; dial: number; plot: number } {
+  const [frame, setFrame] = useState(() => ({ width: Math.min(window.innerWidth, 1360) - 80, dial: 140, plot: 176 }));
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
     const read = () => {
       const width = element.clientWidth;
-      const dial = parseFloat(getComputedStyle(element).getPropertyValue("--cd-dial-size")) || 140;
-      setFrame((before) => (before.width === width && before.dial === dial ? before : { width, dial }));
+      const styles = getComputedStyle(element);
+      const dial = parseFloat(styles.getPropertyValue("--cd-dial-size")) || 140;
+      const plot = parseFloat(styles.getPropertyValue("--cd-plot-h")) || 176;
+      setFrame((before) => (before.width === width && before.dial === dial && before.plot === plot ? before : { width, dial, plot }));
     };
     read();
     const observer = new ResizeObserver(read);
@@ -150,12 +156,13 @@ export function ProviderGroups({
   children,
 }: {
   label: string;
-  lineHeight: (slot: number, depth: number, density: Density) => number;
+  /** `plot` is the bar plot's full height, from the `--cd-plot-h` token in force. */
+  lineHeight: (slot: number, depth: number, density: Density, plot: number) => number;
   children: (cell: PoolCell) => ReactNode;
 }) {
   const { pools, scope, now, layout, openAccount } = useConduit();
   const frame = useRef<HTMLDivElement>(null);
-  const { width, dial } = useFrame(frame, layout.density);
+  const { width, dial, plot } = useFrame(frame, layout.density);
   const density = usePoolDensity();
   const counts = pools.map((pool) => pool.cells.length);
   const key = counts.join(",");
@@ -171,10 +178,10 @@ export function ProviderGroups({
         pad,
         gap,
         ideal: dial + 8,
-        lineHeight: (slot, depth) => lineHeight(slot, depth, density),
+        lineHeight: (slot, depth) => lineHeight(slot, depth, density, plot),
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` stands for `counts`.
-    [width, key, density, pad, dial, lineHeight],
+    [width, key, density, pad, dial, plot, lineHeight],
   );
   const brief = density !== "roomy";
   // Every provider is a child of one grid and is placed on it by row and column, so a
@@ -239,6 +246,7 @@ export function ProviderGroups({
                         >
                           {children(cell)}
                           <span className="cd-slot-name" aria-hidden="true">
+                            {cell.pinned ? <Icon name="pin" size={12} /> : null}
                             {accountShortName(cell.account)}
                           </span>
                           <span className="cd-slot-status" data-tone={status.tone} aria-hidden="true">

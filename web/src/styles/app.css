@@ -470,6 +470,14 @@ body {
 .cd-slot:hover {
   background: var(--iris-ui-hover);
 }
+/* The pin beside the name of the account a provider is pinned to. */
+.cd-slot-name svg,
+.cd-pack-name svg,
+.cd-tl-name strong svg {
+  margin-right: 4px;
+  vertical-align: -1px;
+  color: var(--iris-ui-accent-text);
+}
 .cd-slot-name {
   max-width: 100%;
   margin-top: 8px;
@@ -1780,6 +1788,7 @@ body {
 }
 .cd-routing-say {
   max-width: 68ch;
+  text-wrap: pretty;
   color: var(--iris-ui-text-2);
   font-size: var(--iris-t-small);
   line-height: 1.5;
@@ -1806,18 +1815,22 @@ body {
   flex-wrap: wrap;
   gap: 8px;
 }
-/* Quick steering in the Accounts table: quiet until wanted. */
+/* Quick steering in the Accounts table: small outlined buttons in a cell of fixed width,
+   so the other columns stay put when a rule goes on or off. */
 .cd-steer {
   display: inline-flex;
-  gap: 12px;
+  gap: 6px;
+  min-width: 212px;
   white-space: nowrap;
 }
 .cd-steer .iris-btn {
-  color: var(--iris-ui-text-2);
+  gap: 5px;
 }
-.cd-steer .iris-btn:hover,
-.cd-steer .iris-btn:focus-visible {
-  color: var(--iris-ui-accent-text);
+.cd-routing-label {
+  margin-bottom: -6px;
+  color: var(--iris-ui-text);
+  font-size: var(--iris-t-caption);
+  font-weight: 600;
 }
 
 .cd-dialog-status {
