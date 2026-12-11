@@ -1,6 +1,9 @@
 package telemetry
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -171,5 +174,87 @@ func assertPtrI64(t *testing.T, label string, got, want *int64) {
 	}
 	if got == nil || *got != *want {
 		t.Fatalf("%s = %v, want %d", label, got, *want)
+	}
+}
+
+func TestStoreRingWraparoundAndPersistenceReload(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	total := MaxTrafficRecords + 25
+	for i := 0; i < total; i++ {
+		s.RecordRequest(RequestRecord{
+			ID:     fmt.Sprintf("rec-%04d", i),
+			Client: "personal",
+			Status: "success",
+		})
+	}
+	for i := 0; i < MaxActivityEvents+10; i++ {
+		s.RecordActivity(ActivityEvent{
+			ID:       fmt.Sprintf("act-%04d", i),
+			Severity: "info",
+			Category: "system",
+			Title:    "tick",
+		})
+	}
+
+	recs := s.Records()
+	if len(recs) != MaxTrafficRecords {
+		t.Fatalf("len(recs) = %d, want %d", len(recs), MaxTrafficRecords)
+	}
+	if recs[0].ID != fmt.Sprintf("rec-%04d", total-1) || recs[len(recs)-1].ID != "rec-0025" {
+		t.Fatalf("unexpected ring bounds: newest=%q oldest=%q", recs[0].ID, recs[len(recs)-1].ID)
+	}
+
+	// Reload from disk and verify identical newest-first order and bounds.
+	s2 := NewStore(dir)
+	recs2 := s2.Records()
+	if len(recs2) != MaxTrafficRecords || recs2[0].ID != recs[0].ID || recs2[len(recs2)-1].ID != recs[len(recs)-1].ID {
+		t.Fatalf("reloaded records mismatch: len=%d newest=%q oldest=%q", len(recs2), recs2[0].ID, recs2[len(recs2)-1].ID)
+	}
+	acts2 := s2.Activity()
+	if len(acts2) != MaxActivityEvents || acts2[0].ID != fmt.Sprintf("act-%04d", MaxActivityEvents+9) || acts2[len(acts2)-1].ID != "act-0010" {
+		t.Fatalf("reloaded activity mismatch: len=%d newest=%q oldest=%q", len(acts2), acts2[0].ID, acts2[len(acts2)-1].ID)
+	}
+}
+
+func TestTrafficJournalCrashRecoveryDedupAndFlush(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	for i := 0; i < 5; i++ {
+		s.RecordRequest(RequestRecord{ID: fmt.Sprintf("j-%d", i), Client: "personal", Status: "success"})
+	}
+	// Simulate truncated partial final line in traffic.journal from an abrupt crash.
+	journalPath := filepath.Join(dir, "state", "traffic.journal")
+	f, err := os.OpenFile(journalPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatalf("open journal: %v", err)
+	}
+	_, _ = f.WriteString(`{"id":"truncated-crash`)
+	_ = f.Close()
+
+	// Reload recovers all 5 intact records and ignores truncated tail.
+	s2 := NewStore(dir)
+	recs := s2.Records()
+	if len(recs) != 5 || recs[0].ID != "j-4" || recs[4].ID != "j-0" {
+		t.Fatalf("unexpected crash-recovered records: %+v", recs)
+	}
+
+	// Simulate crash after checkpointing traffic.json but before removing traffic.journal:
+	// duplicate IDs present in both files must not duplicate on reload.
+	savedJournal, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.Flush()
+	if _, err := os.Stat(journalPath); !os.IsNotExist(err) {
+		t.Fatalf("expected Flush() to remove journal, stat err=%v", err)
+	}
+	if err := os.WriteFile(journalPath, savedJournal, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s3 := NewStore(dir)
+	recs3 := s3.Records()
+	if len(recs3) != 5 || recs3[0].ID != "j-4" || recs3[4].ID != "j-0" {
+		t.Fatalf("expected deduplicated reload of 5 records, got len=%d: %+v", len(recs3), recs3)
 	}
 }

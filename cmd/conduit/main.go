@@ -506,6 +506,7 @@ func runServe(args []string) {
 		}(srv)
 	}
 	wg.Wait()
+	telStore.Flush()
 	if hasManaged {
 		managedCancel()
 		time.Sleep(250 * time.Millisecond)

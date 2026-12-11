@@ -26,8 +26,22 @@ func HashSessionID(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte("conduit-tier-session:" + trimmed))
-	return hex.EncodeToString(sum[:12])
+	const prefix = "conduit-tier-session:"
+	var sum [32]byte
+	if len(prefix)+len(trimmed) <= 128 {
+		var buf [128]byte
+		n := copy(buf[:], prefix)
+		n += copy(buf[n:], trimmed)
+		sum = sha256.Sum256(buf[:n])
+	} else {
+		h := sha256.New()
+		_, _ = h.Write([]byte(prefix))
+		_, _ = h.Write([]byte(trimmed))
+		h.Sum(sum[:0])
+	}
+	var out [24]byte
+	hex.Encode(out[:], sum[:12])
+	return string(out[:])
 }
 
 // RecordServiceTier appends a bounded service_tier decision to the store.
@@ -52,9 +66,20 @@ func (s *Store) RecordServiceTier(sessionID string, dec ServiceTierDecision) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.serviceTiers = append(s.serviceTiers, dec)
-	if len(s.serviceTiers) > maxServiceTierRecords {
-		s.serviceTiers = s.serviceTiers[len(s.serviceTiers)-maxServiceTierRecords:]
+	if s.tierCount < maxServiceTierRecords {
+		if len(s.serviceTiers) < maxServiceTierRecords {
+			s.serviceTiers = append(s.serviceTiers, dec)
+		} else {
+			idx := (s.tierHead + s.tierCount) % maxServiceTierRecords
+			s.serviceTiers[idx] = dec
+		}
+		s.tierCount++
+	} else {
+		s.serviceTiers[s.tierHead] = dec
+		s.tierHead++
+		if s.tierHead == maxServiceTierRecords {
+			s.tierHead = 0
+		}
 	}
 }
 
@@ -67,8 +92,13 @@ func (s *Store) LookupServiceTier(sessionID string, sinceMs int64) *ServiceTierD
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := len(s.serviceTiers) - 1; i >= 0; i-- {
-		d := s.serviceTiers[i]
+	ringLen := len(s.serviceTiers)
+	for i := s.tierCount - 1; i >= 0; i-- {
+		idx := s.tierHead + i
+		if idx >= ringLen {
+			idx -= ringLen
+		}
+		d := s.serviceTiers[idx]
 		if d.SessionHash == hash && d.At >= sinceMs {
 			cp := d
 			return &cp

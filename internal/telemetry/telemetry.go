@@ -1,15 +1,18 @@
 package telemetry
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -119,38 +122,112 @@ func (u *TokenUsage) Add(other TokenUsage) {
 	addPtr(&u.CacheWriteTokens, other.CacheWriteTokens)
 }
 
+const hexDigits = "0123456789abcdef"
+
 // HashThreadKey derives an opaque short fingerprint from a thread/session identifier.
 func HashThreadKey(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte("conduit-thread:" + trimmed))
-	return "th_" + hex.EncodeToString(sum[:6])
+	const prefix = "conduit-thread:"
+	var sum [32]byte
+	if len(prefix)+len(trimmed) <= 128 {
+		var buf [128]byte
+		n := copy(buf[:], prefix)
+		n += copy(buf[n:], trimmed)
+		sum = sha256.Sum256(buf[:n])
+	} else {
+		h := sha256.New()
+		_, _ = h.Write([]byte(prefix))
+		_, _ = h.Write([]byte(trimmed))
+		h.Sum(sum[:0])
+	}
+	var out [15]byte
+	out[0], out[1], out[2] = 't', 'h', '_'
+	hex.Encode(out[3:], sum[:6])
+	return string(out[:])
+}
+
+func formatRecordID(now time.Time, seq uint64) string {
+	var buf [32]byte
+	b := now.UTC().AppendFormat(buf[:0], "20060102T150405.000Z")
+	hi, lo := byte(seq>>8), byte(seq)
+	b = append(b, '-', hexDigits[hi>>4], hexDigits[hi&0x0f], hexDigits[lo>>4], hexDigits[lo&0x0f])
+	return string(b)
+}
+
+func formatActivityID(now time.Time, seq uint64) string {
+	var buf [24]byte
+	b := append(buf[:0], 'e', 'v', '-')
+	b = now.UTC().AppendFormat(b, "150405")
+	hi, lo := byte(seq>>8), byte(seq)
+	b = append(b, '-', hexDigits[hi>>4], hexDigits[hi&0x0f], hexDigits[lo>>4], hexDigits[lo&0x0f])
+	return string(b)
 }
 
 // Store maintains bounded request telemetry and operational activity rings.
 type Store struct {
-	mu           sync.Mutex
+	mu sync.Mutex
+
+	// Circular ring buffers (oldest at head, count entries total).
 	records      []RequestRecord
+	recordJSON   [][]byte
+	recHead      int
+	recCount     int
+
 	activity     []ActivityEvent
+	activityJSON [][]byte
+	actHead      int
+	actCount     int
+
 	serviceTiers []ServiceTierDecision
-	trafficPath  string
-	activityPath string
-	seq          uint64
+	tierHead     int
+	tierCount    int
+
+	trafficPath    string
+	trafficTmp     string
+	trafficJournal string
+	activityPath   string
+	activityTmp    string
+	seq            atomic.Uint64
+
+	trafficGen       uint64
+	trafficPersisted uint64
+	trafficFlushing  bool
+	trafficCond      *sync.Cond
+	trafficPending   [][]byte
+	trafficJCount    int
+	trafficBatch     [][]byte
+	trafficScratch   [][]byte
+	trafficWriteBuf  []byte
+
+	activityGen       uint64
+	activityPersisted uint64
+	activityFlushing  bool
+	activityCond      *sync.Cond
+	activityScratch   [][]byte
+	activityWriteBuf  []byte
 }
 
 // NewStore creates a Store backed by stateDir/state/{traffic,activity}.json when stateDir != "".
 func NewStore(stateDir string) *Store {
 	s := &Store{
-		records:  make([]RequestRecord, 0, 64),
-		activity: make([]ActivityEvent, 0, 64),
+		records:      make([]RequestRecord, 0, 64),
+		recordJSON:   make([][]byte, 0, 64),
+		activity:     make([]ActivityEvent, 0, 64),
+		activityJSON: make([][]byte, 0, 64),
 	}
+	s.trafficCond = sync.NewCond(&s.mu)
+	s.activityCond = sync.NewCond(&s.mu)
 	if stateDir != "" {
 		dir := filepath.Join(stateDir, "state")
 		if err := os.MkdirAll(dir, 0o700); err == nil {
 			s.trafficPath = filepath.Join(dir, "traffic.json")
+			s.trafficTmp = s.trafficPath + ".tmp"
+			s.trafficJournal = filepath.Join(dir, "traffic.journal")
 			s.activityPath = filepath.Join(dir, "activity.json")
+			s.activityTmp = s.activityPath + ".tmp"
 			s.loadLocked()
 		}
 	}
@@ -159,48 +236,103 @@ func NewStore(stateDir string) *Store {
 
 // RecordRequest appends a completed request record to the ring buffer.
 func (s *Store) RecordRequest(rec RequestRecord) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if rec.ID == "" {
-		s.seq++
-		rec.ID = time.Now().UTC().Format("20060102T150405.000Z") + "-" + hex.EncodeToString([]byte{byte(s.seq >> 8), byte(s.seq)})
+		rec.ID = formatRecordID(time.Now(), s.seq.Add(1))
 	}
 	if len(rec.RouteAttempts) > MaxRouteAttempts {
 		rec.RouteAttempts = rec.RouteAttempts[:MaxRouteAttempts]
 	}
-	s.records = append(s.records, rec)
-	if len(s.records) > MaxTrafficRecords {
-		s.records = s.records[len(s.records)-MaxTrafficRecords:]
+	var encoded []byte
+	if s.trafficPath != "" {
+		encoded, _ = json.Marshal(rec)
 	}
-	s.persistTrafficLocked()
+
+	s.mu.Lock()
+	if s.recCount < MaxTrafficRecords {
+		if len(s.records) < MaxTrafficRecords {
+			s.records = append(s.records, rec)
+			s.recordJSON = append(s.recordJSON, encoded)
+		} else {
+			idx := (s.recHead + s.recCount) % MaxTrafficRecords
+			s.records[idx] = rec
+			s.recordJSON[idx] = encoded
+		}
+		s.recCount++
+	} else {
+		s.records[s.recHead] = rec
+		s.recordJSON[s.recHead] = encoded
+		s.recHead++
+		if s.recHead == MaxTrafficRecords {
+			s.recHead = 0
+		}
+	}
+	if s.trafficPath != "" {
+		s.trafficPending = append(s.trafficPending, encoded)
+	}
+	s.trafficGen++
+	targetGen := s.trafficGen
+	s.mu.Unlock()
+
+	if s.trafficPath != "" {
+		s.flushTraffic(targetGen)
+	}
 }
 
 // RecordActivity appends an operational event to the bounded activity log.
 func (s *Store) RecordActivity(ev ActivityEvent) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	now := time.Now()
 	if ev.At == "" {
-		ev.At = time.Now().UTC().Format(time.RFC3339)
+		ev.At = now.UTC().Format(time.RFC3339)
 	}
 	if ev.ID == "" {
-		s.seq++
-		ev.ID = "ev-" + time.Now().UTC().Format("150405") + "-" + hex.EncodeToString([]byte{byte(s.seq >> 8), byte(s.seq)})
+		ev.ID = formatActivityID(now, s.seq.Add(1))
 	}
-	s.activity = append(s.activity, ev)
-	if len(s.activity) > MaxActivityEvents {
-		s.activity = s.activity[len(s.activity)-MaxActivityEvents:]
+	var encoded []byte
+	if s.activityPath != "" {
+		encoded, _ = json.Marshal(ev)
 	}
-	s.persistActivityLocked()
+
+	s.mu.Lock()
+	if s.actCount < MaxActivityEvents {
+		if len(s.activity) < MaxActivityEvents {
+			s.activity = append(s.activity, ev)
+			s.activityJSON = append(s.activityJSON, encoded)
+		} else {
+			idx := (s.actHead + s.actCount) % MaxActivityEvents
+			s.activity[idx] = ev
+			s.activityJSON[idx] = encoded
+		}
+		s.actCount++
+	} else {
+		s.activity[s.actHead] = ev
+		s.activityJSON[s.actHead] = encoded
+		s.actHead++
+		if s.actHead == MaxActivityEvents {
+			s.actHead = 0
+		}
+	}
+	s.activityGen++
+	targetGen := s.activityGen
+	s.mu.Unlock()
+
+	if s.activityPath != "" {
+		s.flushActivity(targetGen)
+	}
 }
 
 // Records returns a newest-first copy of retained request records.
 func (s *Store) Records() []RequestRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := len(s.records)
+	n := s.recCount
 	out := make([]RequestRecord, n)
+	ringLen := len(s.records)
 	for i := 0; i < n; i++ {
-		out[i] = s.records[n-1-i]
+		idx := s.recHead + n - 1 - i
+		if idx >= ringLen {
+			idx -= ringLen
+		}
+		out[i] = s.records[idx]
 	}
 	return out
 }
@@ -209,10 +341,15 @@ func (s *Store) Records() []RequestRecord {
 func (s *Store) Activity() []ActivityEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := len(s.activity)
+	n := s.actCount
 	out := make([]ActivityEvent, n)
+	ringLen := len(s.activity)
 	for i := 0; i < n; i++ {
-		out[i] = s.activity[n-1-i]
+		idx := s.actHead + n - 1 - i
+		if idx >= ringLen {
+			idx -= ringLen
+		}
+		out[i] = s.activity[idx]
 	}
 	return out
 }
@@ -256,11 +393,15 @@ func ComputeInsights(records []RequestRecord) TrafficInsights {
 		TotalRequests: len(records),
 		Threads:       []ThreadSummary{},
 	}
+	if len(records) == 0 {
+		return ins
+	}
 	latencies := make([]int64, 0, len(records))
-	threads := make(map[string]*ThreadSummary)
+	var threadIdx map[string]int
 	var cacheDenom int64
 
-	for _, r := range records {
+	for i := range records {
+		r := &records[i]
 		switch r.Status {
 		case "success":
 			ins.Succeeded++
@@ -306,11 +447,20 @@ func ComputeInsights(records []RequestRecord) TrafficInsights {
 		}
 
 		if r.ThreadKey != "" {
-			ts, ok := threads[r.ThreadKey]
-			if !ok {
-				ts = &ThreadSummary{ThreadKey: r.ThreadKey, Client: r.Client, LastSeenAt: r.CompletedAt}
-				threads[r.ThreadKey] = ts
+			if threadIdx == nil {
+				threadIdx = make(map[string]int, 32)
 			}
+			idx, ok := threadIdx[r.ThreadKey]
+			if !ok {
+				idx = len(ins.Threads)
+				threadIdx[r.ThreadKey] = idx
+				ins.Threads = append(ins.Threads, ThreadSummary{
+					ThreadKey:  r.ThreadKey,
+					Client:     r.Client,
+					LastSeenAt: r.CompletedAt,
+				})
+			}
+			ts := &ins.Threads[idx]
 			ts.Requests++
 			if r.CompletedAt > ts.LastSeenAt {
 				ts.LastSeenAt = r.CompletedAt
@@ -319,22 +469,22 @@ func ComputeInsights(records []RequestRecord) TrafficInsights {
 				ts.ReportedCount++
 			}
 			if r.InputTokens != nil {
-				ts.InputTokens += *r.InputTokens
+				ts.InputTokens += recIn
 			}
 			if r.OutputTokens != nil {
 				ts.OutputTokens += *r.OutputTokens
 			}
 			if r.CacheReadTokens != nil {
-				ts.CacheReadTokens += *r.CacheReadTokens
+				ts.CacheReadTokens += recCacheRead
 			}
 			if r.CacheWriteTokens != nil {
-				ts.CacheWriteTokens += *r.CacheWriteTokens
+				ts.CacheWriteTokens += recCacheWrite
 			}
 		}
 	}
 
 	if len(latencies) > 0 {
-		sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
+		slices.Sort(latencies)
 		ins.MeasuredCount = len(latencies)
 		p50 := latencies[int(math.Floor(float64(len(latencies)-1)*0.50))]
 		p95 := latencies[int(math.Ceil(float64(len(latencies)-1)*0.95))]
@@ -350,15 +500,14 @@ func ComputeInsights(records []RequestRecord) TrafficInsights {
 		ins.CacheHitRatio = &ratio
 	}
 
-	for _, ts := range threads {
-		ins.Threads = append(ins.Threads, *ts)
+	if len(ins.Threads) > 1 {
+		slices.SortFunc(ins.Threads, func(a, b ThreadSummary) int {
+			if a.Requests != b.Requests {
+				return cmp.Compare(b.Requests, a.Requests)
+			}
+			return cmp.Compare(b.LastSeenAt, a.LastSeenAt)
+		})
 	}
-	sort.Slice(ins.Threads, func(i, j int) bool {
-		if ins.Threads[i].Requests != ins.Threads[j].Requests {
-			return ins.Threads[i].Requests > ins.Threads[j].Requests
-		}
-		return ins.Threads[i].LastSeenAt > ins.Threads[j].LastSeenAt
-	})
 	if len(ins.Threads) > 25 {
 		ins.Threads = ins.Threads[:25]
 	}
@@ -448,14 +597,66 @@ func applyUsageShape(u *usageShape, dst *TokenUsage) {
 	}
 }
 
+func (s *Store) pushLoadedRecordLocked(rec RequestRecord, rawJSON []byte) {
+	if s.recCount < MaxTrafficRecords {
+		if len(s.records) < MaxTrafficRecords {
+			s.records = append(s.records, rec)
+			s.recordJSON = append(s.recordJSON, rawJSON)
+		} else {
+			idx := (s.recHead + s.recCount) % MaxTrafficRecords
+			s.records[idx] = rec
+			s.recordJSON[idx] = rawJSON
+		}
+		s.recCount++
+	} else {
+		s.records[s.recHead] = rec
+		s.recordJSON[s.recHead] = rawJSON
+		s.recHead++
+		if s.recHead == MaxTrafficRecords {
+			s.recHead = 0
+		}
+	}
+}
+
 func (s *Store) loadLocked() {
+	var seenBase map[string]int
 	if raw, err := os.ReadFile(s.trafficPath); err == nil {
 		var saved []RequestRecord
 		if err := json.Unmarshal(raw, &saved); err == nil {
 			if len(saved) > MaxTrafficRecords {
 				saved = saved[len(saved)-MaxTrafficRecords:]
 			}
-			s.records = saved
+			s.records = make([]RequestRecord, 0, max(64, len(saved)))
+			s.recordJSON = make([][]byte, 0, max(64, len(saved)))
+			seenBase = make(map[string]int, len(saved))
+			for i := range saved {
+				b, _ := json.Marshal(saved[i])
+				s.pushLoadedRecordLocked(saved[i], b)
+				if saved[i].ID != "" {
+					seenBase[saved[i].ID]++
+				}
+			}
+		}
+	}
+	if s.trafficJournal != "" {
+		if raw, err := os.ReadFile(s.trafficJournal); err == nil {
+			for _, line := range bytes.Split(raw, []byte{'\n'}) {
+				trimmed := bytes.TrimSpace(line)
+				if len(trimmed) == 0 {
+					continue
+				}
+				var rec RequestRecord
+				if err := json.Unmarshal(trimmed, &rec); err != nil {
+					continue // Ignore truncated final line after an abrupt crash.
+				}
+				if rec.ID != "" && seenBase != nil && seenBase[rec.ID] > 0 {
+					seenBase[rec.ID]--
+					continue
+				}
+				b := append([]byte(nil), trimmed...)
+				s.pushLoadedRecordLocked(rec, b)
+				s.trafficJCount++
+			}
 		}
 	}
 	if raw, err := os.ReadFile(s.activityPath); err == nil {
@@ -464,44 +665,269 @@ func (s *Store) loadLocked() {
 			if len(saved) > MaxActivityEvents {
 				saved = saved[len(saved)-MaxActivityEvents:]
 			}
-			s.activity = saved
+			s.activity = make([]ActivityEvent, len(saved))
+			s.activityJSON = make([][]byte, len(saved))
+			copy(s.activity, saved)
+			for i := range s.activity {
+				s.activityJSON[i], _ = json.Marshal(s.activity[i])
+			}
+			s.actHead = 0
+			s.actCount = len(saved)
 		}
 	}
 }
 
-func (s *Store) persistTrafficLocked() {
+// Flush compacts any pending append-only traffic journal entries cleanly into
+// state/traffic.json (typically called during graceful process shutdown).
+func (s *Store) Flush() {
 	if s.trafficPath == "" {
 		return
 	}
-	if b, err := json.Marshal(s.records); err == nil {
-		_ = writeAtomic(s.trafficPath, b)
+	s.mu.Lock()
+	for s.trafficFlushing {
+		s.trafficCond.Wait()
 	}
-}
-
-func (s *Store) persistActivityLocked() {
-	if s.activityPath == "" {
+	if s.trafficJCount == 0 && len(s.trafficPending) == 0 {
+		s.mu.Unlock()
 		return
 	}
-	if b, err := json.Marshal(s.activity); err == nil {
-		_ = writeAtomic(s.activityPath, b)
+	s.trafficFlushing = true
+	writeGen := s.trafficGen
+	s.trafficPending = s.trafficPending[:0]
+	n := s.recCount
+	if cap(s.trafficScratch) < n {
+		s.trafficScratch = make([][]byte, n)
+	} else {
+		s.trafficScratch = s.trafficScratch[:n]
+	}
+	ringLen := len(s.recordJSON)
+	for i := 0; i < n; i++ {
+		idx := s.recHead + i
+		if idx >= ringLen {
+			idx -= ringLen
+		}
+		s.trafficScratch[i] = s.recordJSON[idx]
+	}
+	path := s.trafficPath
+	tmpPath := s.trafficTmp
+	journalPath := s.trafficJournal
+	s.mu.Unlock()
+
+	s.trafficWriteBuf = assembleJSONArray(s.trafficWriteBuf[:0], s.trafficScratch)
+	if err := writeAtomicFast(path, tmpPath, s.trafficWriteBuf); err == nil {
+		_ = os.Remove(journalPath)
+	}
+
+	s.mu.Lock()
+	s.trafficJCount = 0
+	if writeGen > s.trafficPersisted {
+		s.trafficPersisted = writeGen
+	}
+	s.trafficFlushing = false
+	s.trafficCond.Broadcast()
+	s.mu.Unlock()
+}
+
+func (s *Store) flushTraffic(targetGen uint64) {
+	const compactThreshold = MaxTrafficRecords / 2
+
+	s.mu.Lock()
+	for {
+		if s.trafficPersisted >= targetGen {
+			s.mu.Unlock()
+			return
+		}
+		if s.trafficFlushing {
+			s.trafficCond.Wait()
+			continue
+		}
+		s.trafficFlushing = true
+		writeGen := s.trafficGen
+		batch := s.trafficPending
+		s.trafficPending = s.trafficBatch[:0]
+		s.trafficBatch = batch
+
+		compact := s.trafficJCount+len(batch) >= compactThreshold
+		if compact {
+			n := s.recCount
+			if cap(s.trafficScratch) < n {
+				s.trafficScratch = make([][]byte, n)
+			} else {
+				s.trafficScratch = s.trafficScratch[:n]
+			}
+			ringLen := len(s.recordJSON)
+			for i := 0; i < n; i++ {
+				idx := s.recHead + i
+				if idx >= ringLen {
+					idx -= ringLen
+				}
+				s.trafficScratch[i] = s.recordJSON[idx]
+			}
+		}
+		path := s.trafficPath
+		tmpPath := s.trafficTmp
+		journalPath := s.trafficJournal
+		s.mu.Unlock()
+
+		if compact {
+			s.trafficWriteBuf = assembleJSONArray(s.trafficWriteBuf[:0], s.trafficScratch)
+			if err := writeAtomicFast(path, tmpPath, s.trafficWriteBuf); err == nil {
+				_ = os.Remove(journalPath)
+			}
+		} else if len(batch) > 0 {
+			s.trafficWriteBuf = assembleNDJSON(s.trafficWriteBuf[:0], batch)
+			_ = appendFileFast(journalPath, s.trafficWriteBuf)
+		}
+
+		s.mu.Lock()
+		if compact {
+			s.trafficJCount = 0
+		} else {
+			s.trafficJCount += len(batch)
+		}
+		if writeGen > s.trafficPersisted {
+			s.trafficPersisted = writeGen
+		}
+		s.trafficFlushing = false
+		s.trafficCond.Broadcast()
 	}
 }
 
-func writeAtomic(target string, data []byte) error {
-	dir := filepath.Dir(target)
-	tmp, err := os.CreateTemp(dir, ".conduit-tel-*")
+func assembleNDJSON(dst []byte, items [][]byte) []byte {
+	total := 0
+	for _, b := range items {
+		if len(b) > 0 {
+			total += len(b) + 1
+		}
+	}
+	if cap(dst) < total {
+		dst = make([]byte, 0, total)
+	}
+	for _, b := range items {
+		if len(b) == 0 {
+			continue
+		}
+		dst = append(dst, b...)
+		dst = append(dst, '\n')
+	}
+	return dst
+}
+
+func appendFileFast(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
+		if os.IsNotExist(err) {
+			if mkErr := os.MkdirAll(filepath.Dir(path), 0o700); mkErr != nil {
+				return mkErr
+			}
+			f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	_, wErr := f.Write(data)
+	cErr := f.Close()
+	if wErr != nil {
+		return wErr
+	}
+	return cErr
+}
+
+func (s *Store) flushActivity(targetGen uint64) {
+	s.mu.Lock()
+	for {
+		if s.activityPersisted >= targetGen {
+			s.mu.Unlock()
+			return
+		}
+		if s.activityFlushing {
+			s.activityCond.Wait()
+			continue
+		}
+		s.activityFlushing = true
+		writeGen := s.activityGen
+		n := s.actCount
+		if cap(s.activityScratch) < n {
+			s.activityScratch = make([][]byte, n)
+		} else {
+			s.activityScratch = s.activityScratch[:n]
+		}
+		ringLen := len(s.activityJSON)
+		for i := 0; i < n; i++ {
+			idx := s.actHead + i
+			if idx >= ringLen {
+				idx -= ringLen
+			}
+			s.activityScratch[i] = s.activityJSON[idx]
+		}
+		path := s.activityPath
+		tmpPath := s.activityTmp
+		s.mu.Unlock()
+
+		s.activityWriteBuf = assembleJSONArray(s.activityWriteBuf[:0], s.activityScratch)
+		_ = writeAtomicFast(path, tmpPath, s.activityWriteBuf)
+
+		s.mu.Lock()
+		if writeGen > s.activityPersisted {
+			s.activityPersisted = writeGen
+		}
+		s.activityFlushing = false
+		s.activityCond.Broadcast()
+	}
+}
+
+func assembleJSONArray(dst []byte, items [][]byte) []byte {
+	total := 2
+	for _, b := range items {
+		if len(b) > 0 {
+			total += len(b) + 1
+		}
+	}
+	if cap(dst) < total {
+		dst = make([]byte, 0, total)
+	}
+	dst = append(dst, '[')
+	first := true
+	for _, b := range items {
+		if len(b) == 0 {
+			continue
+		}
+		if !first {
+			dst = append(dst, ',')
+		}
+		first = false
+		dst = append(dst, b...)
+	}
+	dst = append(dst, ']')
+	return dst
+}
+
+func writeAtomicFast(target, tmpPath string, data []byte) error {
+	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		if os.IsNotExist(err) {
+			if mkErr := os.MkdirAll(filepath.Dir(target), 0o700); mkErr != nil {
+				return mkErr
+			}
+			f, err = os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
 		return err
 	}
-	name := tmp.Name()
-	defer func() { _ = os.Remove(name) }()
-	_ = tmp.Chmod(0o600)
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
 		return err
 	}
-	if err := tmp.Close(); err != nil {
+	if err := os.Rename(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
 		return err
 	}
-	return os.Rename(name, target)
+	return nil
 }
