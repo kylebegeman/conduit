@@ -242,3 +242,79 @@ func TestAllowedModelsClearSurvivesRestartAndDefaultClientRaceSafety(t *testing.
 		t.Fatalf("expected cleared allowedModels=nil to survive restart, got %+v", cl)
 	}
 }
+
+func TestProcessJSONBodyShallowParityAndEdgeCases(t *testing.T) {
+	allowed := []string{"gpt-6.2-sol", "claude-sonnet-4-6"}
+	cl := &Client{
+		Name:                 "shallow-client",
+		AllowedModels:        &allowed,
+		ForbidModelSubstring: []string{"forbidden"},
+		ProviderPins:         map[string]string{"gpt-*": "codex/"},
+		MaxOutputTokens:      1024,
+		StrictRoutingFields:  true,
+		CanonicalizeJSON:     false,
+	}
+	cl.compile()
+
+	// 1. Provider pin + capping legacy max_tokens + appending max_completion_tokens + preserving 64-bit int
+	out, pub, rErr := cl.ProcessJSONBody([]byte(`{"model":"gpt-6.2-sol","seed":9007199254740993,"max_tokens":5000}`), "chat")
+	if rErr != nil || pub != "gpt-6.2-sol" {
+		t.Fatalf("chat splice: pub=%q err=%v", pub, rErr)
+	}
+	if !strings.Contains(string(out), "9007199254740993") {
+		t.Fatalf("64-bit integer lost: %s", out)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("invalid spliced JSON: %v: %s", err, out)
+	}
+	if parsed["model"] != "codex/gpt-6.2-sol" || parsed["max_tokens"] != float64(1024) || parsed["max_completion_tokens"] != float64(1024) {
+		t.Fatalf("unexpected spliced chat fields: %+v", parsed)
+	}
+
+	// 2. Unmutated messages request returns original bytes intact
+	raw := []byte(`{"model":"claude-sonnet-4-6","max_tokens":512,"messages":[{"role":"user","content":"hi"}]}`)
+	out, pub, rErr = cl.ProcessJSONBody(raw, "messages")
+	if rErr != nil || pub != "claude-sonnet-4-6" || string(out) != string(raw) {
+		t.Fatalf("unmutated messages: pub=%q err=%v out=%s", pub, rErr, out)
+	}
+
+	// 3. Duplicate model keys fall back safely and enforce policy
+	if _, _, rErr := cl.ProcessJSONBody([]byte(`{"model":"gpt-6.2-sol","model":"forbidden-model"}`), "chat"); rErr == nil || rErr.HTTPStatus != 403 {
+		t.Fatalf("expected 403 for duplicate forbidden model, got %+v", rErr)
+	}
+
+	// 4. Routing override rejected
+	if _, _, rErr := cl.ProcessJSONBody([]byte(`{"model":"gpt-6.2-sol","provider":"openai"}`), "chat"); rErr == nil || rErr.HTTPStatus != 403 {
+		t.Fatalf("expected 403 for routing override, got %+v", rErr)
+	}
+
+	// 5. Invalid JSON, null, and array rejected with 400
+	for _, bad := range []string{`not-json`, `null`, `[1,2,3]`, `{"model":"gpt-6.2-sol"`} {
+		if _, _, rErr := cl.ProcessJSONBody([]byte(bad), "chat"); rErr == nil || rErr.HTTPStatus != 400 {
+			t.Fatalf("expected 400 for %q, got %+v", bad, rErr)
+		}
+	}
+
+	// 6. Empty object with max_output_tokens appended (no allowlist)
+	clOpen := &Client{Name: "open", MaxOutputTokens: 256}
+	out, _, rErr = clOpen.ProcessJSONBody([]byte(`{}`), "responses")
+	if rErr != nil || string(out) != `{"max_output_tokens":256}` {
+		t.Fatalf("empty object append: out=%s err=%v", out, rErr)
+	}
+
+	// 7. SanitizeDevice parity
+	for rawDev, want := range map[string]string{
+		" MacBook-Pro ":          "macbook-pro",
+		"-leading-dash":          "",
+		"bad_underscore":         "",
+		strings.Repeat("a", 63):  strings.Repeat("a", 63),
+		strings.Repeat("a", 64):  "",
+		"":                       "",
+		"node01":                 "node01",
+	} {
+		if got := SanitizeDevice(rawDev); got != want {
+			t.Errorf("SanitizeDevice(%q) = %q, want %q", rawDev, got, want)
+		}
+	}
+}

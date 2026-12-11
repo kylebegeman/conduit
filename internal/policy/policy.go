@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,10 +23,7 @@ import (
 	"github.com/kylebegeman/conduit/internal/secrets"
 )
 
-var (
-	validDeviceSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-	routingOverrides  = []string{"fallbacks", "fallback_models", "model_provider", "provider", "providers"}
-)
+var routingOverrides = []string{"fallbacks", "fallback_models", "model_provider", "provider", "providers"}
 
 // RefusalError represents a policy, authentication, or resource admission failure.
 type RefusalError struct {
@@ -38,6 +34,11 @@ type RefusalError struct {
 }
 
 func (e *RefusalError) Error() string { return e.Message }
+
+type providerPin struct {
+	pattern string
+	prefix  string
+}
 
 // Client is a resolved, runtime-authenticated client profile.
 type Client struct {
@@ -62,6 +63,53 @@ type Client struct {
 	CanonicalizeJSON     bool
 	StrictRoutingFields  bool
 	NativeIdentity       string
+
+	compiled    bool
+	allowedSet  map[string]struct{}
+	forbidLower []string
+	sortedPins  []providerPin
+}
+
+func (c *Client) compile() {
+	if c == nil {
+		return
+	}
+	if c.AllowedModels != nil {
+		set := make(map[string]struct{}, len(*c.AllowedModels))
+		for _, m := range *c.AllowedModels {
+			set[m] = struct{}{}
+		}
+		c.allowedSet = set
+	} else {
+		c.allowedSet = nil
+	}
+	if len(c.ForbidModelSubstring) > 0 {
+		fl := make([]string, 0, len(c.ForbidModelSubstring))
+		for _, sub := range c.ForbidModelSubstring {
+			if s := strings.ToLower(strings.TrimSpace(sub)); s != "" {
+				fl = append(fl, s)
+			}
+		}
+		c.forbidLower = fl
+	} else {
+		c.forbidLower = nil
+	}
+	if len(c.ProviderPins) > 0 {
+		pins := make([]providerPin, 0, len(c.ProviderPins))
+		for p, pref := range c.ProviderPins {
+			pins = append(pins, providerPin{pattern: p, prefix: pref})
+		}
+		sort.Slice(pins, func(i, j int) bool {
+			if len(pins[i].pattern) != len(pins[j].pattern) {
+				return len(pins[i].pattern) > len(pins[j].pattern)
+			}
+			return pins[i].pattern < pins[j].pattern
+		})
+		c.sortedPins = pins
+	} else {
+		c.sortedPins = nil
+	}
+	c.compiled = true
 }
 
 // AllowsRoute reports whether this client may invoke the named route.
@@ -77,14 +125,52 @@ func (c *Client) AllowsRoute(route string) bool {
 // the pinned upstream model name if provider_pins match.
 func (c *Client) ValidateModel(model string) (forwardedModel string, err *RefusalError) {
 	trimmed := strings.TrimSpace(model)
-	lower := strings.ToLower(trimmed)
-	for _, sub := range c.ForbidModelSubstring {
-		if s := strings.ToLower(strings.TrimSpace(sub)); s != "" && strings.Contains(lower, s) {
-			return "", &RefusalError{
-				HTTPStatus: http.StatusForbidden,
-				Reason:     "policy",
-				Type:       "model_forbidden",
-				Message:    fmt.Sprintf("Model is not permitted for client %q.", c.Name),
+	if c.compiled {
+		if len(c.forbidLower) > 0 {
+			lower := strings.ToLower(trimmed)
+			for _, s := range c.forbidLower {
+				if strings.Contains(lower, s) {
+					return "", &RefusalError{
+						HTTPStatus: http.StatusForbidden,
+						Reason:     "policy",
+						Type:       "model_forbidden",
+						Message:    fmt.Sprintf("Model is not permitted for client %q.", c.Name),
+					}
+				}
+			}
+		}
+		if c.AllowedModels != nil {
+			if _, ok := c.allowedSet[trimmed]; !ok {
+				return "", &RefusalError{
+					HTTPStatus: http.StatusForbidden,
+					Reason:     "policy",
+					Type:       "model_not_allowed",
+					Message:    fmt.Sprintf("Model is not in the allowlist for client %q.", c.Name),
+				}
+			}
+		}
+		forwarded := trimmed
+		if len(c.sortedPins) > 0 && trimmed != "" {
+			for _, pin := range c.sortedPins {
+				if router.MatchGlob(pin.pattern, trimmed) {
+					forwarded = pin.prefix + trimmed
+					break
+				}
+			}
+		}
+		return forwarded, nil
+	}
+
+	if len(c.ForbidModelSubstring) > 0 {
+		lower := strings.ToLower(trimmed)
+		for _, sub := range c.ForbidModelSubstring {
+			if s := strings.ToLower(strings.TrimSpace(sub)); s != "" && strings.Contains(lower, s) {
+				return "", &RefusalError{
+					HTTPStatus: http.StatusForbidden,
+					Reason:     "policy",
+					Type:       "model_forbidden",
+					Message:    fmt.Sprintf("Model is not permitted for client %q.", c.Name),
+				}
 			}
 		}
 	}
@@ -134,21 +220,20 @@ func (c *Client) ValidateModel(model string) (forwardedModel string, err *Refusa
 func (c *Client) ProcessJSONBody(raw []byte, route string) (outBody []byte, publicModel string, err *RefusalError) {
 	if c == nil {
 		// Unauthenticated / single-upstream passthrough: only extract model ID.
-		var env struct {
-			Model string `json:"model"`
-		}
-		_ = json.Unmarshal(raw, &env)
-		return raw, strings.TrimSpace(env.Model), nil
+		return raw, extractTopLevelModel(raw), nil
 	}
 
 	mustInspect := c.CanonicalizeJSON || c.StrictRoutingFields || c.AllowedModels != nil ||
 		len(c.ForbidModelSubstring) > 0 || len(c.ProviderPins) > 0 || c.MaxOutputTokens > 0
 	if !mustInspect {
-		var env struct {
-			Model string `json:"model"`
-		}
-		_ = json.Unmarshal(raw, &env)
-		return raw, strings.TrimSpace(env.Model), nil
+		return raw, extractTopLevelModel(raw), nil
+	}
+
+	// When full recursive canonicalization is not requested, decode only the top-level
+	// JSON object keys into json.RawMessage so large prompt/message arrays are validated
+	// by encoding/json without allocating nested Go maps/slices/strings.
+	if !c.CanonicalizeJSON {
+		return c.processJSONBodyShallow(raw, route)
 	}
 
 	var obj map[string]any
@@ -193,37 +278,293 @@ func (c *Client) ProcessJSONBody(raw []byte, route string) (outBody []byte, publ
 		return nil, publicModel, rErr
 	}
 
-	mutated := false
 	if forwardedModel != publicModel && publicModel != "" {
 		obj["model"] = forwardedModel
-		mutated = true
 	}
 
 	if c.MaxOutputTokens > 0 {
 		if route == "messages" {
 			if cur, ok := asInt(obj["max_tokens"]); !ok || cur <= 0 || cur > c.MaxOutputTokens {
 				obj["max_tokens"] = c.MaxOutputTokens
-				mutated = true
 			}
 		} else if route == "responses" || route == "chat" {
-			// Cap max_output_tokens / max_completion_tokens if present or higher.
 			key := "max_output_tokens"
 			if route == "chat" {
 				key = "max_completion_tokens"
-				// Also cap legacy chat max_tokens if caller supplied one above the ceiling.
 				if cur, ok := asInt(obj["max_tokens"]); ok && cur > c.MaxOutputTokens {
 					obj["max_tokens"] = c.MaxOutputTokens
-					mutated = true
 				}
 			}
 			if cur, ok := asInt(obj[key]); !ok || cur <= 0 || cur > c.MaxOutputTokens {
 				obj[key] = c.MaxOutputTokens
+			}
+		}
+	}
+
+	canon, mErr := json.Marshal(obj)
+	if mErr != nil {
+		return nil, publicModel, &RefusalError{
+			HTTPStatus: http.StatusBadRequest,
+			Reason:     "policy",
+			Type:       "invalid_request_error",
+			Message:    "Could not serialize canonical request body.",
+		}
+	}
+	return canon, publicModel, nil
+}
+
+func (c *Client) processJSONBodyShallow(raw []byte, route string) (outBody []byte, publicModel string, err *RefusalError) {
+	if !json.Valid(raw) {
+		return nil, "", &RefusalError{
+			HTTPStatus: http.StatusBadRequest,
+			Reason:     "policy",
+			Type:       "invalid_request_error",
+			Message:    "A valid JSON object request body is required.",
+		}
+	}
+
+	checkOverrides := c.StrictRoutingFields || c.AllowedModels != nil
+	var (
+		hasOverride                     bool
+		modelSpan                       [2]int
+		modelCount                      int
+		maxTokSpan, maxOutSpan, maxCmpSpan [2]int
+		maxTokCnt, maxOutCnt, maxCmpCnt int
+		closeBraceIdx                   int
+	)
+	ok, fb, closing := walkTopLevelObjectSpans(raw, func(key []byte, valStart, valEnd int) {
+		switch string(key) {
+		case "model":
+			modelSpan = [2]int{valStart, valEnd}
+			modelCount++
+		case "fallbacks", "fallback_models", "model_provider", "provider", "providers":
+			if checkOverrides {
+				hasOverride = true
+			}
+		case "max_tokens":
+			maxTokSpan = [2]int{valStart, valEnd}
+			maxTokCnt++
+		case "max_output_tokens":
+			maxOutSpan = [2]int{valStart, valEnd}
+			maxOutCnt++
+		case "max_completion_tokens":
+			maxCmpSpan = [2]int{valStart, valEnd}
+			maxCmpCnt++
+		}
+	})
+	closeBraceIdx = closing
+	if fb || modelCount > 1 || maxTokCnt > 1 || maxOutCnt > 1 || maxCmpCnt > 1 {
+		return c.processJSONBodyRawMap(raw, route)
+	}
+	if !ok {
+		return nil, "", &RefusalError{
+			HTTPStatus: http.StatusBadRequest,
+			Reason:     "policy",
+			Type:       "invalid_request_error",
+			Message:    "A valid JSON object request body is required.",
+		}
+	}
+
+	if modelCount == 1 {
+		publicModel = strings.TrimSpace(decodeRawJSONString(raw[modelSpan[0]:modelSpan[1]]))
+	}
+	if hasOverride {
+		return nil, publicModel, &RefusalError{
+			HTTPStatus: http.StatusForbidden,
+			Reason:     "policy",
+			Type:       "routing_override_forbidden",
+			Message:    "Caller-supplied routing override fields are not permitted for this client.",
+		}
+	}
+	if publicModel == "" && c.AllowedModels != nil {
+		return nil, "", &RefusalError{
+			HTTPStatus: http.StatusForbidden,
+			Reason:     "policy",
+			Type:       "model_not_allowed",
+			Message:    "An explicit allowlisted model ID is required.",
+		}
+	}
+
+	forwardedModel, rErr := c.ValidateModel(publicModel)
+	if rErr != nil {
+		return nil, publicModel, rErr
+	}
+
+	type replacement struct {
+		start, end int
+		val        []byte
+	}
+	var reps [3]replacement
+	nReps := 0
+	var appendFields []byte
+
+	if forwardedModel != publicModel && publicModel != "" && modelCount == 1 {
+		b, mErr := json.Marshal(forwardedModel)
+		if mErr != nil {
+			return nil, publicModel, &RefusalError{
+				HTTPStatus: http.StatusBadRequest,
+				Reason:     "policy",
+				Type:       "invalid_request_error",
+				Message:    "Could not serialize canonical request body.",
+			}
+		}
+		reps[nReps] = replacement{start: modelSpan[0], end: modelSpan[1], val: b}
+		nReps++
+	}
+
+	if c.MaxOutputTokens > 0 {
+		var capBuf [24]byte
+		capBytes := strconv.AppendInt(capBuf[:0], int64(c.MaxOutputTokens), 10)
+		addOrReplace := func(key string, cnt int, span [2]int, requirePresent bool) {
+			if cnt == 1 {
+				if cur, valid := asRawJSONInt(raw[span[0]:span[1]]); !valid || cur <= 0 || cur > c.MaxOutputTokens {
+					if requirePresent || (valid && cur > c.MaxOutputTokens) {
+						reps[nReps] = replacement{start: span[0], end: span[1], val: append([]byte(nil), capBytes...)}
+						nReps++
+					}
+				}
+			} else if requirePresent {
+				appendFields = append(appendFields, '"')
+				appendFields = append(appendFields, key...)
+				appendFields = append(appendFields, '"', ':')
+				appendFields = append(appendFields, capBytes...)
+				appendFields = append(appendFields, ',')
+			}
+		}
+		if route == "messages" {
+			addOrReplace("max_tokens", maxTokCnt, maxTokSpan, true)
+		} else if route == "responses" {
+			addOrReplace("max_output_tokens", maxOutCnt, maxOutSpan, true)
+		} else if route == "chat" {
+			addOrReplace("max_tokens", maxTokCnt, maxTokSpan, false)
+			addOrReplace("max_completion_tokens", maxCmpCnt, maxCmpSpan, true)
+		}
+	}
+
+	if nReps == 0 && len(appendFields) == 0 {
+		return raw, publicModel, nil
+	}
+
+	// Sort the tiny replacement list (<= 3 items) by byte offset.
+	for i := 1; i < nReps; i++ {
+		for j := i; j > 0 && reps[j].start < reps[j-1].start; j-- {
+			reps[j], reps[j-1] = reps[j-1], reps[j]
+		}
+	}
+
+	out := make([]byte, 0, len(raw)+len(appendFields)+64)
+	cursor := 0
+	for i := 0; i < nReps; i++ {
+		out = append(out, raw[cursor:reps[i].start]...)
+		out = append(out, reps[i].val...)
+		cursor = reps[i].end
+	}
+	if len(appendFields) > 0 {
+		appendFields = appendFields[:len(appendFields)-1] // trim trailing comma
+		out = append(out, raw[cursor:closeBraceIdx]...)
+		// Check whether the object already has any members before closeBraceIdx.
+		hasMembers := false
+		for j := closeBraceIdx - 1; j >= 0; j-- {
+			switch raw[j] {
+			case ' ', '\t', '\r', '\n':
+				continue
+			case '{':
+				hasMembers = false
+			default:
+				hasMembers = true
+			}
+			break
+		}
+		if hasMembers {
+			out = append(out, ',')
+		}
+		out = append(out, appendFields...)
+		out = append(out, raw[closeBraceIdx:]...)
+	} else {
+		out = append(out, raw[cursor:]...)
+	}
+	return out, publicModel, nil
+}
+
+func (c *Client) processJSONBodyRawMap(raw []byte, route string) (outBody []byte, publicModel string, err *RefusalError) {
+	var obj map[string]json.RawMessage
+	if jErr := json.Unmarshal(raw, &obj); jErr != nil || obj == nil {
+		return nil, "", &RefusalError{
+			HTTPStatus: http.StatusBadRequest,
+			Reason:     "policy",
+			Type:       "invalid_request_error",
+			Message:    "A valid JSON object request body is required.",
+		}
+	}
+
+	publicModel = strings.TrimSpace(decodeRawJSONString(obj["model"]))
+
+	if c.StrictRoutingFields || c.AllowedModels != nil {
+		for _, field := range routingOverrides {
+			if _, exists := obj[field]; exists {
+				return nil, publicModel, &RefusalError{
+					HTTPStatus: http.StatusForbidden,
+					Reason:     "policy",
+					Type:       "routing_override_forbidden",
+					Message:    "Caller-supplied routing override fields are not permitted for this client.",
+				}
+			}
+		}
+	}
+
+	if publicModel == "" && c.AllowedModels != nil {
+		return nil, "", &RefusalError{
+			HTTPStatus: http.StatusForbidden,
+			Reason:     "policy",
+			Type:       "model_not_allowed",
+			Message:    "An explicit allowlisted model ID is required.",
+		}
+	}
+
+	forwardedModel, rErr := c.ValidateModel(publicModel)
+	if rErr != nil {
+		return nil, publicModel, rErr
+	}
+
+	mutated := false
+	if forwardedModel != publicModel && publicModel != "" {
+		b, mErr := json.Marshal(forwardedModel)
+		if mErr != nil {
+			return nil, publicModel, &RefusalError{
+				HTTPStatus: http.StatusBadRequest,
+				Reason:     "policy",
+				Type:       "invalid_request_error",
+				Message:    "Could not serialize canonical request body.",
+			}
+		}
+		obj["model"] = json.RawMessage(b)
+		mutated = true
+	}
+
+	if c.MaxOutputTokens > 0 {
+		capRaw := json.RawMessage(strconv.AppendInt(nil, int64(c.MaxOutputTokens), 10))
+		if route == "messages" {
+			if cur, ok := asRawJSONInt(obj["max_tokens"]); !ok || cur <= 0 || cur > c.MaxOutputTokens {
+				obj["max_tokens"] = capRaw
+				mutated = true
+			}
+		} else if route == "responses" || route == "chat" {
+			key := "max_output_tokens"
+			if route == "chat" {
+				key = "max_completion_tokens"
+				if cur, ok := asRawJSONInt(obj["max_tokens"]); ok && cur > c.MaxOutputTokens {
+					obj["max_tokens"] = capRaw
+					mutated = true
+				}
+			}
+			if cur, ok := asRawJSONInt(obj[key]); !ok || cur <= 0 || cur > c.MaxOutputTokens {
+				obj[key] = capRaw
 				mutated = true
 			}
 		}
 	}
 
-	if mutated || c.CanonicalizeJSON {
+	if mutated {
 		canon, mErr := json.Marshal(obj)
 		if mErr != nil {
 			return nil, publicModel, &RefusalError{
@@ -259,11 +600,31 @@ func asInt(v any) (int, bool) {
 
 // SanitizeDevice validates an attribution device slug; invalid values return "".
 func SanitizeDevice(raw string) string {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	if validDeviceSlugRe.MatchString(s) {
-		return s
+	trimmed := strings.TrimSpace(raw)
+	n := len(trimmed)
+	if n == 0 || n > 63 {
+		return ""
 	}
-	return ""
+	// Fast check: must match ^[a-z0-9][a-z0-9-]{0,62}$ after lowercasing.
+	hasUpper := false
+	for i := 0; i < n; i++ {
+		c := trimmed[i]
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+			continue
+		}
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		if i > 0 && c == '-' {
+			continue
+		}
+		return ""
+	}
+	if !hasUpper {
+		return trimmed
+	}
+	return strings.ToLower(trimmed)
 }
 
 // ClientCounter holds durable UTC daily accounting for one client.
@@ -301,15 +662,23 @@ type MutablePoliciesFile struct {
 	Clients             map[string]MutableClientPolicy `json:"clients"`
 }
 
+type clientSnapshot struct {
+	authClients   []*Client
+	defaultClient *Client
+	hasAuth       bool
+}
+
 // Manager owns client authentication, policy enforcement, concurrency/budget
 // accounting, and maintenance draining.
 type Manager struct {
 	mu                  sync.Mutex
 	clients             map[string]*Client
+	clientSnap          atomic.Pointer[clientSnapshot]
 	defaultClient       string
 	maxConcurrent       int
 	interactiveReserved int
 	activeTotal         int
+	activeTotalAtomic   atomic.Int64
 	activeInteractive   int
 	ledger              LedgerSnapshot
 	ledgerPath          string
@@ -394,6 +763,7 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 			cl.KeyDigest = digest
 			cl.HasKey = true
 		}
+		cl.compile()
 		m.clients[name] = cl
 		m.ledger.Clients[name] = ClientCounter{}
 	}
@@ -407,31 +777,49 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 		m.policiesPath = filepath.Join(fc.StateDir, "clients.json")
 		m.loadMutablePoliciesLocked()
 	}
+	m.publishClientSnapshotLocked()
 	m.revision = m.computeRevisionLocked()
 	return m, nil
 }
 
+func (m *Manager) publishClientSnapshotLocked() {
+	names := make([]string, 0, len(m.clients))
+	for name := range m.clients {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	auth := make([]*Client, 0, len(names))
+	for _, name := range names {
+		if c := m.clients[name]; c != nil && c.HasKey {
+			auth = append(auth, c)
+		}
+	}
+	var def *Client
+	if m.defaultClient != "" {
+		def = m.clients[m.defaultClient]
+	}
+	m.clientSnap.Store(&clientSnapshot{
+		authClients:   auth,
+		defaultClient: def,
+		hasAuth:       len(auth) > 0,
+	})
+}
+
 // HasAuthClients reports whether at least one client has a configured key.
 func (m *Manager) HasAuthClients() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, c := range m.clients {
-		if c.HasKey {
-			return true
-		}
+	if snap := m.clientSnap.Load(); snap != nil {
+		return snap.hasAuth
 	}
 	return false
 }
 
-// DefaultClient returns a race-safe snapshot of the configured default client
+// DefaultClient returns a race-safe immutable snapshot of the configured default client
 // (if any) for unauthenticated loopback mode.
 func (m *Manager) DefaultClient() *Client {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.defaultClient == "" {
-		return nil
+	if snap := m.clientSnap.Load(); snap != nil {
+		return snap.defaultClient
 	}
-	return cloneClient(m.clients[m.defaultClient])
+	return nil
 }
 
 // Authenticate finds the client matching rawToken using constant-time SHA-256 comparison.
@@ -439,19 +827,21 @@ func (m *Manager) Authenticate(rawToken string) (*Client, bool) {
 	if rawToken == "" {
 		return nil, false
 	}
+	snap := m.clientSnap.Load()
+	if snap == nil || len(snap.authClients) == 0 {
+		return nil, false
+	}
 	digest := secrets.HashKey(rawToken)
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	var matched *Client
-	for _, c := range m.clients {
-		if c.HasKey && secrets.EqualDigest(c.KeyDigest, digest) {
+	for _, c := range snap.authClients {
+		if secrets.EqualDigest(c.KeyDigest, digest) {
 			matched = c
 		}
 	}
 	if matched == nil {
 		return nil, false
 	}
-	return cloneClient(matched), true
+	return matched, true
 }
 
 func cloneClient(cl *Client) *Client {
@@ -486,9 +876,7 @@ func (m *Manager) IsDraining() bool {
 
 // ActiveRequests returns the current number of active in-flight admitted requests.
 func (m *Manager) ActiveRequests() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.activeTotal
+	return int(m.activeTotalAtomic.Load())
 }
 
 // Lease represents an admitted in-flight request slot & conservative token hold.
@@ -594,6 +982,7 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 	}
 
 	m.activeTotal++
+	m.activeTotalAtomic.Store(int64(m.activeTotal))
 	if interactive {
 		m.activeInteractive++
 	}
@@ -629,6 +1018,7 @@ func (l *Lease) Settle(actualTokens *int64, succeeded bool) {
 
 	if m.activeTotal > 0 {
 		m.activeTotal--
+		m.activeTotalAtomic.Store(int64(m.activeTotal))
 	}
 	if l.interactive && m.activeInteractive > 0 {
 		m.activeInteractive--
@@ -804,10 +1194,11 @@ func (m *Manager) commitMutableLocked(next MutablePoliciesFile) {
 	m.maxConcurrent = next.MaxConcurrent
 	m.interactiveReserved = next.InteractiveReserved
 	for name, pol := range next.Clients {
-		cl, ok := m.clients[name]
+		existing, ok := m.clients[name]
 		if !ok {
 			continue
 		}
+		cl := cloneClient(existing)
 		if pol.AllowedModels != nil {
 			cp := append([]string(nil), (*pol.AllowedModels)...)
 			cl.AllowedModels = &cp
@@ -821,7 +1212,10 @@ func (m *Manager) commitMutableLocked(next MutablePoliciesFile) {
 		cl.RequestsPerDay = pol.RequestsPerDay
 		cl.TokensPerDay = pol.TokensPerDay
 		cl.MaxOutputTokens = pol.MaxOutputTokens
+		cl.compile()
+		m.clients[name] = cl
 	}
+	m.publishClientSnapshotLocked()
 }
 
 // ClientSummaries returns non-secret metadata for every configured client.
