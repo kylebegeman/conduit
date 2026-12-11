@@ -1,0 +1,84 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestLoadFileAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	yamlText := `
+version: 1
+state_dir: "` + dir + `"
+listeners:
+  local:
+    addr: "127.0.0.1:8317"
+    cors:
+      allowed_origins:
+        - "http://localhost:3000"
+  control:
+    addr: "127.0.0.1:8318"
+  restricted:
+    - name: "tailnet"
+      addr: "127.0.0.1:8321"
+timeouts:
+  response_header: 45s
+  stream_idle: 10m
+upstreams:
+  cliproxy:
+    kind: cliproxyapi
+    url: "http://127.0.0.1:8316/v1"
+  ollama:
+    kind: ollama
+    url: "http://127.0.0.1:11434/v1"
+routes:
+  - match: ["claude-*", "gpt-*"]
+    upstream: cliproxy
+  - match: ["*"]
+    upstream: ollama
+resources:
+  max_concurrent: 10
+  interactive_reserved: 3
+clients:
+  personal:
+    key: "env:TEST_PERSONAL_KEY"
+    interactive: true
+    allow_websockets: true
+  app-client:
+    key: "env:TEST_APP_KEY"
+    allow_websockets: false
+    routes: ["models", "responses", "chat"]
+    allowed_models: ["gpt-6.2-sol"]
+    forbid_model_substrings: ["claude", "anthropic"]
+    credits: preserve
+    requests_per_day: 200
+`
+	if err := os.WriteFile(cfgPath, []byte(yamlText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fc, err := LoadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	if fc.Timeouts.ResponseHeader.Duration != 45*time.Second {
+		t.Fatalf("ResponseHeader = %v", fc.Timeouts.ResponseHeader.Duration)
+	}
+	if fc.Timeouts.StreamIdle.Duration != 10*time.Minute {
+		t.Fatalf("StreamIdle = %v", fc.Timeouts.StreamIdle.Duration)
+	}
+	if len(fc.Upstreams) != 2 || len(fc.Routes) != 2 || len(fc.Clients) != 2 {
+		t.Fatalf("unexpected counts: upstreams=%d routes=%d clients=%d", len(fc.Upstreams), len(fc.Routes), len(fc.Clients))
+	}
+	if !fc.Listeners.Control.DashboardEnabled() {
+		t.Fatal("expected dashboard enabled by default")
+	}
+
+	// Reject reserved > max_concurrent
+	fc.Resources.InteractiveReserved = 12
+	if err := fc.Validate(); err == nil {
+		t.Fatal("expected error when interactive_reserved > max_concurrent")
+	}
+}

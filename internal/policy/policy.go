@@ -1,0 +1,924 @@
+package policy
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/router"
+	"github.com/kylebegeman/conduit/internal/secrets"
+)
+
+var (
+	validDeviceSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	routingOverrides  = []string{"fallbacks", "fallback_models", "model_provider", "provider", "providers"}
+)
+
+// RefusalError represents a policy, authentication, or resource admission failure.
+type RefusalError struct {
+	HTTPStatus int
+	Reason     string // policy | concurrency | requests | tokens | maintenance | authentication
+	Type       string
+	Message    string
+}
+
+func (e *RefusalError) Error() string { return e.Message }
+
+// Client is a resolved, runtime-authenticated client profile.
+type Client struct {
+	Name                 string
+	KeyDigest            [32]byte
+	HasKey               bool
+	UpstreamKey          string
+	Interactive          bool
+	AllowWebSockets      bool
+	AllowDeviceHeader    bool
+	AllowThreadHeader    bool
+	Routes               map[string]struct{}
+	AllowedModels        *[]string // nil = full catalog; empty = disabled
+	ForbidModelSubstring []string
+	ProviderPins         map[string]string
+	Credits              string
+	MaxConcurrent        int
+	RequestsPerDay       int
+	TokensPerDay         int64
+	MaxOutputTokens      int
+	MaxBodyBytes         int64
+	CanonicalizeJSON     bool
+	StrictRoutingFields  bool
+	NativeIdentity       string
+}
+
+// AllowsRoute reports whether this client may invoke the named route.
+func (c *Client) AllowsRoute(route string) bool {
+	if c == nil || len(c.Routes) == 0 {
+		return true
+	}
+	_, ok := c.Routes[route]
+	return ok
+}
+
+// ValidateModel checks forbidden substrings and exact model allowlists, returning
+// the pinned upstream model name if provider_pins match.
+func (c *Client) ValidateModel(model string) (forwardedModel string, err *RefusalError) {
+	trimmed := strings.TrimSpace(model)
+	lower := strings.ToLower(trimmed)
+	for _, sub := range c.ForbidModelSubstring {
+		if s := strings.ToLower(strings.TrimSpace(sub)); s != "" && strings.Contains(lower, s) {
+			return "", &RefusalError{
+				HTTPStatus: http.StatusForbidden,
+				Reason:     "policy",
+				Type:       "model_forbidden",
+				Message:    fmt.Sprintf("Model is not permitted for client %q.", c.Name),
+			}
+		}
+	}
+	if c.AllowedModels != nil {
+		allowed := false
+		for _, m := range *c.AllowedModels {
+			if m == trimmed {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return "", &RefusalError{
+				HTTPStatus: http.StatusForbidden,
+				Reason:     "policy",
+				Type:       "model_not_allowed",
+				Message:    fmt.Sprintf("Model is not in the allowlist for client %q.", c.Name),
+			}
+		}
+	}
+	// Apply provider pinning prefix if configured (longest matching pattern wins).
+	forwarded := trimmed
+	if len(c.ProviderPins) > 0 && trimmed != "" {
+		patterns := make([]string, 0, len(c.ProviderPins))
+		for p := range c.ProviderPins {
+			patterns = append(patterns, p)
+		}
+		sort.Slice(patterns, func(i, j int) bool {
+			if len(patterns[i]) != len(patterns[j]) {
+				return len(patterns[i]) > len(patterns[j])
+			}
+			return patterns[i] < patterns[j]
+		})
+		for _, pat := range patterns {
+			if router.MatchGlob(pat, trimmed) {
+				forwarded = c.ProviderPins[pat] + trimmed
+				break
+			}
+		}
+	}
+	return forwarded, nil
+}
+
+// ProcessJSONBody validates JSON structure, enforces model allowlists, rejects
+// disallowed routing overrides, applies provider pins, and optionally
+// canonicalizes JSON to eliminate duplicate-key smuggling.
+func (c *Client) ProcessJSONBody(raw []byte, route string) (outBody []byte, publicModel string, err *RefusalError) {
+	if c == nil {
+		// Unauthenticated / single-upstream passthrough: only extract model ID.
+		var env struct {
+			Model string `json:"model"`
+		}
+		_ = json.Unmarshal(raw, &env)
+		return raw, strings.TrimSpace(env.Model), nil
+	}
+
+	mustInspect := c.CanonicalizeJSON || c.StrictRoutingFields || c.AllowedModels != nil ||
+		len(c.ForbidModelSubstring) > 0 || len(c.ProviderPins) > 0 || c.MaxOutputTokens > 0
+	if !mustInspect {
+		var env struct {
+			Model string `json:"model"`
+		}
+		_ = json.Unmarshal(raw, &env)
+		return raw, strings.TrimSpace(env.Model), nil
+	}
+
+	var obj map[string]any
+	if jErr := json.Unmarshal(raw, &obj); jErr != nil || obj == nil {
+		return nil, "", &RefusalError{
+			HTTPStatus: http.StatusBadRequest,
+			Reason:     "policy",
+			Type:       "invalid_request_error",
+			Message:    "A valid JSON object request body is required.",
+		}
+	}
+
+	modelVal, _ := obj["model"].(string)
+	publicModel = strings.TrimSpace(modelVal)
+
+	if c.StrictRoutingFields || c.AllowedModels != nil {
+		for _, field := range routingOverrides {
+			if _, exists := obj[field]; exists {
+				return nil, publicModel, &RefusalError{
+					HTTPStatus: http.StatusForbidden,
+					Reason:     "policy",
+					Type:       "routing_override_forbidden",
+					Message:    "Caller-supplied routing override fields are not permitted for this client.",
+				}
+			}
+		}
+	}
+
+	if publicModel == "" && c.AllowedModels != nil {
+		return nil, "", &RefusalError{
+			HTTPStatus: http.StatusForbidden,
+			Reason:     "policy",
+			Type:       "model_not_allowed",
+			Message:    "An explicit allowlisted model ID is required.",
+		}
+	}
+
+	forwardedModel, rErr := c.ValidateModel(publicModel)
+	if rErr != nil {
+		return nil, publicModel, rErr
+	}
+
+	mutated := false
+	if forwardedModel != publicModel && publicModel != "" {
+		obj["model"] = forwardedModel
+		mutated = true
+	}
+
+	if c.MaxOutputTokens > 0 {
+		if route == "messages" {
+			if cur, ok := asInt(obj["max_tokens"]); !ok || cur > c.MaxOutputTokens {
+				obj["max_tokens"] = c.MaxOutputTokens
+				mutated = true
+			}
+		} else if route == "responses" || route == "chat" {
+			// Cap max_output_tokens / max_completion_tokens if present or higher.
+			key := "max_output_tokens"
+			if route == "chat" {
+				key = "max_completion_tokens"
+			}
+			if cur, ok := asInt(obj[key]); !ok || cur > c.MaxOutputTokens {
+				obj[key] = c.MaxOutputTokens
+				mutated = true
+			}
+		}
+	}
+
+	if mutated || c.CanonicalizeJSON {
+		canon, mErr := json.Marshal(obj)
+		if mErr != nil {
+			return nil, publicModel, &RefusalError{
+				HTTPStatus: http.StatusBadRequest,
+				Reason:     "policy",
+				Type:       "invalid_request_error",
+				Message:    "Could not serialize canonical request body.",
+			}
+		}
+		return canon, publicModel, nil
+	}
+	return raw, publicModel, nil
+}
+
+func asInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	default:
+		return 0, false
+	}
+}
+
+// SanitizeDevice validates an attribution device slug; invalid values return "".
+func SanitizeDevice(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if validDeviceSlugRe.MatchString(s) {
+		return s
+	}
+	return ""
+}
+
+// ClientCounter holds durable UTC daily accounting for one client.
+type ClientCounter struct {
+	Requests       int   `json:"requests"`
+	Tokens         int64 `json:"tokens"`
+	Active         int   `json:"active"`
+	ReservedTokens int64 `json:"reservedTokens"`
+}
+
+// LedgerSnapshot is the persisted UTC resource accounting state.
+type LedgerSnapshot struct {
+	Version               int                      `json:"version"`
+	Day                   string                   `json:"day"`
+	UpdatedAt             string                   `json:"updatedAt"`
+	RecoveredReservations int                      `json:"recoveredReservations"`
+	Clients               map[string]ClientCounter `json:"clients"`
+}
+
+// MutableClientPolicy is the runtime-editable policy subset exposed via CLI/UI.
+type MutableClientPolicy struct {
+	AllowedModels   *[]string `json:"allowedModels"`
+	Credits         string    `json:"credits"`
+	MaxConcurrent   int       `json:"maxConcurrent"`
+	RequestsPerDay  int       `json:"requestsPerDay"`
+	TokensPerDay    int64     `json:"tokensPerDay"`
+	MaxOutputTokens int       `json:"maxOutputTokens"`
+}
+
+// MutablePoliciesFile is persisted to <stateDir>/clients.json with revision checking.
+type MutablePoliciesFile struct {
+	Version             int                            `json:"version"`
+	MaxConcurrent       int                            `json:"maxConcurrent"`
+	InteractiveReserved int                            `json:"interactiveReserved"`
+	Clients             map[string]MutableClientPolicy `json:"clients"`
+}
+
+// Manager owns client authentication, policy enforcement, concurrency/budget
+// accounting, and maintenance draining.
+type Manager struct {
+	mu                  sync.Mutex
+	clients             map[string]*Client
+	defaultClient       string
+	maxConcurrent       int
+	interactiveReserved int
+	activeTotal         int
+	activeInteractive   int
+	ledger              LedgerSnapshot
+	ledgerPath          string
+	policiesPath        string
+	revision            string
+	nowFn               func() time.Time
+	draining            atomic.Bool
+}
+
+// NewManager initializes the client policy manager from FileConfig, loading any
+// persisted UTC ledger and client policy overrides.
+func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Time) (*Manager, error) {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	m := &Manager{
+		clients:             make(map[string]*Client, len(fc.Clients)),
+		defaultClient:       fc.Listeners.Local.DefaultClient,
+		maxConcurrent:       fc.Resources.MaxConcurrent,
+		interactiveReserved: fc.Resources.InteractiveReserved,
+		nowFn:               nowFn,
+		ledger: LedgerSnapshot{
+			Version: 1,
+			Day:     nowFn().UTC().Format("2006-01-02"),
+			Clients: make(map[string]ClientCounter),
+		},
+	}
+
+	seenDigests := make(map[[32]byte]string)
+	names := make([]string, 0, len(fc.Clients))
+	for name := range fc.Clients {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		cc := fc.Clients[name]
+		rawKey, err := secrets.Resolve(ctx, cc.Key)
+		if err != nil {
+			return nil, fmt.Errorf("resolve key for client %q: %w", name, err)
+		}
+		upKey, err := secrets.Resolve(ctx, cc.UpstreamKey)
+		if err != nil {
+			return nil, fmt.Errorf("resolve upstream_key for client %q: %w", name, err)
+		}
+		routeSet := make(map[string]struct{}, len(cc.Routes))
+		for _, r := range cc.Routes {
+			routeSet[r] = struct{}{}
+		}
+		var allowedCopy *[]string
+		if cc.AllowedModels != nil {
+			cp := append([]string(nil), (*cc.AllowedModels)...)
+			allowedCopy = &cp
+		}
+		cl := &Client{
+			Name:                 name,
+			UpstreamKey:          upKey,
+			Interactive:          cc.Interactive,
+			AllowWebSockets:      cc.AllowWebSockets,
+			AllowDeviceHeader:    cc.AllowDeviceHeader,
+			AllowThreadHeader:    cc.AllowThreadHeader,
+			Routes:               routeSet,
+			AllowedModels:        allowedCopy,
+			ForbidModelSubstring: append([]string(nil), cc.ForbidModelSubstring...),
+			ProviderPins:         copyStringMap(cc.ProviderPins),
+			Credits:              cc.Credits,
+			MaxConcurrent:        cc.MaxConcurrent,
+			RequestsPerDay:       cc.RequestsPerDay,
+			TokensPerDay:         cc.TokensPerDay,
+			MaxOutputTokens:      cc.MaxOutputTokens,
+			MaxBodyBytes:         cc.MaxBodyBytes,
+			CanonicalizeJSON:     cc.CanonicalizeJSON,
+			StrictRoutingFields:  cc.StrictRoutingFields,
+			NativeIdentity:       cc.NativeIdentity,
+		}
+		if rawKey != "" {
+			digest := secrets.HashKey(rawKey)
+			if prev, dup := seenDigests[digest]; dup {
+				return nil, fmt.Errorf("client %q shares an identical API key with client %q", name, prev)
+			}
+			seenDigests[digest] = name
+			cl.KeyDigest = digest
+			cl.HasKey = true
+		}
+		m.clients[name] = cl
+		m.ledger.Clients[name] = ClientCounter{}
+	}
+
+	if fc.StateDir != "" {
+		stateSubdir := filepath.Join(fc.StateDir, "state")
+		if err := os.MkdirAll(stateSubdir, 0o700); err == nil {
+			m.ledgerPath = filepath.Join(stateSubdir, "ledger.json")
+			m.loadLedgerLocked()
+		}
+		m.policiesPath = filepath.Join(fc.StateDir, "clients.json")
+		m.loadMutablePoliciesLocked()
+	}
+	m.revision = m.computeRevisionLocked()
+	return m, nil
+}
+
+// HasAuthClients reports whether at least one client has a configured key.
+func (m *Manager) HasAuthClients() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.clients {
+		if c.HasKey {
+			return true
+		}
+	}
+	return false
+}
+
+// DefaultClient returns the configured default client (if any) for unauthenticated loopback mode.
+func (m *Manager) DefaultClient() *Client {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.defaultClient == "" {
+		return nil
+	}
+	return m.clients[m.defaultClient]
+}
+
+// Authenticate finds the client matching rawToken using constant-time SHA-256 comparison.
+func (m *Manager) Authenticate(rawToken string) (*Client, bool) {
+	if rawToken == "" {
+		return nil, false
+	}
+	digest := secrets.HashKey(rawToken)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var matched *Client
+	for _, c := range m.clients {
+		if c.HasKey && secrets.EqualDigest(c.KeyDigest, digest) {
+			matched = c
+		}
+	}
+	if matched == nil {
+		return nil, false
+	}
+	// Return a shallow snapshot safe to read outside the lock.
+	cp := *matched
+	return &cp, true
+}
+
+// SetDraining toggles maintenance admission refusal for graceful draining.
+func (m *Manager) SetDraining(v bool) {
+	m.draining.Store(v)
+}
+
+// IsDraining reports whether the gateway is draining active requests.
+func (m *Manager) IsDraining() bool {
+	return m.draining.Load()
+}
+
+// ActiveRequests returns the current number of active in-flight admitted requests.
+func (m *Manager) ActiveRequests() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.activeTotal
+}
+
+// Lease represents an admitted in-flight request slot & conservative token hold.
+type Lease struct {
+	mgr            *Manager
+	clientName     string
+	interactive    bool
+	day            string
+	reservedTokens int64
+	settled        bool
+}
+
+// Admit checks maintenance mode, concurrency ceilings, interactive slot
+// reservation, and UTC daily request/token budgets.
+func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalError) {
+	if m.draining.Load() {
+		return nil, &RefusalError{
+			HTTPStatus: http.StatusServiceUnavailable,
+			Reason:     "maintenance",
+			Type:       "maintenance_drain",
+			Message:    "Conduit is draining active requests for maintenance. Retry shortly.",
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.rolloverDayLocked()
+
+	clientName := "anonymous"
+	interactive := true
+	var maxClientConc, reqPerDay int
+	var tokPerDay int64
+	if client != nil {
+		clientName = client.Name
+		interactive = client.Interactive
+		if live, ok := m.clients[client.Name]; ok {
+			maxClientConc = live.MaxConcurrent
+			reqPerDay = live.RequestsPerDay
+			tokPerDay = live.TokensPerDay
+		} else {
+			maxClientConc = client.MaxConcurrent
+			reqPerDay = client.RequestsPerDay
+			tokPerDay = client.TokensPerDay
+		}
+	}
+
+	if m.maxConcurrent > 0 {
+		if m.activeTotal >= m.maxConcurrent {
+			return nil, &RefusalError{
+				HTTPStatus: http.StatusTooManyRequests,
+				Reason:     "concurrency",
+				Type:       "concurrency_limit",
+				Message:    "Gateway concurrency ceiling reached.",
+			}
+		}
+		if !interactive && m.interactiveReserved > 0 {
+			nonInteractiveSlots := m.maxConcurrent - m.interactiveReserved
+			activeNonInteractive := m.activeTotal - m.activeInteractive
+			if activeNonInteractive >= nonInteractiveSlots {
+				return nil, &RefusalError{
+					HTTPStatus: http.StatusTooManyRequests,
+					Reason:     "concurrency",
+					Type:       "interactive_slots_reserved",
+					Message:    "Remaining concurrency slots are reserved for interactive clients.",
+				}
+			}
+		}
+	}
+
+	counter := m.ledger.Clients[clientName]
+	if maxClientConc > 0 && counter.Active >= maxClientConc {
+		return nil, &RefusalError{
+			HTTPStatus: http.StatusTooManyRequests,
+			Reason:     "concurrency",
+			Type:       "client_concurrency_limit",
+			Message:    fmt.Sprintf("Concurrency limit reached for client %q.", clientName),
+		}
+	}
+	if reqPerDay > 0 && counter.Requests >= reqPerDay {
+		return nil, &RefusalError{
+			HTTPStatus: http.StatusTooManyRequests,
+			Reason:     "requests",
+			Type:       "daily_request_budget",
+			Message:    fmt.Sprintf("Daily UTC request budget exhausted for client %q.", clientName),
+		}
+	}
+	effectiveReserve := int64(0)
+	if tokPerDay > 0 {
+		effectiveReserve = reserveTokens
+		if effectiveReserve < 0 {
+			effectiveReserve = 0
+		}
+		if counter.Tokens+counter.ReservedTokens+effectiveReserve > tokPerDay {
+			return nil, &RefusalError{
+				HTTPStatus: http.StatusTooManyRequests,
+				Reason:     "tokens",
+				Type:       "daily_token_budget",
+				Message:    fmt.Sprintf("Daily UTC token budget exhausted for client %q.", clientName),
+			}
+		}
+	}
+
+	m.activeTotal++
+	if interactive {
+		m.activeInteractive++
+	}
+	counter.Active++
+	counter.Requests++
+	counter.ReservedTokens += effectiveReserve
+	m.ledger.Clients[clientName] = counter
+	m.ledger.UpdatedAt = m.nowFn().UTC().Format(time.RFC3339)
+	m.saveLedgerLocked()
+
+	return &Lease{
+		mgr:            m,
+		clientName:     clientName,
+		interactive:    interactive,
+		day:            m.ledger.Day,
+		reservedTokens: effectiveReserve,
+	}, nil
+}
+
+// Settle releases the concurrency slot and reconciles conservative token holds
+// against actual reported usage (or keeps the conservative hold if unknown/failed).
+func (l *Lease) Settle(actualTokens *int64, succeeded bool) {
+	if l == nil || l.mgr == nil {
+		return
+	}
+	m := l.mgr
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if l.settled {
+		return
+	}
+	l.settled = true
+
+	if m.activeTotal > 0 {
+		m.activeTotal--
+	}
+	if l.interactive && m.activeInteractive > 0 {
+		m.activeInteractive--
+	}
+
+	m.rolloverDayLocked()
+	counter := m.ledger.Clients[l.clientName]
+	if counter.Active > 0 {
+		counter.Active--
+	}
+	if l.day == m.ledger.Day {
+		if counter.ReservedTokens >= l.reservedTokens {
+			counter.ReservedTokens -= l.reservedTokens
+		} else {
+			counter.ReservedTokens = 0
+		}
+		if succeeded && actualTokens != nil && *actualTokens >= 0 {
+			counter.Tokens += *actualTokens
+		} else if l.reservedTokens > 0 {
+			// Failed/interrupted/unknown usage retains the conservative reservation.
+			counter.Tokens += l.reservedTokens
+		} else if actualTokens != nil && *actualTokens > 0 {
+			counter.Tokens += *actualTokens
+		}
+	}
+	m.ledger.Clients[l.clientName] = counter
+	m.ledger.UpdatedAt = m.nowFn().UTC().Format(time.RFC3339)
+	m.saveLedgerLocked()
+}
+
+// Snapshot returns current policies, revision hash, and durable UTC ledger.
+func (m *Manager) Snapshot() (MutablePoliciesFile, string, LedgerSnapshot) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rolloverDayLocked()
+	return m.currentMutableLocked(), m.revision, m.copyLedgerLocked()
+}
+
+// ApplyMutablePolicies validates and atomically saves updated client policies
+// with optimistic revision checking.
+func (m *Manager) ApplyMutablePolicies(candidate MutablePoliciesFile, expectedRevision string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if expectedRevision != "" && expectedRevision != m.revision {
+		return "", fmt.Errorf("policy revision conflict: expected %s, current %s", expectedRevision, m.revision)
+	}
+	if candidate.MaxConcurrent < 0 || candidate.InteractiveReserved < 0 {
+		return "", errors.New("concurrency limits cannot be negative")
+	}
+	if candidate.InteractiveReserved > 0 && (candidate.MaxConcurrent == 0 || candidate.InteractiveReserved > candidate.MaxConcurrent) {
+		return "", errors.New("interactiveReserved requires maxConcurrent >= interactiveReserved")
+	}
+	for name, pol := range candidate.Clients {
+		existing, ok := m.clients[name]
+		if !ok {
+			return "", fmt.Errorf("unknown client %q", name)
+		}
+		if pol.Credits != "" && pol.Credits != "inherit" && pol.Credits != "preserve" {
+			return "", fmt.Errorf("client %q credits must be inherit or preserve", name)
+		}
+		if pol.MaxConcurrent < 0 || pol.RequestsPerDay < 0 || pol.TokensPerDay < 0 || pol.MaxOutputTokens < 0 {
+			return "", fmt.Errorf("client %q numeric limits cannot be negative", name)
+		}
+		// Never allow saving forbidden substrings into allowedModels.
+		if pol.AllowedModels != nil {
+			for _, model := range *pol.AllowedModels {
+				lower := strings.ToLower(model)
+				for _, forbid := range existing.ForbidModelSubstring {
+					if strings.Contains(lower, strings.ToLower(forbid)) {
+						return "", fmt.Errorf("client %q forbids model %q", name, model)
+					}
+				}
+			}
+		}
+	}
+
+	m.maxConcurrent = candidate.MaxConcurrent
+	m.interactiveReserved = candidate.InteractiveReserved
+	for name, pol := range candidate.Clients {
+		cl := m.clients[name]
+		if pol.AllowedModels != nil {
+			cp := append([]string(nil), (*pol.AllowedModels)...)
+			cl.AllowedModels = &cp
+		} else {
+			cl.AllowedModels = nil
+		}
+		if pol.Credits != "" {
+			cl.Credits = pol.Credits
+		}
+		cl.MaxConcurrent = pol.MaxConcurrent
+		cl.RequestsPerDay = pol.RequestsPerDay
+		cl.TokensPerDay = pol.TokensPerDay
+		cl.MaxOutputTokens = pol.MaxOutputTokens
+	}
+	m.revision = m.computeRevisionLocked()
+	if err := m.saveMutablePoliciesLocked(); err != nil {
+		return "", err
+	}
+	return m.revision, nil
+}
+
+// ClientSummaries returns non-secret metadata for every configured client.
+type ClientSummary struct {
+	Name            string    `json:"name"`
+	Interactive     bool      `json:"interactive"`
+	AllowWebSockets bool      `json:"allowWebSockets"`
+	Routes          []string  `json:"routes"`
+	AllowedModels   *[]string `json:"allowedModels"`
+	Credits         string    `json:"credits"`
+	MaxConcurrent   int       `json:"maxConcurrent"`
+	RequestsPerDay  int       `json:"requestsPerDay"`
+	TokensPerDay    int64     `json:"tokensPerDay"`
+	MaxOutputTokens int       `json:"maxOutputTokens"`
+	HasKey          bool      `json:"hasKey"`
+}
+
+func (m *Manager) ClientSummaries() []ClientSummary {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	names := make([]string, 0, len(m.clients))
+	for name := range m.clients {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]ClientSummary, 0, len(names))
+	for _, name := range names {
+		c := m.clients[name]
+		routes := make([]string, 0, len(c.Routes))
+		for r := range c.Routes {
+			routes = append(routes, r)
+		}
+		sort.Strings(routes)
+		var models *[]string
+		if c.AllowedModels != nil {
+			cp := append([]string(nil), (*c.AllowedModels)...)
+			models = &cp
+		}
+		out = append(out, ClientSummary{
+			Name:            c.Name,
+			Interactive:     c.Interactive,
+			AllowWebSockets: c.AllowWebSockets,
+			Routes:          routes,
+			AllowedModels:   models,
+			Credits:         c.Credits,
+			MaxConcurrent:   c.MaxConcurrent,
+			RequestsPerDay:  c.RequestsPerDay,
+			TokensPerDay:    c.TokensPerDay,
+			MaxOutputTokens: c.MaxOutputTokens,
+			HasKey:          c.HasKey,
+		})
+	}
+	return out
+}
+
+func (m *Manager) rolloverDayLocked() {
+	today := m.nowFn().UTC().Format("2006-01-02")
+	if m.ledger.Day == today {
+		return
+	}
+	m.ledger.Day = today
+	for name, c := range m.ledger.Clients {
+		// Preserve active concurrency across UTC midnight rollover while resetting daily spend.
+		m.ledger.Clients[name] = ClientCounter{Active: c.Active}
+	}
+}
+
+func (m *Manager) loadLedgerLocked() {
+	if m.ledgerPath == "" {
+		return
+	}
+	raw, err := os.ReadFile(m.ledgerPath)
+	if err != nil {
+		return
+	}
+	var saved LedgerSnapshot
+	if err := json.Unmarshal(raw, &saved); err != nil || saved.Clients == nil {
+		return
+	}
+	today := m.nowFn().UTC().Format("2006-01-02")
+	if saved.Day != today {
+		return
+	}
+	// Recover abandoned active reservations from prior crashes while retaining conservative charges.
+	for name, c := range saved.Clients {
+		if c.Active > 0 || c.ReservedTokens > 0 {
+			saved.RecoveredReservations += c.Active
+			c.Tokens += c.ReservedTokens
+			c.Active = 0
+			c.ReservedTokens = 0
+			saved.Clients[name] = c
+		}
+	}
+	m.ledger = saved
+	for name := range m.clients {
+		if _, ok := m.ledger.Clients[name]; !ok {
+			m.ledger.Clients[name] = ClientCounter{}
+		}
+	}
+}
+
+func (m *Manager) saveLedgerLocked() {
+	if m.ledgerPath == "" {
+		return
+	}
+	data, err := json.MarshalIndent(m.ledger, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = atomicWriteFile(m.ledgerPath, data, 0o600)
+}
+
+func (m *Manager) currentMutableLocked() MutablePoliciesFile {
+	out := MutablePoliciesFile{
+		Version:             1,
+		MaxConcurrent:       m.maxConcurrent,
+		InteractiveReserved: m.interactiveReserved,
+		Clients:             make(map[string]MutableClientPolicy, len(m.clients)),
+	}
+	for name, cl := range m.clients {
+		var models *[]string
+		if cl.AllowedModels != nil {
+			cp := append([]string(nil), (*cl.AllowedModels)...)
+			models = &cp
+		}
+		out.Clients[name] = MutableClientPolicy{
+			AllowedModels:   models,
+			Credits:         cl.Credits,
+			MaxConcurrent:   cl.MaxConcurrent,
+			RequestsPerDay:  cl.RequestsPerDay,
+			TokensPerDay:    cl.TokensPerDay,
+			MaxOutputTokens: cl.MaxOutputTokens,
+		}
+	}
+	return out
+}
+
+func (m *Manager) loadMutablePoliciesLocked() {
+	if m.policiesPath == "" {
+		return
+	}
+	raw, err := os.ReadFile(m.policiesPath)
+	if err != nil {
+		return
+	}
+	var saved MutablePoliciesFile
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return
+	}
+	m.maxConcurrent = saved.MaxConcurrent
+	m.interactiveReserved = saved.InteractiveReserved
+	for name, pol := range saved.Clients {
+		cl, ok := m.clients[name]
+		if !ok {
+			continue
+		}
+		if pol.AllowedModels != nil {
+			cp := append([]string(nil), (*pol.AllowedModels)...)
+			cl.AllowedModels = &cp
+		}
+		if pol.Credits == "inherit" || pol.Credits == "preserve" {
+			cl.Credits = pol.Credits
+		}
+		cl.MaxConcurrent = pol.MaxConcurrent
+		cl.RequestsPerDay = pol.RequestsPerDay
+		cl.TokensPerDay = pol.TokensPerDay
+		cl.MaxOutputTokens = pol.MaxOutputTokens
+	}
+}
+
+func (m *Manager) saveMutablePoliciesLocked() error {
+	if m.policiesPath == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(m.currentMutableLocked(), "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(m.policiesPath, data, 0o600)
+}
+
+func (m *Manager) computeRevisionLocked() string {
+	b, _ := json.Marshal(m.currentMutableLocked())
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+func (m *Manager) copyLedgerLocked() LedgerSnapshot {
+	cp := m.ledger
+	cp.Clients = make(map[string]ClientCounter, len(m.ledger.Clients))
+	for k, v := range m.ledger.Clients {
+		cp.Clients[k] = v
+	}
+	return cp
+}
+
+func copyStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func atomicWriteFile(target string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".conduit-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, target)
+}

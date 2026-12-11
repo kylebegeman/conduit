@@ -2,89 +2,999 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/ops"
+	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/proxy"
+	"github.com/kylebegeman/conduit/internal/router"
+	"github.com/kylebegeman/conduit/internal/secrets"
+	"github.com/kylebegeman/conduit/internal/service"
+	"github.com/kylebegeman/conduit/internal/telemetry"
+	"github.com/kylebegeman/conduit/internal/ui"
 )
 
 func main() {
-	cfg := config.LoadFromEnv()
+	args := os.Args[1:]
+	if len(args) == 0 {
+		runServe(nil)
+		return
+	}
 
-	addrFlag := flag.String("addr", cfg.ListenAddr, "Listen address (loopback recommended, e.g. 127.0.0.1:8317)")
-	upstreamFlag := flag.String("upstream", cfg.UpstreamURL, "Upstream OpenAI/Anthropic-compatible base URL (e.g. http://127.0.0.1:11434/v1)")
-	originsFlag := flag.String("allowed-origins", strings.Join(cfg.AllowedOrigins, ","), "Comma-separated browser CORS allowlist")
-	modelsFlag := flag.String("models", strings.Join(cfg.StaticModels, ","), "Optional comma-separated extra model IDs")
-	showVersion := flag.Bool("version", false, "Print version and exit")
-	flag.Parse()
+	switch args[0] {
+	case "serve":
+		runServe(args[1:])
+	case "init":
+		runInit(args[1:])
+	case "doctor":
+		runDoctor(args[1:])
+	case "status":
+		runStatus(args[1:])
+	case "burn":
+		runBurn(args[1:])
+	case "explain":
+		runExplain(args[1:])
+	case "models":
+		runModels(args[1:])
+	case "dashboard":
+		runDashboard(args[1:])
+	case "run":
+		runRoutedCLI(args[1:])
+	case "service":
+		runService(args[1:])
+	case "version", "-version", "--version":
+		fmt.Printf("conduit %s\n", proxy.Version)
+	case "help", "-h", "--help":
+		printUsage()
+	default:
+		// Backwards compatibility: flag-only invocations (`conduit --upstream ...`) map to `serve`.
+		if strings.HasPrefix(args[0], "-") {
+			runServe(args)
+			return
+		}
+		fmt.Fprintf(os.Stderr, "conduit: unknown command %q\n\n", args[0])
+		printUsage()
+		os.Exit(1)
+	}
+}
+
+func printUsage() {
+	fmt.Print(`Conduit — multi-subscription AI pool router, burn-order controller, gateway & dashboard.
+
+Usage:
+  conduit [serve] [flags]         Start the gateway, pool controller, and minimalist dashboard
+  conduit serve --demo            Preview the dashboard with synthetic multi-provider pools
+  conduit init [--preset t3-code] Initialize ~/.config/conduit/config.yaml and secret store keys
+  conduit doctor [--json]         Read-only health & configuration diagnostics
+  conduit status [--json]         Show running gateway and subscription pool health
+  conduit burn [--json]           Show automatic burn-order priorities, limits, and resets
+  conduit explain <model>         Explain per-account model eligibility and next reset
+  conduit models [--json]         List discovered models from Conduit
+  conduit dashboard               Open the minimalist dashboard in your browser
+  conduit run claude|codex [args] Launch a CLI session routed through Conduit
+  conduit service install|uninstall|status  Manage start-on-login service (macOS/Linux)
+  conduit version                 Print version and exit
+
+Legacy single-upstream flags (v0.2.0 compatible):
+  conduit --addr 127.0.0.1:8317 --upstream http://127.0.0.1:11434/v1 --allowed-origins ...
+`)
+}
+
+func runServe(args []string) {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	envCfg := config.LoadFromEnv()
+
+	configPath := fs.String("config", "", "Path to YAML config file (default: ~/.config/conduit/config.yaml if present)")
+	demo := fs.Bool("demo", false, "Run the control plane & minimalist dashboard with synthetic multi-provider pool data")
+	controlAddr := fs.String("control-addr", "", "Control API & dashboard bind address (default 127.0.0.1:8318 in config/demo mode)")
+	drainSec := fs.Int("drain-seconds", -1, "Graceful shutdown drain timeout in seconds (0..300)")
+
+	// v0.2.0 compatible flags
+	addrFlag := fs.String("addr", envCfg.ListenAddr, "Listen address (loopback recommended, e.g. 127.0.0.1:8317)")
+	upstreamFlag := fs.String("upstream", envCfg.UpstreamURL, "Upstream OpenAI/Anthropic-compatible base URL")
+	originsFlag := fs.String("allowed-origins", strings.Join(envCfg.AllowedOrigins, ","), "Comma-separated browser CORS allowlist")
+	modelsFlag := fs.String("models", strings.Join(envCfg.StaticModels, ","), "Optional comma-separated extra model IDs")
+	showVersion := fs.Bool("version", false, "Print version and exit")
+	_ = fs.Parse(args)
 
 	if *showVersion {
 		fmt.Printf("conduit %s\n", proxy.Version)
 		return
 	}
 
-	cfg.ListenAddr = strings.TrimSpace(*addrFlag)
-	cfg.UpstreamURL = strings.TrimRight(strings.TrimSpace(*upstreamFlag), "/")
-	if strings.TrimSpace(*originsFlag) != "" {
-		var origins []string
-		for _, part := range strings.Split(*originsFlag, ",") {
-			if p := strings.TrimSpace(part); p != "" {
-				origins = append(origins, p)
-			}
-		}
-		cfg.AllowedOrigins = origins
-	}
-	if strings.TrimSpace(*modelsFlag) != "" {
-		var models []string
-		for _, part := range strings.Split(*modelsFlag, ",") {
-			if p := strings.TrimSpace(part); p != "" {
-				models = append(models, p)
-			}
-		}
-		cfg.StaticModels = models
-	}
-
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	handler, err := proxy.NewServer(cfg, nil, logger)
-	if err != nil {
-		logger.Error("invalid configuration", "err", err)
-		os.Exit(1)
-	}
-
-	httpServer := &http.Server{
-		Addr:              cfg.ListenAddr,
-		Handler:           handler,
-		ReadHeaderTimeout: 15 * time.Second,
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	if *demo {
+		addr := strings.TrimSpace(*controlAddr)
+		if addr == "" {
+			addr = "127.0.0.1:8318"
+		}
+		overridesDir := filepath.Join(config.DefaultStateDir(), "ui")
+		uiMgr := ui.NewManager(overridesDir)
+		opsSrv := ops.NewServer(ops.ServerOptions{UI: uiMgr, Demo: true})
+		httpSrv := &http.Server{Addr: addr, Handler: opsSrv, ReadHeaderTimeout: 15 * time.Second}
+
+		go func() {
+			logger.Info("conduit demo dashboard listening",
+				"url", "http://"+addr,
+				"ui_overrides", overridesDir,
+				"version", proxy.Version,
+			)
+			if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("demo server error", "err", err)
+				os.Exit(1)
+			}
+		}()
+
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutdownCtx)
+		logger.Info("conduit demo stopped")
+		return
+	}
+
+	// Determine whether to load a YAML FileConfig or fall back to v0.2.0 simple env/flag config.
+	explicitSimple := flagVisited(fs, "upstream") || strings.TrimSpace(os.Getenv("CONDUIT_UPSTREAM_URL")) != ""
+	resolvedConfigPath := strings.TrimSpace(*configPath)
+	if resolvedConfigPath == "" && !explicitSimple {
+		cand := config.DefaultConfigPath()
+		if _, err := os.Stat(cand); err == nil {
+			resolvedConfigPath = cand
+		}
+	}
+
+	var fc *config.FileConfig
+	if resolvedConfigPath != "" {
+		loaded, err := config.LoadFile(resolvedConfigPath)
+		if err != nil {
+			logger.Error("invalid config file", "path", resolvedConfigPath, "err", err)
+			os.Exit(1)
+		}
+		fc = loaded
+		if flagVisited(fs, "addr") {
+			fc.Listeners.Local.Addr = strings.TrimSpace(*addrFlag)
+		}
+		if flagVisited(fs, "control-addr") {
+			fc.Listeners.Control.Addr = strings.TrimSpace(*controlAddr)
+		}
+	} else {
+		envCfg.ListenAddr = strings.TrimSpace(*addrFlag)
+		envCfg.UpstreamURL = strings.TrimRight(strings.TrimSpace(*upstreamFlag), "/")
+		if strings.TrimSpace(*originsFlag) != "" {
+			envCfg.AllowedOrigins = splitCSV(*originsFlag)
+		}
+		if strings.TrimSpace(*modelsFlag) != "" {
+			envCfg.StaticModels = splitCSV(*modelsFlag)
+		}
+		if err := envCfg.Validate(); err != nil {
+			logger.Error("invalid configuration", "err", err)
+			os.Exit(1)
+		}
+		fc = config.FromSimpleConfig(envCfg)
+		if strings.TrimSpace(*controlAddr) != "" {
+			fc.Listeners.Control.Addr = strings.TrimSpace(*controlAddr)
+			dash := true
+			fc.Listeners.Control.Dashboard = &dash
+		}
+	}
+
+	if *drainSec >= 0 && *drainSec <= 300 {
+		fc.Timeouts.DrainShutdown.Duration = time.Duration(*drainSec) * time.Second
+	}
+
+	// Start any managed local upstream binaries (e.g. CLIProxyAPI).
+	for name, uc := range fc.Upstreams {
+		if uc.Managed {
+			supArgs := append([]string(nil), uc.Args...)
+			if uc.Config != "" && len(supArgs) == 0 {
+				supArgs = []string{"--config", uc.Config}
+			}
+			bin := uc.Binary
+			if bin == "" && uc.Kind == "cliproxyapi" {
+				bin = "cliproxyapi"
+			}
+			sup := &service.ManagedUpstream{Name: name, Binary: bin, Args: supArgs, Log: logger}
+			if err := sup.Start(ctx); err != nil {
+				logger.Error("could not start managed upstream", "upstream", name, "err", err)
+				os.Exit(1)
+			}
+		}
+	}
+
+	rtr, err := router.New(ctx, fc, nil)
+	if err != nil {
+		logger.Error("upstream router initialization failed", "err", err)
+		os.Exit(1)
+	}
+	polMgr, err := policy.NewManager(ctx, fc, nil)
+	if err != nil {
+		logger.Error("client policy initialization failed", "err", err)
+		os.Exit(1)
+	}
+	telStore := telemetry.NewStore(fc.StateDir)
+	var cdTracker *proxy.CooldownTracker
+	if fc.Cooldowns.PersistEnabled() && fc.StateDir != "" {
+		cdTracker = proxy.NewPersistentCooldownTracker(fc.StateDir, nil)
+	} else {
+		cdTracker = proxy.NewCooldownTracker(nil)
+	}
+
+	// Start optional CLIProxyAPI pool burn-order controller if configured.
+	var poolCtrl *pool.Controller
+	for name, uc := range fc.Upstreams {
+		if uc.Kind == "cliproxyapi" && uc.PoolController != nil && uc.PoolController.Enabled {
+			up, ok := rtr.Get(name)
+			if !ok || up.ManagementKey == "" {
+				logger.Warn("pool controller enabled without management_key; skipping", "upstream", name)
+				continue
+			}
+			ps := pool.DefaultPolicySettings()
+			if uc.PoolController.Interval.Duration >= 30*time.Second {
+				ps.IntervalSeconds = int(uc.PoolController.Interval.Duration.Seconds())
+			}
+			if len(uc.PoolController.CreditModels) > 0 {
+				ps.CodexCreditModels = uc.PoolController.CreditModels
+			}
+			ps.ClaudeRequireExtraUsageDisabled = uc.PoolController.ClaudeRequireExtraUsageDisabled
+			ps.ResetWindowAlerts = uc.PoolController.ResetWindowAlertsEnabled
+			if uc.PoolController.ResetWindowLeadMinutes > 0 {
+				ps.ResetWindowMinutes = uc.PoolController.ResetWindowLeadMinutes
+			}
+			if uc.PoolController.ResetWindowMinRemainingPercent > 0 {
+				ps.ResetMinRemainingPercent = uc.PoolController.ResetWindowMinRemainingPercent
+			}
+			mgmt := pool.NewManagementClient(up.RootURL(""), up.ManagementKey, nil)
+			poolCtrl = pool.NewController(mgmt, ps, fc.StateDir, fc.Compat.SwitchboardAPI, logger, nil)
+			go poolCtrl.Run(ctx)
+			logger.Info("pool burn-order controller started", "upstream", name, "interval_sec", ps.IntervalSeconds)
+			break
+		}
+	}
+
+	var servers []*http.Server
+
+	// 1. Primary local inference gateway
+	localGW, err := proxy.NewGateway(proxy.GatewayOptions{
+		Config:         fc,
+		Router:         rtr,
+		Policies:       polMgr,
+		Cooldowns:      cdTracker,
+		Telemetry:      telStore,
+		Logger:         logger,
+		AllowedOrigins: fc.Listeners.Local.CORS.AllowedOrigins,
+		RequireAuth:    fc.Listeners.Local.RequireAuth,
+		MaxBodyBytes:   fc.Listeners.Local.MaxBodyBytes,
+	})
+	if err != nil {
+		logger.Error("gateway init failed", "err", err)
+		os.Exit(1)
+	}
+	localHTTP := &http.Server{Addr: fc.Listeners.Local.Addr, Handler: localGW, ReadHeaderTimeout: 15 * time.Second}
+	servers = append(servers, localHTTP)
 	go func() {
-		logger.Info("conduit listening",
-			"addr", cfg.ListenAddr,
-			"allowed_origins", strings.Join(cfg.AllowedOrigins, ","),
-			"auth_required", cfg.ClientAPIKey != "",
+		logger.Info("conduit gateway listening",
+			"addr", fc.Listeners.Local.Addr,
+			"upstreams", len(fc.Upstreams),
+			"clients", len(fc.Clients),
 			"version", proxy.Version,
 		)
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("server error", "err", err)
+		if err := localHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("gateway error", "err", err)
 			os.Exit(1)
 		}
 	}()
 
+	// 2. Optional restricted listeners (for Tailscale / remote app clients)
+	for _, rl := range fc.Listeners.Restricted {
+		reqAuth := true
+		if rl.RequireAuth != nil {
+			reqAuth = *rl.RequireAuth
+		}
+		rgw, err := proxy.NewGateway(proxy.GatewayOptions{
+			Config:         fc,
+			Router:         rtr,
+			Policies:       polMgr,
+			Cooldowns:      cdTracker,
+			Telemetry:      telStore,
+			Logger:         logger,
+			AllowedOrigins: rl.CORS.AllowedOrigins,
+			RequireAuth:    reqAuth,
+			Restricted:     true,
+			MaxBodyBytes:   rl.MaxBodyBytes,
+		})
+		if err != nil {
+			logger.Error("restricted listener init failed", "name", rl.Name, "err", err)
+			os.Exit(1)
+		}
+		rHTTP := &http.Server{Addr: rl.Addr, Handler: rgw, ReadHeaderTimeout: 15 * time.Second}
+		servers = append(servers, rHTTP)
+		go func(name, addr string, srv *http.Server) {
+			logger.Info("conduit restricted listener active", "name", name, "addr", addr)
+			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("restricted listener error", "name", name, "err", err)
+				os.Exit(1)
+			}
+		}(rl.Name, rl.Addr, rHTTP)
+	}
+
+	// 3. Control plane API + minimalist embedded dashboard
+	if fc.Listeners.Control.Addr != "" {
+		var uiMgr *ui.Manager
+		if fc.Listeners.Control.DashboardEnabled() {
+			uiMgr = ui.NewManager(fc.Listeners.Control.UIOverridesDir)
+		}
+		opsSrv := ops.NewServer(ops.ServerOptions{
+			Config:    fc,
+			Router:    rtr,
+			Policies:  polMgr,
+			Cooldowns: cdTracker,
+			Telemetry: telStore,
+			Pool:      poolCtrl,
+			UI:        uiMgr,
+		})
+		ctrlHTTP := &http.Server{Addr: fc.Listeners.Control.Addr, Handler: opsSrv, ReadHeaderTimeout: 15 * time.Second}
+		servers = append(servers, ctrlHTTP)
+		go func() {
+			logger.Info("conduit dashboard & control API listening",
+				"url", "http://"+fc.Listeners.Control.Addr,
+				"dashboard", fc.Listeners.Control.DashboardEnabled(),
+			)
+			if err := ctrlHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("control server error", "err", err)
+				os.Exit(1)
+			}
+		}()
+	}
+
+	telStore.RecordActivity(telemetry.ActivityEvent{
+		Severity: "info",
+		Category: "system",
+		Title:    fmt.Sprintf("Conduit %s started", proxy.Version),
+		Detail:   fmt.Sprintf("Gateway %s · %d upstream(s)", fc.Listeners.Local.Addr, len(fc.Upstreams)),
+	})
+
 	<-ctx.Done()
+
+	// Graceful bounded stream draining: stop admitting new requests, wait for active streams.
+	drainTimeout := fc.Timeouts.DrainShutdown.Duration
+	if drainTimeout < 0 {
+		drainTimeout = 30 * time.Second
+	}
+	polMgr.SetDraining(true)
+	if active := polMgr.ActiveRequests(); active > 0 && drainTimeout > 0 {
+		logger.Info("draining active streams before shutdown", "active", active, "timeout", drainTimeout.String())
+		deadline := time.Now().Add(drainTimeout)
+		for time.Now().Before(deadline) && polMgr.ActiveRequests() > 0 {
+			time.Sleep(150 * time.Millisecond)
+		}
+		if rem := polMgr.ActiveRequests(); rem > 0 {
+			logger.Warn("drain deadline reached with streams still active", "remaining", rem)
+		}
+	}
+
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = httpServer.Shutdown(shutdownCtx)
+	var wg sync.WaitGroup
+	for _, srv := range servers {
+		wg.Add(1)
+		go func(s *http.Server) {
+			defer wg.Done()
+			_ = s.Shutdown(shutdownCtx)
+		}(srv)
+	}
+	wg.Wait()
 	logger.Info("conduit stopped")
+}
+
+func runInit(args []string) {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	preset := fs.String("preset", "t3-code", "Starter preset: t3-code | local")
+	stateDir := fs.String("state-dir", config.DefaultStateDir(), "External state & configuration directory")
+	force := fs.Bool("force", false, "Overwrite existing config.yaml")
+	_ = fs.Parse(args)
+
+	dir := config.ExpandPath(*stateDir)
+	cfgPath := filepath.Join(dir, "config.yaml")
+	uiDir := filepath.Join(dir, "ui")
+
+	if _, err := os.Stat(cfgPath); err == nil && !*force {
+		fmt.Printf("Config already exists at %s (pass --force to overwrite).\n", cfgPath)
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "state"), 0o700); err != nil {
+		fatalf("create state dir: %v", err)
+	}
+	if err := os.MkdirAll(uiDir, 0o700); err != nil {
+		fatalf("create ui dir: %v", err)
+	}
+
+	ctx := context.Background()
+	keyRef := "store:conduit/client-api-key"
+	mgmtRef := "store:conduit/management-key"
+	if created, err := secrets.EnsureKey(ctx, "conduit", "client-api-key"); err == nil {
+		if created {
+			fmt.Println("Created OS secret store key: conduit/client-api-key")
+		}
+	} else {
+		// Fallback for headless environments without Keychain/Secret Service
+		keyFile := filepath.Join(dir, "client.key")
+		if _, statErr := os.Stat(keyFile); statErr != nil {
+			k, _ := secrets.GenerateHexKey()
+			_ = os.WriteFile(keyFile, []byte(k+"\n"), 0o600)
+		}
+		keyRef = "file:" + keyFile
+		fmt.Printf("OS secret store unavailable; saved key to %s (mode 0600)\n", keyFile)
+	}
+
+	if _, err := secrets.EnsureKey(ctx, "conduit", "management-key"); err != nil {
+		mgmtFile := filepath.Join(dir, "management.key")
+		if _, statErr := os.Stat(mgmtFile); statErr != nil {
+			k, _ := secrets.GenerateHexKey()
+			_ = os.WriteFile(mgmtFile, []byte(k+"\n"), 0o600)
+		}
+		mgmtRef = "file:" + mgmtFile
+	}
+
+	cliProxyBin, _ := exec.LookPath("cliproxyapi")
+	hasCLIProxy := cliProxyBin != ""
+
+	var yamlText string
+	if *preset == "local" {
+		yamlText = fmt.Sprintf(`version: 1
+state_dir: %q
+
+listeners:
+  local:
+    addr: "127.0.0.1:8317"
+    cors:
+      allowed_origins:
+        - "http://localhost:3000"
+        - "http://127.0.0.1:3000"
+  control:
+    addr: "127.0.0.1:8318"
+    dashboard: true
+
+upstreams:
+  ollama:
+    kind: ollama
+    url: "http://127.0.0.1:11434/v1"
+
+routes:
+  - match: ["*"]
+    upstream: ollama
+`, dir)
+	} else {
+		yamlText = fmt.Sprintf(`version: 1
+state_dir: %q
+
+listeners:
+  local:
+    addr: "127.0.0.1:8317"
+    default_client: "personal"
+    cors:
+      allowed_origins:
+        - "http://localhost:3000"
+        - "http://127.0.0.1:3000"
+  control:
+    addr: "127.0.0.1:8318"
+    dashboard: true
+    ui_overrides_dir: %q
+
+timeouts:
+  response_header: 60s
+  stream_idle: 15m
+  drain_shutdown: 30s
+
+upstreams:
+  cliproxy:
+    kind: cliproxyapi
+    url: "http://127.0.0.1:8316"
+    api_key: %q
+    management_key: %q
+    managed: false # Set true + binary/config to let Conduit supervise CLIProxyAPI directly
+    pool_controller:
+      enabled: true
+      interval: 180s
+      credit_models: ["gpt-6-luna"]
+      claude_require_extra_usage_disabled: true
+      reset_window_alerts: true
+      reset_window_lead_minutes: 120
+      reset_window_min_remaining_percent: 20
+
+routes:
+  - match: ["*"]
+    upstream: cliproxy
+
+resources:
+  max_concurrent: 16
+  interactive_reserved: 4
+
+clients:
+  personal:
+    key: %q
+    interactive: true
+    allow_websockets: true
+    allow_device_header: true
+    allow_thread_header: true
+    credits: inherit
+`, dir, uiDir, keyRef, mgmtRef, keyRef)
+	}
+
+	if err := os.WriteFile(cfgPath, []byte(yamlText), 0o600); err != nil {
+		fatalf("write config: %v", err)
+	}
+
+	fmt.Printf("Wrote starter config: %s\n", cfgPath)
+	if hasCLIProxy {
+		fmt.Printf("Detected CLIProxyAPI binary: %s\n", cliProxyBin)
+	} else {
+		fmt.Println("Note: CLIProxyAPI not found on PATH. Install it (e.g. brew install cliproxyapi) to pool subscriptions.")
+	}
+	fmt.Println("\nNext steps:")
+	fmt.Println("  1. Start Conduit:            conduit serve")
+	fmt.Println("  2. Or preview demo UI first: conduit serve --demo")
+	fmt.Println("  3. Run on login:             conduit service install")
+	fmt.Println("  4. Open dashboard:           conduit dashboard   (http://127.0.0.1:8318)")
+	fmt.Println("  5. Point T3 Code at hub:     http://127.0.0.1:8317 (controller: http://127.0.0.1:8318)")
+}
+
+func runDoctor(args []string) {
+	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+	cfgFlag := fs.String("config", config.DefaultConfigPath(), "Config file path")
+	asJSON := fs.Bool("json", false, "Output JSON report")
+	_ = fs.Parse(args)
+
+	type check struct {
+		Name    string `json:"name"`
+		Status  string `json:"status"` // ok | warn | error
+		Message string `json:"message"`
+		Repair  string `json:"repair,omitempty"`
+	}
+
+	var checks []check
+	errCount := 0
+	warnCount := 0
+	add := func(name, status, msg, repair string) {
+		checks = append(checks, check{Name: name, Status: status, Message: msg, Repair: repair})
+		if status == "error" {
+			errCount++
+		} else if status == "warn" {
+			warnCount++
+		}
+	}
+
+	fc, err := config.LoadFile(*cfgFlag)
+	if err != nil {
+		add("config", "warn", fmt.Sprintf("No valid config at %s (%v)", *cfgFlag, err), "Run: conduit init --preset t3-code")
+	} else {
+		add("config", "ok", fmt.Sprintf("Loaded valid config (%d upstream(s), %d client(s))", len(fc.Upstreams), len(fc.Clients)), "")
+		ctx := context.Background()
+		for name, up := range fc.Upstreams {
+			if up.APIKey != "" {
+				if _, err := secrets.Resolve(ctx, up.APIKey); err != nil {
+					add("secret:upstream:"+name, "error", "Could not resolve upstream api_key", "Check OS Keychain or secret reference")
+				} else {
+					add("secret:upstream:"+name, "ok", "Resolved upstream api_key", "")
+				}
+			}
+			// Probe upstream health/models without polling provider allowances
+			probeClient := &http.Client{Timeout: 2 * time.Second}
+			resp, pErr := probeClient.Get(strings.TrimRight(up.URL, "/") + "/models")
+			if pErr != nil {
+				add("upstream:"+name, "warn", fmt.Sprintf("Upstream %s unreachable at %s", name, up.URL), "Ensure upstream service is running")
+			} else {
+				_ = resp.Body.Close()
+				add("upstream:"+name, "ok", fmt.Sprintf("Reachable (HTTP %d)", resp.StatusCode), "")
+			}
+		}
+		for name, cl := range fc.Clients {
+			if cl.Key != "" {
+				if _, err := secrets.Resolve(ctx, cl.Key); err != nil {
+					add("secret:client:"+name, "error", fmt.Sprintf("Could not resolve client %q key", name), "Provision key in OS secret store")
+				} else {
+					add("secret:client:"+name, "ok", fmt.Sprintf("Resolved client %q key", name), "")
+				}
+			}
+		}
+	}
+
+	if _, err := exec.LookPath("cliproxyapi"); err == nil {
+		add("cliproxyapi", "ok", "cliproxyapi found on PATH", "")
+	} else {
+		add("cliproxyapi", "warn", "cliproxyapi not found on PATH", "Install CLIProxyAPI to pool multi-provider OAuth subscriptions")
+	}
+
+	gwAddr := "127.0.0.1:8317"
+	ctrlAddr := "127.0.0.1:8318"
+	if fc != nil {
+		gwAddr = fc.Listeners.Local.Addr
+		if fc.Listeners.Control.Addr != "" {
+			ctrlAddr = fc.Listeners.Control.Addr
+		}
+	}
+
+	httpClient := &http.Client{Timeout: 2 * time.Second}
+	if resp, err := httpClient.Get("http://" + gwAddr + "/healthz"); err == nil {
+		_ = resp.Body.Close()
+		add("gateway", "ok", "Gateway responding at http://"+gwAddr, "")
+	} else {
+		add("gateway", "warn", "Gateway not running at http://"+gwAddr, "Run: conduit serve  or  conduit service install")
+	}
+
+	if resp, err := httpClient.Get("http://" + ctrlAddr + "/api/v1/health"); err == nil {
+		_ = resp.Body.Close()
+		add("control", "ok", "Control API & dashboard responding at http://"+ctrlAddr, "")
+	} else {
+		add("control", "warn", "Control API not running at http://"+ctrlAddr, "Run: conduit serve")
+	}
+
+	inst, running, svcPath := service.Status(context.Background())
+	if running {
+		add("service", "ok", "Login service active ("+svcPath+")", "")
+	} else if inst {
+		add("service", "warn", "Login service installed but not active ("+svcPath+")", "Run: conduit service install")
+	} else {
+		add("service", "warn", "Start-on-login service not installed", "Run: conduit service install")
+	}
+
+	if *asJSON {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"errors":   errCount,
+			"warnings": warnCount,
+			"checks":   checks,
+		})
+	} else {
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		for _, c := range checks {
+			_, _ = fmt.Fprintf(tw, "[%s]\t%s\t%s\n", strings.ToUpper(c.Status), c.Name, c.Message)
+			if c.Repair != "" {
+				_, _ = fmt.Fprintf(tw, "\t\t↳ %s\n", c.Repair)
+			}
+		}
+		_ = tw.Flush()
+	}
+
+	if errCount > 0 {
+		os.Exit(1)
+	}
+}
+
+func runStatus(args []string) {
+	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	ctrl := fs.String("control", "http://127.0.0.1:8318", "Control API origin")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	_ = fs.Parse(args)
+
+	raw := mustGET(strings.TrimRight(*ctrl, "/") + "/api/v1/health")
+	if *asJSON {
+		fmt.Println(string(raw))
+		return
+	}
+	var payload map[string]any
+	_ = json.Unmarshal(raw, &payload)
+	b, _ := json.MarshalIndent(payload, "", "  ")
+	fmt.Println(string(b))
+}
+
+func runBurn(args []string) {
+	fs := flag.NewFlagSet("burn", flag.ExitOnError)
+	ctrl := fs.String("control", "http://127.0.0.1:8318", "Control API origin")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	_ = fs.Parse(args)
+
+	raw := mustGET(strings.TrimRight(*ctrl, "/") + "/api/v1/usage")
+	if *asJSON {
+		fmt.Println(string(raw))
+		return
+	}
+	var resp struct {
+		Accounts []pool.AccountStatus `json:"accounts"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		fatalf("decode usage: %v", err)
+	}
+	if len(resp.Accounts) == 0 {
+		fmt.Println("No pooled subscription accounts reported yet.")
+		return
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "PROVIDER\tACCOUNT\tSTATE\tPRIO\t5H USED\tWEEKLY\tREASON")
+	for _, a := range resp.Accounts {
+		s5 := "—"
+		if a.Usage != nil && a.Usage.Session != nil {
+			s5 = fmt.Sprintf("%.0f%%", a.Usage.Session.UsedPercent)
+		}
+		wk := "—"
+		if a.Usage != nil && a.Usage.Weekly != nil {
+			wk = fmt.Sprintf("%.0f%%", a.Usage.Weekly.UsedPercent)
+		}
+		label := a.DisplayName
+		if label == "" {
+			label = a.Name
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\tP%d\t%s\t%s\t%s\n", a.Provider, label, a.State, a.Priority, s5, wk, a.Reason)
+	}
+	_ = tw.Flush()
+}
+
+func runExplain(args []string) {
+	fs := flag.NewFlagSet("explain", flag.ExitOnError)
+	ctrl := fs.String("control", "http://127.0.0.1:8318", "Control API origin")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	// Allow flags both before and after the positional <model> argument.
+	var flagArgs, posArgs []string
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "-") {
+			flagArgs = append(flagArgs, args[i])
+			if (args[i] == "--control" || args[i] == "-control") && i+1 < len(args) {
+				i++
+				flagArgs = append(flagArgs, args[i])
+			}
+		} else {
+			posArgs = append(posArgs, args[i])
+		}
+	}
+	_ = fs.Parse(flagArgs)
+	if len(posArgs) < 1 {
+		fatalf("usage: conduit explain <model> [--json] [--control URL]")
+	}
+	targetModel := posArgs[0]
+
+	raw := mustGET(strings.TrimRight(*ctrl, "/") + "/api/v1/availability")
+	var resp struct {
+		Models []pool.ModelAvailability `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		fatalf("decode availability: %v", err)
+	}
+	for _, m := range resp.Models {
+		if m.ID == targetModel {
+			if *asJSON {
+				b, _ := json.MarshalIndent(m, "", "  ")
+				fmt.Println(string(b))
+				return
+			}
+			fmt.Printf("%s (%s): %s — %s\n", m.ID, m.Provider, strings.ToUpper(m.State), m.Reason)
+			for _, a := range m.Accounts {
+				fmt.Printf("  P%-4d %-24s eligible=%-5v (%s) %s\n", a.Priority, a.Account, a.Eligible, a.ReasonCode, a.Explanation)
+			}
+			if len(m.Alternatives) > 0 {
+				fmt.Printf("Alternatives: %s\n", strings.Join(m.Alternatives, ", "))
+			}
+			return
+		}
+	}
+	fatalf("model %q not found in cached availability catalog", targetModel)
+}
+
+func runModels(args []string) {
+	fs := flag.NewFlagSet("models", flag.ExitOnError)
+	gw := fs.String("gateway", "http://127.0.0.1:8317", "Gateway origin")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	_ = fs.Parse(args)
+
+	raw := mustGET(strings.TrimRight(*gw, "/") + "/v1/models")
+	if *asJSON {
+		fmt.Println(string(raw))
+		return
+	}
+	var resp struct {
+		Data []struct {
+			ID      string `json:"id"`
+			OwnedBy string `json:"owned_by"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		fatalf("decode models: %v", err)
+	}
+	for _, m := range resp.Data {
+		fmt.Printf("%-36s %s\n", m.ID, m.OwnedBy)
+	}
+}
+
+func runDashboard(args []string) {
+	fs := flag.NewFlagSet("dashboard", flag.ExitOnError)
+	url := fs.String("url", "http://127.0.0.1:8318", "Dashboard URL")
+	_ = fs.Parse(args)
+
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", *url)
+	case "linux":
+		cmd = exec.Command("xdg-open", *url)
+	default:
+		fmt.Println("Open in browser:", *url)
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		fmt.Println("Open in browser:", *url)
+	}
+}
+
+func runRoutedCLI(args []string) {
+	if len(args) < 1 {
+		fatalf("usage: conduit run claude|codex [args...]")
+	}
+	target := args[0]
+	cliArgs := args[1:]
+	baseURL := "http://127.0.0.1:8317"
+	if env := strings.TrimSpace(os.Getenv("CONDUIT_URL")); env != "" {
+		baseURL = strings.TrimRight(env, "/")
+	}
+
+	ctx := context.Background()
+	token, _ := secrets.Resolve(ctx, "store:conduit/client-api-key")
+	if token == "" {
+		token, _ = secrets.Resolve(ctx, "store:switchboard/client-api-key")
+	}
+
+	switch target {
+	case "claude":
+		bin, err := exec.LookPath("claude")
+		if err != nil {
+			fatalf("claude CLI not found on PATH")
+		}
+		env := filterEnv(os.Environ(), "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
+		env = append(env, "ANTHROPIC_BASE_URL="+baseURL)
+		if token != "" {
+			env = append(env, "ANTHROPIC_AUTH_TOKEN="+token)
+		}
+		fmt.Fprintf(os.Stderr, "conduit: routing claude -> %s\n", baseURL)
+		execChild(bin, cliArgs, env)
+
+	case "codex":
+		bin, err := exec.LookPath("codex")
+		if err != nil {
+			fatalf("codex CLI not found on PATH")
+		}
+		overrideArgs := []string{
+			"-c", `model_provider="conduit"`,
+			"-c", `model_providers.conduit.name="Conduit"`,
+			"-c", fmt.Sprintf(`model_providers.conduit.base_url="%s/v1"`, baseURL),
+			"-c", `model_providers.conduit.wire_api="responses"`,
+			"-c", `model_providers.conduit.supports_websockets=true`,
+		}
+		env := os.Environ()
+		if token != "" {
+			env = append(env, "OPENAI_API_KEY="+token)
+			overrideArgs = append(overrideArgs, "-c", `model_providers.conduit.env_key="OPENAI_API_KEY"`)
+		}
+		finalArgs := append(overrideArgs, cliArgs...)
+		fmt.Fprintf(os.Stderr, "conduit: routing codex -> %s/v1\n", baseURL)
+		execChild(bin, finalArgs, env)
+
+	default:
+		fatalf("unsupported CLI %q (expected claude or codex)", target)
+	}
+}
+
+func runService(args []string) {
+	if len(args) < 1 {
+		fatalf("usage: conduit service install|uninstall|status")
+	}
+	ctx := context.Background()
+	switch args[0] {
+	case "install":
+		fs := flag.NewFlagSet("service install", flag.ExitOnError)
+		cfgFlag := fs.String("config", config.DefaultConfigPath(), "Config file path")
+		_ = fs.Parse(args[1:])
+		if _, err := os.Stat(*cfgFlag); err != nil {
+			fatalf("config file %s not found; run `conduit init` first", *cfgFlag)
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			fatalf("resolve executable: %v", err)
+		}
+		path, err := service.Install(ctx, exe, *cfgFlag, config.DefaultStateDir())
+		if err != nil {
+			fatalf("service install: %v", err)
+		}
+		fmt.Printf("Installed and started login service: %s\n", path)
+	case "uninstall":
+		if err := service.Uninstall(ctx); err != nil {
+			fatalf("service uninstall: %v", err)
+		}
+		fmt.Println("Uninstalled Conduit login service.")
+	case "status":
+		inst, running, path := service.Status(ctx)
+		fmt.Printf("installed=%v running=%v path=%s\n", inst, running, path)
+	default:
+		fatalf("unknown service subcommand %q (expected install|uninstall|status)", args[0])
+	}
+}
+
+func execChild(bin string, args, env []string) {
+	cmd := exec.Command(bin, args...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Env = env
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			os.Exit(exitErr.ExitCode())
+		}
+		fatalf("%v", err)
+	}
+}
+
+func filterEnv(env []string, drop ...string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		keep := true
+		for _, k := range drop {
+			if strings.HasPrefix(kv, k+"=") {
+				keep = false
+				break
+			}
+		}
+		if keep {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+func mustGET(targetURL string) []byte {
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(targetURL)
+	if err != nil {
+		fatalf("request %s failed: %v", targetURL, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		fatalf("read %s: %v", targetURL, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		fatalf("%s returned HTTP %d: %s", targetURL, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return raw
+}
+
+func flagVisited(fs *flag.FlagSet, name string) bool {
+	visited := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			visited = true
+		}
+	})
+	return visited
+}
+
+func splitCSV(raw string) []string {
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func fatalf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "conduit: "+format+"\n", args...)
+	os.Exit(1)
 }

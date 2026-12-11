@@ -7,7 +7,7 @@ import (
 
 const (
 	corsAllowMethods = "GET, POST, OPTIONS"
-	corsAllowHeaders = "Authorization, Content-Type, X-Conduit-Session, X-API-Key, anthropic-version"
+	corsAllowHeaders = "Authorization, Content-Type, X-Conduit-Session, X-Conduit-Device, X-Loom-Thread-Id, X-API-Key, x-goog-api-key, anthropic-version, anthropic-beta"
 	corsExposeHeader = "Retry-After, X-Conduit-Cooldown-Until, X-Conduit-Session"
 )
 

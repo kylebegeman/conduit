@@ -1,0 +1,56 @@
+package router
+
+import (
+	"context"
+	"testing"
+
+	"github.com/kylebegeman/conduit/internal/config"
+)
+
+func TestMultiUpstreamRoutingAndURLBuilders(t *testing.T) {
+	fc := &config.FileConfig{
+		Version: 1,
+		Listeners: config.ListenersConfig{
+			Local: config.LocalListenerConfig{Addr: "127.0.0.1:8317"},
+		},
+		Upstreams: map[string]config.UpstreamConfig{
+			"cliproxy": {Kind: "cliproxyapi", URL: "http://127.0.0.1:8316"},
+			"ollama":   {Kind: "ollama", URL: "http://127.0.0.1:11434/v1"},
+		},
+		Routes: []config.RouteRule{
+			{Match: []string{"claude-*", "gpt-*", "gemini-*"}, Upstream: "cliproxy"},
+			{Match: []string{"*"}, Upstream: "ollama"},
+		},
+	}
+	fc.ApplyDefaults()
+
+	r, err := New(context.Background(), fc, nil)
+	if err != nil {
+		t.Fatalf("New router: %v", err)
+	}
+
+	u1, err := r.Resolve("claude-opus-5-5")
+	if err != nil || u1.Name != "cliproxy" {
+		t.Fatalf("claude route = %v, %v", u1, err)
+	}
+	if got := u1.V1URL("/messages"); got != "http://127.0.0.1:8316/v1/messages" {
+		t.Fatalf("cliproxy V1URL = %q", got)
+	}
+	if got := u1.WebSocketURL("/responses"); got != "ws://127.0.0.1:8316/v1/responses" {
+		t.Fatalf("cliproxy WebSocketURL = %q", got)
+	}
+	if got := u1.RootURL("/v1beta/models/gemini-4-neon:generateContent"); got != "http://127.0.0.1:8316/v1beta/models/gemini-4-neon:generateContent" {
+		t.Fatalf("cliproxy RootURL = %q", got)
+	}
+
+	u2, err := r.Resolve("qwen2.5-coder:32b")
+	if err != nil || u2.Name != "ollama" {
+		t.Fatalf("ollama route = %v, %v", u2, err)
+	}
+	if got := u2.V1URL("/chat/completions"); got != "http://127.0.0.1:11434/v1/chat/completions" {
+		t.Fatalf("ollama V1URL = %q", got)
+	}
+	if got := u2.RootURL("/healthz"); got != "http://127.0.0.1:11434/healthz" {
+		t.Fatalf("ollama RootURL = %q", got)
+	}
+}

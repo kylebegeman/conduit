@@ -1,0 +1,799 @@
+package ops
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/pool"
+	"github.com/kylebegeman/conduit/internal/proxy"
+	"github.com/kylebegeman/conduit/internal/router"
+	"github.com/kylebegeman/conduit/internal/telemetry"
+	"github.com/kylebegeman/conduit/internal/ui"
+)
+
+const maxControlBodyBytes = 64 << 10
+
+// ServerOptions configures the control-plane HTTP API and embedded minimalist dashboard.
+type ServerOptions struct {
+	Config    *config.FileConfig
+	Router    *router.Router
+	Policies  *policy.Manager
+	Cooldowns *proxy.CooldownTracker
+	Telemetry *telemetry.Store
+	Pool      *pool.Controller
+	UI        *ui.Manager
+	Demo      bool
+	NowFn     func() time.Time
+}
+
+// Server serves Conduit's cached operational API (/status, /api/v1/*), dashboard
+// control API (/api/*), live UI override files (/ui/overrides/*), and embedded SPA.
+type Server struct {
+	fc           *config.FileConfig
+	router       *router.Router
+	policies     *policy.Manager
+	cooldowns    *proxy.CooldownTracker
+	telemetry    *telemetry.Store
+	pool         *pool.Controller
+	ui           *ui.Manager
+	demo         bool
+	nowFn        func() time.Time
+	csrfToken    string
+	serviceName  string
+	allowedHosts map[string]struct{}
+	handler      http.Handler
+
+	demoMu       sync.Mutex
+	demoSettings *pool.PolicySettings
+	demoClients  *policy.MutablePoliciesFile
+}
+
+func NewServer(opts ServerOptions) *Server {
+	nowFn := opts.NowFn
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	svc := "conduit"
+	if opts.Config != nil && opts.Config.Compat.SwitchboardAPI {
+		svc = "switchboard"
+	}
+	tokBytes := make([]byte, 24)
+	_, _ = rand.Read(tokBytes)
+
+	allowedHosts := map[string]struct{}{
+		"127.0.0.1": {},
+		"localhost": {},
+		"::1":       {},
+	}
+	if opts.Config != nil {
+		for _, o := range opts.Config.Listeners.Control.AllowedOrigins {
+			if u, err := url.Parse(o); err == nil && u.Hostname() != "" {
+				allowedHosts[strings.ToLower(u.Hostname())] = struct{}{}
+			}
+		}
+	}
+
+	s := &Server{
+		fc:           opts.Config,
+		router:       opts.Router,
+		policies:     opts.Policies,
+		cooldowns:    opts.Cooldowns,
+		telemetry:    opts.Telemetry,
+		pool:         opts.Pool,
+		ui:           opts.UI,
+		demo:         opts.Demo,
+		nowFn:        nowFn,
+		csrfToken:    hex.EncodeToString(tokBytes),
+		serviceName:  svc,
+		allowedHosts: allowedHosts,
+	}
+
+	mux := http.NewServeMux()
+	// Loom / T3 Code compatible operational API
+	mux.HandleFunc("GET /status", s.handleStatus)
+	mux.HandleFunc("GET /api/v1/health", s.handleV1Health)
+	mux.HandleFunc("GET /api/v1/availability", s.handleV1Availability)
+	mux.HandleFunc("GET /api/v1/usage", s.handleV1Usage)
+	mux.HandleFunc("GET /api/v1/readiness", s.handleV1Readiness)
+	mux.HandleFunc("POST /api/v1/refresh", s.requireMutation(s.handleV1Refresh))
+	mux.HandleFunc("POST /api/v1/recheck", s.requireMutation(s.handleV1Recheck))
+
+	// Dashboard control-room API
+	mux.HandleFunc("GET /api/dashboard", s.handleDashboard)
+	mux.HandleFunc("GET /api/traffic", s.handleTraffic)
+	mux.HandleFunc("GET /api/limits/history", s.handleLimitsHistory)
+	mux.HandleFunc("GET /api/snapshot", s.handleAnonymizedSnapshot)
+	mux.HandleFunc("POST /api/policy/preview", s.requireMutation(s.handlePolicyPreview))
+	mux.HandleFunc("POST /api/policy", s.requireMutation(s.handlePolicySave))
+	mux.HandleFunc("GET /api/clients", s.handleClientsGet)
+	mux.HandleFunc("POST /api/clients", s.requireMutation(s.handleClientsSave))
+	mux.HandleFunc("GET /api/ui/config", s.handleUIConfigGet)
+	mux.HandleFunc("POST /api/ui/config", s.requireMutation(s.handleUIConfigSave))
+
+	// Runtime customization override files (editable without rebuild!)
+	if s.ui != nil {
+		mux.HandleFunc("GET /ui/overrides/theme.css", s.ui.ServeThemeCSS)
+		mux.HandleFunc("GET /ui/overrides/custom.css", s.ui.ServeCustomCSS)
+		mux.HandleFunc("/", s.ui.ServeStatic)
+	}
+
+	s.handler = s.guardHost(mux)
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.handler.ServeHTTP(w, r)
+}
+
+func (s *Server) guardHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if host != "" {
+			u, err := url.Parse("http://" + host)
+			if err != nil {
+				http.Error(w, "invalid host", http.StatusForbidden)
+				return
+			}
+			h := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
+			if _, ok := s.allowedHosts[h]; !ok {
+				http.Error(w, "host not allowed", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) requireMutation(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			u, err := url.Parse(origin)
+			if err != nil {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "invalid origin"})
+				return
+			}
+			h := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
+			if _, ok := s.allowedHosts[h]; !ok {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "cross-site origin rejected"})
+				return
+			}
+		}
+		tok := strings.TrimSpace(r.Header.Get("X-Conduit-CSRF"))
+		if tok == "" {
+			tok = strings.TrimSpace(r.Header.Get("X-Switchboard-CSRF"))
+		}
+		if tok != s.csrfToken {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "missing or invalid CSRF token"})
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) demoFor(r *http.Request) DemoData {
+	scenario := strings.TrimSpace(r.URL.Query().Get("scenario"))
+	data := BuildDemoData(scenario, s.nowFn())
+	s.demoMu.Lock()
+	defer s.demoMu.Unlock()
+	if s.demoSettings != nil {
+		data.Pool.Settings = *s.demoSettings
+	}
+	if s.demoClients != nil {
+		data.ClientPols = *s.demoClients
+	}
+	return data
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if s.demo {
+		writeJSON(w, http.StatusOK, s.demoFor(r).Pool)
+		return
+	}
+	if s.pool == nil {
+		writeJSON(w, http.StatusOK, pool.PoolSnapshot{
+			Version:   1,
+			Service:   s.serviceName,
+			UpdatedAt: s.nowFn().UTC().Format(time.RFC3339),
+			Settings:  pool.DefaultPolicySettings(),
+			Health:    pool.PoolHealth{Enabled: false},
+			Accounts:  []pool.AccountStatus{},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.pool.Snapshot())
+}
+
+func (s *Server) handleV1Health(w http.ResponseWriter, r *http.Request) {
+	nowISO := s.nowFn().UTC().Format(time.RFC3339)
+	if s.demo {
+		d := s.demoFor(r)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"version":     1,
+			"service":     s.serviceName,
+			"evaluatedAt": nowISO,
+			"gateway": map[string]any{
+				"version":         proxy.Version,
+				"activeRequests":  3,
+				"activeCooldowns": len(d.Cooldowns),
+				"draining":        false,
+			},
+			"pool": d.Pool.Health,
+		})
+		return
+	}
+
+	activeReqs := 0
+	draining := false
+	if s.policies != nil {
+		activeReqs = s.policies.ActiveRequests()
+		draining = s.policies.IsDraining()
+	}
+	activeCD := 0
+	if s.cooldowns != nil {
+		activeCD = s.cooldowns.ActiveCount()
+	}
+	var poolHealth pool.PoolHealth
+	if s.pool != nil {
+		poolHealth = s.pool.Snapshot().Health
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":     1,
+		"service":     s.serviceName,
+		"evaluatedAt": nowISO,
+		"gateway": map[string]any{
+			"version":         proxy.Version,
+			"activeRequests":  activeReqs,
+			"activeCooldowns": activeCD,
+			"draining":        draining,
+		},
+		"pool": poolHealth,
+	})
+}
+
+func (s *Server) handleV1Availability(w http.ResponseWriter, r *http.Request) {
+	now := s.nowFn()
+	if s.demo {
+		d := s.demoFor(r)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"version":     1,
+			"service":     s.serviceName,
+			"evaluatedAt": now.UTC().Format(time.RFC3339),
+			"models":      d.Availability,
+			"cooldowns":   d.Cooldowns,
+		})
+		return
+	}
+	var models []pool.ModelAvailability
+	if s.pool != nil {
+		snap := s.pool.Snapshot()
+		models = pool.ComputeAvailability(snap.Accounts, now)
+	} else {
+		models = []pool.ModelAvailability{}
+	}
+	var cds []proxy.CooldownInfo
+	if s.cooldowns != nil {
+		cds = s.cooldowns.ListActive()
+	} else {
+		cds = []proxy.CooldownInfo{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":     1,
+		"service":     s.serviceName,
+		"evaluatedAt": now.UTC().Format(time.RFC3339),
+		"models":      models,
+		"cooldowns":   cds,
+	})
+}
+
+func (s *Server) handleV1Usage(w http.ResponseWriter, r *http.Request) {
+	now := s.nowFn()
+	if s.demo {
+		d := s.demoFor(r)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"version":     1,
+			"service":     s.serviceName,
+			"evaluatedAt": now.UTC().Format(time.RFC3339),
+			"health":      d.Pool.Health,
+			"accounts":    d.Pool.Accounts,
+		})
+		return
+	}
+	var snap pool.PoolSnapshot
+	if s.pool != nil {
+		snap = s.pool.Snapshot()
+	} else {
+		snap = pool.PoolSnapshot{Accounts: []pool.AccountStatus{}}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":     1,
+		"service":     s.serviceName,
+		"evaluatedAt": now.UTC().Format(time.RFC3339),
+		"health":      snap.Health,
+		"accounts":    snap.Accounts,
+	})
+}
+
+func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
+	now := s.nowFn()
+	qModel := strings.TrimSpace(r.URL.Query().Get("model"))
+	qClient := strings.TrimSpace(r.URL.Query().Get("client"))
+
+	var models []pool.ModelAvailability
+	if s.demo {
+		models = s.demoFor(r).Availability
+	} else if s.pool != nil {
+		models = pool.ComputeAvailability(s.pool.Snapshot().Accounts, now)
+	}
+
+	var matched *pool.ModelAvailability
+	if qModel != "" {
+		for i := range models {
+			if models[i].ID == qModel {
+				matched = &models[i]
+				break
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":     1,
+		"service":     s.serviceName,
+		"evaluatedAt": now.UTC().Format(time.RFC3339),
+		"client":      qClient,
+		"model":       qModel,
+		"ready":       matched == nil || matched.State == "available" || matched.State == "restricted",
+		"detail":      matched,
+	})
+}
+
+func (s *Server) handleV1Refresh(w http.ResponseWriter, _ *http.Request) {
+	if s.demo {
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "demo": true})
+		return
+	}
+	if s.pool == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pool controller is not enabled"})
+		return
+	}
+	accepted, nextAt := s.pool.RequestRefresh()
+	if !accepted {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{
+			"accepted":      false,
+			"nextAllowedAt": nextAt.UTC().Format(time.RFC3339),
+		})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"accepted":      true,
+		"nextAllowedAt": nextAt.UTC().Format(time.RFC3339),
+	})
+}
+
+func (s *Server) handleV1Recheck(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Account string `json:"account"`
+	}
+	if err := readJSONBody(r, &body); err != nil || strings.TrimSpace(body.Account) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "account is required"})
+		return
+	}
+	if s.demo {
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "account": body.Account, "demo": true})
+		return
+	}
+	if s.pool == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pool controller is not enabled"})
+		return
+	}
+	code, nextAt, err := s.pool.RecheckAccount(strings.TrimSpace(body.Account))
+	if err != nil {
+		resp := map[string]any{"error": err.Error()}
+		if !nextAt.IsZero() {
+			resp["nextAllowedAt"] = nextAt.UTC().Format(time.RFC3339)
+		}
+		writeJSON(w, code, resp)
+		return
+	}
+	writeJSON(w, code, map[string]any{"accepted": true, "nextAllowedAt": nextAt.UTC().Format(time.RFC3339)})
+}
+
+func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
+	now := s.nowFn()
+	nowISO := now.UTC().Format(time.RFC3339)
+
+	var uiBundle ui.OverrideBundle
+	if s.ui != nil {
+		uiBundle = s.ui.LoadOverrides()
+	} else {
+		uiBundle = ui.OverrideBundle{Layout: ui.DefaultLayout()}
+	}
+
+	if s.demo {
+		d := s.demoFor(r)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"service":       s.serviceName,
+			"version":       proxy.Version,
+			"demo":          true,
+			"demoScenario":  d.Scenario,
+			"csrfToken":     s.csrfToken,
+			"evaluatedAt":   nowISO,
+			"gatewayAddr":   "127.0.0.1:8317",
+			"controlAddr":   "127.0.0.1:8318",
+			"upstreams": []map[string]any{
+				{"name": "cliproxy", "kind": "cliproxyapi", "origin": "http://127.0.0.1:8316"},
+				{"name": "ollama", "kind": "ollama", "origin": "http://127.0.0.1:11434"},
+			},
+			"pool":          d.Pool,
+			"availability":  d.Availability,
+			"resetWindows":  d.ResetWindows,
+			"cooldowns":     d.Cooldowns,
+			"clients":       d.ClientSum,
+			"clientPolicy":  d.ClientPols,
+			"clientRev":     d.ClientRev,
+			"ledger":        d.ClientLedger,
+			"activity":      d.Activity,
+			"ui":            uiBundle,
+		})
+		return
+	}
+
+	upstreams := []map[string]any{}
+	if s.router != nil {
+		for _, up := range s.router.All() {
+			upstreams = append(upstreams, map[string]any{
+				"name":   up.Name,
+				"kind":   up.Kind,
+				"origin": up.OriginLabel(),
+			})
+		}
+	}
+
+	var poolSnap pool.PoolSnapshot
+	var avail []pool.ModelAvailability
+	var resetWins []pool.ResetWindowNotice
+	if s.pool != nil {
+		poolSnap = s.pool.Snapshot()
+		avail = pool.ComputeAvailability(poolSnap.Accounts, now)
+		resetWins = pool.ComputeResetWindows(poolSnap.Accounts, poolSnap.Settings, now)
+	} else {
+		poolSnap = pool.PoolSnapshot{
+			Version:   1,
+			Service:   s.serviceName,
+			UpdatedAt: nowISO,
+			Settings:  pool.DefaultPolicySettings(),
+			Health:    pool.PoolHealth{Enabled: false},
+			Accounts:  []pool.AccountStatus{},
+		}
+		avail = []pool.ModelAvailability{}
+		resetWins = []pool.ResetWindowNotice{}
+	}
+
+	cds := []proxy.CooldownInfo{}
+	if s.cooldowns != nil {
+		cds = s.cooldowns.ListActive()
+	}
+
+	var clientSum []policy.ClientSummary
+	var clientPols policy.MutablePoliciesFile
+	var clientRev string
+	var ledger policy.LedgerSnapshot
+	if s.policies != nil {
+		clientSum = s.policies.ClientSummaries()
+		clientPols, clientRev, ledger = s.policies.Snapshot()
+	} else {
+		clientSum = []policy.ClientSummary{}
+	}
+
+	activity := []telemetry.ActivityEvent{}
+	if s.telemetry != nil {
+		activity = s.telemetry.Activity()
+	}
+
+	gwAddr := "127.0.0.1:8317"
+	ctrlAddr := "127.0.0.1:8318"
+	if s.fc != nil {
+		gwAddr = s.fc.Listeners.Local.Addr
+		if s.fc.Listeners.Control.Addr != "" {
+			ctrlAddr = s.fc.Listeners.Control.Addr
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"service":      s.serviceName,
+		"version":      proxy.Version,
+		"demo":         false,
+		"csrfToken":    s.csrfToken,
+		"evaluatedAt":  nowISO,
+		"gatewayAddr":  gwAddr,
+		"controlAddr":  ctrlAddr,
+		"upstreams":    upstreams,
+		"pool":         poolSnap,
+		"availability": avail,
+		"resetWindows": resetWins,
+		"cooldowns":    cds,
+		"clients":      clientSum,
+		"clientPolicy": clientPols,
+		"clientRev":    clientRev,
+		"ledger":       ledger,
+		"activity":     activity,
+		"ui":           uiBundle,
+	})
+}
+
+func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {
+	if s.demo {
+		d := s.demoFor(r)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"records":   d.Traffic,
+			"insights":  d.Insights,
+			"retention": map[string]any{"maxRecords": telemetry.MaxTrafficRecords},
+		})
+		return
+	}
+	records := []telemetry.RequestRecord{}
+	if s.telemetry != nil {
+		records = s.telemetry.Records()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"records":   records,
+		"insights":  telemetry.ComputeInsights(records),
+		"retention": map[string]any{"maxRecords": telemetry.MaxTrafficRecords},
+	})
+}
+
+func (s *Server) handleLimitsHistory(w http.ResponseWriter, r *http.Request) {
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	hours, _ := strconv.Atoi(r.URL.Query().Get("hours"))
+	if hours < 1 || hours > 168 {
+		hours = 24
+	}
+	if s.demo {
+		d := s.demoFor(r)
+		pts := d.HistoryByAcct[account]
+		if pts == nil {
+			pts = []pool.HistoryPoint{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"account": account, "hours": hours, "points": pts})
+		return
+	}
+	pts := []pool.HistoryPoint{}
+	if s.pool != nil {
+		pts = s.pool.History(account, hours)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"account": account, "hours": hours, "points": pts})
+}
+
+func (s *Server) handleAnonymizedSnapshot(w http.ResponseWriter, r *http.Request) {
+	now := s.nowFn()
+	var snap pool.PoolSnapshot
+	if s.demo {
+		snap = s.demoFor(r).Pool
+	} else if s.pool != nil {
+		snap = s.pool.Snapshot()
+	}
+	// Pseudonymize emails and account IDs for safe bug-report sharing.
+	safeAccounts := make([]map[string]any, 0, len(snap.Accounts))
+	for i, a := range snap.Accounts {
+		safeAccounts = append(safeAccounts, map[string]any{
+			"id":             fmt.Sprintf("%s-account-%d", a.Provider, i+1),
+			"provider":       a.Provider,
+			"email":          fmt.Sprintf("account-%d@example.test", i+1),
+			"state":          a.State,
+			"priority":       a.Priority,
+			"excludedModels": a.ExcludedModels,
+			"models":         a.Models,
+			"usage":          a.Usage,
+			"usageAt":        a.UsageAt,
+			"stale":          a.Stale,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":  1,
+		"at":       now.UTC().Format(time.RFC3339),
+		"settings": snap.Settings,
+		"accounts": safeAccounts,
+	})
+}
+
+func (s *Server) handlePolicyPreview(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Settings pool.PolicySettings `json:"settings"`
+	}
+	if err := readJSONBody(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if s.demo {
+		d := s.demoFor(r)
+		inputs := make([]pool.AccountInput, 0, len(d.Pool.Accounts))
+		for _, a := range d.Pool.Accounts {
+			now := s.nowFn()
+			inputs = append(inputs, pool.AccountInput{
+				Name: a.Name, DisplayName: a.DisplayName, Provider: a.Provider, Email: a.Email,
+				Models: a.Models, Usage: a.Usage, UsageAt: &now, LoginRejected: a.LoginRejected, Error: a.Error,
+			})
+		}
+		after := pool.Decide(inputs, body.Settings, s.nowFn())
+		changes := []pool.PolicyChange{}
+		for i, a := range d.Pool.Accounts {
+			for _, dec := range after {
+				if dec.Name == a.Name && (dec.Priority != a.Priority || len(dec.ExcludedModels) != len(a.ExcludedModels)) {
+					changes = append(changes, pool.PolicyChange{
+						Account: a.Name,
+						Before:  pool.Decision{Name: a.Name, Provider: a.Provider, State: a.State, Priority: a.Priority, ExcludedModels: a.ExcludedModels, Reason: a.Reason},
+						After:   dec,
+					})
+					_ = i
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, pool.PolicyPreview{Settings: body.Settings, Decisions: after, Changes: changes})
+		return
+	}
+	if s.pool == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pool controller is not enabled"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.pool.PreviewPolicy(body.Settings))
+}
+
+func (s *Server) handlePolicySave(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Settings pool.PolicySettings `json:"settings"`
+		Revision string              `json:"revision"`
+	}
+	if err := readJSONBody(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if s.demo {
+		s.demoMu.Lock()
+		cp := body.Settings
+		s.demoSettings = &cp
+		s.demoMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"settings": body.Settings, "revision": "demo-policy-updated"})
+		return
+	}
+	if s.pool == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pool controller is not enabled"})
+		return
+	}
+	newRev, err := s.pool.UpdateSettings(body.Settings, body.Revision)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "conflict") {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	if s.telemetry != nil {
+		s.telemetry.RecordActivity(telemetry.ActivityEvent{
+			Severity: "info", Category: "policy", Title: "Pool burn-order settings updated",
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"settings": body.Settings, "revision": newRev})
+}
+
+func (s *Server) handleClientsGet(w http.ResponseWriter, r *http.Request) {
+	if s.demo {
+		d := s.demoFor(r)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"clients":  d.ClientSum,
+			"policies": d.ClientPols,
+			"revision": d.ClientRev,
+			"ledger":   d.ClientLedger,
+		})
+		return
+	}
+	if s.policies == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"clients": []any{}, "revision": ""})
+		return
+	}
+	pols, rev, ledger := s.policies.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"clients":  s.policies.ClientSummaries(),
+		"policies": pols,
+		"revision": rev,
+		"ledger":   ledger,
+	})
+}
+
+func (s *Server) handleClientsSave(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Policies policy.MutablePoliciesFile `json:"policies"`
+		Revision string                     `json:"revision"`
+	}
+	if err := readJSONBody(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if s.demo {
+		s.demoMu.Lock()
+		cp := body.Policies
+		s.demoClients = &cp
+		s.demoMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"policies": body.Policies, "revision": "demo-clients-updated"})
+		return
+	}
+	if s.policies == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "client policy manager unavailable"})
+		return
+	}
+	newRev, err := s.policies.ApplyMutablePolicies(body.Policies, body.Revision)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "conflict") {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	if s.telemetry != nil {
+		s.telemetry.RecordActivity(telemetry.ActivityEvent{
+			Severity: "info", Category: "client", Title: "Client resource policies saved",
+		})
+	}
+	pols, _, ledger := s.policies.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]any{"policies": pols, "revision": newRev, "ledger": ledger})
+}
+
+func (s *Server) handleUIConfigGet(w http.ResponseWriter, _ *http.Request) {
+	if s.ui == nil {
+		writeJSON(w, http.StatusOK, ui.OverrideBundle{Layout: ui.DefaultLayout()})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.ui.LoadOverrides())
+}
+
+func (s *Server) handleUIConfigSave(w http.ResponseWriter, r *http.Request) {
+	if s.ui == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "UI manager unavailable"})
+		return
+	}
+	var body struct {
+		Layout    *ui.LayoutConfig `json:"layout,omitempty"`
+		ThemeCSS  *string          `json:"themeCss,omitempty"`
+		CustomCSS *string          `json:"customCss,omitempty"`
+	}
+	if err := readJSONBody(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	bundle, err := s.ui.SaveOverrides(body.Layout, body.ThemeCSS, body.CustomCSS)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, bundle)
+}
+
+func readJSONBody(r *http.Request, dst any) error {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxControlBodyBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxControlBodyBytes {
+		return fmt.Errorf("request body exceeds %d bytes", maxControlBodyBytes)
+	}
+	return json.Unmarshal(raw, dst)
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}

@@ -1,9 +1,10 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,99 +12,147 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/router"
+	"github.com/kylebegeman/conduit/internal/telemetry"
 )
 
 // Version is stamped at build time via -ldflags when cutting a release.
-var Version = "0.2.0"
+var Version = "0.3.0-dev"
 
-// Server implements a lightweight, open-source, localhost-first OpenAI and
-// Anthropic-compatible AI proxy gateway with CORS + Private Network Access,
-// session affinity, structured cooldown reporting, and zero body logging.
+var geminiPathRe = regexp.MustCompile(`^/v1beta/models/(gemini-[a-zA-Z0-9._-]{1,120}):(generateContent|streamGenerateContent|countTokens)$`)
+
+// GatewayOptions configures a full multi-upstream, multi-client Conduit proxy listener.
+type GatewayOptions struct {
+	Config         *config.FileConfig
+	Router         *router.Router
+	Policies       *policy.Manager
+	Cooldowns      *CooldownTracker
+	Telemetry      *telemetry.Store
+	Logger         *slog.Logger
+	AllowedOrigins []string
+	RequireAuth    bool
+	Restricted     bool
+	MaxBodyBytes   int64
+}
+
+// Server implements Conduit's multi-upstream, multi-client AI proxy gateway
+// with CORS + Private Network Access, WebSockets, client budgets, structured
+// cooldowns, and zero body logging.
 type Server struct {
-	cfg       config.Config
-	client    *http.Client
-	cors      CORSConfig
-	cooldowns *CooldownTracker
-	log       *slog.Logger
-	handler   http.Handler
+	fc              *config.FileConfig
+	router          *router.Router
+	policies        *policy.Manager
+	telemetry       *telemetry.Store
+	client          *http.Client // primary upstream client (retained for compatibility & tests)
+	cors            CORSConfig
+	cooldowns       *CooldownTracker
+	log             *slog.Logger
+	handler         http.Handler
+	requireAuthFlag bool
+	restricted      bool
+	maxBodyBytes    int64
 }
 
-func effectivePort(u *url.URL) string {
-	if port := u.Port(); port != "" {
-		return port
-	}
-	if u.Scheme == "https" {
-		return "443"
-	}
-	return "80"
-}
-
+// NewServer constructs a backwards-compatible single-upstream Conduit gateway
+// from a flat Config (preserving all v0.2.0 env/flag semantics and unit tests).
 func NewServer(cfg config.Config, client *http.Client, log *slog.Logger) (*Server, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	if client == nil {
-		client = &http.Client{Timeout: cfg.RequestTimeout}
-	}
-	// A provider credential and the request body belong only to this upstream.
-	upstream, err := url.Parse(cfg.UpstreamURL)
+	fc := config.FromSimpleConfig(cfg)
+	rtr, err := router.New(context.Background(), fc, client)
 	if err != nil {
 		return nil, err
 	}
-	upstreamClient := *client
-	upstreamClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		// Relative redirect locations inherit the configured URL's user information.
-		redirectUser := req.URL.User
-		changedUser := redirectUser != nil && (upstream.User == nil || *redirectUser != *upstream.User)
-		if req.URL.Scheme != upstream.Scheme || !strings.EqualFold(req.URL.Hostname(), upstream.Hostname()) ||
-			effectivePort(req.URL) != effectivePort(upstream) || changedUser {
-			return errors.New("upstream redirect changed origin or credentials")
-		}
-		if len(via) >= 10 {
-			return errors.New("too many upstream redirects")
-		}
-		if client.CheckRedirect != nil {
-			return client.CheckRedirect(req, via)
-		}
-		return nil
+	mgr, err := policy.NewManager(context.Background(), fc, nil)
+	if err != nil {
+		return nil, err
 	}
-	if log == nil {
-		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	return NewGateway(GatewayOptions{
+		Config:         fc,
+		Router:         rtr,
+		Policies:       mgr,
+		Cooldowns:      NewCooldownTracker(nil),
+		Logger:         log,
+		AllowedOrigins: fc.Listeners.Local.CORS.AllowedOrigins,
+		RequireAuth:    fc.Listeners.Local.RequireAuth,
+		MaxBodyBytes:   fc.Listeners.Local.MaxBodyBytes,
+	})
+}
+
+// NewGateway constructs a full Conduit inference listener from GatewayOptions.
+func NewGateway(opts GatewayOptions) (*Server, error) {
+	if opts.Config == nil || opts.Router == nil {
+		return nil, errors.New("gateway requires Config and Router")
 	}
-	if cfg.MaxBodyBytes <= 0 {
-		cfg.MaxBodyBytes = 16 << 20
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	if cfg.DefaultCooldown <= 0 {
-		cfg.DefaultCooldown = 30 * time.Second
+	cooldowns := opts.Cooldowns
+	if cooldowns == nil {
+		cooldowns = NewCooldownTracker(nil)
+	}
+	maxBody := opts.MaxBodyBytes
+	if maxBody <= 0 {
+		maxBody = opts.Config.Listeners.Local.MaxBodyBytes
+	}
+	if maxBody <= 0 {
+		maxBody = 16 << 20
+	}
+
+	var defaultClient *http.Client
+	if def := opts.Router.Default(); def != nil {
+		defaultClient = def.Client
 	}
 
 	s := &Server{
-		cfg:       cfg,
-		client:    &upstreamClient,
-		cors:      NewCORSConfig(cfg.AllowedOrigins),
-		cooldowns: NewCooldownTracker(nil),
-		log:       log,
+		fc:              opts.Config,
+		router:          opts.Router,
+		policies:        opts.Policies,
+		telemetry:       opts.Telemetry,
+		client:          defaultClient,
+		cors:            NewCORSConfig(opts.AllowedOrigins),
+		cooldowns:       cooldowns,
+		log:             logger,
+		requireAuthFlag: opts.RequireAuth,
+		restricted:      opts.Restricted,
+		maxBodyBytes:    maxBody,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
-	mux.HandleFunc("GET /v1/models", s.requireAuth(s.handleModels))
-	mux.HandleFunc("POST /v1/responses", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		s.handleInference(w, r, "/responses")
+	mux.HandleFunc("GET /v1/models", s.withAuth("models", s.handleModels))
+	mux.HandleFunc("GET /v1/responses", s.withAuth("responses", func(w http.ResponseWriter, r *http.Request, cl *policy.Client) {
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			s.handleResponsesWS(w, r, cl)
+			return
+		}
+		writeJSON(w, http.StatusUpgradeRequired, map[string]any{
+			"error": map[string]any{"message": "GET /v1/responses requires a WebSocket upgrade.", "type": "invalid_request_error"},
+		})
 	}))
-	mux.HandleFunc("POST /v1/chat/completions", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		s.handleInference(w, r, "/chat/completions")
+	mux.HandleFunc("POST /v1/responses", s.withAuth("responses", func(w http.ResponseWriter, r *http.Request, cl *policy.Client) {
+		s.handleInference(w, r, cl, "responses", "/responses")
 	}))
-	mux.HandleFunc("POST /v1/messages", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		s.handleInference(w, r, "/messages")
+	mux.HandleFunc("POST /v1/chat/completions", s.withAuth("chat", func(w http.ResponseWriter, r *http.Request, cl *policy.Client) {
+		s.handleInference(w, r, cl, "chat", "/chat/completions")
 	}))
+	mux.HandleFunc("POST /v1/messages", s.withAuth("messages", func(w http.ResponseWriter, r *http.Request, cl *policy.Client) {
+		s.handleInference(w, r, cl, "messages", "/messages")
+	}))
+	mux.HandleFunc("POST /v1/messages/count_tokens", s.withAuth("messages_count", func(w http.ResponseWriter, r *http.Request, cl *policy.Client) {
+		s.handleInference(w, r, cl, "messages_count", "/messages/count_tokens")
+	}))
+	mux.HandleFunc("POST /v1beta/models/{spec}", s.withAuth("gemini", s.handleGemini))
 
 	s.handler = s.cors.Wrap(s.logMiddleware(mux))
 	return s, nil
@@ -113,14 +162,49 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
 }
 
-func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+type authedHandler func(http.ResponseWriter, *http.Request, *policy.Client)
+
+func (s *Server) withAuth(route string, next authedHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.ClientAPIKey == "" {
-			next(w, r)
+		isGemini := route == "gemini"
+		isClaude := route == "messages" || route == "messages_count"
+
+		// Enforce exact query boundaries on restricted listeners.
+		if s.restricted && r.URL.RawQuery != "" {
+			allowedQuery := (isClaude && r.URL.RawQuery == "beta=true") || (isGemini && r.URL.RawQuery == "alt=sse")
+			if !allowedQuery {
+				writeJSON(w, http.StatusNotFound, map[string]any{
+					"error": map[string]any{"message": "Route not found.", "type": "not_found"},
+				})
+				return
+			}
+		}
+
+		needAuth := s.requireAuthFlag || (s.policies != nil && s.policies.HasAuthClients() && s.policies.DefaultClient() == nil)
+		token, conflict := extractClientToken(r, isGemini)
+		if conflict {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error": map[string]any{"message": "Conflicting authentication headers.", "type": "authentication_error"},
+			})
 			return
 		}
-		provided := extractClientToken(r)
-		if len(provided) == 0 || subtle.ConstantTimeCompare([]byte(provided), []byte(s.cfg.ClientAPIKey)) != 1 {
+
+		var cl *policy.Client
+		if s.policies != nil && token != "" {
+			if matched, ok := s.policies.Authenticate(token); ok {
+				cl = matched
+			} else if needAuth {
+				s.recordRefusal(time.Now(), r, "unknown", "", "", "http", "", http.StatusUnauthorized, "authentication")
+				writeJSON(w, http.StatusUnauthorized, map[string]any{
+					"error": map[string]any{
+						"message": "Invalid or missing proxy API key.",
+						"type":    "authentication_error",
+					},
+				})
+				return
+			}
+		} else if needAuth {
+			s.recordRefusal(time.Now(), r, "unknown", "", "", "http", "", http.StatusUnauthorized, "authentication")
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"error": map[string]any{
 					"message": "Invalid or missing proxy API key.",
@@ -128,20 +212,40 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 				},
 			})
 			return
+		} else if s.policies != nil {
+			cl = s.policies.DefaultClient()
 		}
-		next(w, r)
+
+		if cl != nil && !cl.AllowsRoute(route) {
+			s.recordRefusal(time.Now(), r, cl.Name, extractDevice(r, cl), extractThreadKey(r, cl), "http", "", http.StatusNotFound, "policy")
+			writeJSON(w, http.StatusNotFound, map[string]any{
+				"error": map[string]any{"message": "Route is not permitted for this client.", "type": "not_found"},
+			})
+			return
+		}
+
+		next(w, r, cl)
 	}
 }
 
-func extractClientToken(r *http.Request) string {
+func extractClientToken(r *http.Request, isGemini bool) (token string, conflict bool) {
+	var bearer string
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
-		return strings.TrimSpace(auth[7:])
+		bearer = strings.TrimSpace(auth[7:])
 	}
-	if key := strings.TrimSpace(r.Header.Get("X-API-Key")); key != "" {
-		return key
+	altHeader := "X-API-Key"
+	if isGemini {
+		altHeader = "x-goog-api-key"
 	}
-	return ""
+	altKey := strings.TrimSpace(r.Header.Get(altHeader))
+	if bearer != "" && altKey != "" && bearer != altKey {
+		return "", true
+	}
+	if bearer != "" {
+		return bearer, false
+	}
+	return altKey, false
 }
 
 type statusRecorder struct {
@@ -160,8 +264,11 @@ func (sr *statusRecorder) Flush() {
 	}
 }
 
-// logMiddleware records the standard method, registered route, response status,
-// duration, aborts, and a short hash of the optional session tag.
+// Unwrap supports http.ResponseController (e.g., WebSocket hijack & write deadlines).
+func (sr *statusRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
+}
+
 func (s *Server) logMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -203,18 +310,38 @@ func (s *Server) logRequest(r *http.Request, status int, duration time.Duration,
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	parsed, _ := url.Parse(s.cfg.UpstreamURL)
 	upstreamHost := ""
-	if parsed != nil {
-		upstreamHost = parsed.Scheme + "://" + parsed.Host
+	if def := s.router.Default(); def != nil {
+		upstreamHost = def.OriginLabel()
+	}
+	upstreams := make([]map[string]any, 0)
+	for _, up := range s.router.All() {
+		upstreams = append(upstreams, map[string]any{
+			"name":   up.Name,
+			"kind":   up.Kind,
+			"origin": up.OriginLabel(),
+		})
+	}
+	activeReqs := 0
+	draining := false
+	authRequired := s.requireAuthFlag
+	if s.policies != nil {
+		activeReqs = s.policies.ActiveRequests()
+		draining = s.policies.IsDraining()
+		if s.policies.HasAuthClients() && s.policies.DefaultClient() == nil {
+			authRequired = true
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":              true,
+		"ok":              !draining,
 		"service":         "conduit",
 		"version":         Version,
 		"upstreamHost":    upstreamHost,
-		"authRequired":    s.cfg.ClientAPIKey != "",
+		"upstreams":       upstreams,
+		"authRequired":    authRequired,
 		"activeCooldowns": s.cooldowns.ActiveCount(),
+		"activeRequests":  activeReqs,
+		"draining":        draining,
 	})
 }
 
@@ -224,15 +351,45 @@ type modelEntry struct {
 	OwnedBy string `json:"owned_by,omitempty"`
 }
 
-func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
-	seen := make(map[string]modelEntry)
-	for _, m := range s.cfg.StaticModels {
-		seen[m] = modelEntry{ID: m, Object: "model", OwnedBy: "configured"}
+func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, client *policy.Client) {
+	// Constrained clients with explicit allowedModels receive their exact live
+	// allowlist locally without probing upstreams.
+	if client != nil && client.AllowedModels != nil {
+		list := make([]modelEntry, 0, len(*client.AllowedModels))
+		for _, id := range *client.AllowedModels {
+			list = append(list, modelEntry{ID: id, Object: "model", OwnedBy: ownerFromModelID(id)})
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+		writeJSON(w, http.StatusOK, map[string]any{
+			"object": "list",
+			"data":   list,
+		})
+		return
 	}
 
-	if err := s.addUpstreamModels(r, seen); err != nil && len(seen) == 0 {
+	seen := make(map[string]modelEntry)
+	upstreams := s.router.All()
+	for _, up := range upstreams {
+		for _, m := range up.StaticModels {
+			seen[m] = modelEntry{ID: m, Object: "model", OwnedBy: "configured"}
+		}
+	}
+
+	var firstErr error
+	succeededAny := false
+	for _, up := range upstreams {
+		if err := s.addUpstreamModels(r, up, client, seen); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			succeededAny = true
+		}
+	}
+
+	if !succeededAny && len(seen) == 0 && firstErr != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
-			"error": map[string]any{"type": "model_discovery_error", "message": err.Error()},
+			"error": map[string]any{"type": "model_discovery_error", "message": firstErr.Error()},
 		})
 		return
 	}
@@ -249,13 +406,29 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) addUpstreamModels(r *http.Request, seen map[string]modelEntry) error {
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, s.cfg.UpstreamURL+"/models", nil)
+func ownerFromModelID(id string) string {
+	lower := strings.ToLower(id)
+	switch {
+	case strings.HasPrefix(lower, "gpt-"):
+		return "openai"
+	case strings.HasPrefix(lower, "claude-"):
+		return "anthropic"
+	case strings.HasPrefix(lower, "gemini-"):
+		return "google"
+	case strings.HasPrefix(lower, "grok-"):
+		return "xai"
+	default:
+		return "configured"
+	}
+}
+
+func (s *Server) addUpstreamModels(r *http.Request, up *router.Upstream, client *policy.Client, seen map[string]modelEntry) error {
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, up.V1URL("/models"), nil)
 	if err != nil {
 		return errors.New("Could not construct the upstream model discovery request.")
 	}
-	s.applyUpstreamHeaders(req, r, false)
-	resp, err := s.client.Do(req)
+	s.applyUpstreamHeaders(req, r, up, client, false, false)
+	resp, err := up.Client.Do(req)
 	if err != nil {
 		return errors.New("Could not reach the upstream model catalog. Check your model runner and upstream URL.")
 	}
@@ -280,7 +453,7 @@ func (s *Server) addUpstreamModels(r *http.Request, seen map[string]modelEntry) 
 		if id := strings.TrimSpace(item.ID); id != "" {
 			owner := item.OwnedBy
 			if owner == "" {
-				owner = "upstream"
+				owner = up.Name
 			}
 			seen[id] = modelEntry{ID: id, Object: "model", OwnedBy: owner}
 		}
@@ -291,55 +464,156 @@ func (s *Server) addUpstreamModels(r *http.Request, seen map[string]modelEntry) 
 			id = strings.TrimSpace(item.Name)
 		}
 		if id != "" {
-			seen[id] = modelEntry{ID: id, Object: "model", OwnedBy: "upstream"}
+			seen[id] = modelEntry{ID: id, Object: "model", OwnedBy: up.Name}
 		}
 	}
 	return nil
 }
 
-func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, upstreamSuffix string) {
-	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, s.cfg.MaxBodyBytes+1))
+func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request, client *policy.Client) {
+	matches := geminiPathRe.FindStringSubmatch(r.URL.Path)
+	if len(matches) != 3 {
+		writeJSON(w, http.StatusNotFound, map[string]any{
+			"error": map[string]any{"message": "Invalid Gemini model path.", "type": "not_found"},
+		})
+		return
+	}
+	modelID := matches[1]
+	if client != nil {
+		if _, rErr := client.ValidateModel(modelID); rErr != nil {
+			s.recordRefusal(time.Now(), r, client.Name, extractDevice(r, client), extractThreadKey(r, client), "http", modelID, rErr.HTTPStatus, rErr.Reason)
+			writeJSON(w, rErr.HTTPStatus, map[string]any{
+				"error": map[string]any{"message": rErr.Message, "type": rErr.Type},
+			})
+			return
+		}
+	}
+	s.dispatchHTTP(w, r, client, "gemini", modelID, r.URL.RequestURI(), true)
+}
+
+func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, client *policy.Client, routeName, upstreamSuffix string) {
+	if r.URL.RawQuery == "beta=true" && (routeName == "messages" || routeName == "messages_count") {
+		upstreamSuffix += "?beta=true"
+	}
+	s.dispatchHTTP(w, r, client, routeName, "", upstreamSuffix, false)
+}
+
+func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *policy.Client, routeName, presetModel, upstreamTarget string, rootRelative bool) {
+	start := time.Now()
+	clientName := clientLabel(client)
+	device := extractDevice(r, client)
+	threadKey := extractThreadKey(r, client)
+
+	maxBody := s.maxBodyBytes
+	if client != nil && client.MaxBodyBytes > 0 && client.MaxBodyBytes < maxBody {
+		maxBody = client.MaxBodyBytes
+	}
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"error": map[string]any{"message": "Could not read request body.", "type": "invalid_request_error"},
 		})
 		return
 	}
-	if int64(len(bodyBytes)) > s.cfg.MaxBodyBytes {
+	if int64(len(bodyBytes)) > maxBody {
+		s.recordRefusal(start, r, clientName, device, threadKey, "http", presetModel, http.StatusRequestEntityTooLarge, "policy")
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
 			"error": map[string]any{"message": "Request payload exceeds proxy size limit.", "type": "invalid_request_error"},
 		})
 		return
 	}
 
-	var envelope struct {
-		Model string `json:"model"`
+	forwardBody := bodyBytes
+	modelKey := presetModel
+	if !rootRelative {
+		var rErr *policy.RefusalError
+		forwardBody, modelKey, rErr = client.ProcessJSONBody(bodyBytes, routeName)
+		if rErr != nil {
+			s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, rErr.HTTPStatus, rErr.Reason)
+			writeJSON(w, rErr.HTTPStatus, map[string]any{
+				"error": map[string]any{"message": rErr.Message, "type": rErr.Type},
+			})
+			return
+		}
 	}
-	_ = json.Unmarshal(bodyBytes, &envelope)
-	modelKey := envelope.Model
 
 	// Enforce active cooldown immediately without hammering upstream or falling
 	// back silently to another paid provider.
 	if active, retrySec, until, reason := s.cooldowns.Active(modelKey); active {
+		s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, http.StatusTooManyRequests, "cooldown")
 		writeCooldownError(w, retrySec, until, reason)
 		return
 	}
 
-	targetURL := s.cfg.UpstreamURL + upstreamSuffix
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
+	// Enforce concurrency limits, interactive slot reservations, and UTC daily budgets.
+	var lease *policy.Lease
+	if s.policies != nil {
+		// Conservative pre-attempt reservation when token budgets are enabled.
+		var reserve int64
+		if client != nil && client.TokensPerDay > 0 {
+			reserve = 100_000
+		}
+		var rErr *policy.RefusalError
+		lease, rErr = s.policies.Admit(client, reserve)
+		if rErr != nil {
+			s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, rErr.HTTPStatus, rErr.Reason)
+			writeJSON(w, rErr.HTTPStatus, map[string]any{
+				"error": map[string]any{"message": rErr.Message, "type": rErr.Type},
+			})
+			return
+		}
+		defer func() {
+			if lease != nil {
+				lease.Settle(nil, false)
+			}
+		}()
+	}
+
+	up, err := s.router.Resolve(modelKey)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": map[string]any{"message": "No configured upstream matches the requested model.", "type": "proxy_error"},
+		})
+		return
+	}
+
+	targetURL := up.V1URL(upstreamTarget)
+	if rootRelative {
+		targetURL = up.RootURL(upstreamTarget)
+	}
+
+	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, targetURL, bytes.NewReader(forwardBody))
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error": map[string]any{"message": "Could not construct upstream request.", "type": "proxy_error"},
 		})
 		return
 	}
-	s.applyUpstreamHeaders(upReq, r, true)
+	s.applyUpstreamHeaders(upReq, r, up, client, true, rootRelative)
 
-	resp, err := s.client.Do(upReq)
+	resp, err := up.Client.Do(upReq)
 	if err != nil {
+		s.recordTelemetry(telemetry.RequestRecord{
+			StartedAt:   start.UTC().Format(time.RFC3339),
+			CompletedAt: time.Now().UTC().Format(time.RFC3339),
+			LatencyMs:   time.Since(start).Milliseconds(),
+			Client:      clientName,
+			Device:      device,
+			ThreadKey:   threadKey,
+			Method:      r.Method,
+			Route:       registeredRouteLabel(r),
+			Transport:   "http",
+			Upstream:    up.Name,
+			Model:       modelKey,
+			Status:      "failed",
+			HTTPStatus:  http.StatusBadGateway,
+			Reason:      "upstream",
+			Attempts:    1,
+		})
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error": map[string]any{
-				"message": "Upstream AI server is unreachable. Verify your local model runner or proxy URL is online.",
+				"message": "Upstream AI server is unreachable. Verify your model runner or proxy URL is online.",
 				"type":    "upstream_unreachable",
 			},
 		})
@@ -351,29 +625,115 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, upstrea
 		retrySec, until := s.cooldowns.Record(
 			modelKey,
 			resp.Header.Get("Retry-After"),
-			s.cfg.DefaultCooldown,
+			s.fc.Cooldowns.Default.Duration,
 			fmt.Sprintf("Upstream returned HTTP %d", resp.StatusCode),
 		)
 		w.Header().Set("Retry-After", strconv.Itoa(retrySec))
 		w.Header().Set("X-Conduit-Cooldown-Until", until.UTC().Format(time.RFC3339))
+		if s.telemetry != nil {
+			s.telemetry.RecordActivity(telemetry.ActivityEvent{
+				Severity: "warn",
+				Category: "cooldown",
+				Title:    fmt.Sprintf("Model %s entered cooldown (%ds)", modelKey, retrySec),
+				Detail:   fmt.Sprintf("Upstream %s returned HTTP %d", up.Name, resp.StatusCode),
+				Model:    modelKey,
+				Upstream: up.Name,
+			})
+		}
 	}
 
 	if session := strings.TrimSpace(r.Header.Get("X-Conduit-Session")); session != "" {
 		w.Header().Set("X-Conduit-Session", session)
 	}
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
+	ct := resp.Header.Get("Content-Type")
+	if ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+	isSSE := strings.Contains(strings.ToLower(ct), "text/event-stream")
+	if isSSE {
 		w.Header().Set("X-Accel-Buffering", "no")
 	}
 
 	w.WriteHeader(resp.StatusCode)
-	streamBody(w, resp.Body)
+
+	var usage telemetry.TokenUsage
+	aborted := false
+	if isSSE {
+		aborted = streamBodyWithUsage(w, resp.Body, &usage)
+	} else {
+		aborted = copyJSONWithUsage(w, resp.Body, &usage)
+	}
+
+	succeeded := !aborted && resp.StatusCode >= 200 && resp.StatusCode < 300
+	if lease != nil {
+		lease.Settle(usage.Total(), succeeded)
+		lease = nil
+	}
+
+	recStatus := "success"
+	recReason := "none"
+	if aborted {
+		recStatus = "aborted"
+		recReason = "aborted"
+	} else if resp.StatusCode == http.StatusTooManyRequests {
+		recStatus = "failed"
+		recReason = "rate-limit"
+	} else if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		recStatus = "failed"
+		recReason = "authentication"
+	} else if resp.StatusCode >= 400 {
+		recStatus = "failed"
+		recReason = "upstream"
+	}
+
+	attemptStatus := "success"
+	if recStatus != "success" {
+		attemptStatus = "failed"
+	}
+
+	s.recordTelemetry(telemetry.RequestRecord{
+		StartedAt:        start.UTC().Format(time.RFC3339),
+		CompletedAt:      time.Now().UTC().Format(time.RFC3339),
+		LatencyMs:        time.Since(start).Milliseconds(),
+		Client:           clientName,
+		Device:           device,
+		ThreadKey:        threadKey,
+		Method:           r.Method,
+		Route:            registeredRouteLabel(r),
+		Transport:        "http",
+		Upstream:         up.Name,
+		Model:            modelKey,
+		Status:           recStatus,
+		HTTPStatus:       resp.StatusCode,
+		Reason:           recReason,
+		Attempts:         1,
+		InputTokens:      usage.InputTokens,
+		OutputTokens:     usage.OutputTokens,
+		CacheReadTokens:  usage.CacheReadTokens,
+		CacheWriteTokens: usage.CacheWriteTokens,
+		RouteAttempts: []telemetry.RouteAttempt{
+			{
+				Upstream:         up.Name,
+				Status:           attemptStatus,
+				Transport:        "http",
+				Reason:           recReason,
+				HTTPStatus:       resp.StatusCode,
+				LatencyMs:        time.Since(start).Milliseconds(),
+				InputTokens:      usage.InputTokens,
+				OutputTokens:     usage.OutputTokens,
+				CacheReadTokens:  usage.CacheReadTokens,
+				CacheWriteTokens: usage.CacheWriteTokens,
+			},
+		},
+	})
+
+	if aborted {
+		panic(http.ErrAbortHandler)
+	}
 }
 
-func (s *Server) applyUpstreamHeaders(upReq, incoming *http.Request, hasJSONBody bool) {
+func (s *Server) applyUpstreamHeaders(upReq, incoming *http.Request, up *router.Upstream, client *policy.Client, hasJSONBody, isGemini bool) {
 	if hasJSONBody {
 		ct := incoming.Header.Get("Content-Type")
 		if ct == "" {
@@ -384,37 +744,82 @@ func (s *Server) applyUpstreamHeaders(upReq, incoming *http.Request, hasJSONBody
 	if accept := incoming.Header.Get("Accept"); accept != "" {
 		upReq.Header.Set("Accept", accept)
 	}
-	if session := strings.TrimSpace(incoming.Header.Get("X-Conduit-Session")); session != "" {
-		upReq.Header.Set("X-Conduit-Session", session)
+
+	// Forward safe protocol & session headers; never forward x-forwarded-*,
+	// forwarded, x-switchboard-*, x-conduit-device, or x-loom-thread-id.
+	safeHeaders := []string{
+		"X-Conduit-Session",
+		"anthropic-version",
+		"anthropic-beta",
+		"anthropic-dangerous-direct-browser-access",
+		"x-app",
+		"x-claude-code-session-id",
+		"openai-beta",
+		"originator",
+		"session_id",
+		"conversation_id",
+		"user-agent",
 	}
-	if anthropicVersion := strings.TrimSpace(incoming.Header.Get("anthropic-version")); anthropicVersion != "" {
-		upReq.Header.Set("anthropic-version", anthropicVersion)
+	for _, h := range safeHeaders {
+		if v := strings.TrimSpace(incoming.Header.Get(h)); v != "" {
+			// Constrained non-interactive app clients don't pass session hierarchy headers.
+			if client != nil && !client.Interactive && (h == "x-claude-code-session-id" || h == "session_id" || h == "conversation_id") {
+				continue
+			}
+			upReq.Header.Set(h, v)
+		}
+	}
+	for name, vals := range incoming.Header {
+		if strings.HasPrefix(strings.ToLower(name), "x-stainless-") && len(vals) > 0 {
+			upReq.Header.Set(name, vals[0])
+		}
 	}
 
-	if s.cfg.UpstreamAPIKey != "" {
-		upReq.Header.Set("Authorization", "Bearer "+s.cfg.UpstreamAPIKey)
-		if strings.HasSuffix(upReq.URL.Path, "/messages") || upReq.Header.Get("anthropic-version") != "" {
-			upReq.Header.Set("x-api-key", s.cfg.UpstreamAPIKey)
+	// Resolve outbound upstream credential (client override -> upstream config -> passthrough when auth disabled).
+	outKey := ""
+	if client != nil && client.UpstreamKey != "" {
+		outKey = client.UpstreamKey
+	} else if up != nil && up.APIKey != "" {
+		outKey = up.APIKey
+	}
+
+	if outKey != "" {
+		upReq.Header.Set("Authorization", "Bearer "+outKey)
+		if !isGemini && (strings.HasSuffix(upReq.URL.Path, "/messages") ||
+			strings.HasSuffix(upReq.URL.Path, "/messages/count_tokens") ||
+			upReq.Header.Get("anthropic-version") != "") {
+			upReq.Header.Set("x-api-key", outKey)
 		}
-	} else if s.cfg.ClientAPIKey == "" {
-		// Only pass client Authorization through when proxy auth is disabled.
+	} else if !s.requireAuthFlag && (s.policies == nil || !s.policies.HasAuthClients()) {
 		if auth := strings.TrimSpace(incoming.Header.Get("Authorization")); auth != "" {
 			upReq.Header.Set("Authorization", auth)
 		}
 		if xKey := strings.TrimSpace(incoming.Header.Get("x-api-key")); xKey != "" {
 			upReq.Header.Set("x-api-key", xKey)
 		}
+		if isGemini {
+			if gKey := strings.TrimSpace(incoming.Header.Get("x-goog-api-key")); gKey != "" {
+				upReq.Header.Set("x-goog-api-key", gKey)
+			}
+		}
 	}
 }
 
-func streamBody(w http.ResponseWriter, src io.Reader) {
+// streamBodyWithUsage streams SSE bytes token-by-token with zero buffering while
+// opportunistically extracting numeric usage counters from "data: {...}" lines.
+// Returns true if the upstream read aborted prematurely (not io.EOF).
+func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage) bool {
 	flusher, canFlush := w.(http.Flusher)
-	buf := make([]byte, 8192)
+	reader := bufio.NewReaderSize(src, 8192)
 	for {
-		n, err := src.Read(buf)
-		if n > 0 {
-			if _, wErr := w.Write(buf[:n]); wErr != nil {
-				return
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			if bytes.HasPrefix(line, []byte("data:")) && bytes.Contains(line, []byte("usage")) {
+				payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
+				telemetry.ExtractUsageFromJSON(payload, usage)
+			}
+			if _, wErr := w.Write(line); wErr != nil {
+				return false
 			}
 			if canFlush {
 				flusher.Flush()
@@ -422,13 +827,105 @@ func streamBody(w http.ResponseWriter, src io.Reader) {
 		}
 		if err != nil {
 			if err != io.EOF {
-				// Headers may already be on the wire. Abort the response so the
-				// client sees the interrupted stream and can retry.
-				panic(http.ErrAbortHandler)
+				return true
 			}
-			return
+			return false
 		}
 	}
+}
+
+func copyJSONWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage) bool {
+	flusher, canFlush := w.(http.Flusher)
+	buf := make([]byte, 8192)
+	// Keep only a bounded transient buffer (<= 256 KiB) strictly in-memory for
+	// JSON usage extraction; never logged or stored.
+	var sniff bytes.Buffer
+	const maxSniff = 256 << 10
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			if sniff.Len()+n <= maxSniff {
+				sniff.Write(buf[:n])
+			}
+			if _, wErr := w.Write(buf[:n]); wErr != nil {
+				return false
+			}
+			if canFlush {
+				flusher.Flush()
+			}
+		}
+		if err != nil {
+			if err != io.EOF {
+				return true
+			}
+			if sniff.Len() > 0 && sniff.Len() <= maxSniff {
+				telemetry.ExtractUsageFromJSON(sniff.Bytes(), usage)
+			}
+			return false
+		}
+	}
+}
+
+func (s *Server) recordTelemetry(rec telemetry.RequestRecord) {
+	if s.telemetry != nil {
+		s.telemetry.RecordRequest(rec)
+	}
+}
+
+func (s *Server) recordRefusal(start time.Time, r *http.Request, clientName, device, threadKey, transport, model string, httpStatus int, reason string) {
+	s.recordTelemetry(telemetry.RequestRecord{
+		StartedAt:   start.UTC().Format(time.RFC3339),
+		CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		LatencyMs:   time.Since(start).Milliseconds(),
+		Client:      clientName,
+		Device:      device,
+		ThreadKey:   threadKey,
+		Method:      r.Method,
+		Route:       registeredRouteLabel(r),
+		Transport:   transport,
+		Model:       model,
+		Status:      "refused",
+		HTTPStatus:  httpStatus,
+		Reason:      reason,
+		Attempts:    0,
+	})
+}
+
+func clientLabel(c *policy.Client) string {
+	if c == nil || c.Name == "" {
+		return "local"
+	}
+	return c.Name
+}
+
+func extractDevice(r *http.Request, c *policy.Client) string {
+	if c != nil && !c.AllowDeviceHeader {
+		return ""
+	}
+	raw := r.Header.Get("X-Conduit-Device")
+	if raw == "" {
+		raw = r.Header.Get("X-Switchboard-Device")
+	}
+	return policy.SanitizeDevice(raw)
+}
+
+func extractThreadKey(r *http.Request, c *policy.Client) string {
+	if c != nil && !c.AllowThreadHeader {
+		return ""
+	}
+	for _, h := range []string{"X-Loom-Thread-Id", "X-Conduit-Session", "x-claude-code-session-id", "session_id", "conversation_id"} {
+		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
+			return telemetry.HashThreadKey(v)
+		}
+	}
+	return ""
+}
+
+func registeredRouteLabel(r *http.Request) string {
+	if _, route, ok := strings.Cut(r.Pattern, " "); ok && !strings.HasPrefix(r.Pattern, "/") {
+		return route
+	}
+	return "unmatched"
 }
 
 func writeCooldownError(w http.ResponseWriter, retryAfterSec int, until time.Time, reason string) {
@@ -436,7 +933,7 @@ func writeCooldownError(w http.ResponseWriter, retryAfterSec int, until time.Tim
 	w.Header().Set("X-Conduit-Cooldown-Until", until.UTC().Format(time.RFC3339))
 	writeJSON(w, http.StatusTooManyRequests, map[string]any{
 		"error": map[string]any{
-			"message":          fmt.Sprintf("Model is cooling down (%s). Retry in %ds. No silent fallback was triggered.", reason, retryAfterSec),
+			"message":          fmt.Sprintf("Model is cooling down (%s). Retry in %ds (resets %s). No silent fallback was triggered.", reason, retryAfterSec, until.UTC().Format(time.RFC3339)),
 			"type":             "rate_limit_cooldown",
 			"retry_after_secs": retryAfterSec,
 			"cooldown_until":   until.UTC().Format(time.RFC3339),

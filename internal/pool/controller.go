@@ -1,0 +1,691 @@
+package pool
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sync"
+	"time"
+)
+
+const (
+	maxHistoryPoints  = 20000
+	historyRetention  = 7 * 24 * time.Hour
+	refreshCooldown   = 60 * time.Second
+	recheckCooldown   = 10 * time.Minute
+	maxBackoff        = 24 * time.Hour
+)
+
+type accountRuntimeState struct {
+	LastUsage       *Usage
+	LastUsageAt     *time.Time
+	FailureCount    int
+	PausedUntil     *time.Time
+	LastRecheckAt   *time.Time
+	KnownModels     []string
+	Applied         *AppliedPolicy
+}
+
+// Controller is the single-owner scheduled pool collector and burn-order
+// reconciler for a CLIProxyAPI upstream.
+type Controller struct {
+	mu             sync.Mutex
+	mgmt           *ManagementClient
+	serviceName    string // "conduit" or "switchboard" in compat mode
+	settings       PolicySettings
+	settingsRev    string
+	stateDir       string
+	log            *slog.Logger
+	nowFn          func() time.Time
+
+	snapshot       PoolSnapshot
+	runtime        map[string]*accountRuntimeState
+	history        []HistoryPoint
+	lastRefreshReq time.Time
+	inFlight       bool
+	wakeCh         chan struct{}
+}
+
+// NewController initializes a pool controller backed by stateDir.
+func NewController(mgmt *ManagementClient, settings PolicySettings, stateDir string, switchboardCompat bool, log *slog.Logger, nowFn func() time.Time) *Controller {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	svc := "conduit"
+	if switchboardCompat {
+		svc = "switchboard"
+	}
+	if settings.IntervalSeconds < 30 {
+		settings.IntervalSeconds = 180
+	}
+	if settings.ResetWindowMinutes < 1 {
+		settings.ResetWindowMinutes = 120
+	}
+	if settings.ResetMinRemainingPercent < 1 {
+		settings.ResetMinRemainingPercent = 20
+	}
+
+	c := &Controller{
+		mgmt:        mgmt,
+		serviceName: svc,
+		settings:    settings,
+		stateDir:    stateDir,
+		log:         log,
+		nowFn:       nowFn,
+		runtime:     make(map[string]*accountRuntimeState),
+		wakeCh:      make(chan struct{}, 1),
+	}
+	c.settingsRev = hashSettings(settings)
+	c.snapshot = PoolSnapshot{
+		Version:          1,
+		Service:          svc,
+		SettingsRevision: c.settingsRev,
+		Settings:         settings,
+		Health:           PoolHealth{Enabled: mgmt != nil},
+		Accounts:         []AccountStatus{},
+	}
+	if stateDir != "" {
+		c.loadStateLocked()
+	}
+	return c
+}
+
+// Run starts the background collection loop until ctx is canceled.
+func (c *Controller) Run(ctx context.Context) {
+	if c.mgmt == nil {
+		return
+	}
+	// Initial pass shortly after startup.
+	_ = c.RunPass(ctx, false)
+
+	for {
+		c.mu.Lock()
+		interval := time.Duration(c.settings.IntervalSeconds) * time.Second
+		if interval < 30*time.Second {
+			interval = 30 * time.Second
+		}
+		nextAt := c.nowFn().Add(interval)
+		c.snapshot.Health.NextScheduledAt = nextAt.UTC().Format(time.RFC3339)
+		c.mu.Unlock()
+
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+			_ = c.RunPass(ctx, false)
+		case <-c.wakeCh:
+			timer.Stop()
+			_ = c.RunPass(ctx, true)
+		}
+	}
+}
+
+// RequestRefresh triggers one coordinated collection pass subject to the 60s
+// rate limit, respecting per-account backoffs.
+func (c *Controller) RequestRefresh() (accepted bool, nextAllowed time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.nowFn()
+	if c.inFlight {
+		return false, now.Add(5 * time.Second)
+	}
+	if !c.lastRefreshReq.IsZero() && now.Sub(c.lastRefreshReq) < refreshCooldown {
+		return false, c.lastRefreshReq.Add(refreshCooldown)
+	}
+	c.lastRefreshReq = now
+	select {
+	case c.wakeCh <- struct{}{}:
+	default:
+	}
+	return true, now.Add(refreshCooldown)
+}
+
+// RecheckAccount lifts a single signed-out account's backoff pause (at most once
+// per 10 minutes) and triggers a coordinated pass.
+func (c *Controller) RecheckAccount(name string) (status int, nextAllowed time.Time, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.nowFn()
+	var found *AccountStatus
+	for i := range c.snapshot.Accounts {
+		if c.snapshot.Accounts[i].Name == name || c.snapshot.Accounts[i].DisplayName == name {
+			found = &c.snapshot.Accounts[i]
+			break
+		}
+	}
+	if found == nil {
+		return 404, time.Time{}, fmt.Errorf("unknown account %q", name)
+	}
+	if found.State != StateSignedOut {
+		return 409, time.Time{}, fmt.Errorf("account %q is %s, not signed-out", found.Name, found.State)
+	}
+	rt := c.ensureRuntimeLocked(found.Name)
+	if rt.LastRecheckAt != nil && now.Sub(*rt.LastRecheckAt) < recheckCooldown {
+		return 429, rt.LastRecheckAt.Add(recheckCooldown), errors.New("recheck rate-limited")
+	}
+	t := now
+	rt.LastRecheckAt = &t
+	rt.PausedUntil = nil
+	select {
+	case c.wakeCh <- struct{}{}:
+	default:
+	}
+	return 202, now.Add(recheckCooldown), nil
+}
+
+// RunPass executes one complete usage collection, burn-order ranking, and
+// CLIProxyAPI reconciliation pass.
+func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
+	if c.mgmt == nil {
+		return nil
+	}
+	c.mu.Lock()
+	if c.inFlight {
+		c.mu.Unlock()
+		return nil
+	}
+	c.inFlight = true
+	now := c.nowFn()
+	c.snapshot.Health.InFlight = true
+	c.snapshot.Health.LastAttemptAt = now.UTC().Format(time.RFC3339)
+	settings := c.settings
+	settingsRev := c.settingsRev
+	c.mu.Unlock()
+
+	defer func() {
+		c.mu.Lock()
+		c.inFlight = false
+		c.snapshot.Health.InFlight = false
+		c.mu.Unlock()
+	}()
+
+	creds, err := c.mgmt.Credentials(ctx)
+	if err != nil {
+		c.recordPassFailure(now, err)
+		return err
+	}
+
+	inputs := make([]AccountInput, 0, len(creds))
+	metaByName := make(map[string]Credential, len(creds))
+	freshFlags := make(map[string]bool, len(creds))
+	reusedFlags := make(map[string]bool, len(creds))
+	staleFlags := make(map[string]bool, len(creds))
+	rateLimFlags := make(map[string]bool, len(creds))
+
+	for _, cred := range creds {
+		if cred.Disabled {
+			continue
+		}
+		metaByName[cred.Name] = cred
+
+		models, mErr := c.mgmt.Models(ctx, cred.Name)
+		c.mu.Lock()
+		rt := c.ensureRuntimeLocked(cred.Name)
+		if mErr == nil && len(models) > 0 {
+			rt.KnownModels = mergeModelLists(rt.KnownModels, models)
+		}
+		effectiveModels := rt.KnownModels
+		paused := rt.PausedUntil != nil && rt.PausedUntil.After(now)
+		canReuse := !bypassReuse && rt.LastUsage != nil && rt.LastUsageAt != nil && now.Sub(*rt.LastUsageAt) < ReuseSampleMaxAge
+		lastUsage := rt.LastUsage
+		lastUsageAt := rt.LastUsageAt
+		c.mu.Unlock()
+
+		var usage *Usage
+		var usageAt *time.Time
+		var errText string
+		var loginRejected bool
+
+		switch {
+		case canReuse:
+			usage = lastUsage
+			usageAt = lastUsageAt
+			reusedFlags[cred.Name] = true
+		case paused:
+			if lastUsage != nil && lastUsageAt != nil && now.Sub(*lastUsageAt) <= StaleUsageMaxAge {
+				usage = lastUsage
+				usageAt = lastUsageAt
+				reusedFlags[cred.Name] = true
+			} else {
+				staleFlags[cred.Name] = true
+				errText = "collection paused by provider backoff"
+			}
+		default:
+			u, uErr := c.mgmt.Usage(ctx, cred)
+			c.mu.Lock()
+			rt := c.ensureRuntimeLocked(cred.Name)
+			if uErr == nil && u != nil {
+				t := now
+				rt.LastUsage = u
+				rt.LastUsageAt = &t
+				rt.FailureCount = 0
+				rt.PausedUntil = nil
+				usage = u
+				usageAt = &t
+				freshFlags[cred.Name] = true
+				c.appendHistoryLocked(cred.Name, cred.Provider, u, now)
+			} else {
+				rt.FailureCount++
+				var rlErr *RateLimitedError
+				var lrErr *LoginRejectedError
+				var pause time.Duration
+				switch {
+				case errors.As(uErr, &lrErr):
+					loginRejected = true
+					pause = expBackoff(10*time.Minute, rt.FailureCount)
+				case errors.As(uErr, &rlErr):
+					rateLimFlags[cred.Name] = true
+					pause = expBackoff(10*time.Minute, rt.FailureCount)
+					if rlErr.RetryAfter > pause {
+						pause = rlErr.RetryAfter
+					}
+				default:
+					pause = expBackoff(time.Minute, rt.FailureCount)
+				}
+				if pause > maxBackoff {
+					pause = maxBackoff
+				}
+				until := now.Add(pause)
+				rt.PausedUntil = &until
+				errText = uErr.Error()
+				// Carry forward recent reading up to 30m for transient failures.
+				if !loginRejected && rt.LastUsage != nil && rt.LastUsageAt != nil && now.Sub(*rt.LastUsageAt) <= StaleUsageMaxAge {
+					usage = rt.LastUsage
+					usageAt = rt.LastUsageAt
+					reusedFlags[cred.Name] = true
+				} else if !loginRejected {
+					staleFlags[cred.Name] = true
+				}
+			}
+			c.mu.Unlock()
+		}
+
+		mErrStr := ""
+		if mErr != nil {
+			mErrStr = mErr.Error()
+		}
+		inputs = append(inputs, AccountInput{
+			Name:          cred.Name,
+			Provider:      cred.Provider,
+			Email:         cred.Email,
+			Models:        effectiveModels,
+			ModelsError:   mErrStr,
+			Usage:         usage,
+			UsageAt:       usageAt,
+			Error:         errText,
+			LoginRejected: loginRejected,
+		})
+	}
+
+	decisions := Decide(inputs, settings, now)
+	decByName := make(map[string]Decision, len(decisions))
+	for _, d := range decisions {
+		decByName[d.Name] = d
+	}
+
+	statuses := make([]AccountStatus, 0, len(inputs))
+	for _, in := range inputs {
+		cred := metaByName[in.Name]
+		dec := decByName[in.Name]
+
+		c.mu.Lock()
+		rt := c.ensureRuntimeLocked(in.Name)
+		prevApplied := rt.Applied
+		pausedUntil := rt.PausedUntil
+		c.mu.Unlock()
+
+		var applyErr string
+		applied := prevApplied
+		if !settings.DryRun {
+			needPatch := prevApplied == nil || prevApplied.Priority != dec.Priority || !reflect.DeepEqual(prevApplied.ExcludedModels, dec.ExcludedModels)
+			if needPatch {
+				prio := dec.Priority
+				if err := c.mgmt.Patch(ctx, CredentialPatch{
+					Name:           cred.Name,
+					Priority:       &prio,
+					ExcludedModels: dec.ExcludedModels,
+				}); err != nil {
+					applyErr = err.Error()
+				} else {
+					applied = &AppliedPolicy{
+						Priority:       dec.Priority,
+						ExcludedModels: append([]string(nil), dec.ExcludedModels...),
+						AppliedAt:      now.UTC().Format(time.RFC3339),
+					}
+					c.mu.Lock()
+					c.ensureRuntimeLocked(in.Name).Applied = applied
+					c.mu.Unlock()
+				}
+			}
+		}
+
+		var usageAtStr *string
+		if in.UsageAt != nil {
+			s := in.UsageAt.UTC().Format(time.RFC3339)
+			usageAtStr = &s
+		}
+		var pausedStr *string
+		if pausedUntil != nil && pausedUntil.After(now) {
+			s := pausedUntil.UTC().Format(time.RFC3339)
+			pausedStr = &s
+		}
+
+		statuses = append(statuses, AccountStatus{
+			ID:               cred.Name,
+			Name:             cred.Name,
+			AuthIndex:        cred.AuthIndex,
+			Provider:         cred.Provider,
+			Email:            cred.Email,
+			State:            dec.State,
+			Priority:         dec.Priority,
+			ExcludedModels:   dec.ExcludedModels,
+			Reason:           dec.Reason,
+			Models:           in.Models,
+			ModelsError:      in.ModelsError,
+			Usage:            in.Usage,
+			UsageAt:          usageAtStr,
+			Stale:            staleFlags[in.Name],
+			Reused:           reusedFlags[in.Name],
+			Error:            in.Error,
+			LoginRejected:    in.LoginRejected,
+			RateLimited:      rateLimFlags[in.Name],
+			PausedUntil:      pausedStr,
+			WebSockets:       cred.WebSockets,
+			ProxyUnavailable: cred.ProxyUnavailable,
+			Cooldowns:        cred.Cooldowns,
+			Applied:          applied,
+			ApplyError:       applyErr,
+		})
+	}
+
+	c.mu.Lock()
+	nowISO := now.UTC().Format(time.RFC3339)
+	c.snapshot = PoolSnapshot{
+		Version:          1,
+		Service:          c.serviceName,
+		UpdatedAt:        nowISO,
+		SettingsRevision: settingsRev,
+		Settings:         settings,
+		Health: PoolHealth{
+			Enabled:             true,
+			InFlight:            false,
+			LastAttemptAt:       nowISO,
+			LastCompletedAt:     nowISO,
+			LastSuccessAt:       nowISO,
+			ConsecutiveFailures: 0,
+			Stale:               false,
+		},
+		Accounts: statuses,
+	}
+	c.persistStateLocked()
+	c.mu.Unlock()
+	return nil
+}
+
+// Snapshot returns the latest cached PoolSnapshot (zero upstream calls).
+func (c *Controller) Snapshot() PoolSnapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cp := c.snapshot
+	cp.Accounts = append([]AccountStatus(nil), c.snapshot.Accounts...)
+	if cp.UpdatedAt != "" {
+		if t, err := time.Parse(time.RFC3339, cp.UpdatedAt); err == nil && c.nowFn().Sub(t) > StaleUsageMaxAge {
+			cp.Health.Stale = true
+		}
+	}
+	return cp
+}
+
+// History returns recorded observations for one account within the last `hours` (1..168).
+func (c *Controller) History(account string, hours int) []HistoryPoint {
+	if hours < 1 {
+		hours = 24
+	}
+	if hours > 168 {
+		hours = 168
+	}
+	cutoff := c.nowFn().Add(-time.Duration(hours) * time.Hour).UnixMilli()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := []HistoryPoint{}
+	for _, pt := range c.history {
+		if pt.At >= cutoff && (account == "" || pt.Account == account) {
+			out = append(out, pt)
+		}
+	}
+	return out
+}
+
+// PreviewPolicy evaluates candidate PolicySettings offline against cached readings.
+func (c *Controller) PreviewPolicy(candidate PolicySettings) PolicyPreview {
+	snap := c.Snapshot()
+	now := c.nowFn()
+	inputs := make([]AccountInput, 0, len(snap.Accounts))
+	beforeByName := make(map[string]Decision, len(snap.Accounts))
+	for _, a := range snap.Accounts {
+		var uAt *time.Time
+		if a.UsageAt != nil {
+			if t, err := time.Parse(time.RFC3339, *a.UsageAt); err == nil {
+				uAt = &t
+			}
+		}
+		inputs = append(inputs, AccountInput{
+			Name:          a.Name,
+			DisplayName:   a.DisplayName,
+			Provider:      a.Provider,
+			Email:         a.Email,
+			Models:        a.Models,
+			ModelsError:   a.ModelsError,
+			Usage:         a.Usage,
+			UsageAt:       uAt,
+			Error:         a.Error,
+			LoginRejected: a.LoginRejected,
+		})
+		beforeByName[a.Name] = Decision{
+			Name:           a.Name,
+			Provider:       a.Provider,
+			Email:          a.Email,
+			State:          a.State,
+			Priority:       a.Priority,
+			ExcludedModels: a.ExcludedModels,
+			Reason:         a.Reason,
+		}
+	}
+	after := Decide(inputs, candidate, now)
+	changes := []PolicyChange{}
+	for _, d := range after {
+		b := beforeByName[d.Name]
+		if b.Priority != d.Priority || b.State != d.State || !reflect.DeepEqual(b.ExcludedModels, d.ExcludedModels) {
+			changes = append(changes, PolicyChange{Account: d.Name, Before: b, After: d})
+		}
+	}
+	return PolicyPreview{
+		Settings:  candidate,
+		Decisions: after,
+		Changes:   changes,
+	}
+}
+
+// UpdateSettings validates and saves updated PolicySettings with optimistic
+// revision checking, then wakes the collector.
+func (c *Controller) UpdateSettings(candidate PolicySettings, expectedRevision string) (string, error) {
+	if candidate.IntervalSeconds < 30 || candidate.IntervalSeconds > 86400 {
+		return "", errors.New("intervalSeconds must be between 30 and 86400")
+	}
+	if candidate.ResetWindowMinutes < 1 || candidate.ResetWindowMinutes > 1440 {
+		return "", errors.New("resetWindowMinutes must be between 1 and 1440")
+	}
+	if candidate.ResetMinRemainingPercent < 1 || candidate.ResetMinRemainingPercent > 100 {
+		return "", errors.New("resetMinRemainingPercent must be between 1 and 100")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if expectedRevision != "" && expectedRevision != c.settingsRev {
+		return "", fmt.Errorf("settings revision conflict: expected %s, current %s", expectedRevision, c.settingsRev)
+	}
+	c.settings = candidate
+	c.settingsRev = hashSettings(candidate)
+	c.snapshot.Settings = candidate
+	c.snapshot.SettingsRevision = c.settingsRev
+	c.persistStateLocked()
+	select {
+	case c.wakeCh <- struct{}{}:
+	default:
+	}
+	return c.settingsRev, nil
+}
+
+func (c *Controller) recordPassFailure(now time.Time, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.snapshot.Health.ConsecutiveFailures++
+	c.snapshot.Health.LastCompletedAt = now.UTC().Format(time.RFC3339)
+	c.snapshot.Health.Error = err.Error()
+	c.snapshot.Health.Stale = true
+	c.log.Warn("pool_controller_pass_failed", "err", err, "consecutive", c.snapshot.Health.ConsecutiveFailures)
+	c.persistStateLocked()
+}
+
+func (c *Controller) ensureRuntimeLocked(name string) *accountRuntimeState {
+	rt, ok := c.runtime[name]
+	if !ok {
+		rt = &accountRuntimeState{}
+		c.runtime[name] = rt
+	}
+	return rt
+}
+
+func (c *Controller) appendHistoryLocked(name string, prov Provider, u *Usage, now time.Time) {
+	pt := HistoryPoint{
+		Account:  name,
+		Provider: prov,
+		At:       now.UnixMilli(),
+		Scoped:   u.Scoped,
+	}
+	if u.Session != nil {
+		v := u.Session.UsedPercent
+		pt.SessionUsed = &v
+		pt.SessionRst = u.Session.ResetsAt
+	}
+	if u.Weekly != nil {
+		v := u.Weekly.UsedPercent
+		pt.WeeklyUsed = &v
+		pt.WeeklyRst = u.Weekly.ResetsAt
+	}
+	if u.Credits != nil && u.Credits.Balance != nil {
+		v := *u.Credits.Balance
+		pt.CreditBal = &v
+	}
+	c.history = append(c.history, pt)
+	cutoff := now.Add(-historyRetention).UnixMilli()
+	keep := 0
+	for _, h := range c.history {
+		if h.At >= cutoff {
+			c.history[keep] = h
+			keep++
+		}
+	}
+	c.history = c.history[:keep]
+	if len(c.history) > maxHistoryPoints {
+		c.history = c.history[len(c.history)-maxHistoryPoints:]
+	}
+}
+
+func (c *Controller) loadStateLocked() {
+	dir := filepath.Join(c.stateDir, "state")
+	if raw, err := os.ReadFile(filepath.Join(dir, "status.json")); err == nil {
+		var saved PoolSnapshot
+		if err := json.Unmarshal(raw, &saved); err == nil && len(saved.Accounts) > 0 {
+			saved.Service = c.serviceName
+			c.snapshot = saved
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "history.json")); err == nil {
+		var hist []HistoryPoint
+		if err := json.Unmarshal(raw, &hist); err == nil {
+			c.history = hist
+		}
+	}
+}
+
+func (c *Controller) persistStateLocked() {
+	if c.stateDir == "" {
+		return
+	}
+	dir := filepath.Join(c.stateDir, "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	if b, err := json.MarshalIndent(c.snapshot, "", "  "); err == nil {
+		_ = writePoolAtomic(filepath.Join(dir, "status.json"), b)
+	}
+	if b, err := json.Marshal(c.history); err == nil {
+		_ = writePoolAtomic(filepath.Join(dir, "history.json"), b)
+	}
+}
+
+func writePoolAtomic(target string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".conduit-pool-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer func() { _ = os.Remove(name) }()
+	_ = tmp.Chmod(0o600)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, target)
+}
+
+func expBackoff(base time.Duration, failures int) time.Duration {
+	if failures <= 1 {
+		return base
+	}
+	shift := failures - 1
+	if shift > 6 {
+		shift = 6
+	}
+	d := base << shift
+	if d > maxBackoff {
+		return maxBackoff
+	}
+	return d
+}
+
+func mergeModelLists(existing, fresh []string) []string {
+	seen := make(map[string]struct{}, len(existing)+len(fresh))
+	for _, m := range existing {
+		seen[m] = struct{}{}
+	}
+	for _, m := range fresh {
+		seen[m] = struct{}{}
+	}
+	out := make([]string, 0, len(seen))
+	for m := range seen {
+		out = append(out, m)
+	}
+	return out
+}
+
+func hashSettings(s PolicySettings) string {
+	b, _ := json.Marshal(s)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}

@@ -1,0 +1,408 @@
+package ops
+
+import (
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/pool"
+	"github.com/kylebegeman/conduit/internal/proxy"
+	"github.com/kylebegeman/conduit/internal/telemetry"
+)
+
+// DemoData holds deterministic synthetic subscription pool, traffic, client,
+// history, and activity fixtures for `conduit serve --demo` and UI development.
+type DemoData struct {
+	Scenario      string
+	Pool          pool.PoolSnapshot
+	Availability  []pool.ModelAvailability
+	ResetWindows  []pool.ResetWindowNotice
+	Cooldowns     []proxy.CooldownInfo
+	Traffic       []telemetry.RequestRecord
+	Insights      telemetry.TrafficInsights
+	Activity      []telemetry.ActivityEvent
+	ClientSum     []policy.ClientSummary
+	ClientPols    policy.MutablePoliciesFile
+	ClientRev     string
+	ClientLedger  policy.LedgerSnapshot
+	HistoryByAcct map[string][]pool.HistoryPoint
+}
+
+func ptrI64(v int64) *int64       { return &v }
+func ptrF64(v float64) *float64   { return &v }
+func ptrBool(v bool) *bool        { return &v }
+func ptrStr(v string) *string     { return &v }
+func ptrSlice(v []string) *[]string { return &v }
+
+// BuildDemoData generates a rich multi-provider subscription pool dataset
+// across scenarios: "healthy" (default), "credits", "attention", "stale", "empty".
+func BuildDemoData(scenario string, now time.Time) DemoData {
+	if scenario == "" {
+		scenario = "healthy"
+	}
+	nowISO := now.UTC().Format(time.RFC3339)
+	settings := pool.DefaultPolicySettings()
+	settings.CodexCreditModels = []string{"gpt-6-luna", "gpt-5.6-luna"}
+
+	appModels := []string{"gpt-6.2-sol", "gemini-4-neon-xhigh"}
+	ciModels := []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}
+
+	clientSummaries := []policy.ClientSummary{
+		{Name: "personal", Interactive: true, AllowWebSockets: true, Routes: []string{"models", "responses", "chat", "messages", "messages_count", "gemini"}, Credits: "inherit", HasKey: true},
+		{Name: "t3-code", Interactive: true, AllowWebSockets: true, Routes: []string{"models", "responses", "chat", "messages", "messages_count", "gemini"}, Credits: "inherit", HasKey: true},
+		{Name: "app-assistant", Interactive: false, AllowWebSockets: false, Routes: []string{"models", "responses", "chat"}, AllowedModels: ptrSlice(appModels), Credits: "preserve", MaxConcurrent: 4, RequestsPerDay: 500, TokensPerDay: 5000000, HasKey: true},
+		{Name: "ci-runner", Interactive: false, AllowWebSockets: false, Routes: []string{"messages", "messages_count"}, AllowedModels: ptrSlice(ciModels), Credits: "preserve", MaxConcurrent: 2, RequestsPerDay: 150, TokensPerDay: 4000000, HasKey: true},
+	}
+
+	clientPols := policy.MutablePoliciesFile{
+		Version:             1,
+		MaxConcurrent:       16,
+		InteractiveReserved: 4,
+		Clients: map[string]policy.MutableClientPolicy{
+			"personal":      {Credits: "inherit"},
+			"t3-code":       {Credits: "inherit"},
+			"app-assistant": {AllowedModels: ptrSlice(appModels), Credits: "preserve", MaxConcurrent: 4, RequestsPerDay: 500, TokensPerDay: 5000000},
+			"ci-runner":     {AllowedModels: ptrSlice(ciModels), Credits: "preserve", MaxConcurrent: 2, RequestsPerDay: 150, TokensPerDay: 4000000},
+		},
+	}
+
+	ledger := policy.LedgerSnapshot{
+		Version:   1,
+		Day:       now.UTC().Format("2006-01-02"),
+		UpdatedAt: nowISO,
+		Clients: map[string]policy.ClientCounter{
+			"personal":      {Requests: 48, Tokens: 1420000, Active: 1},
+			"t3-code":       {Requests: 112, Tokens: 3890000, Active: 2},
+			"app-assistant": {Requests: 34, Tokens: 412000, Active: 0},
+			"ci-runner":     {Requests: 19, Tokens: 980000, Active: 0},
+		},
+	}
+
+	if scenario == "empty" {
+		return DemoData{
+			Scenario: scenario,
+			Pool: pool.PoolSnapshot{
+				Version: 1, Service: "conduit", UpdatedAt: nowISO, SettingsRevision: "demo-empty",
+				Settings: settings, Health: pool.PoolHealth{Enabled: true, LastSuccessAt: nowISO},
+				Accounts: []pool.AccountStatus{},
+			},
+			Availability:  []pool.ModelAvailability{},
+			ResetWindows:  []pool.ResetWindowNotice{},
+			Cooldowns:     []proxy.CooldownInfo{},
+			Traffic:       []telemetry.RequestRecord{},
+			Insights:      telemetry.ComputeInsights(nil),
+			Activity:      []telemetry.ActivityEvent{},
+			ClientSum:     clientSummaries,
+			ClientPols:    clientPols,
+			ClientRev:     "demo-clients-v1",
+			ClientLedger:  ledger,
+			HistoryByAcct: map[string][]pool.HistoryPoint{},
+		}
+	}
+
+	h1 := now.Add(52 * time.Minute).UnixMilli()
+	h3 := now.Add(3 * time.Hour).UnixMilli()
+	h18 := now.Add(18 * time.Hour).UnixMilli()
+	d2 := now.Add(48 * time.Hour).UnixMilli()
+	d4 := now.Add(96 * time.Hour).UnixMilli()
+	d6 := now.Add(144 * time.Hour).UnixMilli()
+
+	claudeModels := []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"}
+	codexModels := []string{"gpt-6-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-luna"}
+	geminiModels := []string{"gemini-4-neon-xhigh", "gemini-4-flash"}
+	grokModels := []string{"grok-4-code"}
+
+	usageAt := now.Add(-2 * time.Minute)
+	if scenario == "stale" {
+		usageAt = now.Add(-46 * time.Minute)
+	}
+	usageAtISO := usageAt.UTC().Format(time.RFC3339)
+
+	balPrimary := 142.50
+	balReserve := 48.00
+
+	inputs := []pool.AccountInput{
+		{
+			Name: "claude-studio.json", DisplayName: "Claude · Studio", Provider: pool.ProviderClaude, Email: "studio@example.test",
+			Models: claudeModels, UsageAt: &usageAt,
+			Usage: &pool.Usage{
+				Provider: pool.ProviderClaude, ExtraUsageEnabled: ptrBool(false),
+				Session: &pool.UsageWindow{UsedPercent: 34, ResetsAt: &h1},
+				Weekly:  &pool.UsageWindow{UsedPercent: 62, ResetsAt: &h18},
+				Scoped:  []pool.ScopedLimit{{Model: "Fable", UsedPercent: 48, ResetsAt: &h18}},
+			},
+		},
+		{
+			Name: "claude-work.json", DisplayName: "Claude · Work", Provider: pool.ProviderClaude, Email: "work@example.test",
+			Models: claudeModels, UsageAt: &usageAt,
+			Usage: &pool.Usage{
+				Provider: pool.ProviderClaude, ExtraUsageEnabled: ptrBool(false),
+				Session: &pool.UsageWindow{UsedPercent: 18, ResetsAt: &h3},
+				Weekly:  &pool.UsageWindow{UsedPercent: 27, ResetsAt: &d4},
+				Scoped:  []pool.ScopedLimit{{Model: "Fable", UsedPercent: 100, ResetsAt: &d2}},
+			},
+		},
+		{
+			Name: "claude-backup.json", DisplayName: "Claude · Backup", Provider: pool.ProviderClaude, Email: "backup@example.test",
+			Models: claudeModels, UsageAt: &usageAt, LoginRejected: scenario == "attention",
+			Error: func() string {
+				if scenario == "attention" {
+					return "login rejected (HTTP 401); run: conduit login claude"
+				}
+				return ""
+			}(),
+			Usage: func() *pool.Usage {
+				if scenario == "attention" {
+					return nil
+				}
+				return &pool.Usage{
+					Provider: pool.ProviderClaude, ExtraUsageEnabled: ptrBool(false),
+					Session: &pool.UsageWindow{UsedPercent: 93, ResetsAt: &h1},
+					Weekly:  &pool.UsageWindow{UsedPercent: 41, ResetsAt: &d6},
+				}
+			}(),
+		},
+		{
+			Name: "codex-promax.json", DisplayName: "Codex · Pro Max", Provider: pool.ProviderCodex, Email: "promax@example.test",
+			Models: codexModels, UsageAt: &usageAt,
+			Usage: &pool.Usage{
+				Provider: pool.ProviderCodex, Plan: "promax", BankedResets: 2,
+				Session: &pool.UsageWindow{UsedPercent: 28, ResetsAt: &h3},
+				Weekly: &pool.UsageWindow{
+					UsedPercent: func() float64 {
+						if scenario == "credits" {
+							return 100
+						}
+						return 54
+					}(),
+					ResetsAt: &h18,
+				},
+				Credits: &pool.CreditInfo{HasCredits: true, Balance: &balPrimary},
+			},
+		},
+		{
+			Name: "codex-pro.json", DisplayName: "Codex · Pro #2", Provider: pool.ProviderCodex, Email: "pro2@example.test",
+			Models: codexModels, UsageAt: &usageAt,
+			Usage: &pool.Usage{
+				Provider: pool.ProviderCodex, Plan: "pro", BankedResets: 1,
+				Session: &pool.UsageWindow{UsedPercent: 12, ResetsAt: &h1},
+				Weekly: &pool.UsageWindow{
+					UsedPercent: func() float64 {
+						if scenario == "credits" {
+							return 100
+						}
+						return 31
+					}(),
+					ResetsAt: &d4,
+				},
+				Credits: &pool.CreditInfo{HasCredits: true, Balance: &balReserve},
+			},
+		},
+		{
+			Name: "codex-credits.json", DisplayName: "Codex · Reserve", Provider: pool.ProviderCodex, Email: "reserve@example.test",
+			Models: codexModels, UsageAt: &usageAt,
+			Usage: &pool.Usage{
+				Provider: pool.ProviderCodex, Plan: "pro", BankedResets: 0,
+				Session: &pool.UsageWindow{UsedPercent: 100, ResetsAt: &h3},
+				Weekly:  &pool.UsageWindow{UsedPercent: 100, ResetsAt: &d2},
+				Credits: &pool.CreditInfo{HasCredits: true, Balance: &balReserve},
+			},
+		},
+		{
+			Name: "antigravity-main.json", DisplayName: "Google · Primary", Provider: pool.ProviderAntigravity, Email: "gemini@example.test",
+			Models: geminiModels, UsageAt: &usageAt,
+			Usage: &pool.Usage{
+				Provider:        pool.ProviderAntigravity,
+				SupportedModels: geminiModels,
+				Session:         &pool.UsageWindow{UsedPercent: 22, ResetsAt: &h3},
+				Weekly:          &pool.UsageWindow{UsedPercent: 39, ResetsAt: &d2},
+				Scoped: []pool.ScopedLimit{
+					{Model: "gemini-4-neon-xhigh", UsedPercent: 39, ResetsAt: &d2},
+					{Model: "gemini-4-flash", UsedPercent: 14, ResetsAt: &d2},
+				},
+			},
+		},
+		{
+			Name: "xai-main.json", DisplayName: "xAI · Grok", Provider: pool.ProviderXAI, Email: "grok@example.test",
+			Models: grokModels, UsageAt: &usageAt,
+			Usage: &pool.Usage{
+				Provider: pool.ProviderXAI,
+				Weekly:   &pool.UsageWindow{UsedPercent: 16, ResetsAt: &d6},
+				Windows:  []pool.SubscriptionWindow{{ID: "weekly", Label: "Weekly", Kind: "weekly", UsedPercent: 16, ResetsAt: &d6}},
+			},
+		},
+	}
+
+	decisions := pool.Decide(inputs, settings, now)
+	decByName := make(map[string]pool.Decision, len(decisions))
+	for _, d := range decisions {
+		decByName[d.Name] = d
+	}
+
+	stale := scenario == "stale"
+	accounts := make([]pool.AccountStatus, 0, len(inputs))
+	historyByAcct := make(map[string][]pool.HistoryPoint, len(inputs))
+
+	for i, in := range inputs {
+		d := decByName[in.Name]
+		acct := pool.AccountStatus{
+			ID:             in.Name,
+			Name:           in.Name,
+			DisplayName:    in.DisplayName,
+			AuthIndex:      fmt.Sprintf("auth-%d", i+1),
+			Provider:       in.Provider,
+			Email:          in.Email,
+			State:          d.State,
+			Priority:       d.Priority,
+			ExcludedModels: d.ExcludedModels,
+			Reason:         d.Reason,
+			Models:         in.Models,
+			Usage:          in.Usage,
+			UsageAt:        ptrStr(usageAtISO),
+			Stale:          stale,
+			Error:          in.Error,
+			LoginRejected:  in.LoginRejected,
+			WebSockets:     in.Provider == pool.ProviderCodex,
+			Applied: &pool.AppliedPolicy{
+				Priority:       d.Priority,
+				ExcludedModels: d.ExcludedModels,
+				AppliedAt:      usageAtISO,
+			},
+		}
+		if in.Usage != nil && in.Usage.BankedResets > 0 {
+			acct.ResetCredits = &pool.ResetCreditsInfo{
+				CheckedAt:      usageAtISO,
+				AvailableCount: in.Usage.BankedResets,
+				NextCreditID:   fmt.Sprintf("rc-%d", i+1),
+				NextExpiresAt:  now.Add(11 * 24 * time.Hour).UTC().Format(time.RFC3339),
+			}
+		}
+		accounts = append(accounts, acct)
+
+		// Synthesize 24h smooth history for the recorded-reading scrubber.
+		if in.Usage != nil {
+			pts := make([]pool.HistoryPoint, 0, 24)
+			baseSess := 0.0
+			if in.Usage.Session != nil {
+				baseSess = in.Usage.Session.UsedPercent
+			}
+			baseWeek := 0.0
+			if in.Usage.Weekly != nil {
+				baseWeek = in.Usage.Weekly.UsedPercent
+			}
+			for step := 23; step >= 0; step-- {
+				at := now.Add(-time.Duration(step) * time.Hour).UnixMilli()
+				frac := float64(23-step) / 23.0
+				wk := math.Max(0, math.Round((baseWeek*(0.55+0.45*frac))*10)/10)
+				ss := math.Max(0, math.Round((baseSess*(0.3+0.7*math.Mod(frac*3, 1.0)))*10)/10)
+				pts = append(pts, pool.HistoryPoint{
+					Account:     in.Name,
+					Provider:    in.Provider,
+					At:          at,
+					SessionUsed: ptrF64(ss),
+					WeeklyUsed:  ptrF64(wk),
+				})
+			}
+			historyByAcct[in.Name] = pts
+		}
+	}
+
+	avail := pool.ComputeAvailability(accounts, now)
+	resetNotices := pool.ComputeResetWindows(accounts, settings, now)
+
+	th1 := telemetry.HashThreadKey("loom-thread-conduit-refactor")
+	th2 := telemetry.HashThreadKey("loom-thread-dashboard-tokens")
+	th3 := telemetry.HashThreadKey("codex-session-release-check")
+
+	traffic := []telemetry.RequestRecord{
+		{
+			ID: "req-1001", StartedAt: now.Add(-40 * time.Second).UTC().Format(time.RFC3339), CompletedAt: now.Add(-38 * time.Second).UTC().Format(time.RFC3339),
+			LatencyMs: 1840, Client: "t3-code", Device: "dorothy", ThreadKey: th1, Method: "POST", Route: "/v1/messages", Transport: "http",
+			Upstream: "cliproxy", Model: "claude-opus-5-5", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
+			InputTokens: ptrI64(4200), OutputTokens: ptrI64(1180), CacheReadTokens: ptrI64(38400), CacheWriteTokens: ptrI64(2100),
+		},
+		{
+			ID: "req-1002", StartedAt: now.Add(-2 * time.Minute).UTC().Format(time.RFC3339), CompletedAt: now.Add(-115 * time.Second).UTC().Format(time.RFC3339),
+			LatencyMs: 4920, Client: "t3-code", Device: "macbook-air", ThreadKey: th2, Method: "GET", Route: "/v1/responses", Transport: "websocket",
+			Upstream: "cliproxy", Model: "gpt-6.2-sol", Status: "success", HTTPStatus: 101, Reason: "none", Attempts: 1,
+			InputTokens: ptrI64(18200), OutputTokens: ptrI64(2340), CacheReadTokens: ptrI64(14900),
+		},
+		{
+			ID: "req-1003", StartedAt: now.Add(-5 * time.Minute).UTC().Format(time.RFC3339), CompletedAt: now.Add(-297 * time.Second).UTC().Format(time.RFC3339),
+			LatencyMs: 890, Client: "app-assistant", Method: "POST", Route: "/v1/chat/completions", Transport: "http",
+			Upstream: "cliproxy", Model: "gemini-4-neon-xhigh", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
+			InputTokens: ptrI64(2600), OutputTokens: ptrI64(640), CacheReadTokens: ptrI64(1200),
+		},
+		{
+			ID: "req-1004", StartedAt: now.Add(-9 * time.Minute).UTC().Format(time.RFC3339), CompletedAt: now.Add(-537 * time.Second).UTC().Format(time.RFC3339),
+			LatencyMs: 2650, Client: "personal", Device: "dorothy", ThreadKey: th3, Method: "POST", Route: "/v1/responses", Transport: "http",
+			Upstream: "cliproxy", Model: "gpt-6-astra", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 2, Failovers: 1,
+			InputTokens: ptrI64(9100), OutputTokens: ptrI64(1420), CacheReadTokens: ptrI64(6800),
+			RouteAttempts: []telemetry.RouteAttempt{
+				{Upstream: "cliproxy", Status: "failed", Transport: "http", Reason: "rate-limit", HTTPStatus: 429, LatencyMs: 310},
+				{Upstream: "cliproxy", Status: "success", Transport: "http", Reason: "none", HTTPStatus: 200, LatencyMs: 2340, InputTokens: ptrI64(9100), OutputTokens: ptrI64(1420), CacheReadTokens: ptrI64(6800)},
+			},
+		},
+		{
+			ID: "req-1005", StartedAt: now.Add(-14 * time.Minute).UTC().Format(time.RFC3339), CompletedAt: now.Add(-840 * time.Second).UTC().Format(time.RFC3339),
+			LatencyMs: 3, Client: "app-assistant", Method: "POST", Route: "/v1/chat/completions", Transport: "http",
+			Model: "claude-opus-5-5", Status: "refused", HTTPStatus: 403, Reason: "policy", Attempts: 0,
+		},
+		{
+			ID: "req-1006", StartedAt: now.Add(-19 * time.Minute).UTC().Format(time.RFC3339), CompletedAt: now.Add(-1138 * time.Second).UTC().Format(time.RFC3339),
+			LatencyMs: 1410, Client: "ci-runner", Method: "POST", Route: "/v1/messages", Transport: "http",
+			Upstream: "cliproxy", Model: "claude-sonnet-5-5", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
+			InputTokens: ptrI64(6400), OutputTokens: ptrI64(910), CacheReadTokens: ptrI64(42000), CacheWriteTokens: ptrI64(1800),
+		},
+	}
+
+	activity := []telemetry.ActivityEvent{
+		{ID: "ev-1", At: now.Add(-2 * time.Minute).UTC().Format(time.RFC3339), Severity: "info", Category: "system", Title: "Burn order reconciled across 8 subscription accounts", Detail: "Claude · Studio (#1) and Codex · Pro Max (#1) lead their pools"},
+		{ID: "ev-2", At: now.Add(-9 * time.Minute).UTC().Format(time.RFC3339), Severity: "warn", Category: "cooldown", Title: "Failover handled on gpt-6-astra", Detail: "Account cooled after HTTP 429; switched cleanly to next ready subscription", Model: "gpt-6-astra"},
+		{ID: "ev-3", At: now.Add(-14 * time.Minute).UTC().Format(time.RFC3339), Severity: "warn", Category: "policy", Title: "Refused forbidden Claude model from app-assistant", Detail: "Client policy restricts app-assistant to non-Claude allowlist", Client: "app-assistant", Model: "claude-opus-5-5"},
+	}
+	if scenario == "attention" {
+		activity = append([]telemetry.ActivityEvent{{
+			ID: "ev-0", At: nowISO, Severity: "error", Category: "upstream", Title: "Claude · Backup login rejected (HTTP 401)", Detail: "Run `conduit login claude` or click Recheck after fixing billing",
+		}}, activity...)
+	}
+
+	cooldowns := []proxy.CooldownInfo{}
+	if scenario == "attention" {
+		cooldowns = append(cooldowns, proxy.CooldownInfo{
+			Model: "claude-fable-5-2", Until: now.Add(4 * time.Minute).UTC().Format(time.RFC3339), RetryAfterSec: 240, Reason: "Upstream returned HTTP 429",
+		})
+	}
+
+	return DemoData{
+		Scenario: scenario,
+		Pool: pool.PoolSnapshot{
+			Version:          1,
+			Service:          "conduit",
+			UpdatedAt:        usageAtISO,
+			SettingsRevision: "demo-policy-v1",
+			Settings:         settings,
+			Health: pool.PoolHealth{
+				Enabled:         true,
+				LastAttemptAt:   usageAtISO,
+				LastCompletedAt: usageAtISO,
+				LastSuccessAt:   usageAtISO,
+				Stale:           stale,
+				NextScheduledAt: now.Add(3 * time.Minute).UTC().Format(time.RFC3339),
+			},
+			Accounts: accounts,
+		},
+		Availability:  avail,
+		ResetWindows:  resetNotices,
+		Cooldowns:     cooldowns,
+		Traffic:       traffic,
+		Insights:      telemetry.ComputeInsights(traffic),
+		Activity:      activity,
+		ClientSum:     clientSummaries,
+		ClientPols:    clientPols,
+		ClientRev:     "demo-clients-v1",
+		ClientLedger:  ledger,
+		HistoryByAcct: historyByAcct,
+	}
+}

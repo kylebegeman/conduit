@@ -1,0 +1,359 @@
+export type Provider = "claude" | "codex" | "antigravity" | "xai";
+export type ProviderScope = "all" | Provider;
+
+export type AccountState =
+  | "ready"
+  | "unknown"
+  | "session-limited"
+  | "credits"
+  | "exhausted"
+  | "signed-out";
+
+export interface UsageWindow {
+  usedPercent: number;
+  resetsAt: number | null;
+}
+
+export interface ScopedLimit {
+  model: string;
+  usedPercent: number;
+  resetsAt: number | null;
+}
+
+export interface CreditInfo {
+  hasCredits: boolean;
+  unlimited: boolean;
+  balance: number | null;
+  overageLimitReached: boolean;
+}
+
+export interface ResetCreditsInfo {
+  checkedAt: string;
+  availableCount: number;
+  nextCreditId?: string;
+  nextExpiresAt?: string;
+  error?: string;
+}
+
+export interface Usage {
+  provider: Provider;
+  plan?: string;
+  extraUsageEnabled?: boolean | null;
+  session?: UsageWindow | null;
+  weekly?: UsageWindow | null;
+  limitReached?: boolean;
+  credits?: CreditInfo | null;
+  bankedResets?: number;
+  scoped?: ScopedLimit[];
+  supportedModels?: string[];
+}
+
+export interface AccountStatus {
+  id: string;
+  name: string;
+  displayName?: string;
+  provider: Provider;
+  email?: string;
+  state: AccountState;
+  priority: number;
+  excludedModels: string[];
+  reason: string;
+  models: string[];
+  usage: Usage | null;
+  usageAt: string | null;
+  stale: boolean;
+  reused: boolean;
+  error?: string;
+  loginRejected?: boolean;
+  websockets?: boolean;
+  resetCredits?: ResetCreditsInfo | null;
+}
+
+export interface PolicySettings {
+  intervalSeconds: number;
+  codexCreditModels: string[];
+  claudeRequireExtraUsageDisabled: boolean;
+  dryRun: boolean;
+  resetWindowAlerts: boolean;
+  resetWindowMinutes: number;
+  resetMinRemainingPercent: number;
+}
+
+export interface PoolHealth {
+  enabled: boolean;
+  inFlight: boolean;
+  lastAttemptAt?: string;
+  lastCompletedAt?: string;
+  lastSuccessAt?: string;
+  consecutiveFailures: number;
+  stale: boolean;
+  error?: string;
+  nextScheduledAt?: string;
+}
+
+export interface PoolSnapshot {
+  version: number;
+  service: string;
+  updatedAt: string;
+  settingsRevision: string;
+  settings: PolicySettings;
+  health: PoolHealth;
+  accounts: AccountStatus[];
+}
+
+export interface ModelAccountDecision {
+  account: string;
+  displayName?: string;
+  provider: Provider;
+  state: AccountState;
+  priority: number;
+  eligible: boolean;
+  creditOnly?: boolean;
+  reasonCode: string;
+  explanation: string;
+  resetsAt: number | null;
+}
+
+export interface ModelAvailability {
+  id: string;
+  provider: Provider;
+  state: "available" | "restricted" | "unavailable" | "unknown";
+  reasonCode: string;
+  reason: string;
+  eligibleCount: number;
+  creditCount: number;
+  nextResetAt: number | null;
+  primaryAccount?: string;
+  alternatives?: string[];
+  accounts: ModelAccountDecision[];
+}
+
+export interface ResetWindowNotice {
+  account: string;
+  displayName?: string;
+  provider: Provider;
+  window: string;
+  label: string;
+  remainingPercent: number;
+  usedPercent: number;
+  resetsAt: number;
+  minutesUntil: number;
+}
+
+export interface CooldownInfo {
+  model: string;
+  until: string;
+  retryAfterSec: number;
+  reason: string;
+}
+
+export interface ClientSummary {
+  name: string;
+  interactive: boolean;
+  allowWebSockets: boolean;
+  routes: string[];
+  allowedModels: string[] | null;
+  credits: string;
+  maxConcurrent: number;
+  requestsPerDay: number;
+  tokensPerDay: number;
+  maxOutputTokens: number;
+  hasKey: boolean;
+}
+
+export interface MutableClientPolicy {
+  allowedModels: string[] | null;
+  credits: string;
+  maxConcurrent: number;
+  requestsPerDay: number;
+  tokensPerDay: number;
+  maxOutputTokens: number;
+}
+
+export interface MutablePoliciesFile {
+  version: number;
+  maxConcurrent: number;
+  interactiveReserved: number;
+  clients: Record<string, MutableClientPolicy>;
+}
+
+export interface ClientCounter {
+  requests: number;
+  tokens: number;
+  active: number;
+  reservedTokens: number;
+}
+
+export interface LedgerSnapshot {
+  version: number;
+  day: string;
+  updatedAt: string;
+  recoveredReservations: number;
+  clients: Record<string, ClientCounter>;
+}
+
+export interface ActivityEvent {
+  id: string;
+  at: string;
+  severity: "info" | "warn" | "error";
+  category: string;
+  title: string;
+  detail?: string;
+  model?: string;
+  client?: string;
+}
+
+export interface LayoutWidget {
+  id: string;
+  span: number;
+  enabled: boolean;
+}
+
+export interface LayoutConfig {
+  version: number;
+  title: string;
+  subtitle?: string;
+  density: "comfortable" | "compact";
+  appearance: "system" | "light" | "dark";
+  showRemaining: boolean;
+  navOrder: string[];
+  hiddenViews: string[];
+  overviewGrid: LayoutWidget[];
+}
+
+export interface UIOverrideBundle {
+  overridesDir: string;
+  layout: LayoutConfig;
+  themeCss: string;
+  customCss: string;
+  hasThemeCss: boolean;
+  hasCustomCss: boolean;
+}
+
+export interface UpstreamSummary {
+  name: string;
+  kind: string;
+  origin: string;
+}
+
+export interface DashboardPayload {
+  service: string;
+  version: string;
+  demo: boolean;
+  demoScenario?: string;
+  csrfToken: string;
+  evaluatedAt: string;
+  gatewayAddr: string;
+  controlAddr: string;
+  upstreams: UpstreamSummary[];
+  pool: PoolSnapshot;
+  availability: ModelAvailability[];
+  resetWindows: ResetWindowNotice[];
+  cooldowns: CooldownInfo[];
+  clients: ClientSummary[];
+  clientPolicy: MutablePoliciesFile;
+  clientRev: string;
+  ledger: LedgerSnapshot;
+  activity: ActivityEvent[];
+  ui: UIOverrideBundle;
+}
+
+export interface RouteAttempt {
+  upstream: string;
+  status: string;
+  transport: string;
+  reason: string;
+  httpStatus?: number;
+  latencyMs: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+}
+
+export interface RequestRecord {
+  id: string;
+  startedAt: string;
+  completedAt: string;
+  latencyMs: number;
+  client: string;
+  device?: string;
+  threadKey?: string;
+  method: string;
+  route: string;
+  transport: string;
+  upstream?: string;
+  model?: string;
+  status: "success" | "failed" | "refused" | "aborted";
+  httpStatus: number;
+  reason: string;
+  attempts: number;
+  failovers: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  routeAttempts?: RouteAttempt[];
+}
+
+export interface ThreadSummary {
+  threadKey: string;
+  client: string;
+  requests: number;
+  reportedCount: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  lastSeenAt: string;
+}
+
+export interface TrafficInsights {
+  totalRequests: number;
+  succeeded: number;
+  failed: number;
+  refused: number;
+  aborted: number;
+  failovers: number;
+  latencyP50Ms: number | null;
+  latencyP95Ms: number | null;
+  measuredCount: number;
+  usageReported: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  cacheHitRatio: number | null;
+  threads: ThreadSummary[];
+}
+
+export interface TrafficPayload {
+  records: RequestRecord[];
+  insights: TrafficInsights;
+  retention: { maxRecords: number };
+}
+
+export interface HistoryPoint {
+  account: string;
+  provider: Provider;
+  at: number;
+  sessionUsed?: number;
+  weeklyUsed?: number;
+}
+
+export interface PolicyPreview {
+  settings: PolicySettings;
+  decisions: Array<{
+    name: string;
+    provider: Provider;
+    state: AccountState;
+    priority: number;
+    excludedModels: string[];
+    reason: string;
+  }>;
+  changes: Array<{
+    account: string;
+    before: { priority: number; state: AccountState; excludedModels: string[] };
+    after: { priority: number; state: AccountState; excludedModels: string[]; reason: string };
+  }>;
+}

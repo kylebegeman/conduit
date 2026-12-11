@@ -1,0 +1,468 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+var validClientNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+// Duration wraps time.Duration with YAML string decoding (e.g. "30s", "15m").
+type Duration struct {
+	time.Duration
+}
+
+func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
+	var raw string
+	if err := value.Decode(&raw); err == nil {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			d.Duration = 0
+			return nil
+		}
+		parsed, err := time.ParseDuration(raw)
+		if err != nil {
+			return fmt.Errorf("invalid duration %q: %w", raw, err)
+		}
+		d.Duration = parsed
+		return nil
+	}
+	var secs int64
+	if err := value.Decode(&secs); err == nil {
+		d.Duration = time.Duration(secs) * time.Second
+		return nil
+	}
+	return fmt.Errorf("duration must be a Go duration string (e.g. 30s) or integer seconds")
+}
+
+func (d Duration) MarshalYAML() (any, error) {
+	return d.Duration.String(), nil
+}
+
+// FileConfig is the full declarative YAML configuration for Conduit.
+type FileConfig struct {
+	Version   int                       `yaml:"version" json:"version"`
+	StateDir  string                    `yaml:"state_dir,omitempty" json:"stateDir,omitempty"`
+	Listeners ListenersConfig           `yaml:"listeners" json:"listeners"`
+	Timeouts  TimeoutsConfig            `yaml:"timeouts" json:"timeouts"`
+	Cooldowns CooldownsConfig           `yaml:"cooldowns" json:"cooldowns"`
+	Upstreams map[string]UpstreamConfig `yaml:"upstreams" json:"upstreams"`
+	Routes    []RouteRule               `yaml:"routes,omitempty" json:"routes,omitempty"`
+	Resources ResourcesConfig           `yaml:"resources,omitempty" json:"resources,omitempty"`
+	Clients   map[string]ClientConfig   `yaml:"clients,omitempty" json:"clients,omitempty"`
+	Compat    CompatConfig              `yaml:"compat,omitempty" json:"compat,omitempty"`
+
+	// Runtime-only metadata (never serialized).
+	ConfigPath string `yaml:"-" json:"-"`
+}
+
+type ListenersConfig struct {
+	Local      LocalListenerConfig        `yaml:"local" json:"local"`
+	Control    ControlListenerConfig      `yaml:"control" json:"control"`
+	Restricted []RestrictedListenerConfig `yaml:"restricted,omitempty" json:"restricted,omitempty"`
+}
+
+type CORSFileConfig struct {
+	AllowedOrigins      []string `yaml:"allowed_origins,omitempty" json:"allowedOrigins,omitempty"`
+	AllowPrivateNetwork *bool    `yaml:"allow_private_network,omitempty" json:"allowPrivateNetwork,omitempty"`
+}
+
+type LocalListenerConfig struct {
+	Addr          string         `yaml:"addr" json:"addr"`
+	CORS          CORSFileConfig `yaml:"cors,omitempty" json:"cors,omitempty"`
+	RequireAuth   bool           `yaml:"require_auth,omitempty" json:"requireAuth,omitempty"`
+	DefaultClient string         `yaml:"default_client,omitempty" json:"defaultClient,omitempty"`
+	MaxBodyBytes  int64          `yaml:"max_body_bytes,omitempty" json:"maxBodyBytes,omitempty"`
+}
+
+type ControlListenerConfig struct {
+	Addr           string   `yaml:"addr,omitempty" json:"addr,omitempty"`
+	Dashboard      *bool    `yaml:"dashboard,omitempty" json:"dashboard,omitempty"`
+	UIOverridesDir string   `yaml:"ui_overrides_dir,omitempty" json:"uiOverridesDir,omitempty"`
+	AllowedOrigins []string `yaml:"allowed_origins,omitempty" json:"allowedOrigins,omitempty"`
+}
+
+func (c ControlListenerConfig) DashboardEnabled() bool {
+	if c.Dashboard == nil {
+		return true
+	}
+	return *c.Dashboard
+}
+
+type RestrictedListenerConfig struct {
+	Name            string         `yaml:"name" json:"name"`
+	Addr            string         `yaml:"addr" json:"addr"`
+	RequireAuth     *bool          `yaml:"require_auth,omitempty" json:"requireAuth,omitempty"`
+	AllowManagement bool           `yaml:"allow_management,omitempty" json:"allowManagement,omitempty"`
+	CORS            CORSFileConfig `yaml:"cors,omitempty" json:"cors,omitempty"`
+	MaxBodyBytes    int64          `yaml:"max_body_bytes,omitempty" json:"maxBodyBytes,omitempty"`
+}
+
+type TimeoutsConfig struct {
+	ResponseHeader Duration `yaml:"response_header,omitempty" json:"responseHeader,omitempty"`
+	StreamIdle     Duration `yaml:"stream_idle,omitempty" json:"streamIdle,omitempty"`
+	DrainShutdown  Duration `yaml:"drain_shutdown,omitempty" json:"drainShutdown,omitempty"`
+	BodyRead       Duration `yaml:"body_read,omitempty" json:"bodyRead,omitempty"`
+}
+
+type CooldownsConfig struct {
+	Default Duration `yaml:"default,omitempty" json:"default,omitempty"`
+	Persist *bool    `yaml:"persist,omitempty" json:"persist,omitempty"`
+}
+
+func (c CooldownsConfig) PersistEnabled() bool {
+	if c.Persist == nil {
+		return true
+	}
+	return *c.Persist
+}
+
+type UpstreamConfig struct {
+	Kind           string                `yaml:"kind,omitempty" json:"kind,omitempty"` // openai | anthropic | ollama | cliproxyapi
+	URL            string                `yaml:"url" json:"url"`
+	APIKey         string                `yaml:"api_key,omitempty" json:"-"`
+	ManagementKey  string                `yaml:"management_key,omitempty" json:"-"`
+	StaticModels   []string              `yaml:"static_models,omitempty" json:"staticModels,omitempty"`
+	Managed        bool                  `yaml:"managed,omitempty" json:"managed,omitempty"`
+	Binary         string                `yaml:"binary,omitempty" json:"binary,omitempty"`
+	Config         string                `yaml:"config,omitempty" json:"config,omitempty"`
+	Args           []string              `yaml:"args,omitempty" json:"args,omitempty"`
+	PoolController *PoolControllerConfig `yaml:"pool_controller,omitempty" json:"poolController,omitempty"`
+}
+
+type PoolControllerConfig struct {
+	Enabled                          bool     `yaml:"enabled" json:"enabled"`
+	Interval                         Duration `yaml:"interval,omitempty" json:"interval,omitempty"`
+	CreditModels                     []string `yaml:"credit_models,omitempty" json:"creditModels,omitempty"`
+	ClaudeRequireExtraUsageDisabled  bool     `yaml:"claude_require_extra_usage_disabled,omitempty" json:"claudeRequireExtraUsageDisabled,omitempty"`
+	ResetWindowAlertsEnabled         bool     `yaml:"reset_window_alerts,omitempty" json:"resetWindowAlerts,omitempty"`
+	ResetWindowLeadMinutes           int      `yaml:"reset_window_lead_minutes,omitempty" json:"resetWindowLeadMinutes,omitempty"`
+	ResetWindowMinRemainingPercent   int      `yaml:"reset_window_min_remaining_percent,omitempty" json:"resetWindowMinRemainingPercent,omitempty"`
+}
+
+type RouteRule struct {
+	Match    []string `yaml:"match" json:"match"`
+	Upstream string   `yaml:"upstream" json:"upstream"`
+}
+
+type ResourcesConfig struct {
+	MaxConcurrent       int `yaml:"max_concurrent,omitempty" json:"maxConcurrent,omitempty"`
+	InteractiveReserved int `yaml:"interactive_reserved,omitempty" json:"interactiveReserved,omitempty"`
+}
+
+type ClientConfig struct {
+	Key                  string            `yaml:"key,omitempty" json:"-"`
+	UpstreamKey          string            `yaml:"upstream_key,omitempty" json:"-"`
+	Interactive          bool              `yaml:"interactive,omitempty" json:"interactive,omitempty"`
+	AllowWebSockets      bool              `yaml:"allow_websockets,omitempty" json:"allowWebSockets,omitempty"`
+	AllowDeviceHeader    bool              `yaml:"allow_device_header,omitempty" json:"allowDeviceHeader,omitempty"`
+	AllowThreadHeader    bool              `yaml:"allow_thread_header,omitempty" json:"allowThreadHeader,omitempty"`
+	Routes               []string          `yaml:"routes,omitempty" json:"routes,omitempty"`
+	AllowedModels        *[]string         `yaml:"allowed_models,omitempty" json:"allowedModels"`
+	ForbidModelSubstring []string          `yaml:"forbid_model_substrings,omitempty" json:"forbidModelSubstrings,omitempty"`
+	ProviderPins         map[string]string `yaml:"provider_pins,omitempty" json:"providerPins,omitempty"`
+	Credits              string            `yaml:"credits,omitempty" json:"credits,omitempty"` // inherit | preserve
+	MaxConcurrent        int               `yaml:"max_concurrent,omitempty" json:"maxConcurrent,omitempty"`
+	RequestsPerDay       int               `yaml:"requests_per_day,omitempty" json:"requestsPerDay,omitempty"`
+	TokensPerDay         int64             `yaml:"tokens_per_day,omitempty" json:"tokensPerDay,omitempty"`
+	MaxOutputTokens      int               `yaml:"max_output_tokens,omitempty" json:"maxOutputTokens,omitempty"`
+	MaxBodyBytes         int64             `yaml:"max_body_bytes,omitempty" json:"maxBodyBytes,omitempty"`
+	CanonicalizeJSON     bool              `yaml:"canonicalize_json,omitempty" json:"canonicalizeJson,omitempty"`
+	StrictRoutingFields  bool              `yaml:"strict_routing_fields,omitempty" json:"strictRoutingFields,omitempty"`
+	NativeIdentity       string            `yaml:"native_identity,omitempty" json:"nativeIdentity,omitempty"`
+}
+
+type CompatConfig struct {
+	SwitchboardAPI bool `yaml:"switchboard_api,omitempty" json:"switchboardApi,omitempty"`
+}
+
+// DefaultStateDir returns the external live state directory (~/.config/conduit or CONDUIT_STATE_DIR).
+func DefaultStateDir() string {
+	if env := strings.TrimSpace(os.Getenv("CONDUIT_STATE_DIR")); env != "" {
+		return ExpandPath(env)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ".conduit"
+	}
+	return filepath.Join(home, ".config", "conduit")
+}
+
+// DefaultConfigPath returns ~/.config/conduit/config.yaml.
+func DefaultConfigPath() string {
+	if env := strings.TrimSpace(os.Getenv("CONDUIT_CONFIG")); env != "" {
+		return ExpandPath(env)
+	}
+	return filepath.Join(DefaultStateDir(), "config.yaml")
+}
+
+// ExpandPath expands a leading ~/ to the user's home directory.
+func ExpandPath(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	if trimmed == "~" {
+		if home, err := os.UserHomeDir(); err == nil {
+			return home
+		}
+		return trimmed
+	}
+	if strings.HasPrefix(trimmed, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, trimmed[2:])
+		}
+	}
+	return trimmed
+}
+
+// LoadFile reads, applies defaults to, and validates a YAML FileConfig.
+func LoadFile(path string) (*FileConfig, error) {
+	resolved := ExpandPath(path)
+	raw, err := os.ReadFile(resolved)
+	if err != nil {
+		return nil, fmt.Errorf("read config %q: %w", resolved, err)
+	}
+	var cfg FileConfig
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		return nil, fmt.Errorf("parse config %q: %w", resolved, err)
+	}
+	cfg.ConfigPath = resolved
+	cfg.ApplyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+// FromSimpleConfig converts a legacy single-upstream Config (env/flags) into a
+// full FileConfig so all gateway features share one code path.
+func FromSimpleConfig(c Config) *FileConfig {
+	pna := true
+	persist := false
+	dash := false
+	fc := &FileConfig{
+		Version: 1,
+		Listeners: ListenersConfig{
+			Local: LocalListenerConfig{
+				Addr:         c.ListenAddr,
+				RequireAuth:  c.ClientAPIKey != "",
+				MaxBodyBytes: c.MaxBodyBytes,
+				CORS: CORSFileConfig{
+					AllowedOrigins:      append([]string(nil), c.AllowedOrigins...),
+					AllowPrivateNetwork: &pna,
+				},
+			},
+			Control: ControlListenerConfig{
+				Dashboard: &dash,
+			},
+		},
+		Timeouts: TimeoutsConfig{
+			ResponseHeader: Duration{Duration: c.RequestTimeout},
+			StreamIdle:     Duration{Duration: 15 * time.Minute},
+			DrainShutdown:  Duration{Duration: 5 * time.Second},
+			BodyRead:       Duration{Duration: 30 * time.Second},
+		},
+		Cooldowns: CooldownsConfig{
+			Default: Duration{Duration: c.DefaultCooldown},
+			Persist: &persist,
+		},
+		Upstreams: map[string]UpstreamConfig{
+			"default": {
+				Kind:         "openai",
+				URL:          strings.TrimRight(strings.TrimSpace(c.UpstreamURL), "/"),
+				APIKey:       c.UpstreamAPIKey,
+				StaticModels: append([]string(nil), c.StaticModels...),
+			},
+		},
+		Routes: []RouteRule{
+			{Match: []string{"*"}, Upstream: "default"},
+		},
+	}
+	if c.ClientAPIKey != "" {
+		fc.Clients = map[string]ClientConfig{
+			"default": {
+				Key:               c.ClientAPIKey,
+				Interactive:       true,
+				AllowWebSockets:   true,
+				AllowDeviceHeader: true,
+				AllowThreadHeader: true,
+				Routes:            AllRoutes(),
+				Credits:           "inherit",
+			},
+		}
+	}
+	fc.ApplyDefaults()
+	return fc
+}
+
+// AllRoutes returns the full set of supported inference route names.
+func AllRoutes() []string {
+	return []string{"models", "responses", "chat", "messages", "messages_count", "gemini"}
+}
+
+// ApplyDefaults populates safe defaults across a FileConfig.
+func (fc *FileConfig) ApplyDefaults() {
+	if fc.Version == 0 {
+		fc.Version = 1
+	}
+	if fc.StateDir != "" {
+		fc.StateDir = ExpandPath(fc.StateDir)
+	}
+	if strings.TrimSpace(fc.Listeners.Local.Addr) == "" {
+		fc.Listeners.Local.Addr = "127.0.0.1:8317"
+	}
+	if fc.Listeners.Local.MaxBodyBytes <= 0 {
+		fc.Listeners.Local.MaxBodyBytes = 16 << 20
+	}
+	if len(fc.Listeners.Local.CORS.AllowedOrigins) == 0 {
+		fc.Listeners.Local.CORS.AllowedOrigins = append([]string(nil), DefaultAllowedOrigins...)
+	}
+	if fc.Listeners.Control.UIOverridesDir != "" {
+		fc.Listeners.Control.UIOverridesDir = ExpandPath(fc.Listeners.Control.UIOverridesDir)
+	} else if fc.StateDir != "" {
+		fc.Listeners.Control.UIOverridesDir = filepath.Join(fc.StateDir, "ui")
+	}
+	if fc.Timeouts.ResponseHeader.Duration <= 0 {
+		fc.Timeouts.ResponseHeader.Duration = 60 * time.Second
+	}
+	if fc.Timeouts.StreamIdle.Duration <= 0 {
+		fc.Timeouts.StreamIdle.Duration = 15 * time.Minute
+	}
+	if fc.Timeouts.DrainShutdown.Duration <= 0 {
+		fc.Timeouts.DrainShutdown.Duration = 30 * time.Second
+	}
+	if fc.Timeouts.BodyRead.Duration <= 0 {
+		fc.Timeouts.BodyRead.Duration = 30 * time.Second
+	}
+	if fc.Cooldowns.Default.Duration <= 0 {
+		fc.Cooldowns.Default.Duration = 30 * time.Second
+	}
+	for name, up := range fc.Upstreams {
+		up.URL = strings.TrimRight(strings.TrimSpace(up.URL), "/")
+		if strings.TrimSpace(up.Kind) == "" {
+			up.Kind = "openai"
+		}
+		if up.Binary != "" {
+			up.Binary = ExpandPath(up.Binary)
+		}
+		if up.Config != "" {
+			up.Config = ExpandPath(up.Config)
+		}
+		fc.Upstreams[name] = up
+	}
+	for name, cl := range fc.Clients {
+		if strings.TrimSpace(cl.Credits) == "" {
+			cl.Credits = "inherit"
+		}
+		if len(cl.Routes) == 0 {
+			cl.Routes = AllRoutes()
+		}
+		if cl.MaxBodyBytes <= 0 {
+			cl.MaxBodyBytes = fc.Listeners.Local.MaxBodyBytes
+		}
+		fc.Clients[name] = cl
+	}
+	// If there is only one upstream and no explicit routes, route everything to it.
+	if len(fc.Routes) == 0 && len(fc.Upstreams) == 1 {
+		for name := range fc.Upstreams {
+			fc.Routes = []RouteRule{{Match: []string{"*"}, Upstream: name}}
+		}
+	}
+}
+
+// Validate checks structural and security invariants of a FileConfig.
+func (fc *FileConfig) Validate() error {
+	if fc.Version != 1 {
+		return fmt.Errorf("unsupported config version %d (expected 1)", fc.Version)
+	}
+	if strings.TrimSpace(fc.Listeners.Local.Addr) == "" {
+		return errors.New("listeners.local.addr is required")
+	}
+	if len(fc.Upstreams) == 0 {
+		return errors.New("at least one upstream must be configured")
+	}
+	for name, up := range fc.Upstreams {
+		if strings.TrimSpace(name) == "" {
+			return errors.New("upstream name cannot be empty")
+		}
+		switch up.Kind {
+		case "openai", "anthropic", "ollama", "cliproxyapi":
+		default:
+			return fmt.Errorf("upstream %q has unsupported kind %q", name, up.Kind)
+		}
+		parsed, err := url.Parse(up.URL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return fmt.Errorf("upstream %q URL must be a valid http:// or https:// URL", name)
+		}
+	}
+	for i, rule := range fc.Routes {
+		if len(rule.Match) == 0 {
+			return fmt.Errorf("routes[%d].match must contain at least one pattern", i)
+		}
+		if _, ok := fc.Upstreams[rule.Upstream]; !ok {
+			return fmt.Errorf("routes[%d] references unknown upstream %q", i, rule.Upstream)
+		}
+	}
+	if fc.Resources.MaxConcurrent < 0 || fc.Resources.InteractiveReserved < 0 {
+		return errors.New("resources concurrency limits cannot be negative")
+	}
+	if fc.Resources.InteractiveReserved > 0 && (fc.Resources.MaxConcurrent == 0 || fc.Resources.InteractiveReserved > fc.Resources.MaxConcurrent) {
+		return errors.New("resources.interactive_reserved requires resources.max_concurrent >= interactive_reserved")
+	}
+	seenAddrs := map[string]string{fc.Listeners.Local.Addr: "local"}
+	if fc.Listeners.Control.Addr != "" {
+		if prev, dup := seenAddrs[fc.Listeners.Control.Addr]; dup {
+			return fmt.Errorf("control listener addr %q conflicts with %s", fc.Listeners.Control.Addr, prev)
+		}
+		seenAddrs[fc.Listeners.Control.Addr] = "control"
+	}
+	for i, rl := range fc.Listeners.Restricted {
+		if strings.TrimSpace(rl.Name) == "" || strings.TrimSpace(rl.Addr) == "" {
+			return fmt.Errorf("listeners.restricted[%d] requires name and addr", i)
+		}
+		if prev, dup := seenAddrs[rl.Addr]; dup {
+			return fmt.Errorf("restricted listener %q addr %q conflicts with %s", rl.Name, rl.Addr, prev)
+		}
+		seenAddrs[rl.Addr] = "restricted:" + rl.Name
+	}
+	for name, cl := range fc.Clients {
+		if !validClientNameRe.MatchString(name) {
+			return fmt.Errorf("invalid client name %q (must match ^[a-z][a-z0-9-]{0,31}$)", name)
+		}
+		if cl.Credits != "inherit" && cl.Credits != "preserve" {
+			return fmt.Errorf("client %q credits must be inherit or preserve", name)
+		}
+		if cl.MaxConcurrent < 0 || cl.RequestsPerDay < 0 || cl.TokensPerDay < 0 || cl.MaxOutputTokens < 0 {
+			return fmt.Errorf("client %q numeric limits cannot be negative", name)
+		}
+		for _, r := range cl.Routes {
+			if !isValidRouteName(r) {
+				return fmt.Errorf("client %q has unknown route %q", name, r)
+			}
+		}
+	}
+	if fc.Listeners.Local.DefaultClient != "" {
+		if _, ok := fc.Clients[fc.Listeners.Local.DefaultClient]; !ok {
+			return fmt.Errorf("listeners.local.default_client %q is not defined in clients", fc.Listeners.Local.DefaultClient)
+		}
+	}
+	return nil
+}
+
+func isValidRouteName(r string) bool {
+	switch r {
+	case "models", "responses", "chat", "messages", "messages_count", "gemini":
+		return true
+	default:
+		return false
+	}
+}
