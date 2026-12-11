@@ -32,7 +32,7 @@ function Columns({ cell, showRemaining }: { cell: PoolCell; showRemaining: boole
   const session = shown(cell.sessionLeft, showRemaining);
   const height = (value: number | null) => ({ "--cd-bar": `${entered && value ? value : 0}%` }) as CSSProperties;
   return (
-    <span className="cd-columns" data-tone={cell.tone} data-burning={cell.burning || undefined}>
+    <span className="cd-columns" data-tone={cell.tone} data-burning={cell.burning || undefined} data-parked={cell.parked || undefined}>
       <span className="cd-columns-plot" aria-hidden="true">
         {/* The full and half levels. Only a provider's first account shows their labels. */}
         <span className="cd-gridline" data-at="100">

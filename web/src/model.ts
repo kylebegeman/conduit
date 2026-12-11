@@ -38,6 +38,10 @@ export interface PoolCell {
   burning: boolean;
   /** True for the account whose paid credits are carrying a provider with nothing ready. */
   carrying: boolean;
+  /** Taken out of rotation by a manual rule: paused, or set aside by a pin on another account. */
+  parked: boolean;
+  /** The one account its provider is pinned to. */
+  pinned: boolean;
   tone: CellTone;
 }
 
@@ -87,8 +91,15 @@ const left = (used: number | null | undefined) =>
 
 export const isBlocked = (account: AccountStatus) => Boolean(account.loginRejected) || account.state === "signed-out";
 
-/** Ready on paper, but a guard has excluded every model, so it serves nothing for now. */
-export const isHeld = (account: AccountStatus) => account.state === "ready" && account.excludedModels.includes("*");
+/** Taken out of rotation by a manual rule: paused, or set aside while another account is pinned. */
+export const isParked = (account: AccountStatus) => account.manual?.kind === "paused" || account.manual?.kind === "sidelined";
+
+/**
+ * Ready on paper, but a guard has excluded every model, so it serves nothing for now.
+ * An account the reader parked on purpose is not held: nothing is wrong with it.
+ */
+export const isHeld = (account: AccountStatus) =>
+  account.state === "ready" && account.excludedModels.includes("*") && !isParked(account);
 
 /** Worth a sentence of explanation in a list: anything other than a plain, ready account. */
 export function isNotable(cell: PoolCell): boolean {
@@ -119,7 +130,7 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now())
     const ordered = accounts
       .filter((account) => account.provider === provider)
       .sort((a, b) => b.priority - a.priority || accountTitle(a).localeCompare(accountTitle(b)));
-    const usable = (account: AccountStatus) => !isBlocked(account) && !isHeld(account);
+    const usable = (account: AccountStatus) => !isBlocked(account) && !isHeld(account) && !isParked(account);
     const burningAccount = ordered.find((account) => account.state === "ready" && usable(account)) ?? null;
     const creditAccount = burningAccount
       ? null
@@ -138,6 +149,8 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now())
         sessionTimeLeft: timeLeft(sessionResetAt, SESSION_MS, now),
         burning: account === burningAccount,
         carrying: account === creditAccount,
+        parked: isParked(account),
+        pinned: account.manual?.kind === "pinned",
         tone: cellTone(account, weeklyLeft),
       };
     });
@@ -235,6 +248,15 @@ export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPoo
     };
   }
   const down = pools.filter((pool) => !pool.burning && !pool.onCredits);
+  // A provider the reader has stopped on purpose is not an outage: say what is holding it.
+  const stalled = down.filter((pool) => pool.cells.some((cell) => cell.parked && cell.account.state === "ready"));
+  if (stalled.length) {
+    return {
+      tone: "warn",
+      headline: `${listWords(stalled.map((pool) => pool.label))} ${stalled.length === 1 ? "is" : "are"} waiting on a manual rule`,
+      detail: `Accounts with allowance left are set aside by you. Go back to automatic routing to use them. ${counts}`,
+    };
+  }
   if (down.length) {
     return {
       tone: "danger",
@@ -317,8 +339,11 @@ export interface Kpi {
 /** The four figures worth a glance: who is usable, what resets next, what is about to be lost, what is in reserve. */
 export function buildKpis(data: DashboardPayload, pools: readonly ProviderPool[], now = Date.now()): Kpi[] {
   const accounts = data.pool.accounts;
-  const usable = accounts.filter((account) => account.state === "ready" && !isBlocked(account) && !isHeld(account));
-  const troubled = accounts.length - usable.length;
+  const usable = accounts.filter(
+    (account) => account.state === "ready" && !isBlocked(account) && !isHeld(account) && !isParked(account),
+  );
+  const parked = accounts.filter(isParked).length;
+  const troubled = accounts.length - usable.length - parked;
   const next = upcomingResets(accounts, data.resetWindows, now)[0];
   const expiring = upcomingResets(accounts, data.resetWindows, now)
     .filter((reset) => reset.expiring)
@@ -335,7 +360,10 @@ export function buildKpis(data: DashboardPayload, pools: readonly ProviderPool[]
       label: "Ready on plan",
       value: String(usable.length),
       unit: `/ ${accounts.length}`,
-      caption: troubled ? `${troubled} on credits, held or signed out` : "Every account is on its plan allowance",
+      caption:
+        [troubled ? `${troubled} on credits, held or signed out` : "", parked ? `${parked} set aside by you` : ""]
+          .filter(Boolean)
+          .join(", ") || "Every account is on its plan allowance",
       tone: usable.length === 0 && accounts.length ? "danger" : troubled ? "warn" : undefined,
     },
     {

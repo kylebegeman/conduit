@@ -96,13 +96,14 @@ web/
       TopBar, Hero        The band at the top: bar, verdict, headline figures, allowance
       Allowance.tsx       The view switch and which view is drawn
       Kpis, Verdict       The headline figures and the one-sentence answer
+      RoutingNotice.tsx   The line in the band while a manual routing rule is on
       Identity.tsx        The colored discs that say whose something is
       RowList, Meter      Phone rows and the small table meter
       Palette, Mark       Command-K and the Conduit mark
     views/                One file per allowance view: Dials, Bars, Cells, Timeline
     tabs/                 One file per tab, listed in tabs/index.ts
     settings/             One file per section, listed in settings/index.ts
-    dialogs/              Account and model detail
+    dialogs/              Account and model detail; AccountRouting.tsx holds pin and pause
     styles/theme.css      Conduit's tokens: sizes, and the colors of the drawings
     styles/accent.css     Builds the accent family and neutrals from one chosen color
     styles/app.css        Layout and drawing rules, in page order, all prefixed cd-
@@ -125,6 +126,10 @@ Rules of the road:
   means nearly gone. Identity discs say whose, never how it is doing.
 - State is said in words and in the status colors, and only when there is a state to
   report. Under a "ready" verdict the headline figures stay neutral.
+- An account the reader has parked (paused, or set aside by a pin) is not a problem: it
+  is drawn in neutral (`--cd-parked`) with a plain word, never in a warning color.
+- Manual routing goes through `route()` from `useConduit()`, which posts to
+  `/api/v1/overrides`, reloads and says what changed. `overrides` lists the rules in force.
 - The top band is a nested Iris dark theme (`.iris-theme[data-theme="dark"]`). A color
   built from Iris tokens must be declared on `:root, .iris-theme` in `theme.css`, or the
   band will keep the page's value.

@@ -68,6 +68,39 @@ export function Palette() {
         description: "Flip every figure between left and used",
         onSelect: () => void conduit.saveLayout({ ...layout, showRemaining: !layout.showRemaining }),
       },
+      // Steering: back to automatic when a rule is on, and a pin and a pause for every account.
+      ...(conduit.overrides.length
+        ? [
+            {
+              id: "route:auto",
+              group: "Routing",
+              label: "Back to automatic routing",
+              description: "Remove every pin and pause",
+              icon: <Icon name="pin" size={16} />,
+              onSelect: () => void conduit.route({ op: "clear" }),
+            },
+          ]
+        : []),
+      ...data.pool.accounts
+        .filter((account) => !account.manual && !account.loginRejected)
+        .flatMap((account) => [
+          {
+            id: `route:pin:${account.id}`,
+            group: "Routing",
+            label: `Use only ${accountTitle(account)}`,
+            description: `Set every other ${providerLabel(account.provider)} account aside until you turn it off`,
+            keywords: ["pin", "route", account.email ?? ""],
+            onSelect: () => void conduit.route({ op: "pin", account: account.id }),
+          },
+          {
+            id: `route:pause:${account.id}`,
+            group: "Routing",
+            label: `Pause ${accountTitle(account)}`,
+            description: "Take it out of rotation until you turn it off",
+            keywords: ["route", account.email ?? ""],
+            onSelect: () => void conduit.route({ op: "pause", account: account.id }),
+          },
+        ]),
       ...(conduit.scope
         ? [{ id: "scope:all", group: "Providers", label: "Show every provider", onSelect: () => conduit.setScope(null) }]
         : []),

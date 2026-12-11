@@ -29,9 +29,12 @@ export function accountShortName(account: Pick<AccountStatus, "name" | "displayN
 }
 
 export function accountState(
-  account: Pick<AccountStatus, "state" | "loginRejected"> & { excludedModels?: readonly string[] },
+  account: Pick<AccountStatus, "state" | "loginRejected"> & { excludedModels?: readonly string[]; manual?: AccountStatus["manual"] },
 ): { word: string; tone?: Tone } {
   if (account.loginRejected || account.state === "signed-out") return { word: "Signed out", tone: "danger" };
+  // Parked on purpose: a plain word with no warning color, since nothing is wrong.
+  if (account.manual?.kind === "paused") return { word: "Paused" };
+  if (account.manual?.kind === "sidelined") return { word: "Set aside" };
   switch (account.state) {
     case "ready":
       // A guard can leave an account ready on paper while it serves nothing.

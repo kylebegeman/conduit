@@ -6,7 +6,7 @@ import { formatWhen } from "./format";
 import { ToastRegion, useToast, type ToastOptions } from "./iris/react";
 import { buildPools, buildVerdict, type ProviderPool, type Verdict } from "./model";
 import { applyLayout, normalizeLayout } from "./prefs";
-import type { DashboardPayload, LayoutConfig, Provider } from "./types";
+import type { DashboardPayload, LayoutConfig, Override, OverrideRequest, Provider } from "./types";
 
 /** How often the page re-reads Conduit's cached state. This never contacts a provider. */
 const POLL_MS = 15_000;
@@ -42,6 +42,10 @@ export interface Conduit {
   /** Asks the providers for fresh usage. Rate-limited by Conduit. */
   checkUsage: () => Promise<void>;
   saveLayout: (next: LayoutConfig) => Promise<void>;
+  /** The manual routing rules in force: pins and pauses set by the reader, an agent or the CLI. */
+  overrides: Override[];
+  /** Sets or removes a manual routing rule, then says what changed. Resolves true when it took. */
+  route: (request: OverrideRequest) => Promise<boolean>;
   notify: (options: ToastOptions) => void;
   copy: (text: string, what: string) => Promise<void>;
 }
@@ -225,6 +229,25 @@ export function ConduitProvider({
             description: cause instanceof Error ? cause.message : "The layout could not be saved to disk.",
             tone: "warn",
           });
+        }
+      },
+      overrides: data.overrides ?? [],
+      route: async (request) => {
+        try {
+          const result = await api.sendOverride(data.csrfToken, request, scenario);
+          await load();
+          notify({
+            message: result.changed ? (result.summary ?? "Routing updated") : "Routing is already automatic",
+            tone: "ok",
+          });
+          return true;
+        } catch (cause) {
+          notify({
+            message: "Could not change routing",
+            description: cause instanceof Error ? cause.message : undefined,
+            tone: "danger",
+          });
+          return false;
         }
       },
       notify,

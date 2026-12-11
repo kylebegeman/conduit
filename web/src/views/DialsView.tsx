@@ -35,7 +35,7 @@ function Dial({ cell, showRemaining }: { cell: PoolCell; showRemaining: boolean 
   const pace = shown(cell.weeklyTimeLeft, showRemaining);
   const arc = (value: number | null) => `${entered && value ? (SWEEP * value) / 100 : 0} 100`;
   return (
-    <span className="cd-dial" data-tone={cell.tone} data-burning={cell.burning || undefined}>
+    <span className="cd-dial" data-tone={cell.tone} data-burning={cell.burning || undefined} data-parked={cell.parked || undefined}>
       <svg viewBox="0 0 120 120" aria-hidden="true">
         {/* A scale: a small mark outside the ring at each quarter. */}
         {[0, 25, 50, 75, 100].map((mark) => (

@@ -2,6 +2,7 @@ import type { LayoutConfig } from "../types";
 import { useConduit } from "../store";
 import { Allowance } from "./Allowance";
 import { Kpis } from "./Kpis";
+import { RoutingNotice } from "./RoutingNotice";
 import { Verdict } from "./Verdict";
 
 /**
@@ -30,6 +31,7 @@ export function Hero() {
           <Verdict />
           <Kpis />
         </div>
+        <RoutingNotice />
         <Allowance />
       </div>
     </div>

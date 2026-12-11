@@ -61,6 +61,7 @@ function PoolRow({ pool }: { pool: ProviderPool }) {
                   data-tone={cell.tone}
                   data-burning={cell.burning || undefined}
                   data-carrying={cell.carrying || undefined}
+                  data-parked={cell.parked || undefined}
                   aria-label={`${accountTitle(cell.account)}. ${cellSummary(cell, showRemaining, now)}`}
                   onClick={() => openAccount(cell.account.id)}
                 >

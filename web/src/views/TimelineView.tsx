@@ -92,7 +92,9 @@ function stateCounts(cells: readonly PoolCell[], now: number): string {
   const counts = new Map<string, number>();
   for (const cell of cells) {
     const status = cellStatus(cell, now);
-    if (status.tone && !cell.burning) counts.set(status.text.toLowerCase(), (counts.get(status.text.toLowerCase()) ?? 0) + 1);
+    // An account with a state is counted under it; one that is merely running low is counted as such.
+    const word = status.tone && !cell.burning ? status.text.toLowerCase() : cell.tone === "low" ? "nearly gone" : null;
+    if (word) counts.set(word, (counts.get(word) ?? 0) + 1);
   }
   return [...counts].map(([word, count]) => `${count} ${word}`).join(", ");
 }
@@ -106,7 +108,7 @@ function Lane({ cell, entered, dayStops }: { cell: PoolCell; entered: boolean; d
   // What the right-hand column says when there is no figure, or the figure is not the point.
   const word = cell.carrying ? "On credits" : cell.tone === "blocked" ? "Signed out" : weekly === null ? "Unknown" : null;
   return (
-    <li className="cd-tl-row cd-tl-lane" data-burning={cell.burning || undefined} data-tone={cell.tone}>
+    <li className="cd-tl-row cd-tl-lane" data-burning={cell.burning || undefined} data-tone={cell.tone} data-parked={cell.parked || undefined}>
       <Tooltip content={cellSummary(cell, showRemaining, now)}>
         <button
           type="button"

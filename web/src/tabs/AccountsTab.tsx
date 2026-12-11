@@ -18,7 +18,7 @@ interface Row extends PoolCell {
  * gives the exact figures, and a sentence only where an account is not simply ready.
  */
 export function AccountsTab() {
-  const { data, pools, scope, layout, now, openAccount, openSettings } = useConduit();
+  const { data, pools, scope, layout, now, openAccount, openSettings, route } = useConduit();
   const narrow = useNarrow();
 
   const rows = useMemo(() => {
@@ -65,16 +65,60 @@ export function AccountsTab() {
     return value === null ? <span className="cd-subtle">Unknown</span> : formatPercent(value);
   };
   const state = (row: Row) => {
-    if (row.burning) return <Badge tone="accent">Burning now</Badge>;
+    if (row.burning) return <Badge tone="accent">{row.pinned ? "Pinned, burning" : "Burning now"}</Badge>;
     const current = accountState(row.account);
-    return <StatusLabel word={current.word} tone={current.tone} reason={row.account.stale ? "stale reading" : undefined} />;
+    const reason = row.pinned ? "pinned" : row.account.stale ? "stale reading" : undefined;
+    return <StatusLabel word={current.word} tone={current.tone} reason={reason} />;
+  };
+  // One click on the row itself: steer to this account, pause it, or undo either. The
+  // account window has the same actions with a duration and the credits switch.
+  const steer = (row: Row) => {
+    const account = row.account;
+    if (row.tone === "blocked") return null;
+    if (row.pinned || account.manual?.kind === "sidelined") {
+      return (
+        <Button size="sm" variant="link" onClick={() => void route({ op: "unpin", provider: account.provider })}>
+          Back to automatic
+        </Button>
+      );
+    }
+    if (account.manual?.kind === "paused") {
+      return (
+        <Button size="sm" variant="link" onClick={() => void route({ op: "resume", account: account.id })}>
+          Resume
+        </Button>
+      );
+    }
+    const alone = (pools.find((pool) => pool.provider === account.provider)?.cells.length ?? 1) < 2;
+    return (
+      <span className="cd-steer">
+        {alone ? null : (
+          <Button size="sm" variant="link" aria-label={`Use only ${accountTitle(account)}`} onClick={() => void route({ op: "pin", account: account.id })}>
+            Use only
+          </Button>
+        )}
+        <Button size="sm" variant="link" aria-label={`Pause ${accountTitle(account)}`} onClick={() => void route({ op: "pause", account: account.id })}>
+          Pause
+        </Button>
+      </span>
+    );
   };
   const name = (row: Row) => (
     <button type="button" className="cd-rowlink" onClick={() => openAccount(row.account.id)}>
       {accountTitle(row.account)}
     </button>
   );
-  const note = (row: Row) => (isNotable(row) && row.account.reason ? sentenceCase(row.account.reason) : null);
+  const note = (row: Row) => {
+    const manual = row.account.manual;
+    // A manual rule is explained in the reader's own terms, with names rather than file ids.
+    if (manual && manual.kind !== "pinned") {
+      const ends = manual.until ? `, until ${formatUntil(Date.parse(manual.until), now).replace(/^in /, "")} from now` : "";
+      if (manual.kind === "paused") return `Paused by you${ends}`;
+      const by = data.pool.accounts.find((account) => account.id === manual.by);
+      return `Set aside while ${by ? accountTitle(by) : "another account"} is the only one in use${ends}`;
+    }
+    return isNotable(row) && row.account.reason ? sentenceCase(row.account.reason) : null;
+  };
   // Some providers have no 5-hour window at all. That is said in words, never as a figure.
   const hasSession = (row: Row) => !row.account.usage || Boolean(row.account.usage.session);
   const session = (row: Row) =>
@@ -118,6 +162,7 @@ export function AccountsTab() {
           <span className="cd-subtle">Unknown</span>
         ),
     },
+    { id: "steer", label: "Routing", render: steer },
   ];
 
   return (

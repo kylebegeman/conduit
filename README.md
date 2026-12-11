@@ -87,6 +87,7 @@ One page, served by the same binary at `http://127.0.0.1:8318/`. It answers "how
 - **A verdict in a sentence**: "Everything is ready", or what needs you and when it clears, beside four headline figures: accounts ready, the next reset, allowance about to go unused, and your credit reserve.
 - **The allowance, drawn the way you like**: switch between **Dials** (a gauge per account, weekly outside and 5-hour inside), **Bars**, **Cells** (each account as a pack of ten cells, in burn order) and a **Timeline** of the week's resets. The account being burned is drawn at full strength. Choose a provider to narrow everything below to it.
 - **Five tabs, one view at a time**: **Accounts** (burn order and why), **Models** (what can run, and which account serves it), **Resets** (what refills when, and what would go unused), **Traffic** (requests, latency, cache use and usage by thread, never prompts) and **Activity**.
+- **Steering by hand, when you want it**: Conduit sets the burn order itself, and you can overrule it for a while. Open an account and choose **Use only this account** (every other account of that provider is set aside, with an optional switch to allow credits) or **Pause**, each until you turn it off, for an hour, or until the account's weekly reset. While a rule is on, the top of the page says so and offers **Back to automatic** in one click. The Accounts tab and `Cmd+K` have the same actions.
 - **A Settings window** for everything that is not data: appearance, routing rules with preview before save, clients and budgets, connection recipes, theme files and an anonymized snapshot for bug reports.
 
 `Cmd+K` (`Ctrl+K`) jumps to any tab, view, setting, account or model. Every view has an address, such as `?tab=traffic&provider=claude` or `?settings=routing`.
@@ -128,12 +129,31 @@ conduit doctor [--json]
 conduit status [--json]
 conduit burn [--json]
 conduit explain <model> [--json]
+conduit pin <account> [--credits] [--for 2h | --until-reset]
+conduit pause <account> [--for 2h | --until-reset]
+conduit resume <account>
+conduit unpin [provider]
+conduit auto [provider]
 conduit models [--json]
 conduit dashboard
 conduit run claude [args...]
 conduit run codex [args...]
 conduit service install|uninstall|status
 ```
+
+### Steering routing by hand
+
+`pin` routes a whole provider through one account and sets its other accounts aside. `pause` takes one account out of rotation. Both last until you turn them off unless you give them an end, and `auto` removes every manual rule.
+
+```bash
+# Send all Codex traffic to one account for two hours, credits allowed
+conduit pin admin@example.com --credits --for 2h
+
+# Back to the automatic burn order
+conduit auto
+```
+
+An account is named by its id, its email or its display name. The rules survive a restart, are written to the activity log, and are one call for an agent: `POST /api/v1/overrides` with `{"op": "pin", "account": "...", "allowCredits": true, "minutes": 120}` (also `pause`, `resume`, `unpin`, `clear`).
 
 ---
 

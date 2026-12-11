@@ -23,11 +23,18 @@ export const weeklyFigure = (cell: PoolCell, showRemaining: boolean) =>
  * One short line under an account's name: what it is doing, or when it next refills.
  * `brief` is the wording for a crowded pool, where there is room for a word or two.
  */
-export function cellStatus(cell: PoolCell, now: number, brief = false): { text: string; tone?: "accent" | "warn" | "danger" } {
+export function cellStatus(
+  cell: PoolCell,
+  now: number,
+  brief = false,
+): { text: string; tone?: "accent" | "warn" | "danger" | "quiet" } {
   const account = cell.account;
-  if (cell.burning) return { text: brief ? "Burning" : "Burning now", tone: "accent" };
-  if (cell.carrying) return { text: brief ? "Credits" : "On credits", tone: "warn" };
+  if (cell.burning) return { text: cell.pinned ? (brief ? "Pinned" : "Pinned, burning") : brief ? "Burning" : "Burning now", tone: "accent" };
+  if (cell.carrying) return { text: cell.pinned ? (brief ? "Pinned" : "Pinned, on credits") : brief ? "Credits" : "On credits", tone: "warn" };
   if (cell.tone === "blocked") return { text: "Signed out", tone: "danger" };
+  // Parked by the reader: said plainly, in no warning color.
+  if (account.manual?.kind === "paused") return { text: "Paused", tone: "quiet" };
+  if (account.manual?.kind === "sidelined") return { text: "Set aside", tone: "quiet" };
   if (isHeld(account)) return { text: brief ? "Held" : "Held back", tone: "warn" };
   if (account.state !== "ready") {
     const word = accountState(account).word;

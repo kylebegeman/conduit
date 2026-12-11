@@ -150,7 +150,7 @@ func ApplyOverrides(decisions []Decision, overrides []Override, now time.Time) [
 			}
 			d.Manual = &ManualRule{Kind: "sidelined", By: pin.Account, Until: pin.Until}
 			d.ExcludedModels = []string{"*"}
-			d.Reason = fmt.Sprintf("set aside while %s is pinned; %s", pin.Account, d.Reason)
+			d.Reason = fmt.Sprintf("set aside while %s is pinned; %s", strings.TrimSuffix(pin.Account, ".json"), d.Reason)
 			continue
 		}
 		if rule, ok := paused[d.Name]; ok {

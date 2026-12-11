@@ -67,6 +67,43 @@ export interface AccountStatus {
   loginRejected?: boolean;
   websockets?: boolean;
   resetCredits?: ResetCreditsInfo | null;
+  /** Set when a manual routing rule bears on this account. */
+  manual?: ManualRule | null;
+}
+
+/**
+ * How a manual routing rule bears on one account: it is the pinned account, it is paused,
+ * or it is set aside ("sidelined") because another account of its provider is pinned.
+ */
+export interface ManualRule {
+  kind: "pinned" | "paused" | "sidelined";
+  /** For a sidelined account: the id of the pinned one. */
+  by?: string;
+  allowCredits?: boolean;
+  /** When the rule ends by itself, as an ISO time. Absent means until turned off. */
+  until?: string;
+}
+
+/** One manual routing rule, as set from the dashboard, the control API or the CLI. */
+export interface Override {
+  kind: "pin" | "pause";
+  account: string;
+  provider: Provider;
+  allowCredits?: boolean;
+  since?: string;
+  until?: string;
+}
+
+/** The body of POST /api/v1/overrides. */
+export interface OverrideRequest {
+  op: "pin" | "pause" | "resume" | "unpin" | "clear";
+  account?: string;
+  provider?: Provider;
+  allowCredits?: boolean;
+  /** End the rule after this many minutes. */
+  minutes?: number;
+  /** End the rule at the account's weekly reset. */
+  untilReset?: boolean;
 }
 
 export interface PolicySettings {
@@ -255,6 +292,8 @@ export interface DashboardPayload {
   controlAddr: string;
   upstreams: UpstreamSummary[];
   pool: PoolSnapshot;
+  /** The manual routing rules in force. Absent on servers older than the rules. */
+  overrides?: Override[];
   availability: ModelAvailability[];
   resetWindows: ResetWindowNotice[];
   cooldowns: CooldownInfo[];

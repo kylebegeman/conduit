@@ -504,6 +504,13 @@ body {
 .cd-groups[data-density="dense"] .cd-slot-status:not([data-tone]) {
   display: none;
 }
+/* Parked by the reader: a plain word, weighted so it is seen, in no warning color. */
+.cd-slot-status[data-tone="quiet"],
+.cd-pack-status[data-tone="quiet"],
+.cd-tl-name small[data-tone="quiet"] {
+  color: var(--iris-ui-text-2);
+  font-weight: 650;
+}
 .cd-slot-status[data-tone="accent"],
 .cd-pack-status[data-tone="accent"],
 .cd-tl-name small[data-tone="accent"] {
@@ -1238,6 +1245,74 @@ body {
   display: none;
 }
 
+/* ----- Parked accounts and the manual routing notice ----- */
+
+/* An account taken out of rotation keeps its reading, drawn in neutral. */
+.cd-dial[data-parked] .cd-dial-arc[data-series="weekly"],
+.cd-columns[data-parked] .cd-column[data-series="weekly"],
+.cd-tl-lane[data-parked] .cd-tl-fill {
+  stroke: var(--cd-parked);
+  background: var(--cd-parked);
+}
+.cd-dial[data-parked] .cd-dial-arc[data-series="session"],
+.cd-columns[data-parked] .cd-column[data-series="session"] {
+  stroke: var(--cd-parked-quiet);
+  background: var(--cd-parked-quiet);
+}
+.cd-pack[data-parked] .cd-strip[data-series="weekly"] {
+  --cd-unit: var(--cd-parked);
+}
+.cd-pack[data-parked] .cd-strip[data-series="session"] {
+  --cd-unit: var(--cd-parked-quiet);
+}
+.cd-dial[data-parked] .cd-dial-figure strong,
+.cd-columns[data-parked] .cd-column-value,
+.cd-pack[data-parked] .cd-pack-figure,
+.cd-tl-lane[data-parked] .cd-tl-when strong {
+  color: var(--iris-ui-text-2);
+}
+
+/* The notice: one line between the headline figures and the allowance, parted from them
+   by the same hairlines as everything else in the band. */
+.cd-routing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding-top: 20px;
+  border-top: 1px solid var(--iris-ui-border);
+  color: var(--iris-ui-text);
+}
+.cd-routing > svg {
+  flex: none;
+  color: var(--iris-ui-accent-text);
+}
+.cd-routing-text {
+  display: flex;
+  flex: 1 1 320px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  min-width: 0;
+}
+.cd-routing-text strong {
+  font-size: var(--iris-t-small);
+  font-weight: 650;
+}
+.cd-routing-text ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-small);
+}
+.cd-hero-inner:has(> .cd-routing) {
+  gap: 20px;
+}
+
 /* ----- The views on narrower screens ----- */
 
 /* The levels are labelled once per provider, on its first plot. */
@@ -1696,6 +1771,54 @@ body {
 }
 
 /* ---------- Dialogs ---------- */
+
+/* Routing in the account window: what is in force, then the controls to change it. */
+.cd-account-routing {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}
+.cd-routing-say {
+  max-width: 68ch;
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-small);
+  line-height: 1.5;
+}
+.cd-routing-say strong {
+  color: var(--iris-ui-text);
+  font-weight: 650;
+}
+.cd-routing-credits {
+  display: grid;
+  gap: 4px;
+  max-width: 68ch;
+}
+.cd-routing-switch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--iris-ui-text);
+  font-size: var(--iris-t-small);
+  font-weight: 600;
+}
+.cd-routing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+/* Quick steering in the Accounts table: quiet until wanted. */
+.cd-steer {
+  display: inline-flex;
+  gap: 12px;
+  white-space: nowrap;
+}
+.cd-steer .iris-btn {
+  color: var(--iris-ui-text-2);
+}
+.cd-steer .iris-btn:hover,
+.cd-steer .iris-btn:focus-visible {
+  color: var(--iris-ui-accent-text);
+}
 
 .cd-dialog-status {
   display: flex;

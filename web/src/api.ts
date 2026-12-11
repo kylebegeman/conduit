@@ -3,6 +3,8 @@ import type {
   HistoryPoint,
   LayoutConfig,
   MutablePoliciesFile,
+  Override,
+  OverrideRequest,
   PolicyPreview,
   PolicySettings,
   TrafficPayload,
@@ -78,6 +80,16 @@ export async function requestRefresh(
 
 export function requestRecheck(csrf: string, account: string, scenario?: string) {
   return postMutation<{ accepted: boolean }>("/api/v1/recheck", csrf, { account }, scenario);
+}
+
+/** Sets or removes a manual routing rule. The server answers with the rules now in force. */
+export function sendOverride(csrf: string, request: OverrideRequest, scenario?: string) {
+  return postMutation<{ accepted: boolean; changed: boolean; summary?: string; overrides: Override[] }>(
+    "/api/v1/overrides",
+    csrf,
+    request,
+    scenario,
+  );
 }
 
 export function previewPolicy(csrf: string, settings: PolicySettings, scenario?: string) {

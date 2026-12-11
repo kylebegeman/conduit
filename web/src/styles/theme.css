@@ -84,6 +84,10 @@
   --cd-session-quiet: color-mix(in oklab, var(--cd-ember) 92%, var(--cd-track));
   /* Nearly gone. */
   --cd-critical: var(--iris-ui-danger);
+  /* An account the reader has parked (paused, or set aside by a pin): its drawing goes
+     neutral, so it reads as out of play without borrowing a warning color. */
+  --cd-parked: color-mix(in oklab, var(--iris-ui-text) 46%, var(--cd-surface));
+  --cd-parked-quiet: color-mix(in oklab, var(--iris-ui-text) 30%, var(--cd-surface));
   /* The dashed outline that stands for "no reading": at least 3:1 on its surface. */
   --cd-outline: color-mix(in oklab, var(--iris-ui-text) 54%, var(--cd-surface));
 }

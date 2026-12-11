@@ -19,6 +19,7 @@ import {
 import { LOW_PERCENT, burnPosition, findAccount, isBlocked } from "../model";
 import { useConduit } from "../store";
 import type { AccountStatus, HistoryPoint } from "../types";
+import { AccountRouting } from "./AccountRouting";
 
 /** One account in full: its windows, its recent history, and why Conduit ranks it where it does. */
 export function AccountDialog() {
@@ -127,7 +128,7 @@ function AccountDetail({ account }: { account: AccountStatus }) {
 
       <div className="cd-dialog-status">
         {burning ? (
-          <Badge tone="accent">Burning now</Badge>
+          <Badge tone="accent">{account.manual?.kind === "pinned" ? "Pinned, burning" : "Burning now"}</Badge>
         ) : (
           <StatusLabel word={state.word} tone={state.tone} reason={account.stale ? "stale reading" : undefined} />
         )}
@@ -142,6 +143,8 @@ function AccountDetail({ account }: { account: AccountStatus }) {
         {(usage?.scoped ?? []).map((scoped) => meter(`${scoped.model} limit`, scoped.usedPercent, scoped.resetsAt))}
         {!usage ? <CapacityMeter label="Allowance" value={null} description="No usage reading yet." /> : null}
       </div>
+
+      {isBlocked(account) ? null : <AccountRouting account={account} />}
 
       <section aria-labelledby="cd-history-title" className="cd-dialog-section">
         <div className="cd-dialog-sectionhead">
