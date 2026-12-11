@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -140,5 +141,53 @@ func TestControllerPassAgainstFakeCLIProxyAPI(t *testing.T) {
 	avail := ComputeAvailability(snap.Accounts, now)
 	if len(avail) != 2 || avail[0].State != "available" {
 		t.Fatalf("unexpected availability: %+v", avail)
+	}
+}
+
+func TestCreditPreserveBlockedMatchesComputeAvailability(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	resetSoon := now.Add(90 * time.Minute).UnixMilli()
+	resetLater := now.Add(6 * time.Hour).UnixMilli()
+	usageAt := now.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
+
+	accounts := []AccountStatus{
+		// Model "m-avail": ready account exists -> NOT blocked
+		{
+			Name: "codex-ready", Provider: ProviderCodex, State: StateReady, Priority: 100,
+			Models: []string{"m-avail", "m-excl-ready"}, ExcludedModels: []string{"m-excl-ready"},
+			UsageAt: &usageAt, Usage: &Usage{Provider: ProviderCodex, Weekly: &UsageWindow{UsedPercent: 30, ResetsAt: &resetLater}},
+		},
+		// Model "m-excl-ready": ready account excludes it, credit account serves it -> BLOCKED (restricted) with resetSoon
+		{
+			Name: "codex-credit", Provider: ProviderCodex, State: StateCredits, Priority: -10,
+			Models: []string{"m-avail", "m-excl-ready", "m-only-credit"}, ExcludedModels: []string{},
+			UsageAt: &usageAt, Usage: &Usage{Provider: ProviderCodex, Weekly: &UsageWindow{UsedPercent: 100, ResetsAt: &resetSoon}},
+		},
+		// Model "m-cooldown": credit account is on proxy cooldown -> unavailable (NOT restricted)
+		{
+			Name: "codex-cd", Provider: ProviderCodex, State: StateCredits, Priority: -11,
+			Models:    []string{"m-cooldown"},
+			Cooldowns: []ProxyCooldown{{Scope: "model", Model: "m-cooldown", RetryAt: resetSoon, Reason: "rate-limit"}},
+			UsageAt:   &usageAt, Usage: &Usage{Provider: ProviderCodex, Weekly: &UsageWindow{UsedPercent: 100, ResetsAt: &resetLater}},
+		},
+	}
+
+	idx := buildAvailabilityIndex(accounts)
+	avail := ComputeAvailability(accounts, now)
+	for _, m := range avail {
+		wantBlocked := m.State == "restricted"
+		wantRetry := 0
+		if wantBlocked && m.NextResetAt != nil {
+			if rem := time.UnixMilli(*m.NextResetAt).Sub(now); rem > 0 {
+				wantRetry = int(math.Ceil(rem.Seconds()))
+			}
+		}
+		gotBlocked, gotRetry := idx.creditPreserveBlocked(m.ID, now)
+		if gotBlocked != wantBlocked || gotRetry != wantRetry {
+			t.Errorf("model %q: got (%v, %d), want (%v, %d)", m.ID, gotBlocked, gotRetry, wantBlocked, wantRetry)
+		}
+	}
+	if b, r := idx.creditPreserveBlocked("unknown-model", now); b || r != 0 {
+		t.Errorf("unknown model got (%v, %d), want (false, 0)", b, r)
 	}
 }

@@ -1,10 +1,13 @@
 package pool
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"path"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -449,33 +452,213 @@ func effectiveCatalog(a AccountInput) []string {
 	return a.Models
 }
 
-// ComputeAvailability derives pool-wide model eligibility and per-account
-// explanations from cached AccountStatus readings (no network calls).
-func ComputeAvailability(accounts []AccountStatus, now time.Time) []ModelAvailability {
-	nowMs := now.UnixMilli()
-	modelProviders := make(map[string]map[Provider]struct{})
-	byProvider := make(map[Provider][]AccountStatus)
+const providerAmbiguous = Provider("\x00")
 
-	for _, a := range accounts {
-		byProvider[a.Provider] = append(byProvider[a.Provider], a)
-		for _, m := range a.Models {
-			if modelProviders[m] == nil {
-				modelProviders[m] = make(map[Provider]struct{})
+type preparedAccount struct {
+	idx            int
+	acct           AccountStatus
+	usageAtMs      int64
+	hasUsageAt     bool
+	modelSet       map[string]struct{}
+	exclAllNow     bool
+	exclNowSet     map[string]struct{}
+	exclAllApplied bool
+	exclAppliedSet map[string]struct{}
+}
+
+func (p *preparedAccount) supportsModel(modelID string) bool {
+	if len(p.acct.Models) == 0 {
+		return true
+	}
+	if p.modelSet != nil {
+		_, ok := p.modelSet[modelID]
+		return ok
+	}
+	for _, m := range p.acct.Models {
+		if m == modelID {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *preparedAccount) isExcludedNow(modelID string) bool {
+	if p.exclAllNow {
+		return true
+	}
+	if p.exclNowSet != nil {
+		_, ok := p.exclNowSet[modelID]
+		return ok
+	}
+	for _, ex := range p.acct.ExcludedModels {
+		if ex == modelID {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *preparedAccount) isExcludedApplied(modelID string) bool {
+	if p.exclAllApplied {
+		return true
+	}
+	if p.acct.Applied == nil {
+		return false
+	}
+	if p.exclAppliedSet != nil {
+		_, ok := p.exclAppliedSet[modelID]
+		return ok
+	}
+	for _, ex := range p.acct.Applied.ExcludedModels {
+		if ex == modelID {
+			return true
+		}
+	}
+	return false
+}
+
+type availabilityIndex struct {
+	accounts   []preparedAccount
+	modelProv  map[string]Provider
+	modelIDs   []string
+	byProvider map[Provider][]*preparedAccount
+}
+
+func buildAvailabilityIndex(accounts []AccountStatus) *availabilityIndex {
+	idx := &availabilityIndex{
+		accounts:   make([]preparedAccount, len(accounts)),
+		modelProv:  make(map[string]Provider, 32),
+		byProvider: make(map[Provider][]*preparedAccount, 4),
+	}
+
+	var lastUsageAtStr string
+	var lastUsageAtMs int64
+	var lastUsageAtOK bool
+
+	for i := range accounts {
+		a := accounts[i]
+		p := &idx.accounts[i]
+		p.idx = i
+		p.acct = a
+		if a.UsageAt != nil {
+			s := *a.UsageAt
+			if s == lastUsageAtStr && lastUsageAtOK {
+				p.usageAtMs = lastUsageAtMs
+				p.hasUsageAt = true
+			} else if t, err := time.Parse(time.RFC3339, s); err == nil {
+				ms := t.UnixMilli()
+				p.usageAtMs = ms
+				p.hasUsageAt = true
+				lastUsageAtStr = s
+				lastUsageAtMs = ms
+				lastUsageAtOK = true
 			}
-			modelProviders[m][a.Provider] = struct{}{}
+		}
+		if len(a.Models) > 24 {
+			ms := make(map[string]struct{}, len(a.Models))
+			for _, m := range a.Models {
+				ms[m] = struct{}{}
+			}
+			p.modelSet = ms
+		}
+		if len(a.ExcludedModels) > 0 {
+			for _, ex := range a.ExcludedModels {
+				if ex == "*" {
+					p.exclAllNow = true
+					break
+				}
+			}
+			if !p.exclAllNow && len(a.ExcludedModels) > 16 {
+				es := make(map[string]struct{}, len(a.ExcludedModels))
+				for _, ex := range a.ExcludedModels {
+					es[ex] = struct{}{}
+				}
+				p.exclNowSet = es
+			}
+		}
+		if a.Applied != nil && len(a.Applied.ExcludedModels) > 0 {
+			for _, ex := range a.Applied.ExcludedModels {
+				if ex == "*" {
+					p.exclAllApplied = true
+					break
+				}
+			}
+			if !p.exclAllApplied && len(a.Applied.ExcludedModels) > 16 {
+				es := make(map[string]struct{}, len(a.Applied.ExcludedModels))
+				for _, ex := range a.Applied.ExcludedModels {
+					es[ex] = struct{}{}
+				}
+				p.exclAppliedSet = es
+			}
+		}
+
+		idx.byProvider[a.Provider] = append(idx.byProvider[a.Provider], p)
+		for _, m := range a.Models {
+			if prev, exists := idx.modelProv[m]; !exists {
+				idx.modelProv[m] = a.Provider
+			} else if prev != a.Provider {
+				idx.modelProv[m] = providerAmbiguous
+			}
 		}
 	}
 
-	var modelIDs []string
-	for id := range modelProviders {
-		modelIDs = append(modelIDs, id)
+	for _, group := range idx.byProvider {
+		slices.SortFunc(group, func(a, b *preparedAccount) int {
+			if a.acct.Priority != b.acct.Priority {
+				return cmp.Compare(b.acct.Priority, a.acct.Priority)
+			}
+			return cmp.Compare(a.acct.Name, b.acct.Name)
+		})
 	}
-	sort.Strings(modelIDs)
 
-	results := make([]ModelAvailability, 0, len(modelIDs))
-	for _, id := range modelIDs {
-		provs := modelProviders[id]
-		if len(provs) > 1 {
+	idx.modelIDs = make([]string, 0, len(idx.modelProv))
+	for id := range idx.modelProv {
+		idx.modelIDs = append(idx.modelIDs, id)
+	}
+	slices.Sort(idx.modelIDs)
+	return idx
+}
+
+// ComputeAvailability derives pool-wide model eligibility and per-account
+// explanations from cached AccountStatus readings (no network calls).
+func ComputeAvailability(accounts []AccountStatus, now time.Time) []ModelAvailability {
+	if len(accounts) == 0 {
+		return []ModelAvailability{}
+	}
+	return buildAvailabilityIndex(accounts).computeAll(now)
+}
+
+func (idx *availabilityIndex) computeAll(now time.Time) []ModelAvailability {
+	if idx == nil || len(idx.modelIDs) == 0 {
+		return []ModelAvailability{}
+	}
+	nowMs := now.UnixMilli()
+
+	// Precompute readingAgeMs once per account in a single flat slice.
+	ageVals := make([]int64, len(idx.accounts))
+	for i := range idx.accounts {
+		if idx.accounts[i].hasUsageAt {
+			age := nowMs - idx.accounts[i].usageAtMs
+			if age < 0 {
+				age = 0
+			}
+			ageVals[i] = age
+		}
+	}
+
+	totalDecisions := 0
+	for _, id := range idx.modelIDs {
+		if prov := idx.modelProv[id]; prov != providerAmbiguous {
+			totalDecisions += len(idx.byProvider[prov])
+		}
+	}
+	decisionPool := make([]ModelAccountDecision, totalDecisions)
+	decCursor := 0
+
+	results := make([]ModelAvailability, 0, len(idx.modelIDs))
+	for _, id := range idx.modelIDs {
+		prov := idx.modelProv[id]
+		if prov == providerAmbiguous {
 			results = append(results, ModelAvailability{
 				ID:         id,
 				State:      "unknown",
@@ -485,62 +668,70 @@ func ComputeAvailability(accounts []AccountStatus, now time.Time) []ModelAvailab
 			})
 			continue
 		}
-		var prov Provider
-		for p := range provs {
-			prov = p
-		}
-		accts := append([]AccountStatus(nil), byProvider[prov]...)
-		sort.Slice(accts, func(i, j int) bool {
-			if accts[i].Priority != accts[j].Priority {
-				return accts[i].Priority > accts[j].Priority
-			}
-			return accts[i].Name < accts[j].Name
-		})
+		accts := idx.byProvider[prov]
+		decSlice := decisionPool[decCursor : decCursor+len(accts) : decCursor+len(accts)]
+		decCursor += len(accts)
 
 		avail := ModelAvailability{
 			ID:       id,
 			Provider: prov,
-			Accounts: make([]ModelAccountDecision, 0, len(accts)),
+			Accounts: decSlice,
 		}
 		var readyCount, creditCount, unknownCount int
-		var earliestReset *int64
+		var earliestResetVal int64
+		hasEarliestReset := false
 
-		for _, a := range accts {
-			dec := evaluateAccountForModel(a, id, nowMs)
-			avail.Accounts = append(avail.Accounts, dec)
+		for i, p := range accts {
+			var agePtr *int64
+			if p.hasUsageAt {
+				agePtr = &ageVals[p.idx]
+			}
+			dec := evaluatePreparedAccount(p, id, nowMs, agePtr)
+			decSlice[i] = dec
 			if dec.Eligible {
 				if dec.CreditOnly {
 					creditCount++
 				} else {
 					readyCount++
 					if avail.PrimaryAccount == "" {
-						avail.PrimaryAccount = a.Name
+						avail.PrimaryAccount = p.acct.Name
 					}
 				}
 			} else if dec.ReasonCode == "usage-reading-stale" || dec.ReasonCode == "usage-read-failed" || dec.ReasonCode == "route-unknown" {
 				unknownCount++
 			}
 			if dec.ResetsAt != nil && *dec.ResetsAt > nowMs {
-				if earliestReset == nil || *dec.ResetsAt < *earliestReset {
-					v := *dec.ResetsAt
-					earliestReset = &v
+				if !hasEarliestReset || *dec.ResetsAt < earliestResetVal {
+					earliestResetVal = *dec.ResetsAt
+					hasEarliestReset = true
 				}
 			}
 		}
 
 		avail.EligibleCount = readyCount
 		avail.CreditCount = creditCount
-		avail.NextResetAt = earliestReset
+		if hasEarliestReset {
+			v := earliestResetVal
+			avail.NextResetAt = &v
+		}
 
 		switch {
 		case readyCount > 0:
 			avail.State = "available"
 			avail.ReasonCode = "ready"
-			avail.Reason = fmt.Sprintf("%s can serve this model", countNoun(readyCount, "ready account"))
+			if readyCount == 1 {
+				avail.Reason = "1 ready account can serve this model"
+			} else {
+				avail.Reason = strconv.Itoa(readyCount) + " ready accounts can serve this model"
+			}
 		case creditCount > 0:
 			avail.State = "restricted"
 			avail.ReasonCode = "credits"
-			avail.Reason = fmt.Sprintf("Only %s can serve this model", countNoun(creditCount, "credit-backed account"))
+			if creditCount == 1 {
+				avail.Reason = "Only 1 credit-backed account can serve this model"
+			} else {
+				avail.Reason = "Only " + strconv.Itoa(creditCount) + " credit-backed accounts can serve this model"
+			}
 			if avail.PrimaryAccount == "" {
 				for _, d := range avail.Accounts {
 					if d.Eligible {
@@ -562,18 +753,26 @@ func ComputeAvailability(accounts []AccountStatus, now time.Time) []ModelAvailab
 	}
 
 	// Fill same-provider eligible alternatives for unavailable/restricted models.
-	eligibleByProv := make(map[Provider][]string)
-	for _, r := range results {
-		if r.State == "available" {
-			eligibleByProv[r.Provider] = append(eligibleByProv[r.Provider], r.ID)
-		}
-	}
+	var eligibleByProv map[Provider][]string
 	for i := range results {
 		if results[i].State != "available" {
-			for _, alt := range eligibleByProv[results[i].Provider] {
-				if alt != results[i].ID {
-					results[i].Alternatives = append(results[i].Alternatives, alt)
+			if eligibleByProv == nil {
+				eligibleByProv = make(map[Provider][]string, len(idx.byProvider))
+				for j := range results {
+					if results[j].State == "available" {
+						eligibleByProv[results[j].Provider] = append(eligibleByProv[results[j].Provider], results[j].ID)
+					}
 				}
+			}
+			alts := eligibleByProv[results[i].Provider]
+			if len(alts) > 0 {
+				outAlts := make([]string, 0, len(alts))
+				for _, alt := range alts {
+					if alt != results[i].ID {
+						outAlts = append(outAlts, alt)
+					}
+				}
+				results[i].Alternatives = outAlts
 			}
 		}
 	}
@@ -581,31 +780,117 @@ func ComputeAvailability(accounts []AccountStatus, now time.Time) []ModelAvailab
 	return results
 }
 
-func evaluateAccountForModel(a AccountStatus, modelID string, nowMs int64) ModelAccountDecision {
-	dec := ModelAccountDecision{
-		Account:     a.Name,
-		DisplayName: a.DisplayName,
-		Provider:    a.Provider,
-		State:       a.State,
-		Priority:    a.Priority,
+// creditPreserveBlocked checks in O(accounts_for_provider) with zero allocations
+// whether modelKey is currently in the "restricted" (credit-only) availability state,
+// returning the same (blocked, retryAfterSec) result as scanning ComputeAvailability.
+func (idx *availabilityIndex) creditPreserveBlocked(modelKey string, now time.Time) (blocked bool, retryAfterSec int) {
+	if idx == nil || modelKey == "" {
+		return false, 0
 	}
-	if a.UsageAt != nil {
-		if t, err := time.Parse(time.RFC3339, *a.UsageAt); err == nil {
-			age := nowMs - t.UnixMilli()
-			if age < 0 {
-				age = 0
+	prov, ok := idx.modelProv[modelKey]
+	if !ok || prov == providerAmbiguous {
+		return false, 0
+	}
+	accts := idx.byProvider[prov]
+	nowMs := now.UnixMilli()
+	creditCount := 0
+	var earliestReset int64
+	hasReset := false
+
+	for _, p := range accts {
+		a := &p.acct
+		// Check proxy cooldowns first.
+		cooldownHit := false
+		for j := range a.Cooldowns {
+			cd := &a.Cooldowns[j]
+			if cd.RetryAt > nowMs && (cd.Scope == "credential" || (cd.Scope == "model" && cd.Model == modelKey)) {
+				if !hasReset || cd.RetryAt < earliestReset {
+					earliestReset = cd.RetryAt
+					hasReset = true
+				}
+				cooldownHit = true
+				break
 			}
-			dec.ReadingAgeMs = &age
+		}
+		if cooldownHit || a.State == StateSignedOut || a.Stale || (a.Error != "" && a.Usage == nil) {
+			continue
+		}
+		if !p.supportsModel(modelKey) {
+			continue
+		}
+		if p.isExcludedNow(modelKey) || p.isExcludedApplied(modelKey) {
+			if a.Usage != nil && a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
+				r := *a.Usage.Weekly.ResetsAt
+				if r > nowMs && (!hasReset || r < earliestReset) {
+					earliestReset = r
+					hasReset = true
+				}
+			}
+			continue
+		}
+		switch a.State {
+		case StateReady:
+			// At least one non-credit ready account exists -> model is "available", never restricted.
+			return false, 0
+		case StateCredits:
+			creditCount++
+			if a.Usage != nil && a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
+				r := *a.Usage.Weekly.ResetsAt
+				if r > nowMs && (!hasReset || r < earliestReset) {
+					earliestReset = r
+					hasReset = true
+				}
+			}
+		case StateSessionLimited:
+			if a.Usage != nil && a.Usage.Session != nil && a.Usage.Session.ResetsAt != nil {
+				r := *a.Usage.Session.ResetsAt
+				if r > nowMs && (!hasReset || r < earliestReset) {
+					earliestReset = r
+					hasReset = true
+				}
+			}
+		case StateExhausted:
+			if a.Usage != nil && a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
+				r := *a.Usage.Weekly.ResetsAt
+				if r > nowMs && (!hasReset || r < earliestReset) {
+					earliestReset = r
+					hasReset = true
+				}
+			}
 		}
 	}
 
+	if creditCount == 0 {
+		return false, 0
+	}
+	if hasReset {
+		rem := time.UnixMilli(earliestReset).Sub(now)
+		if rem > 0 {
+			retryAfterSec = int(math.Ceil(rem.Seconds()))
+		}
+	}
+	return true, retryAfterSec
+}
+
+func evaluatePreparedAccount(p *preparedAccount, modelID string, nowMs int64, readingAge *int64) ModelAccountDecision {
+	a := &p.acct
+	dec := ModelAccountDecision{
+		Account:      a.Name,
+		DisplayName:  a.DisplayName,
+		Provider:     a.Provider,
+		State:        a.State,
+		Priority:     a.Priority,
+		ReadingAgeMs: readingAge,
+	}
+
 	// Check proxy cooldowns first.
-	for _, cd := range a.Cooldowns {
+	for i := range a.Cooldowns {
+		cd := &a.Cooldowns[i]
 		if cd.RetryAt > nowMs && (cd.Scope == "credential" || (cd.Scope == "model" && cd.Model == modelID)) {
 			v := cd.RetryAt
 			dec.ResetsAt = &v
 			dec.ReasonCode = "proxy-cooldown"
-			dec.Explanation = fmt.Sprintf("Proxy cooling down (%s)", cd.Reason)
+			dec.Explanation = "Proxy cooling down (" + cd.Reason + ")"
 			return dec
 		}
 	}
@@ -626,34 +911,17 @@ func evaluateAccountForModel(a AccountStatus, modelID string, nowMs int64) Model
 		return dec
 	}
 
-	if len(a.Models) > 0 {
-		supported := false
-		for _, m := range a.Models {
-			if m == modelID {
-				supported = true
-				break
-			}
-		}
-		if !supported {
-			dec.ReasonCode = "model-unsupported"
-			dec.Explanation = "Account does not expose this model"
-			return dec
-		}
+	if !p.supportsModel(modelID) {
+		dec.ReasonCode = "model-unsupported"
+		dec.Explanation = "Account does not expose this model"
+		return dec
 	}
 
 	// Check both current decision exclusions (including manual pauses/sidelines) and
 	// last-applied upstream exclusions so neither a pending pause nor a failed
 	// un-exclude patch can falsely mark a model eligible.
-	isExcluded := func(list []string) bool {
-		for _, ex := range list {
-			if ex == "*" || ex == modelID {
-				return true
-			}
-		}
-		return false
-	}
-	excludedNow := isExcluded(a.ExcludedModels)
-	excludedApplied := a.Applied != nil && isExcluded(a.Applied.ExcludedModels)
+	excludedNow := p.isExcludedNow(modelID)
+	excludedApplied := p.isExcludedApplied(modelID)
 	if excludedNow || excludedApplied {
 		dec.ReasonCode = "model-excluded"
 		if excludedNow && a.Reason != "" {
@@ -662,8 +930,7 @@ func evaluateAccountForModel(a AccountStatus, modelID string, nowMs int64) Model
 			dec.Explanation = "Excluded by last applied upstream policy"
 		}
 		if a.Usage != nil && a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
-			v := *a.Usage.Weekly.ResetsAt
-			dec.ResetsAt = &v
+			dec.ResetsAt = a.Usage.Weekly.ResetsAt
 		}
 		return dec
 	}
@@ -679,22 +946,19 @@ func evaluateAccountForModel(a AccountStatus, modelID string, nowMs int64) Model
 		dec.ReasonCode = "credits"
 		dec.Explanation = a.Reason
 		if a.Usage != nil && a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
-			v := *a.Usage.Weekly.ResetsAt
-			dec.ResetsAt = &v
+			dec.ResetsAt = a.Usage.Weekly.ResetsAt
 		}
 	case StateSessionLimited:
 		dec.ReasonCode = "session-limit"
 		dec.Explanation = a.Reason
 		if a.Usage != nil && a.Usage.Session != nil && a.Usage.Session.ResetsAt != nil {
-			v := *a.Usage.Session.ResetsAt
-			dec.ResetsAt = &v
+			dec.ResetsAt = a.Usage.Session.ResetsAt
 		}
 	case StateExhausted:
 		dec.ReasonCode = "allowance-exhausted"
 		dec.Explanation = a.Reason
 		if a.Usage != nil && a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
-			v := *a.Usage.Weekly.ResetsAt
-			dec.ResetsAt = &v
+			dec.ResetsAt = a.Usage.Weekly.ResetsAt
 		}
 	default:
 		dec.ReasonCode = "route-unknown"

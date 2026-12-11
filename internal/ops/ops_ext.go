@@ -77,7 +77,7 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 		demoData = s.demoFor(r)
 		models = demoData.Availability
 	} else if s.pool != nil {
-		models = pool.ComputeAvailability(s.pool.Snapshot().Accounts, now)
+		models = s.pool.Availability(now)
 	}
 
 	var matched *pool.ModelAvailability

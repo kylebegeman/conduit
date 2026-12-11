@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net"
 	"net/http"
 	"regexp"
@@ -872,22 +871,7 @@ func (s *Server) creditPreserveBlocked(client *policy.Client, modelKey string) (
 	if client == nil || client.Credits != "preserve" || s.pool == nil || modelKey == "" {
 		return false, 0
 	}
-	now := time.Now()
-	avail := pool.ComputeAvailability(s.pool.Snapshot().Accounts, now)
-	for _, m := range avail {
-		if m.ID == modelKey {
-			if m.State == "restricted" {
-				if m.NextResetAt != nil {
-					if rem := time.Until(time.UnixMilli(*m.NextResetAt)); rem > 0 {
-						retryAfterSec = int(math.Ceil(rem.Seconds()))
-					}
-				}
-				return true, retryAfterSec
-			}
-			break
-		}
-	}
-	return false, 0
+	return s.pool.CreditPreserveBlocked(modelKey, time.Now())
 }
 
 func estimateTokenReserve(client *policy.Client, bodyBytes int) int64 {

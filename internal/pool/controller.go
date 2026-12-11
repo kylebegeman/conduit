@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -49,10 +50,13 @@ type Controller struct {
 	log         *slog.Logger
 	nowFn       func() time.Time
 
-	snapshot       PoolSnapshot
-	runtime        map[string]*accountRuntimeState
-	history        []HistoryPoint
-	lastRefreshReq time.Time
+	snapshot        PoolSnapshot
+	snapshotAt      time.Time
+	availIdx        atomic.Pointer[availabilityIndex]
+	runtime         map[string]*accountRuntimeState
+	history         []HistoryPoint
+	historyDirty    bool
+	lastRefreshReq  time.Time
 	inFlight       bool
 	forceRefresh   bool
 	wakeCh         chan struct{}
@@ -110,7 +114,37 @@ func NewController(mgmt *ManagementClient, settings PolicySettings, stateDir str
 	if stateDir != "" {
 		c.loadStateLocked()
 	}
+	c.rebuildAvailIndexLocked()
 	return c
+}
+
+func (c *Controller) rebuildAvailIndexLocked() {
+	if len(c.snapshot.Accounts) == 0 {
+		c.availIdx.Store(nil)
+		return
+	}
+	c.availIdx.Store(buildAvailabilityIndex(c.snapshot.Accounts))
+}
+
+// Availability derives pool-wide model eligibility at now using the controller's
+// pre-indexed account snapshot (zero lock contention, zero redundant parsing/sorting).
+func (c *Controller) Availability(now time.Time) []ModelAvailability {
+	idx := c.availIdx.Load()
+	if idx == nil {
+		return []ModelAvailability{}
+	}
+	return idx.computeAll(now)
+}
+
+// CreditPreserveBlocked reports whether modelKey is currently in the "restricted"
+// (credit-only) availability state, returning retryAfterSec until the earliest reset.
+// Lock-free and allocation-free on the hot inference path.
+func (c *Controller) CreditPreserveBlocked(modelKey string, now time.Time) (blocked bool, retryAfterSec int) {
+	idx := c.availIdx.Load()
+	if idx == nil {
+		return false, 0
+	}
+	return idx.creditPreserveBlocked(modelKey, now)
 }
 
 // Run starts the background collection loop until ctx is canceled.
@@ -521,6 +555,8 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		},
 		Accounts: statuses,
 	}
+	c.snapshotAt = now
+	c.rebuildAvailIndexLocked()
 	c.persistStateLocked()
 	c.persistRuntimeLocked()
 	completedWatches := c.evaluateWatchesLocked(statuses, now)
@@ -811,6 +847,7 @@ func (c *Controller) SetOverrides(next []Override) {
 		}
 	}
 	c.snapshot.Accounts = accounts
+	c.rebuildAvailIndexLocked()
 	c.persistStateLocked()
 	c.mu.Unlock()
 	select {

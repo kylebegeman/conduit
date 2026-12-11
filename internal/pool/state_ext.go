@@ -404,6 +404,7 @@ func (c *Controller) SetDisplayName(accountQuery, displayName string) (string, e
 			c.snapshot.Accounts[i].DisplayName = clean
 		}
 	}
+	c.rebuildAvailIndexLocked()
 	c.persistMetadataLocked()
 	c.persistStateLocked()
 	return targetName, nil

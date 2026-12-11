@@ -384,8 +384,7 @@ func (s *Server) handleV1Availability(w http.ResponseWriter, r *http.Request) {
 	}
 	var models []pool.ModelAvailability
 	if s.pool != nil {
-		snap := s.pool.Snapshot()
-		models = pool.ComputeAvailability(snap.Accounts, now)
+		models = s.pool.Availability(now)
 	} else {
 		models = []pool.ModelAvailability{}
 	}
@@ -541,7 +540,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	var resetWins []pool.ResetWindowNotice
 	if s.pool != nil {
 		poolSnap = s.pool.Snapshot()
-		avail = pool.ComputeAvailability(poolSnap.Accounts, now)
+		avail = s.pool.Availability(now)
 		resetWins = pool.ComputeResetWindows(poolSnap.Accounts, poolSnap.Settings, now)
 	} else {
 		poolSnap = pool.PoolSnapshot{
