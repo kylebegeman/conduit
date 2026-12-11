@@ -39,7 +39,7 @@ func splitOverrideArgs(args []string, valued map[string]bool) (flags, rest []str
 // runOverride handles every manual routing command. `op` is the control API operation.
 func runOverride(op string, args []string) {
 	fs := flag.NewFlagSet(op, flag.ExitOnError)
-	ctrl := fs.String("control", "http://127.0.0.1:8318", "Control API origin")
+	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	credits := new(bool)
 	lasts := new(time.Duration)

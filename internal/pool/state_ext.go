@@ -1,0 +1,534 @@
+package pool
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"time"
+)
+
+// ModelWatch is a one-shot watch that notifies once a currently unavailable or
+// unknown model has a confirmed fresh eligible route.
+type ModelWatch struct {
+	Model        string `json:"model"`
+	CreatedAt    string `json:"createdAt"`
+	Note         string `json:"note,omitempty"`
+	AllowCredits bool   `json:"allowCredits,omitempty"`
+}
+
+// WatchCompletion describes a watch that fired when a model recovered.
+type WatchCompletion struct {
+	Model          string   `json:"model"`
+	State          string   `json:"state"` // available | restricted
+	PrimaryAccount string   `json:"primaryAccount,omitempty"`
+	CreditOnly     bool     `json:"creditOnly"`
+	CompletedAt    string   `json:"completedAt"`
+	Reason         string   `json:"reason"`
+	Provider       Provider `json:"provider,omitempty"`
+}
+
+// AccountMetadata stores non-secret local labels and model recovery watches in
+// state/account-metadata.json.
+type AccountMetadata struct {
+	Version      int               `json:"version"`
+	DisplayNames map[string]string `json:"displayNames"`
+	Watches      []ModelWatch      `json:"watches"`
+}
+
+// persistedRuntimeState saves applied policies and rate-limit backoffs across restarts.
+type persistedRuntimeState struct {
+	Version int                               `json:"version"`
+	SavedAt string                            `json:"savedAt"`
+	Entries map[string]persistedAccountMemory `json:"entries"`
+}
+
+type persistedAccountMemory struct {
+	FailureCount  int            `json:"failureCount,omitempty"`
+	PausedUntil   string         `json:"pausedUntil,omitempty"`
+	LastRecheckAt string         `json:"lastRecheckAt,omitempty"`
+	KnownModels   []string       `json:"knownModels,omitempty"`
+	Applied       *AppliedPolicy `json:"applied,omitempty"`
+}
+
+// ReplaySnapshot is the anonymized, fixed-time snapshot exported by
+// `conduit snapshot` and evaluated offline by `conduit replay`.
+type ReplaySnapshot struct {
+	Version  int             `json:"version"`
+	At       string          `json:"at"`
+	Settings PolicySettings  `json:"settings"`
+	Accounts []AccountStatus `json:"accounts"`
+}
+
+// ReplayComparison separates candidate setting effects from pending updates
+// already present in the snapshot relative to recorded applied policy.
+type ReplayComparison struct {
+	EvaluatedAt       string         `json:"evaluatedAt"`
+	RecordedAt        string         `json:"recordedAt"`
+	BaselineSettings  PolicySettings `json:"baselineSettings"`
+	CandidateSettings PolicySettings `json:"candidateSettings"`
+	Decisions         []Decision     `json:"decisions"`
+	VsApplied         []PolicyChange `json:"vsApplied"`
+	VsRecorded        []PolicyChange `json:"vsRecorded"`
+}
+
+// ValidateDisplayName enforces safe local display labels (<= 60 runes, no control chars).
+func ValidateDisplayName(name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if len([]rune(trimmed)) > 60 {
+		return "", errors.New("friendly name must be 60 characters or fewer")
+	}
+	for _, r := range trimmed {
+		if r < 32 || r == 127 {
+			return "", errors.New("friendly name cannot contain control characters")
+		}
+	}
+	return trimmed, nil
+}
+
+// ParseReplaySnapshot loads and validates a ReplaySnapshot JSON file.
+func ParseReplaySnapshot(raw []byte) (ReplaySnapshot, error) {
+	var snap ReplaySnapshot
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return ReplaySnapshot{}, fmt.Errorf("parse replay snapshot: %w", err)
+	}
+	if snap.Version != 1 {
+		return ReplaySnapshot{}, fmt.Errorf("unsupported snapshot version %d (expected 1)", snap.Version)
+	}
+	if strings.TrimSpace(snap.At) == "" {
+		return ReplaySnapshot{}, errors.New("snapshot missing capture timestamp 'at'")
+	}
+	if _, err := time.Parse(time.RFC3339, snap.At); err != nil {
+		return ReplaySnapshot{}, fmt.Errorf("invalid snapshot timestamp %q: %w", snap.At, err)
+	}
+	return snap, nil
+}
+
+// Replay evaluates a ReplaySnapshot completely offline at evalTime (defaulting
+// to snap.At) with candidateSettings (defaulting to snap.Settings).
+// Readings older than 30 minutes at evalTime become unknown while retaining
+// conservative Codex credit restrictions.
+func Replay(snap ReplaySnapshot, candidate *PolicySettings, evalTime *time.Time) (ReplayComparison, error) {
+	recordedAt, err := time.Parse(time.RFC3339, snap.At)
+	if err != nil {
+		return ReplayComparison{}, fmt.Errorf("invalid snapshot timestamp: %w", err)
+	}
+	now := recordedAt
+	if evalTime != nil && !evalTime.IsZero() {
+		now = evalTime.UTC()
+	}
+
+	baselineSettings := snap.Settings
+	if baselineSettings.IntervalSeconds == 0 {
+		baselineSettings = DefaultPolicySettings()
+	}
+	candSettings := baselineSettings
+	if candidate != nil {
+		candSettings = *candidate
+	}
+
+	inputs := make([]AccountInput, 0, len(snap.Accounts))
+	appliedByName := make(map[string]Decision, len(snap.Accounts))
+
+	for _, a := range snap.Accounts {
+		name := a.Name
+		if name == "" {
+			name = a.ID
+		}
+		var uAt *time.Time
+		if a.UsageAt != nil {
+			if t, err := time.Parse(time.RFC3339, *a.UsageAt); err == nil {
+				uAt = &t
+			}
+		}
+		usage := a.Usage
+		errText := a.Error
+		// Readings older than StaleUsageMaxAge or in the future become unknown at evalTime.
+		if !a.LoginRejected && usage != nil && uAt != nil {
+			if now.Sub(*uAt) > StaleUsageMaxAge || uAt.Sub(now) > FutureClockSkewMax {
+				usage = nil
+				errText = "usage reading stale at replay time"
+			}
+		}
+		inputs = append(inputs, AccountInput{
+			Name:          name,
+			DisplayName:   a.DisplayName,
+			Provider:      a.Provider,
+			Email:         a.Email,
+			Models:        a.Models,
+			ModelsError:   a.ModelsError,
+			Usage:         usage,
+			UsageAt:       uAt,
+			Error:         errText,
+			LoginRejected: a.LoginRejected,
+		})
+
+		appliedPrio := a.Priority
+		appliedExcl := a.ExcludedModels
+		if a.Applied != nil {
+			appliedPrio = a.Applied.Priority
+			appliedExcl = a.Applied.ExcludedModels
+		}
+		appliedByName[name] = Decision{
+			Name:           name,
+			Provider:       a.Provider,
+			Email:          a.Email,
+			State:          a.State,
+			Priority:       appliedPrio,
+			ExcludedModels: nonNilSlice(appliedExcl),
+			Reason:         a.Reason,
+		}
+	}
+
+	baseDecisions := Decide(inputs, baselineSettings, now)
+	baseByName := make(map[string]Decision, len(baseDecisions))
+	for _, d := range baseDecisions {
+		baseByName[d.Name] = d
+	}
+
+	candDecisions := Decide(inputs, candSettings, now)
+
+	vsApplied := []PolicyChange{}
+	vsRecorded := []PolicyChange{}
+	for _, after := range candDecisions {
+		if app, ok := appliedByName[after.Name]; ok {
+			if app.Priority != after.Priority || !reflect.DeepEqual(nonNilSlice(app.ExcludedModels), nonNilSlice(after.ExcludedModels)) {
+				vsApplied = append(vsApplied, PolicyChange{Account: after.Name, Before: app, After: after})
+			}
+		}
+		if rec, ok := baseByName[after.Name]; ok {
+			if rec.Priority != after.Priority || rec.State != after.State || !reflect.DeepEqual(nonNilSlice(rec.ExcludedModels), nonNilSlice(after.ExcludedModels)) {
+				vsRecorded = append(vsRecorded, PolicyChange{Account: after.Name, Before: rec, After: after})
+			}
+		}
+	}
+
+	return ReplayComparison{
+		EvaluatedAt:       now.UTC().Format(time.RFC3339),
+		RecordedAt:        recordedAt.UTC().Format(time.RFC3339),
+		BaselineSettings:  baselineSettings,
+		CandidateSettings: candSettings,
+		Decisions:         candDecisions,
+		VsApplied:         vsApplied,
+		VsRecorded:        vsRecorded,
+	}, nil
+}
+
+func nonNilSlice(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	cp := append([]string(nil), in...)
+	sort.Strings(cp)
+	return cp
+}
+
+// --- Controller metadata, watches, and durable settings/runtime helpers ---
+
+func (c *Controller) loadDurableExtensionsLocked() {
+	dir := filepath.Join(c.stateDir, "state")
+
+	// 1. Load saved dashboard PolicySettings (survives restarts over static config defaults).
+	if raw, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
+		var saved PolicySettings
+		if err := json.Unmarshal(raw, &saved); err == nil && saved.IntervalSeconds >= 30 {
+			c.settings = saved
+			c.settingsRev = hashSettings(saved)
+			c.snapshot.Settings = saved
+			c.snapshot.SettingsRevision = c.settingsRev
+		}
+	}
+
+	// 2. Load account friendly names and model recovery watches.
+	c.metadata = AccountMetadata{Version: 1, DisplayNames: map[string]string{}, Watches: []ModelWatch{}}
+	if raw, err := os.ReadFile(filepath.Join(dir, "account-metadata.json")); err == nil {
+		var meta AccountMetadata
+		if err := json.Unmarshal(raw, &meta); err == nil {
+			if meta.DisplayNames == nil {
+				meta.DisplayNames = map[string]string{}
+			}
+			if meta.Watches == nil {
+				meta.Watches = []ModelWatch{}
+			}
+			meta.Version = 1
+			c.metadata = meta
+		}
+	}
+
+	// Apply saved display names onto any loaded snapshot accounts.
+	for i := range c.snapshot.Accounts {
+		if dn, ok := c.metadata.DisplayNames[c.snapshot.Accounts[i].Name]; ok && dn != "" {
+			c.snapshot.Accounts[i].DisplayName = dn
+		}
+	}
+
+	// 3. Load applied policies & per-account backoff pauses so restarts never hammer
+	// rate-limited providers or lose last-applied state.
+	if raw, err := os.ReadFile(filepath.Join(dir, "pool-runtime.json")); err == nil {
+		var saved persistedRuntimeState
+		if err := json.Unmarshal(raw, &saved); err == nil {
+			for name, entry := range saved.Entries {
+				rt := c.ensureRuntimeLocked(name)
+				rt.FailureCount = entry.FailureCount
+				rt.KnownModels = append([]string(nil), entry.KnownModels...)
+				rt.Applied = entry.Applied
+				if entry.PausedUntil != "" {
+					if t, err := time.Parse(time.RFC3339, entry.PausedUntil); err == nil {
+						rt.PausedUntil = &t
+					}
+				}
+				if entry.LastRecheckAt != "" {
+					if t, err := time.Parse(time.RFC3339, entry.LastRecheckAt); err == nil {
+						rt.LastRecheckAt = &t
+					}
+				}
+			}
+		}
+	}
+}
+
+func (c *Controller) persistSettingsLocked() {
+	if c.stateDir == "" {
+		return
+	}
+	dir := filepath.Join(c.stateDir, "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	if b, err := json.MarshalIndent(c.settings, "", "  "); err == nil {
+		_ = writePoolAtomic(filepath.Join(dir, "settings.json"), b)
+	}
+}
+
+func (c *Controller) persistMetadataLocked() {
+	if c.stateDir == "" {
+		return
+	}
+	dir := filepath.Join(c.stateDir, "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	if b, err := json.MarshalIndent(c.metadata, "", "  "); err == nil {
+		_ = writePoolAtomic(filepath.Join(dir, "account-metadata.json"), b)
+	}
+}
+
+func (c *Controller) persistRuntimeLocked() {
+	if c.stateDir == "" {
+		return
+	}
+	dir := filepath.Join(c.stateDir, "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	out := persistedRuntimeState{
+		Version: 1,
+		SavedAt: c.nowFn().UTC().Format(time.RFC3339),
+		Entries: make(map[string]persistedAccountMemory, len(c.runtime)),
+	}
+	for name, rt := range c.runtime {
+		entry := persistedAccountMemory{
+			FailureCount: rt.FailureCount,
+			KnownModels:  append([]string(nil), rt.KnownModels...),
+			Applied:      rt.Applied,
+		}
+		if rt.PausedUntil != nil {
+			entry.PausedUntil = rt.PausedUntil.UTC().Format(time.RFC3339)
+		}
+		if rt.LastRecheckAt != nil {
+			entry.LastRecheckAt = rt.LastRecheckAt.UTC().Format(time.RFC3339)
+		}
+		out.Entries[name] = entry
+	}
+	if b, err := json.MarshalIndent(out, "", "  "); err == nil {
+		_ = writePoolAtomic(filepath.Join(dir, "pool-runtime.json"), b)
+	}
+}
+
+// OnWatchCompleted registers a callback fired when a model recovery watch completes.
+func (c *Controller) OnWatchCompleted(fn func(WatchCompletion)) {
+	c.mu.Lock()
+	c.watchCompleted = fn
+	c.mu.Unlock()
+}
+
+// SetDisplayName sets (or clears when empty) an account's friendly display name.
+func (c *Controller) SetDisplayName(accountQuery, displayName string) (string, error) {
+	clean, err := ValidateDisplayName(displayName)
+	if err != nil {
+		return "", err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	targetName, err := c.resolveAccountNameLocked(accountQuery)
+	if err != nil {
+		return "", err
+	}
+	if c.metadata.DisplayNames == nil {
+		c.metadata.DisplayNames = map[string]string{}
+	}
+	if clean == "" {
+		delete(c.metadata.DisplayNames, targetName)
+	} else {
+		c.metadata.DisplayNames[targetName] = clean
+	}
+	for i := range c.snapshot.Accounts {
+		if c.snapshot.Accounts[i].Name == targetName {
+			c.snapshot.Accounts[i].DisplayName = clean
+		}
+	}
+	c.persistMetadataLocked()
+	c.persistStateLocked()
+	return targetName, nil
+}
+
+func (c *Controller) resolveAccountNameLocked(query string) (string, error) {
+	want := strings.ToLower(strings.TrimSpace(query))
+	if want == "" {
+		return "", errors.New("account is required")
+	}
+	var matched []string
+	for _, a := range c.snapshot.Accounts {
+		candidates := []string{a.ID, a.Name, strings.TrimSuffix(a.Name, ".json"), a.Email, a.DisplayName}
+		for _, cand := range candidates {
+			if cand != "" && strings.ToLower(cand) == want {
+				matched = append(matched, a.Name)
+				break
+			}
+		}
+	}
+	switch len(matched) {
+	case 0:
+		// If no pass has run yet, allow direct exact filename naming.
+		if len(c.snapshot.Accounts) == 0 {
+			return strings.TrimSpace(query), nil
+		}
+		return "", fmt.Errorf("no account matches %q", query)
+	case 1:
+		return matched[0], nil
+	default:
+		return "", fmt.Errorf("%q matches multiple accounts (%s); specify exact account ID", query, strings.Join(matched, ", "))
+	}
+}
+
+// Watches returns a copy of active model recovery watches.
+func (c *Controller) Watches() []ModelWatch {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]ModelWatch, len(c.metadata.Watches))
+	copy(out, c.metadata.Watches)
+	return out
+}
+
+// AddWatch registers a one-shot model recovery watch for a model that is not
+// currently available.
+func (c *Controller) AddWatch(model string, allowCredits bool, note string) (ModelWatch, error) {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" || len(trimmed) > 128 {
+		return ModelWatch{}, errors.New("valid model ID is required")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	now := c.nowFn()
+	// Check if already eligible right now (an already-available model doesn't need a watch).
+	if len(c.snapshot.Accounts) > 0 {
+		avail := ComputeAvailability(c.snapshot.Accounts, now)
+		for _, m := range avail {
+			if m.ID == trimmed {
+				if m.State == "available" || (allowCredits && m.State == "restricted") {
+					return ModelWatch{}, fmt.Errorf("model %q is already %s (%s)", trimmed, m.State, m.Reason)
+				}
+				break
+			}
+		}
+	}
+
+	for _, existing := range c.metadata.Watches {
+		if existing.Model == trimmed {
+			return existing, nil
+		}
+	}
+	w := ModelWatch{
+		Model:        trimmed,
+		CreatedAt:    now.UTC().Format(time.RFC3339),
+		Note:         strings.TrimSpace(note),
+		AllowCredits: allowCredits,
+	}
+	c.metadata.Watches = append(c.metadata.Watches, w)
+	c.persistMetadataLocked()
+	return w, nil
+}
+
+// RemoveWatch cancels an active model recovery watch.
+func (c *Controller) RemoveWatch(model string) bool {
+	trimmed := strings.TrimSpace(model)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	kept := make([]ModelWatch, 0, len(c.metadata.Watches))
+	removed := false
+	for _, w := range c.metadata.Watches {
+		if w.Model == trimmed {
+			removed = true
+			continue
+		}
+		kept = append(kept, w)
+	}
+	if removed {
+		c.metadata.Watches = kept
+		c.persistMetadataLocked()
+	}
+	return removed
+}
+
+// evaluateWatchesLocked checks active watches against freshly updated accounts
+// and returns completed watches to notify outside the lock.
+func (c *Controller) evaluateWatchesLocked(accounts []AccountStatus, now time.Time) []WatchCompletion {
+	if len(c.metadata.Watches) == 0 || len(accounts) == 0 {
+		return nil
+	}
+	avail := ComputeAvailability(accounts, now)
+	byModel := make(map[string]ModelAvailability, len(avail))
+	for _, m := range avail {
+		byModel[m.ID] = m
+	}
+
+	var completed []WatchCompletion
+	kept := make([]ModelWatch, 0, len(c.metadata.Watches))
+	for _, w := range c.metadata.Watches {
+		m, ok := byModel[w.Model]
+		if !ok {
+			kept = append(kept, w)
+			continue
+		}
+		ready := m.State == "available" || (w.AllowCredits && m.State == "restricted")
+		if ready {
+			completed = append(completed, WatchCompletion{
+				Model:          w.Model,
+				State:          m.State,
+				PrimaryAccount: m.PrimaryAccount,
+				CreditOnly:     m.State == "restricted",
+				CompletedAt:    now.UTC().Format(time.RFC3339),
+				Reason:         m.Reason,
+				Provider:       m.Provider,
+			})
+		} else {
+			kept = append(kept, w)
+		}
+	}
+	if len(completed) > 0 {
+		c.metadata.Watches = kept
+		c.persistMetadataLocked()
+	}
+	return completed
+}
+
+// Management returns the underlying CLIProxyAPI ManagementClient (or nil if disabled).
+func (c *Controller) Management() *ManagementClient {
+	return c.mgmt
+}

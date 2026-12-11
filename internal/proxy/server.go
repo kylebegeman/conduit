@@ -526,6 +526,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 
 	forwardBody := bodyBytes
 	modelKey := presetModel
+	requestedTier := ""
 	if !rootRelative {
 		var rErr *policy.RefusalError
 		forwardBody, modelKey, rErr = client.ProcessJSONBody(bodyBytes, routeName)
@@ -535,6 +536,9 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 				"error": map[string]any{"message": rErr.Message, "type": rErr.Type},
 			})
 			return
+		}
+		if routeName == "responses" || routeName == "chat" {
+			requestedTier = telemetry.ExtractServiceTier(forwardBody)
 		}
 	}
 
@@ -658,11 +662,34 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	w.WriteHeader(resp.StatusCode)
 
 	var usage telemetry.TokenUsage
+	var observedTier string
 	aborted := false
 	if isSSE {
-		aborted = streamBodyWithUsage(w, resp.Body, &usage)
+		aborted = streamBodyWithUsage(w, resp.Body, &usage, &observedTier)
 	} else {
-		aborted = copyJSONWithUsage(w, resp.Body, &usage)
+		aborted = copyJSONWithUsage(w, resp.Body, &usage, &observedTier)
+	}
+
+	if s.telemetry != nil && (routeName == "responses" || routeName == "chat") && modelKey != "" && (requestedTier != "" || observedTier != "") {
+		reqTier := requestedTier
+		if reqTier == "" {
+			reqTier = "default"
+		}
+		var obsPtr *string
+		if observedTier != "" {
+			t := observedTier
+			obsPtr = &t
+		}
+		dec := telemetry.ServiceTierDecision{
+			Model:     modelKey,
+			Requested: reqTier,
+			Effective: reqTier,
+			Observed:  obsPtr,
+			At:        time.Now().UnixMilli(),
+		}
+		for _, sid := range extractSessionIDs(r) {
+			s.telemetry.RecordServiceTier(sid, dec)
+		}
 	}
 
 	succeeded := !aborted && resp.StatusCode >= 200 && resp.StatusCode < 300
@@ -806,17 +833,29 @@ func (s *Server) applyUpstreamHeaders(upReq, incoming *http.Request, up *router.
 }
 
 // streamBodyWithUsage streams SSE bytes token-by-token with zero buffering while
-// opportunistically extracting numeric usage counters from "data: {...}" lines.
+// opportunistically extracting numeric usage counters and observed service_tier
+// metadata from "data: {...}" lines.
 // Returns true if the upstream read aborted prematurely (not io.EOF).
-func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage) bool {
+func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage, observedTier *string) bool {
 	flusher, canFlush := w.(http.Flusher)
 	reader := bufio.NewReaderSize(src, 8192)
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
-			if bytes.HasPrefix(line, []byte("data:")) && bytes.Contains(line, []byte("usage")) {
-				payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
-				telemetry.ExtractUsageFromJSON(payload, usage)
+			if bytes.HasPrefix(line, []byte("data:")) {
+				hasUsage := bytes.Contains(line, []byte("usage"))
+				hasTier := observedTier != nil && *observedTier == "" && bytes.Contains(line, []byte("service_tier"))
+				if hasUsage || hasTier {
+					payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
+					if hasUsage {
+						telemetry.ExtractUsageFromJSON(payload, usage)
+					}
+					if hasTier {
+						if t := telemetry.ExtractServiceTier(payload); t != "" {
+							*observedTier = t
+						}
+					}
+				}
 			}
 			if _, wErr := w.Write(line); wErr != nil {
 				return false
@@ -834,11 +873,11 @@ func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.
 	}
 }
 
-func copyJSONWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage) bool {
+func copyJSONWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage, observedTier *string) bool {
 	flusher, canFlush := w.(http.Flusher)
 	buf := make([]byte, 8192)
 	// Keep only a bounded transient buffer (<= 256 KiB) strictly in-memory for
-	// JSON usage extraction; never logged or stored.
+	// JSON usage and service_tier extraction; never logged or stored.
 	var sniff bytes.Buffer
 	const maxSniff = 256 << 10
 	for {
@@ -859,11 +898,30 @@ func copyJSONWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.To
 				return true
 			}
 			if sniff.Len() > 0 && sniff.Len() <= maxSniff {
-				telemetry.ExtractUsageFromJSON(sniff.Bytes(), usage)
+				b := sniff.Bytes()
+				telemetry.ExtractUsageFromJSON(b, usage)
+				if observedTier != nil && *observedTier == "" {
+					*observedTier = telemetry.ExtractServiceTier(b)
+				}
 			}
 			return false
 		}
 	}
+}
+
+func extractSessionIDs(r *http.Request) []string {
+	headers := []string{"session_id", "conversation_id", "X-Conduit-Session", "X-Loom-Thread-Id"}
+	seen := make(map[string]struct{}, len(headers))
+	out := make([]string, 0, len(headers))
+	for _, h := range headers {
+		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
+			if _, dup := seen[v]; !dup {
+				seen[v] = struct{}{}
+				out = append(out, v)
+			}
+		}
+	}
+	return out
 }
 
 func (s *Server) recordTelemetry(rec telemetry.RequestRecord) {

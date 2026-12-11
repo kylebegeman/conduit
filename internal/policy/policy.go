@@ -622,6 +622,46 @@ func (l *Lease) Settle(actualTokens *int64, succeeded bool) {
 	m.saveLedgerLocked()
 }
 
+// ClientReadinessInfo holds a race-safe snapshot of one client's policy,
+// daily ledger counter, and gateway concurrency ceilings for readiness checks.
+type ClientReadinessInfo struct {
+	Client              Client
+	Counter             ClientCounter
+	GatewayMaxConc      int
+	InteractiveReserved int
+	ActiveTotal         int
+	ActiveInteractive   int
+	Draining            bool
+}
+
+// ClientReadiness returns a snapshot of a named client's policy and counters,
+// or (zero, false) if no client with that name exists.
+func (m *Manager) ClientReadiness(name string) (ClientReadinessInfo, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rolloverDayLocked()
+	cl, ok := m.clients[name]
+	if !ok {
+		return ClientReadinessInfo{}, false
+	}
+	cp := *cl
+	if cl.AllowedModels != nil {
+		s := append([]string(nil), (*cl.AllowedModels)...)
+		cp.AllowedModels = &s
+	}
+	cp.ForbidModelSubstring = append([]string(nil), cl.ForbidModelSubstring...)
+	cp.ProviderPins = copyStringMap(cl.ProviderPins)
+	return ClientReadinessInfo{
+		Client:              cp,
+		Counter:             m.ledger.Clients[name],
+		GatewayMaxConc:      m.maxConcurrent,
+		InteractiveReserved: m.interactiveReserved,
+		ActiveTotal:         m.activeTotal,
+		ActiveInteractive:   m.activeInteractive,
+		Draining:            m.draining.Load(),
+	}, true
+}
+
 // Snapshot returns current policies, revision hash, and durable UTC ledger.
 func (m *Manager) Snapshot() (MutablePoliciesFile, string, LedgerSnapshot) {
 	m.mu.Lock()

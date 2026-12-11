@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -95,6 +97,115 @@ func Status(ctx context.Context) (installed bool, running bool, path string) {
 		}
 	}
 	return installed, running, path
+}
+
+// Restart restarts the installed start-on-login user service.
+func Restart(ctx context.Context) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		domain := fmt.Sprintf("gui/%d", os.Getuid())
+		target := domain + "/" + DarwinLabel
+		if out, err := exec.CommandContext(ctx, "launchctl", "kickstart", "-k", target).CombinedOutput(); err == nil {
+			return nil
+		} else {
+			plist := filepath.Join(home, "Library", "LaunchAgents", DarwinLabel+".plist")
+			if _, statErr := os.Stat(plist); statErr != nil {
+				return fmt.Errorf("conduit login service is not installed (%s): %w", plist, statErr)
+			}
+			if bootOut, bootErr := exec.CommandContext(ctx, "launchctl", "bootstrap", domain, plist).CombinedOutput(); bootErr != nil {
+				return fmt.Errorf("launchctl restart failed: %v (%s); bootstrap failed: %w (%s)",
+					err, strings.TrimSpace(string(out)), bootErr, strings.TrimSpace(string(bootOut)))
+			}
+			return nil
+		}
+	case "linux":
+		if out, err := exec.CommandContext(ctx, "systemctl", "--user", "restart", LinuxUnit).CombinedOutput(); err != nil {
+			return fmt.Errorf("systemctl restart failed: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	default:
+		return fmt.Errorf("service restart is not supported on %s", runtime.GOOS)
+	}
+}
+
+// LogPath returns the platform log file path for macOS LaunchAgent logs (or "" on Linux journald).
+func LogPath() string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, "Library", "Logs", "conduit", "conduit.log")
+}
+
+// Logs returns the last N lines of the Conduit user service log.
+func Logs(ctx context.Context, lines int) (string, error) {
+	if lines <= 0 {
+		lines = 100
+	}
+	if lines > 5000 {
+		lines = 5000
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		logPath := LogPath()
+		if logPath == "" {
+			return "", errors.New("could not determine macOS log directory")
+		}
+		return tailFile(logPath, lines)
+	case "linux":
+		out, err := exec.CommandContext(ctx, "journalctl", "--user", "-u", LinuxUnit, "-n", strconv.Itoa(lines), "--no-pager").CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("journalctl failed: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return string(out), nil
+	default:
+		return "", fmt.Errorf("service logs are not supported on %s", runtime.GOOS)
+	}
+}
+
+func tailFile(path string, maxLines int) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+
+	if maxLines <= 0 {
+		return "", nil
+	}
+	ring := make([]string, maxLines)
+	count := 0
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		ring[count%maxLines] = scanner.Text()
+		count++
+	}
+	if err := scanner.Err(); err != nil {
+		return "", err
+	}
+	if count == 0 {
+		return "", nil
+	}
+	start := 0
+	total := count
+	if count > maxLines {
+		start = count % maxLines
+		total = maxLines
+	}
+	var sb strings.Builder
+	for i := 0; i < total; i++ {
+		sb.WriteString(ring[(start+i)%maxLines])
+		sb.WriteByte('\n')
+	}
+	return sb.String(), nil
 }
 
 func installLaunchAgent(ctx context.Context, binPath, configPath, stateDir string) (string, error) {

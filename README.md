@@ -20,7 +20,7 @@ Conduit sits on top of **[CLIProxyAPI](https://github.com/router-for-me/CLIProxy
 
 - **Multi-Subscription Pooling & Automatic Burn-Order Switching**: Reads every subscription's real allowance windows via CLIProxyAPI without tokens ever leaving the proxy. Automatically prioritizes the ready account whose weekly allowance expires soonest, keeps nearly-full 5-hour windows (`>= 90%`) behind fresh headroom so long threads don't bust prompt caches, and cools exhausted accounts cleanly.
 - **Hard Spend & Credit Protection (Zero Silent Paid Fallback)**: Protect Codex credits with model allowlists (e.g., light models only or full preserve), enforce a fail-closed guard on Claude paid extra usage, and preserve explicit `429` / `Retry-After` errors instead of silently falling back to paid API billing.
-- **Streamlined for T3 Code (Works Everywhere)**: Exposes `/v1/responses` (HTTP + WebSockets), `/v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens`, Gemini `/v1beta/models/*`, and cached `/api/v1/{availability,usage,health,readiness}` endpoints so T3 Code picks up real pooled availability without double-polling provider limits.
+- **Streamlined for T3 Code (Works Everywhere)**: Exposes `/v1/responses` (HTTP + WebSockets), `/v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens`, Gemini `/v1beta/models/*`, and cached `/api/v1/{availability,usage,health,readiness,service-tier,watches}` endpoints so T3 Code picks up real pooled availability, client-aware readiness, and `service_tier` evidence without double-polling provider limits.
 - **Multi-Client Isolation & UTC Budgets**: Give personal sessions, background apps, and CI runners separate SHA-256 constant-time API keys, exact model/route allowlists, provider pinning, daily UTC request/token budgets, and **interactive reserved concurrency slots** so background jobs never starve your terminal or editor.
 - **Privacy-First Telemetry & Thread Attribution**: Tracks the last 500 completed requests (p50/p95 latency, failovers, cache-hit efficiency, and usage by hashed thread/session) while **never logging prompts, responses, or credentials**.
 - **Bonus: Local Runners & Browser CORS + Chrome PNA**: Route additional models to Ollama, LM Studio, or vLLM alongside your subscriptions, and connect browser-direct web apps (e.g. Corbelo) via strict origin allowlists and `Access-Control-Allow-Private-Network: true`.
@@ -112,7 +112,7 @@ Declarative config lives outside the repo at `~/.config/conduit/config.yaml` (ov
 
 Key sections in `config.yaml`:
 
-- `listeners.local` (`127.0.0.1:8317`, CORS + PNA), `listeners.control` (`127.0.0.1:8318`, embedded dashboard + `/api/v1/*`), and optional `listeners.restricted` (e.g. `127.0.0.1:8321` for Tailscale-forwarded app/CI clients).
+- `listeners.local` (`127.0.0.1:8317`, CORS + PNA), `listeners.control` (`127.0.0.1:8318`, embedded dashboard + `/api/v1/*`, optional dynamic-reload `tls` & fail-closed `cloudflare_access` RS256 JWT ingress), and optional `listeners.restricted` (e.g. `127.0.0.1:8321` for Tailscale-forwarded app/CI clients).
 - `timeouts` (`response_header: 60s`, `stream_idle: 15m`, `drain_shutdown: 30s`; streaming turns never time out mid-response).
 - `upstreams` (`cliproxyapi`, `openai`, `anthropic`, `ollama`) with optional `pool_controller` burn-order settings and optional `managed: true` child supervision.
 - `routes` (ordered model glob matching across upstreams).
@@ -129,16 +129,25 @@ conduit doctor [--json]
 conduit status [--json]
 conduit burn [--json]
 conduit explain <model> [--json]
+conduit preflight <model> [--client <name>] [--provider <p>] [--snapshot <file>] [--json]
 conduit pin <account> [--credits] [--for 2h | --until-reset]
 conduit pause <account> [--for 2h | --until-reset]
 conduit resume <account>
 conduit unpin [provider]
 conduit auto [provider]
+conduit clients [show|preview <file>|apply <file> [--revision <hash>]] [--json]
+conduit traffic [--client <c>] [--status <s>] [--model <m>] [--limit 50] [--json]
+conduit watch [list|add <model> [--credits] [--note "..."]|remove <model>] [--json]
+conduit accounts [list|rename <account> <friendly-name>|remove <account>] [--json]
+conduit login <claude|codex|antigravity|xai> [--name <label>] [--no-open]
+conduit key <account> [--service conduit] [--copy]
+conduit snapshot --output <new-file.json>
+conduit replay <snapshot.json> [--settings <file>] [--at <RFC3339>] [--json]
 conduit models [--json]
 conduit dashboard
 conduit run claude [args...]
 conduit run codex [args...]
-conduit service install|uninstall|status
+conduit service install|uninstall|restart|logs [lines]|status
 ```
 
 ### Steering routing by hand

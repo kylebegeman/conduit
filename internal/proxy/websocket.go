@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -135,18 +137,87 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 
 	var usage telemetry.TokenUsage
 	var usageMu sync.Mutex
+	var wsModel, wsRequestedTier, wsObservedTier string
+	var wsRecordedTier bool
+	sessionIDs := extractSessionIDs(r)
+
+	recordWSTier := func(model, reqTier, obsTier string) {
+		if s.telemetry == nil || len(sessionIDs) == 0 || model == "" || (reqTier == "" && obsTier == "") {
+			return
+		}
+		if reqTier == "" {
+			reqTier = "default"
+		}
+		var obsPtr *string
+		if obsTier != "" {
+			t := obsTier
+			obsPtr = &t
+		}
+		dec := telemetry.ServiceTierDecision{
+			Model:     model,
+			Requested: reqTier,
+			Effective: reqTier,
+			Observed:  obsPtr,
+			At:        time.Now().UnixMilli(),
+		}
+		for _, sid := range sessionIDs {
+			s.telemetry.RecordServiceTier(sid, dec)
+		}
+	}
 
 	errCh := make(chan error, 2)
-	// Downstream -> Upstream
+	// Downstream -> Upstream (extract model & requested service_tier metadata only)
 	go func() {
-		errCh <- pumpWS(ctx, downConn, upConn, nil)
+		errCh <- pumpWS(ctx, downConn, upConn, func(msg []byte) {
+			if !bytes.Contains(msg, []byte(`"model"`)) && !bytes.Contains(msg, []byte(`"service_tier"`)) {
+				return
+			}
+			var env struct {
+				Model       string `json:"model"`
+				ServiceTier string `json:"service_tier"`
+			}
+			if err := json.Unmarshal(msg, &env); err != nil {
+				return
+			}
+			reqTier := telemetry.ExtractServiceTier(msg)
+			var prevModel, prevReq, prevObs string
+			usageMu.Lock()
+			if m := strings.TrimSpace(env.Model); m != "" {
+				if !wsRecordedTier && wsModel != "" && (wsRequestedTier != "" || wsObservedTier != "") {
+					prevModel, prevReq, prevObs = wsModel, wsRequestedTier, wsObservedTier
+				}
+				wsModel = m
+				wsRequestedTier = reqTier
+				wsObservedTier = ""
+				wsRecordedTier = false
+			} else if reqTier != "" {
+				wsRequestedTier = reqTier
+				wsRecordedTier = false
+			}
+			usageMu.Unlock()
+			if prevModel != "" {
+				recordWSTier(prevModel, prevReq, prevObs)
+			}
+		})
 	}()
-	// Upstream -> Downstream (extract numeric usage counters only, never prompt/response text)
+	// Upstream -> Downstream (extract numeric usage counters & observed service_tier only)
 	go func() {
 		errCh <- pumpWS(ctx, upConn, downConn, func(msg []byte) {
+			obsTier := telemetry.ExtractServiceTier(msg)
+			var flushModel, flushReq, flushObs string
 			usageMu.Lock()
 			telemetry.ExtractUsageFromJSON(msg, &usage)
+			if obsTier != "" {
+				wsObservedTier = obsTier
+				if wsModel != "" {
+					flushModel, flushReq, flushObs = wsModel, wsRequestedTier, wsObservedTier
+					wsRecordedTier = true
+				}
+			}
 			usageMu.Unlock()
+			if flushModel != "" {
+				recordWSTier(flushModel, flushReq, flushObs)
+			}
 		})
 	}()
 
@@ -168,7 +239,15 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 	usageMu.Lock()
 	tot := usage.Total()
 	uCopy := usage
+	unflushedModel, unflushedReq, unflushedObs := "", "", ""
+	if !wsRecordedTier && wsModel != "" && (wsRequestedTier != "" || wsObservedTier != "") {
+		unflushedModel, unflushedReq, unflushedObs = wsModel, wsRequestedTier, wsObservedTier
+	}
 	usageMu.Unlock()
+
+	if unflushedModel != "" {
+		recordWSTier(unflushedModel, unflushedReq, unflushedObs)
+	}
 
 	if lease != nil {
 		lease.Settle(tot, succeeded)

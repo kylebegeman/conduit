@@ -1,0 +1,1105 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"sort"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/pool"
+	"github.com/kylebegeman/conduit/internal/secrets"
+	"github.com/kylebegeman/conduit/internal/telemetry"
+)
+
+func defaultControlURL() string {
+	if env := strings.TrimSpace(os.Getenv("CONDUIT_CONTROL_URL")); env != "" {
+		return strings.TrimRight(env, "/")
+	}
+	return "http://127.0.0.1:8318"
+}
+
+func fetchControlCSRF(origin string) (string, error) {
+	raw, status, err := httpGET(origin + "/api/dashboard")
+	if err != nil {
+		return "", err
+	}
+	if status < 200 || status >= 300 {
+		return "", fmt.Errorf("%s/api/dashboard returned HTTP %d", origin, status)
+	}
+	var dash struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	if err := json.Unmarshal(raw, &dash); err != nil || dash.CSRFToken == "" {
+		return "", fmt.Errorf("could not read control CSRF token from %s", origin)
+	}
+	return dash.CSRFToken, nil
+}
+
+func httpGET(targetURL string) ([]byte, int, error) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(targetURL)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	return raw, resp.StatusCode, err
+}
+
+func doControlMutation(method, origin, path string, payload any) ([]byte, int, error) {
+	csrf, err := fetchControlCSRF(origin)
+	if err != nil {
+		return nil, 0, err
+	}
+	var body io.Reader
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return nil, 0, err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, origin+path, body)
+	if err != nil {
+		return nil, 0, err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("X-Conduit-CSRF", csrf)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	return raw, resp.StatusCode, err
+}
+
+func extractAPIError(raw []byte) string {
+	var e struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &e); err == nil && strings.TrimSpace(e.Error) != "" {
+		return e.Error
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// --- conduit clients ---
+
+type clientPolicyDiff struct {
+	Field  string `json:"field"`
+	Before any    `json:"before"`
+	After  any    `json:"after"`
+}
+
+func diffClientPolicies(current, candidate policy.MutablePoliciesFile) []clientPolicyDiff {
+	var diffs []clientPolicyDiff
+	if current.MaxConcurrent != candidate.MaxConcurrent {
+		diffs = append(diffs, clientPolicyDiff{Field: "maxConcurrent", Before: current.MaxConcurrent, After: candidate.MaxConcurrent})
+	}
+	if current.InteractiveReserved != candidate.InteractiveReserved {
+		diffs = append(diffs, clientPolicyDiff{Field: "interactiveReserved", Before: current.InteractiveReserved, After: candidate.InteractiveReserved})
+	}
+	names := make([]string, 0, len(candidate.Clients))
+	for name := range candidate.Clients {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		after := candidate.Clients[name]
+		before, ok := current.Clients[name]
+		if !ok {
+			diffs = append(diffs, clientPolicyDiff{Field: "clients." + name, Before: nil, After: after})
+			continue
+		}
+		if !reflect.DeepEqual(before.AllowedModels, after.AllowedModels) {
+			diffs = append(diffs, clientPolicyDiff{Field: "clients." + name + ".allowedModels", Before: before.AllowedModels, After: after.AllowedModels})
+		}
+		if after.Credits != "" && before.Credits != after.Credits {
+			diffs = append(diffs, clientPolicyDiff{Field: "clients." + name + ".credits", Before: before.Credits, After: after.Credits})
+		}
+		if before.MaxConcurrent != after.MaxConcurrent {
+			diffs = append(diffs, clientPolicyDiff{Field: "clients." + name + ".maxConcurrent", Before: before.MaxConcurrent, After: after.MaxConcurrent})
+		}
+		if before.RequestsPerDay != after.RequestsPerDay {
+			diffs = append(diffs, clientPolicyDiff{Field: "clients." + name + ".requestsPerDay", Before: before.RequestsPerDay, After: after.RequestsPerDay})
+		}
+		if before.TokensPerDay != after.TokensPerDay {
+			diffs = append(diffs, clientPolicyDiff{Field: "clients." + name + ".tokensPerDay", Before: before.TokensPerDay, After: after.TokensPerDay})
+		}
+		if before.MaxOutputTokens != after.MaxOutputTokens {
+			diffs = append(diffs, clientPolicyDiff{Field: "clients." + name + ".maxOutputTokens", Before: before.MaxOutputTokens, After: after.MaxOutputTokens})
+		}
+	}
+	return diffs
+}
+
+func runClients(args []string) {
+	fs := flag.NewFlagSet("clients", flag.ExitOnError)
+	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	revision := fs.String("revision", "", "Expected policy revision hash for optimistic locking on apply")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true, "revision": true})
+	_ = fs.Parse(flags)
+
+	origin := strings.TrimRight(*ctrl, "/")
+	sub := "show"
+	if len(rest) > 0 {
+		sub = strings.ToLower(rest[0])
+	}
+
+	switch sub {
+	case "show", "list":
+		raw := mustGET(origin + "/api/clients")
+		if *asJSON {
+			fmt.Println(strings.TrimSpace(string(raw)))
+			return
+		}
+		var resp struct {
+			Clients  []policy.ClientSummary     `json:"clients"`
+			Policies policy.MutablePoliciesFile `json:"policies"`
+			Revision string                     `json:"revision"`
+			Ledger   policy.LedgerSnapshot      `json:"ledger"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			fatalf("decode clients: %v", err)
+		}
+		fmt.Printf("Revision: %s  (maxConcurrent=%d, interactiveReserved=%d, day=%s)\n",
+			resp.Revision, resp.Policies.MaxConcurrent, resp.Policies.InteractiveReserved, resp.Ledger.Day)
+		if len(resp.Clients) == 0 {
+			fmt.Println("No named clients configured.")
+			return
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		_, _ = fmt.Fprintln(tw, "CLIENT\tINTERACTIVE\tCREDITS\tCONC\tREQ/DAY\tTOK/DAY\tMODELS")
+		for _, c := range resp.Clients {
+			ctr := resp.Ledger.Clients[c.Name]
+			reqCol := fmt.Sprintf("%d", ctr.Requests)
+			if c.RequestsPerDay > 0 {
+				reqCol = fmt.Sprintf("%d/%d", ctr.Requests, c.RequestsPerDay)
+			}
+			tokCol := fmt.Sprintf("%d", ctr.Tokens)
+			if c.TokensPerDay > 0 {
+				tokCol = fmt.Sprintf("%d/%d", ctr.Tokens, c.TokensPerDay)
+			}
+			concCol := fmt.Sprintf("%d", ctr.Active)
+			if c.MaxConcurrent > 0 {
+				concCol = fmt.Sprintf("%d/%d", ctr.Active, c.MaxConcurrent)
+			}
+			modelsCol := "all"
+			if c.AllowedModels != nil {
+				if len(*c.AllowedModels) == 0 {
+					modelsCol = "none (disabled)"
+				} else {
+					modelsCol = strings.Join(*c.AllowedModels, ",")
+				}
+			}
+			_, _ = fmt.Fprintf(tw, "%s\t%v\t%s\t%s\t%s\t%s\t%s\n",
+				c.Name, c.Interactive, c.Credits, concCol, reqCol, tokCol, modelsCol)
+		}
+		_ = tw.Flush()
+
+	case "preview", "apply":
+		if len(rest) < 2 {
+			fatalf("usage: conduit clients %s <policy.json> [--revision <hash>] [--control URL] [--json]", sub)
+		}
+		fileBytes, err := os.ReadFile(rest[1])
+		if err != nil {
+			fatalf("read policy file: %v", err)
+		}
+		var candidate policy.MutablePoliciesFile
+		if err := json.Unmarshal(fileBytes, &candidate); err != nil {
+			fatalf("parse policy JSON: %v", err)
+		}
+
+		liveRaw := mustGET(origin + "/api/clients")
+		var live struct {
+			Policies policy.MutablePoliciesFile `json:"policies"`
+			Revision string                     `json:"revision"`
+		}
+		if err := json.Unmarshal(liveRaw, &live); err != nil {
+			fatalf("decode live clients: %v", err)
+		}
+		diffs := diffClientPolicies(live.Policies, candidate)
+
+		if sub == "preview" {
+			if *asJSON {
+				b, _ := json.MarshalIndent(map[string]any{
+					"currentRevision": live.Revision,
+					"changes":         diffs,
+				}, "", "  ")
+				fmt.Println(string(b))
+				return
+			}
+			fmt.Printf("Current revision: %s\n", live.Revision)
+			if len(diffs) == 0 {
+				fmt.Println("No policy changes.")
+				return
+			}
+			for _, d := range diffs {
+				fmt.Printf("  %s: %v -> %v\n", d.Field, d.Before, d.After)
+			}
+			return
+		}
+
+		expectedRev := strings.TrimSpace(*revision)
+		if expectedRev == "" {
+			expectedRev = live.Revision
+		}
+		out, status, err := doControlMutation(http.MethodPost, origin, "/api/clients", map[string]any{
+			"policies": candidate,
+			"revision": expectedRev,
+		})
+		if err != nil {
+			fatalf("apply client policies: %v", err)
+		}
+		if *asJSON {
+			fmt.Println(strings.TrimSpace(string(out)))
+			if status >= 300 {
+				os.Exit(1)
+			}
+			return
+		}
+		if status >= 300 {
+			fatalf("apply client policies failed (HTTP %d): %s", status, extractAPIError(out))
+		}
+		var saved struct {
+			Revision string `json:"revision"`
+		}
+		_ = json.Unmarshal(out, &saved)
+		fmt.Printf("Applied client policies (new revision: %s, %d change(s)).\n", saved.Revision, len(diffs))
+
+	default:
+		fatalf("usage: conduit clients [show|preview <file>|apply <file> [--revision <hash>]] [--control URL] [--json]")
+	}
+}
+
+// --- conduit traffic ---
+
+func filterTrafficRecords(records []telemetry.RequestRecord, client, status, model string, limit int) []telemetry.RequestRecord {
+	cFilter := strings.ToLower(strings.TrimSpace(client))
+	sFilter := strings.ToLower(strings.TrimSpace(status))
+	mFilter := strings.ToLower(strings.TrimSpace(model))
+	if limit <= 0 {
+		limit = 50
+	}
+	out := make([]telemetry.RequestRecord, 0, min(limit, len(records)))
+	for _, r := range records {
+		if cFilter != "" && strings.ToLower(r.Client) != cFilter {
+			continue
+		}
+		if sFilter != "" && strings.ToLower(r.Status) != sFilter {
+			continue
+		}
+		if mFilter != "" && !strings.Contains(strings.ToLower(r.Model), mFilter) {
+			continue
+		}
+		out = append(out, r)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func runTraffic(args []string) {
+	fs := flag.NewFlagSet("traffic", flag.ExitOnError)
+	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	client := fs.String("client", "", "Filter by client name")
+	status := fs.String("status", "", "Filter by status (success|failed|refused|aborted)")
+	model := fs.String("model", "", "Filter by model ID substring")
+	limit := fs.Int("limit", 50, "Maximum number of records to display")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	flags, _ := splitOverrideArgs(args, map[string]bool{"control": true, "client": true, "status": true, "model": true, "limit": true})
+	_ = fs.Parse(flags)
+
+	raw := mustGET(strings.TrimRight(*ctrl, "/") + "/api/traffic")
+	var payload struct {
+		Records  []telemetry.RequestRecord `json:"records"`
+		Insights telemetry.TrafficInsights `json:"insights"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		fatalf("decode traffic: %v", err)
+	}
+	filtered := filterTrafficRecords(payload.Records, *client, *status, *model, *limit)
+	if *asJSON {
+		b, _ := json.MarshalIndent(map[string]any{
+			"records":  filtered,
+			"insights": telemetry.ComputeInsights(filtered),
+		}, "", "  ")
+		fmt.Println(string(b))
+		return
+	}
+	ins := telemetry.ComputeInsights(filtered)
+	p50, p95 := "—", "—"
+	if ins.LatencyP50Ms != nil {
+		p50 = fmt.Sprintf("%dms", *ins.LatencyP50Ms)
+	}
+	if ins.LatencyP95Ms != nil {
+		p95 = fmt.Sprintf("%dms", *ins.LatencyP95Ms)
+	}
+	fmt.Printf("Showing %d of %d requests · success=%d failed=%d refused=%d · p50=%s p95=%s\n",
+		len(filtered), len(payload.Records), ins.Succeeded, ins.Failed, ins.Refused, p50, p95)
+	if len(filtered) == 0 {
+		return
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "TIME\tCLIENT\tMODEL\tSTATUS\tHTTP\tLATENCY\tTOKENS\tREASON")
+	for _, r := range filtered {
+		ts := r.CompletedAt
+		if t, err := time.Parse(time.RFC3339, r.CompletedAt); err == nil {
+			ts = t.Local().Format("15:04:05")
+		}
+		toks := "—"
+		if r.InputTokens != nil || r.OutputTokens != nil {
+			var in, out int64
+			if r.InputTokens != nil {
+				in = *r.InputTokens
+			}
+			if r.OutputTokens != nil {
+				out = *r.OutputTokens
+			}
+			toks = fmt.Sprintf("%d/%d", in, out)
+		}
+		m := r.Model
+		if m == "" {
+			m = r.Route
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%dms\t%s\t%s\n",
+			ts, r.Client, m, r.Status, r.HTTPStatus, r.LatencyMs, toks, r.Reason)
+	}
+	_ = tw.Flush()
+}
+
+// --- conduit preflight ---
+
+type preflightResult struct {
+	Version      int                     `json:"version"`
+	Service      string                  `json:"service,omitempty"`
+	EvaluatedAt  string                  `json:"evaluatedAt"`
+	Client       string                  `json:"client,omitempty"`
+	Provider     string                  `json:"provider,omitempty"`
+	Model        string                  `json:"model,omitempty"`
+	Ready        bool                    `json:"ready"`
+	ReasonCode   string                  `json:"reasonCode"`
+	Explanation  string                  `json:"explanation"`
+	CreditOnly   bool                    `json:"creditOnly"`
+	Alternatives []string                `json:"alternatives,omitempty"`
+	Detail       *pool.ModelAvailability `json:"detail,omitempty"`
+}
+
+func evaluateOfflinePreflight(snapBytes []byte, model, provider string) (preflightResult, error) {
+	snap, err := pool.ParseReplaySnapshot(snapBytes)
+	if err != nil {
+		return preflightResult{}, err
+	}
+	at, _ := time.Parse(time.RFC3339, snap.At)
+	avail := pool.ComputeAvailability(snap.Accounts, at)
+	res := preflightResult{
+		Version:     1,
+		Service:     "conduit",
+		EvaluatedAt: at.UTC().Format(time.RFC3339),
+		Provider:    strings.ToLower(strings.TrimSpace(provider)),
+		Model:       strings.TrimSpace(model),
+	}
+	if res.Model != "" {
+		for i := range avail {
+			if avail[i].ID == res.Model && (res.Provider == "" || string(avail[i].Provider) == res.Provider) {
+				m := avail[i]
+				res.Detail = &m
+				res.Alternatives = m.Alternatives
+				switch m.State {
+				case "available":
+					res.Ready = true
+					res.ReasonCode = "ready"
+					res.Explanation = m.Reason
+				case "restricted":
+					res.Ready = true
+					res.CreditOnly = true
+					res.ReasonCode = "ready_credits"
+					res.Explanation = m.Reason
+				default:
+					res.Ready = false
+					res.ReasonCode = "pool_" + m.State
+					res.Explanation = m.Reason
+				}
+				return res, nil
+			}
+		}
+		res.Ready = false
+		res.ReasonCode = "model_not_found"
+		res.Explanation = fmt.Sprintf("Model %q was not found in snapshot.", res.Model)
+		return res, nil
+	}
+	if res.Provider != "" {
+		saw := false
+		for _, m := range avail {
+			if string(m.Provider) != res.Provider {
+				continue
+			}
+			saw = true
+			if m.State == "available" {
+				res.Ready = true
+				res.ReasonCode = "ready"
+				res.Explanation = fmt.Sprintf("%s has eligible capacity in snapshot.", res.Provider)
+				return res, nil
+			}
+			if m.State == "restricted" {
+				res.Ready = true
+				res.CreditOnly = true
+				res.ReasonCode = "ready_credits"
+				res.Explanation = fmt.Sprintf("%s has credit-backed capacity in snapshot.", res.Provider)
+				return res, nil
+			}
+		}
+		if saw {
+			res.Ready = false
+			res.ReasonCode = "provider_unavailable"
+			res.Explanation = fmt.Sprintf("No %s models are eligible in snapshot.", res.Provider)
+			return res, nil
+		}
+	}
+	res.Ready = true
+	res.ReasonCode = "ready"
+	res.Explanation = "Ready."
+	return res, nil
+}
+
+func runPreflight(args []string) {
+	fs := flag.NewFlagSet("preflight", flag.ExitOnError)
+	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	client := fs.String("client", "", "Client profile name to evaluate policy & budgets against")
+	provider := fs.String("provider", "", "Optional provider scope (claude|codex|antigravity|xai)")
+	snapshotFile := fs.String("snapshot", "", "Evaluate offline against a snapshot JSON file")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	flags, rest := splitOverrideArgs(args, map[string]bool{
+		"control": true, "client": true, "provider": true, "snapshot": true,
+	})
+	_ = fs.Parse(flags)
+
+	model := ""
+	if len(rest) > 0 {
+		model = strings.TrimSpace(rest[0])
+	}
+	if model == "" && strings.TrimSpace(*provider) == "" && strings.TrimSpace(*client) == "" {
+		fatalf("usage: conduit preflight <model> [--client <name>] [--provider <p>] [--snapshot <file>] [--control URL] [--json]")
+	}
+
+	var res preflightResult
+	var rawOut []byte
+	if strings.TrimSpace(*snapshotFile) != "" {
+		b, err := os.ReadFile(strings.TrimSpace(*snapshotFile))
+		if err != nil {
+			fatalf("read snapshot: %v", err)
+		}
+		var evalErr error
+		res, evalErr = evaluateOfflinePreflight(b, model, *provider)
+		if evalErr != nil {
+			fatalf("evaluate snapshot: %v", evalErr)
+		}
+		rawOut, _ = json.MarshalIndent(res, "", "  ")
+	} else {
+		q := url.Values{}
+		if model != "" {
+			q.Set("model", model)
+		}
+		if strings.TrimSpace(*client) != "" {
+			q.Set("client", strings.TrimSpace(*client))
+		}
+		if strings.TrimSpace(*provider) != "" {
+			q.Set("provider", strings.TrimSpace(*provider))
+		}
+		rawOut = mustGET(strings.TrimRight(*ctrl, "/") + "/api/v1/readiness?" + q.Encode())
+		if err := json.Unmarshal(rawOut, &res); err != nil {
+			fatalf("decode readiness: %v", err)
+		}
+	}
+
+	if *asJSON {
+		fmt.Println(strings.TrimSpace(string(rawOut)))
+	} else {
+		verdict := "NOT READY"
+		if res.Ready {
+			verdict = "READY"
+		}
+		target := firstNonEmpty(res.Model, res.Provider, res.Client, "gateway")
+		fmt.Printf("%s: %s (%s) — %s\n", target, verdict, res.ReasonCode, res.Explanation)
+		if res.CreditOnly {
+			fmt.Println("  Note: credit-backed capacity only.")
+		}
+		if len(res.Alternatives) > 0 {
+			fmt.Printf("  Alternatives: %s\n", strings.Join(res.Alternatives, ", "))
+		}
+	}
+	if !res.Ready {
+		os.Exit(2)
+	}
+}
+
+// --- conduit watch ---
+
+func runWatch(args []string) {
+	fs := flag.NewFlagSet("watch", flag.ExitOnError)
+	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	credits := fs.Bool("credits", false, "Complete watch even if only credit-backed capacity returns")
+	note := fs.String("note", "", "Optional note attached to the watch")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true, "note": true})
+	_ = fs.Parse(flags)
+
+	origin := strings.TrimRight(*ctrl, "/")
+	sub := "list"
+	if len(rest) > 0 {
+		sub = strings.ToLower(rest[0])
+	}
+
+	switch sub {
+	case "list":
+		raw := mustGET(origin + "/api/v1/watches")
+		if *asJSON {
+			fmt.Println(strings.TrimSpace(string(raw)))
+			return
+		}
+		var resp struct {
+			Watches []pool.ModelWatch `json:"watches"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			fatalf("decode watches: %v", err)
+		}
+		if len(resp.Watches) == 0 {
+			fmt.Println("No active model recovery watches.")
+			return
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		_, _ = fmt.Fprintln(tw, "MODEL\tCREDITS\tCREATED\tNOTE")
+		for _, w := range resp.Watches {
+			_, _ = fmt.Fprintf(tw, "%s\t%v\t%s\t%s\n", w.Model, w.AllowCredits, w.CreatedAt, w.Note)
+		}
+		_ = tw.Flush()
+
+	case "add":
+		if len(rest) < 2 {
+			fatalf("usage: conduit watch add <model> [--credits] [--note \"...\"] [--control URL] [--json]")
+		}
+		out, status, err := doControlMutation(http.MethodPost, origin, "/api/v1/watches", map[string]any{
+			"model":        rest[1],
+			"allowCredits": *credits,
+			"note":         *note,
+		})
+		if err != nil {
+			fatalf("add watch: %v", err)
+		}
+		if *asJSON {
+			fmt.Println(strings.TrimSpace(string(out)))
+			if status >= 300 {
+				os.Exit(1)
+			}
+			return
+		}
+		if status >= 300 {
+			fatalf("%s", extractAPIError(out))
+		}
+		fmt.Printf("Watching %s for recovery.\n", rest[1])
+
+	case "remove", "rm", "delete":
+		if len(rest) < 2 {
+			fatalf("usage: conduit watch remove <model> [--control URL] [--json]")
+		}
+		out, status, err := doControlMutation(http.MethodDelete, origin, "/api/v1/watches?model="+url.QueryEscape(rest[1]), nil)
+		if err != nil {
+			fatalf("remove watch: %v", err)
+		}
+		if *asJSON {
+			fmt.Println(strings.TrimSpace(string(out)))
+			if status >= 300 {
+				os.Exit(1)
+			}
+			return
+		}
+		if status >= 300 {
+			fatalf("%s", extractAPIError(out))
+		}
+		var res struct {
+			Removed bool `json:"removed"`
+		}
+		_ = json.Unmarshal(out, &res)
+		if res.Removed {
+			fmt.Printf("Removed watch for %s.\n", rest[1])
+		} else {
+			fmt.Printf("No active watch found for %s.\n", rest[1])
+		}
+
+	default:
+		fatalf("usage: conduit watch [list|add <model> [--credits] [--note ...]|remove <model>] [--control URL] [--json]")
+	}
+}
+
+// --- conduit accounts ---
+
+func runAccounts(args []string) {
+	fs := flag.NewFlagSet("accounts", flag.ExitOnError)
+	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true})
+	_ = fs.Parse(flags)
+
+	origin := strings.TrimRight(*ctrl, "/")
+	sub := "list"
+	if len(rest) > 0 {
+		sub = strings.ToLower(rest[0])
+	}
+
+	switch sub {
+	case "list":
+		raw := mustGET(origin + "/api/v1/usage")
+		if *asJSON {
+			fmt.Println(strings.TrimSpace(string(raw)))
+			return
+		}
+		var resp struct {
+			Accounts []pool.AccountStatus `json:"accounts"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			fatalf("decode accounts: %v", err)
+		}
+		if len(resp.Accounts) == 0 {
+			fmt.Println("No pooled subscription accounts connected.")
+			return
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		_, _ = fmt.Fprintln(tw, "PROVIDER\tID\tNAME\tEMAIL\tSTATE\tPRIO")
+		for _, a := range resp.Accounts {
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\tP%d\n",
+				a.Provider, a.ID, firstNonEmpty(a.DisplayName, "—"), firstNonEmpty(a.Email, "—"), a.State, a.Priority)
+		}
+		_ = tw.Flush()
+
+	case "rename":
+		if len(rest) < 3 {
+			fatalf("usage: conduit accounts rename <account> <friendly-name> [--control URL] [--json]")
+		}
+		acct := rest[1]
+		newName := strings.Join(rest[2:], " ")
+		out, status, err := doControlMutation(http.MethodPost, origin, "/api/accounts/name", map[string]any{
+			"account":     acct,
+			"displayName": newName,
+		})
+		if err != nil {
+			fatalf("rename account: %v", err)
+		}
+		if *asJSON {
+			fmt.Println(strings.TrimSpace(string(out)))
+			if status >= 300 {
+				os.Exit(1)
+			}
+			return
+		}
+		if status >= 300 {
+			fatalf("%s", extractAPIError(out))
+		}
+		if strings.TrimSpace(newName) == "" {
+			fmt.Printf("Cleared friendly name for %s.\n", acct)
+		} else {
+			fmt.Printf("Renamed %s to %q.\n", acct, strings.TrimSpace(newName))
+		}
+
+	case "remove", "rm":
+		if len(rest) < 2 {
+			fatalf("usage: conduit accounts remove <account> [--control URL] [--json]")
+		}
+		out, status, err := doControlMutation(http.MethodPost, origin, "/api/accounts/connect", map[string]any{
+			"action":  "remove",
+			"account": rest[1],
+		})
+		if err != nil {
+			fatalf("remove account: %v", err)
+		}
+		if *asJSON {
+			fmt.Println(strings.TrimSpace(string(out)))
+			if status >= 300 {
+				os.Exit(1)
+			}
+			return
+		}
+		if status >= 300 {
+			fatalf("%s", extractAPIError(out))
+		}
+		fmt.Printf("Removed account %s.\n", rest[1])
+
+	default:
+		fatalf("usage: conduit accounts [list|rename <account> <friendly-name>|remove <account>] [--control URL] [--json]")
+	}
+}
+
+// --- conduit login ---
+
+func runLogin(args []string) {
+	fs := flag.NewFlagSet("login", flag.ExitOnError)
+	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	name := fs.String("name", "", "Optional account label")
+	noOpen := fs.Bool("no-open", false, "Print the sign-in URL instead of opening the browser")
+	callback := fs.String("callback", "", "Submit a localhost OAuth callback URL for an active state")
+	stateFlag := fs.String("state", "", "OAuth state token (when submitting --callback)")
+	timeout := fs.Duration("timeout", 5*time.Minute, "Maximum time to wait for sign-in completion")
+	flags, rest := splitOverrideArgs(args, map[string]bool{
+		"control": true, "name": true, "callback": true, "state": true, "timeout": true,
+	})
+	_ = fs.Parse(flags)
+
+	if len(rest) < 1 {
+		fatalf("usage: conduit login <claude|codex|antigravity|xai> [--name <label>] [--no-open] [--control URL]")
+	}
+	provider := strings.ToLower(strings.TrimSpace(rest[0]))
+	if !pool.IsValidProvider(provider) {
+		fatalf("unsupported provider %q (expected claude, codex, antigravity, or xai)", provider)
+	}
+	origin := strings.TrimRight(*ctrl, "/")
+
+	// Direct callback submission mode (useful over SSH)
+	if strings.TrimSpace(*callback) != "" {
+		st := strings.TrimSpace(*stateFlag)
+		if st == "" {
+			if u, err := url.Parse(strings.TrimSpace(*callback)); err == nil {
+				st = u.Query().Get("state")
+			}
+		}
+		if st == "" {
+			fatalf("--state is required when callback URL does not contain a state parameter")
+		}
+		out, status, err := doControlMutation(http.MethodPost, origin, "/api/accounts/connect", map[string]any{
+			"action":      "callback",
+			"provider":    provider,
+			"state":       st,
+			"callbackUrl": strings.TrimSpace(*callback),
+		})
+		if err != nil {
+			fatalf("submit OAuth callback: %v", err)
+		}
+		if status >= 300 {
+			fatalf("%s", extractAPIError(out))
+		}
+		fmt.Println("Submitted OAuth callback. Run `conduit accounts` to confirm connection.")
+		return
+	}
+
+	out, status, err := doControlMutation(http.MethodPost, origin, "/api/accounts/connect", map[string]any{
+		"action":   "start",
+		"provider": provider,
+		"name":     strings.TrimSpace(*name),
+	})
+	if err != nil {
+		fatalf("start login: %v", err)
+	}
+	if status >= 300 {
+		fatalf("%s", extractAPIError(out))
+	}
+	var started struct {
+		AuthURL  string `json:"authUrl"`
+		State    string `json:"state"`
+		UserCode string `json:"userCode"`
+	}
+	if err := json.Unmarshal(out, &started); err != nil || started.AuthURL == "" || started.State == "" {
+		fatalf("invalid login start response from control server")
+	}
+
+	fmt.Printf("Open this URL to sign in with %s:\n  %s\n", provider, started.AuthURL)
+	if started.UserCode != "" {
+		fmt.Printf("Device code: %s\n", started.UserCode)
+	}
+	if !*noOpen {
+		openBrowser(started.AuthURL)
+	}
+	fmt.Println("Waiting for sign-in (or paste a localhost callback URL and press Enter; Ctrl+C to cancel)...")
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if *timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, *timeout)
+		defer cancel()
+	}
+
+	// Listen for an optional pasted localhost callback URL on stdin.
+	go func() {
+		scanner := bufio.NewScanner(os.Stdin)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			cbOut, cbStatus, cbErr := doControlMutation(http.MethodPost, origin, "/api/accounts/connect", map[string]any{
+				"action":      "callback",
+				"provider":    provider,
+				"state":       started.State,
+				"callbackUrl": line,
+			})
+			if cbErr != nil || cbStatus >= 300 {
+				fmt.Fprintf(os.Stderr, "conduit: callback rejected: %s\n", firstNonEmpty(extractAPIError(cbOut), fmt.Sprint(cbErr)))
+			} else {
+				fmt.Println("Callback accepted; finalizing...")
+			}
+		}
+	}()
+
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			_, _, _ = doControlMutation(http.MethodPost, origin, "/api/accounts/connect", map[string]any{
+				"action": "cancel",
+				"state":  started.State,
+			})
+			fatalf("login canceled or timed out")
+		case <-ticker.C:
+			stOut, stStatus, stErr := doControlMutation(http.MethodPost, origin, "/api/accounts/connect", map[string]any{
+				"action": "status",
+				"state":  started.State,
+			})
+			if stErr != nil || stStatus >= 300 {
+				continue
+			}
+			var stResp struct {
+				Status  string `json:"status"`
+				Account string `json:"account"`
+			}
+			if err := json.Unmarshal(stOut, &stResp); err != nil {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(stResp.Status)) {
+			case "ok", "completed", "complete", "succeeded":
+				fmt.Printf("Connected %s account: %s\n", provider, firstNonEmpty(stResp.Account, "ok"))
+				return
+			case "failed", "error", "canceled", "cancelled", "expired":
+				fatalf("sign-in ended with status %q", stResp.Status)
+			}
+		}
+	}
+}
+
+func openBrowser(target string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", target)
+	case "linux":
+		cmd = exec.Command("xdg-open", target)
+	default:
+		return
+	}
+	_ = cmd.Start()
+}
+
+// --- conduit key ---
+
+func runKey(args []string) {
+	fs := flag.NewFlagSet("key", flag.ExitOnError)
+	svc := fs.String("service", "conduit", "Secret store service namespace (e.g. conduit or switchboard)")
+	copyClip := fs.Bool("copy", false, "Copy secret to OS clipboard via stdin instead of printing")
+	flags, rest := splitOverrideArgs(args, map[string]bool{"service": true})
+	_ = fs.Parse(flags)
+
+	if len(rest) != 1 || strings.TrimSpace(rest[0]) == "" {
+		fatalf("usage: conduit key <account> [--service conduit] [--copy]")
+	}
+	account := strings.TrimSpace(rest[0])
+	spec := "store:" + strings.TrimSpace(*svc) + "/" + account
+	val, err := secrets.Resolve(context.Background(), spec)
+	if err != nil {
+		fatalf("resolve secret %s/%s: %v", *svc, account, err)
+	}
+	if *copyClip {
+		if err := copyToClipboard(val); err != nil {
+			fatalf("copy to clipboard: %v", err)
+		}
+		fmt.Printf("Copied key %s/%s to clipboard.\n", *svc, account)
+		return
+	}
+	_, _ = fmt.Fprintln(os.Stdout, val)
+}
+
+func copyToClipboard(secret string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("pbcopy")
+	case "linux":
+		if _, err := exec.LookPath("wl-copy"); err == nil {
+			cmd = exec.Command("wl-copy")
+		} else if _, err := exec.LookPath("xclip"); err == nil {
+			cmd = exec.Command("xclip", "-selection", "clipboard")
+		} else if _, err := exec.LookPath("xsel"); err == nil {
+			cmd = exec.Command("xsel", "--clipboard", "--input")
+		} else {
+			return errors.New("no clipboard tool found (install wl-copy, xclip, or xsel)")
+		}
+	default:
+		return fmt.Errorf("clipboard copy not supported on %s", runtime.GOOS)
+	}
+	// Pass secret strictly on stdin, never on argv.
+	cmd.Stdin = strings.NewReader(secret)
+	return cmd.Run()
+}
+
+// --- conduit snapshot ---
+
+func writeExclusiveSnapshot(path string, data []byte) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(abs, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("refusing to overwrite existing file %s", abs)
+		}
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(abs)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(abs)
+		return err
+	}
+	return nil
+}
+
+func runSnapshot(args []string) {
+	fs := flag.NewFlagSet("snapshot", flag.ExitOnError)
+	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	output := fs.String("output", "", "New destination file path (mode 0600; refuses overwrite)")
+	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true, "output": true})
+	_ = fs.Parse(flags)
+
+	outPath := strings.TrimSpace(*output)
+	if outPath == "" && len(rest) == 1 {
+		outPath = strings.TrimSpace(rest[0])
+	}
+	if outPath == "" {
+		fatalf("usage: conduit snapshot --output <new-file.json> [--control URL]")
+	}
+
+	raw := mustGET(strings.TrimRight(*ctrl, "/") + "/api/snapshot")
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, raw, "", "  "); err != nil {
+		pretty.Write(raw)
+	}
+	pretty.WriteByte('\n')
+
+	if err := writeExclusiveSnapshot(outPath, pretty.Bytes()); err != nil {
+		fatalf("%v", err)
+	}
+	fmt.Printf("Wrote anonymized snapshot (0600): %s\n", outPath)
+}
+
+// --- conduit replay ---
+
+func runReplay(args []string) {
+	fs := flag.NewFlagSet("replay", flag.ExitOnError)
+	settingsPath := fs.String("settings", "", "Optional candidate PolicySettings JSON file")
+	atFlag := fs.String("at", "", "Optional RFC3339 evaluation timestamp (defaults to snapshot timestamp)")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	flags, rest := splitOverrideArgs(args, map[string]bool{"settings": true, "at": true})
+	_ = fs.Parse(flags)
+
+	if len(rest) != 1 {
+		fatalf("usage: conduit replay <snapshot.json> [--settings <settings.json>] [--at <RFC3339>] [--json]")
+	}
+	raw, err := os.ReadFile(rest[0])
+	if err != nil {
+		fatalf("read snapshot: %v", err)
+	}
+	snap, err := pool.ParseReplaySnapshot(raw)
+	if err != nil {
+		fatalf("%v", err)
+	}
+
+	var cand *pool.PolicySettings
+	if strings.TrimSpace(*settingsPath) != "" {
+		sb, err := os.ReadFile(strings.TrimSpace(*settingsPath))
+		if err != nil {
+			fatalf("read settings file: %v", err)
+		}
+		ps := snap.Settings
+		if ps.IntervalSeconds == 0 {
+			ps = pool.DefaultPolicySettings()
+		}
+		if err := json.Unmarshal(sb, &ps); err != nil {
+			fatalf("parse settings JSON: %v", err)
+		}
+		cand = &ps
+	}
+
+	var evalTime *time.Time
+	if strings.TrimSpace(*atFlag) != "" {
+		t, err := time.Parse(time.RFC3339, strings.TrimSpace(*atFlag))
+		if err != nil {
+			fatalf("invalid --at timestamp (expected RFC3339): %v", err)
+		}
+		evalTime = &t
+	}
+
+	comp, err := pool.Replay(snap, cand, evalTime)
+	if err != nil {
+		fatalf("replay failed: %v", err)
+	}
+	if *asJSON {
+		b, _ := json.MarshalIndent(comp, "", "  ")
+		fmt.Println(string(b))
+		return
+	}
+
+	fmt.Printf("Offline replay evaluated at %s (snapshot recorded %s)\n", comp.EvaluatedAt, comp.RecordedAt)
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "PROVIDER\tACCOUNT\tSTATE\tPRIO\tEXCLUDED\tREASON")
+	for _, d := range comp.Decisions {
+		excl := "none"
+		if len(d.ExcludedModels) > 0 {
+			excl = strings.Join(d.ExcludedModels, ",")
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\tP%d\t%s\t%s\n", d.Provider, d.Name, d.State, d.Priority, excl, d.Reason)
+	}
+	_ = tw.Flush()
+
+	if len(comp.VsRecorded) > 0 {
+		fmt.Printf("\nChanges vs recorded settings (%d):\n", len(comp.VsRecorded))
+		for _, ch := range comp.VsRecorded {
+			fmt.Printf("  %s: P%d (%s) -> P%d (%s)\n", ch.Account, ch.Before.Priority, ch.Before.State, ch.After.Priority, ch.After.State)
+		}
+	}
+	if len(comp.VsApplied) > 0 {
+		fmt.Printf("\nChanges vs applied policy (%d):\n", len(comp.VsApplied))
+		for _, ch := range comp.VsApplied {
+			fmt.Printf("  %s: P%d -> P%d\n", ch.Account, ch.Before.Priority, ch.After.Priority)
+		}
+	}
+	if len(comp.VsRecorded) == 0 && len(comp.VsApplied) == 0 {
+		fmt.Println("\nNo routing changes relative to recorded or applied state.")
+	}
+}

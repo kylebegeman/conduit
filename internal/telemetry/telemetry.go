@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	MaxTrafficRecords  = 500
-	MaxActivityEvents  = 250
-	MaxRouteAttempts   = 16
+	MaxTrafficRecords = 500
+	MaxActivityEvents = 250
+	MaxRouteAttempts  = 16
 )
 
 // RouteAttempt records one upstream attempt without prompts or credentials.
@@ -62,15 +62,15 @@ type RequestRecord struct {
 
 // ActivityEvent records bounded operational events (no secrets or prompts).
 type ActivityEvent struct {
-	ID        string `json:"id"`
-	At        string `json:"at"`
-	Severity  string `json:"severity"` // info | warn | error
-	Category  string `json:"category"` // system | cooldown | policy | client | upstream
-	Title     string `json:"title"`
-	Detail    string `json:"detail,omitempty"`
-	Model     string `json:"model,omitempty"`
-	Client    string `json:"client,omitempty"`
-	Upstream  string `json:"upstream,omitempty"`
+	ID       string `json:"id"`
+	At       string `json:"at"`
+	Severity string `json:"severity"` // info | warn | error
+	Category string `json:"category"` // system | cooldown | policy | client | upstream
+	Title    string `json:"title"`
+	Detail   string `json:"detail,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Client   string `json:"client,omitempty"`
+	Upstream string `json:"upstream,omitempty"`
 }
 
 // TokenUsage holds extracted numeric counters; nil fields remain unknown (not zero).
@@ -114,6 +114,7 @@ type Store struct {
 	mu           sync.Mutex
 	records      []RequestRecord
 	activity     []ActivityEvent
+	serviceTiers []ServiceTierDecision
 	trafficPath  string
 	activityPath string
 	seq          uint64

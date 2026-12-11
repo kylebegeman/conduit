@@ -58,7 +58,9 @@ type Server struct {
 	demoSettings *pool.PolicySettings
 	demoClients  *policy.MutablePoliciesFile
 	// demoOverrides holds the manual routing rules set while running with --demo.
-	demoOverrides []pool.Override
+	demoOverrides    []pool.Override
+	demoWatches      []pool.ModelWatch
+	demoDisplayNames map[string]string
 }
 
 func NewServer(opts ServerOptions) *Server {
@@ -109,6 +111,15 @@ func NewServer(opts ServerOptions) *Server {
 			}
 			s.telemetry.RecordActivity(telemetry.ActivityEvent{Severity: "info", Category: "policy", Title: title})
 		})
+		s.pool.OnWatchCompleted(func(comp pool.WatchCompletion) {
+			s.telemetry.RecordActivity(telemetry.ActivityEvent{
+				Severity: "info",
+				Category: "watch",
+				Title:    fmt.Sprintf("Model %s is back (%s)", comp.Model, comp.State),
+				Detail:   comp.Reason,
+				Model:    comp.Model,
+			})
+		})
 	}
 
 	mux := http.NewServeMux()
@@ -118,6 +129,10 @@ func NewServer(opts ServerOptions) *Server {
 	mux.HandleFunc("GET /api/v1/availability", s.handleV1Availability)
 	mux.HandleFunc("GET /api/v1/usage", s.handleV1Usage)
 	mux.HandleFunc("GET /api/v1/readiness", s.handleV1Readiness)
+	mux.HandleFunc("GET /api/v1/service-tier", s.handleV1ServiceTier)
+	mux.HandleFunc("GET /api/v1/watches", s.handleV1WatchesGet)
+	mux.HandleFunc("POST /api/v1/watches", s.requireMutation(s.handleV1WatchesPost))
+	mux.HandleFunc("DELETE /api/v1/watches", s.requireMutation(s.handleV1WatchesDelete))
 	mux.HandleFunc("POST /api/v1/refresh", s.requireMutation(s.handleV1Refresh))
 	mux.HandleFunc("POST /api/v1/recheck", s.requireMutation(s.handleV1Recheck))
 	mux.HandleFunc("GET /api/v1/overrides", s.handleOverridesGet)
@@ -130,6 +145,8 @@ func NewServer(opts ServerOptions) *Server {
 	mux.HandleFunc("GET /api/snapshot", s.handleAnonymizedSnapshot)
 	mux.HandleFunc("POST /api/policy/preview", s.requireMutation(s.handlePolicyPreview))
 	mux.HandleFunc("POST /api/policy", s.requireMutation(s.handlePolicySave))
+	mux.HandleFunc("POST /api/accounts/name", s.requireMutation(s.handleAccountName))
+	mux.HandleFunc("POST /api/accounts/connect", s.requireMutation(s.handleAccountConnect))
 	mux.HandleFunc("GET /api/clients", s.handleClientsGet)
 	mux.HandleFunc("POST /api/clients", s.requireMutation(s.handleClientsSave))
 	mux.HandleFunc("GET /api/ui/config", s.handleUIConfigGet)
@@ -205,6 +222,13 @@ func (s *Server) demoFor(r *http.Request) DemoData {
 	}
 	if s.demoClients != nil {
 		data.ClientPols = *s.demoClients
+	}
+	if len(s.demoDisplayNames) > 0 {
+		for i := range data.Pool.Accounts {
+			if dn, ok := s.demoDisplayNames[data.Pool.Accounts[i].Name]; ok {
+				data.Pool.Accounts[i].DisplayName = dn
+			}
+		}
 	}
 	if active := pool.ActiveOverrides(s.demoOverrides, s.nowFn()); len(active) > 0 {
 		overlayOverrides(data.Pool.Accounts, active, s.nowFn())
@@ -342,39 +366,6 @@ func (s *Server) handleV1Usage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
-	now := s.nowFn()
-	qModel := strings.TrimSpace(r.URL.Query().Get("model"))
-	qClient := strings.TrimSpace(r.URL.Query().Get("client"))
-
-	var models []pool.ModelAvailability
-	if s.demo {
-		models = s.demoFor(r).Availability
-	} else if s.pool != nil {
-		models = pool.ComputeAvailability(s.pool.Snapshot().Accounts, now)
-	}
-
-	var matched *pool.ModelAvailability
-	if qModel != "" {
-		for i := range models {
-			if models[i].ID == qModel {
-				matched = &models[i]
-				break
-			}
-		}
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"version":     1,
-		"service":     s.serviceName,
-		"evaluatedAt": now.UTC().Format(time.RFC3339),
-		"client":      qClient,
-		"model":       qModel,
-		"ready":       matched == nil || matched.State == "available" || matched.State == "restricted",
-		"detail":      matched,
-	})
-}
-
 func (s *Server) handleV1Refresh(w http.ResponseWriter, _ *http.Request) {
 	if s.demo {
 		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "demo": true})
@@ -454,6 +445,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			},
 			"pool":         d.Pool,
 			"overrides":    s.currentOverrides(),
+			"watches":      s.currentWatches(),
 			"availability": d.Availability,
 			"resetWindows": d.ResetWindows,
 			"cooldowns":    d.Cooldowns,
@@ -538,6 +530,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"controlAddr":  ctrlAddr,
 		"upstreams":    upstreams,
 		"overrides":    s.currentOverrides(),
+		"watches":      s.currentWatches(),
 		"pool":         poolSnap,
 		"availability": avail,
 		"resetWindows": resetWins,
@@ -608,17 +601,24 @@ func (s *Server) handleAnonymizedSnapshot(w http.ResponseWriter, r *http.Request
 	// Pseudonymize emails and account IDs for safe bug-report sharing.
 	safeAccounts := make([]map[string]any, 0, len(snap.Accounts))
 	for i, a := range snap.Accounts {
+		safeName := fmt.Sprintf("%s-account-%d.json", a.Provider, i+1)
 		safeAccounts = append(safeAccounts, map[string]any{
 			"id":             fmt.Sprintf("%s-account-%d", a.Provider, i+1),
+			"name":           safeName,
 			"provider":       a.Provider,
 			"email":          fmt.Sprintf("account-%d@example.test", i+1),
 			"state":          a.State,
 			"priority":       a.Priority,
 			"excludedModels": a.ExcludedModels,
+			"reason":         a.Reason,
+			"applied":        a.Applied,
 			"models":         a.Models,
+			"modelsError":    a.ModelsError,
 			"usage":          a.Usage,
 			"usageAt":        a.UsageAt,
 			"stale":          a.Stale,
+			"loginRejected":  a.LoginRejected,
+			"error":          a.Error,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

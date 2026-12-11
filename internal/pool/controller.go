@@ -56,6 +56,9 @@ type Controller struct {
 	overrides []Override
 	// overrideEnded, when set, is told about each rule that ends by itself.
 	overrideEnded func(Override)
+	// metadata stores friendly account display names and one-shot model watches.
+	metadata       AccountMetadata
+	watchCompleted func(WatchCompletion)
 }
 
 // NewController initializes a pool controller backed by stateDir.
@@ -379,6 +382,17 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 					c.mu.Lock()
 					c.ensureRuntimeLocked(in.Name).Applied = applied
 					c.mu.Unlock()
+					// Re-read the credential's local catalog immediately when exclusions
+					// changed so newly un-excluded models confirm in the same pass.
+					if prevApplied != nil && !reflect.DeepEqual(prevApplied.ExcludedModels, dec.ExcludedModels) {
+						if refreshed, rErr := c.mgmt.Models(ctx, cred.Name); rErr == nil && len(refreshed) > 0 {
+							c.mu.Lock()
+							rt := c.ensureRuntimeLocked(in.Name)
+							rt.KnownModels = mergeModelLists(rt.KnownModels, refreshed)
+							in.Models = rt.KnownModels
+							c.mu.Unlock()
+						}
+					}
 				}
 			}
 		}
@@ -394,9 +408,14 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			pausedStr = &s
 		}
 
+		c.mu.Lock()
+		displayName := c.metadata.DisplayNames[cred.Name]
+		c.mu.Unlock()
+
 		statuses = append(statuses, AccountStatus{
 			ID:               cred.Name,
 			Name:             cred.Name,
+			DisplayName:      displayName,
 			AuthIndex:        cred.AuthIndex,
 			Provider:         cred.Provider,
 			Email:            cred.Email,
@@ -443,7 +462,15 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		Accounts: statuses,
 	}
 	c.persistStateLocked()
+	c.persistRuntimeLocked()
+	completedWatches := c.evaluateWatchesLocked(statuses, now)
+	watchCb := c.watchCompleted
 	c.mu.Unlock()
+	if watchCb != nil {
+		for _, wc := range completedWatches {
+			watchCb(wc)
+		}
+	}
 	return nil
 }
 
@@ -552,6 +579,7 @@ func (c *Controller) UpdateSettings(candidate PolicySettings, expectedRevision s
 	c.settingsRev = hashSettings(candidate)
 	c.snapshot.Settings = candidate
 	c.snapshot.SettingsRevision = c.settingsRev
+	c.persistSettingsLocked()
 	c.persistStateLocked()
 	select {
 	case c.wakeCh <- struct{}{}:
@@ -637,6 +665,7 @@ func (c *Controller) loadStateLocked() {
 			c.overrides = saved
 		}
 	}
+	c.loadDurableExtensionsLocked()
 }
 
 func (c *Controller) persistOverridesLocked() {

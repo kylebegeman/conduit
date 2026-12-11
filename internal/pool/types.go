@@ -225,17 +225,17 @@ type ModelAccountDecision struct {
 
 // ModelAvailability summarizes pool-wide eligibility for a single model.
 type ModelAvailability struct {
-	ID              string                 `json:"id"`
-	Provider        Provider               `json:"provider"`
-	State           string                 `json:"state"` // available | restricted | unavailable | unknown
-	ReasonCode      string                 `json:"reasonCode"`
-	Reason          string                 `json:"reason"`
-	EligibleCount   int                    `json:"eligibleCount"`
-	CreditCount     int                    `json:"creditCount"`
-	NextResetAt     *int64                 `json:"nextResetAt"`
-	PrimaryAccount  string                 `json:"primaryAccount,omitempty"`
-	Alternatives    []string               `json:"alternatives,omitempty"`
-	Accounts        []ModelAccountDecision `json:"accounts"`
+	ID             string                 `json:"id"`
+	Provider       Provider               `json:"provider"`
+	State          string                 `json:"state"` // available | restricted | unavailable | unknown
+	ReasonCode     string                 `json:"reasonCode"`
+	Reason         string                 `json:"reason"`
+	EligibleCount  int                    `json:"eligibleCount"`
+	CreditCount    int                    `json:"creditCount"`
+	NextResetAt    *int64                 `json:"nextResetAt"`
+	PrimaryAccount string                 `json:"primaryAccount,omitempty"`
+	Alternatives   []string               `json:"alternatives,omitempty"`
+	Accounts       []ModelAccountDecision `json:"accounts"`
 }
 
 // ResetWindowNotice surfaces "Use it or lose it" expiring headroom.

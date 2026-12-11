@@ -1,0 +1,151 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/kylebegeman/conduit/internal/ops"
+	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/pool"
+	"github.com/kylebegeman/conduit/internal/telemetry"
+)
+
+func TestSplitOverrideArgsOrderAgnostic(t *testing.T) {
+	flags, rest := splitOverrideArgs(
+		[]string{"gpt-5.4", "--client", "app", "--json", "--control=http://127.0.0.1:18318"},
+		map[string]bool{"client": true, "control": true},
+	)
+	if len(rest) != 1 || rest[0] != "gpt-5.4" {
+		t.Fatalf("unexpected rest: %+v", rest)
+	}
+	if len(flags) != 4 {
+		t.Fatalf("unexpected flags: %+v", flags)
+	}
+}
+
+func TestWriteExclusiveSnapshotRefusesOverwriteAndSets0600(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snap.json")
+	if err := writeExclusiveSnapshot(path, []byte(`{"version":1}`+"\n")); err != nil {
+		t.Fatalf("first write failed: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 mode, got %o", info.Mode().Perm())
+	}
+	if err := writeExclusiveSnapshot(path, []byte(`{"version":2}`)); err == nil {
+		t.Fatal("expected overwrite refusal on existing file")
+	}
+}
+
+func TestFilterTrafficRecords(t *testing.T) {
+	recs := []telemetry.RequestRecord{
+		{Client: "personal", Status: "success", Model: "gpt-5.4"},
+		{Client: "app", Status: "refused", Model: "claude-opus-4-6"},
+		{Client: "personal", Status: "failed", Model: "gpt-5.4-mini"},
+	}
+	got := filterTrafficRecords(recs, "personal", "", "gpt-5.4", 10)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 records, got %d", len(got))
+	}
+	got = filterTrafficRecords(recs, "", "refused", "", 1)
+	if len(got) != 1 || got[0].Client != "app" {
+		t.Fatalf("unexpected filtered record: %+v", got)
+	}
+}
+
+func TestDiffClientPolicies(t *testing.T) {
+	m1 := []string{"gpt-5.4"}
+	m2 := []string{"gpt-5.4", "gpt-6-luna"}
+	cur := policy.MutablePoliciesFile{
+		Version:             1,
+		MaxConcurrent:       16,
+		InteractiveReserved: 4,
+		Clients: map[string]policy.MutableClientPolicy{
+			"app": {AllowedModels: &m1, Credits: "preserve", MaxConcurrent: 2, RequestsPerDay: 50},
+		},
+	}
+	cand := policy.MutablePoliciesFile{
+		Version:             1,
+		MaxConcurrent:       20,
+		InteractiveReserved: 4,
+		Clients: map[string]policy.MutableClientPolicy{
+			"app": {AllowedModels: &m2, Credits: "preserve", MaxConcurrent: 2, RequestsPerDay: 100},
+		},
+	}
+	diffs := diffClientPolicies(cur, cand)
+	if len(diffs) != 3 {
+		t.Fatalf("expected 3 diffs (maxConcurrent, allowedModels, requestsPerDay), got %+v", diffs)
+	}
+}
+
+func TestOfflinePreflightAndReplayFromDemoSnapshot(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	opsSrv := ops.NewServer(ops.ServerOptions{
+		Demo:  true,
+		NowFn: func() time.Time { return now },
+	})
+	ts := httptest.NewServer(opsSrv)
+	defer ts.Close()
+
+	// Pull /api/snapshot using httpGET helper
+	raw, status, err := httpGET(ts.URL + "/api/snapshot")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("GET /api/snapshot = %d %v", status, err)
+	}
+
+	// Offline replay succeeds with zero network dependency
+	snap, err := pool.ParseReplaySnapshot(raw)
+	if err != nil {
+		t.Fatalf("ParseReplaySnapshot: %v", err)
+	}
+	comp, err := pool.Replay(snap, nil, nil)
+	if err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if len(comp.Decisions) == 0 {
+		t.Fatal("expected non-empty replay decisions")
+	}
+
+	// Offline preflight on a model present in demo snapshot
+	firstModel := ""
+	for _, a := range snap.Accounts {
+		if len(a.Models) > 0 {
+			firstModel = a.Models[0]
+			break
+		}
+	}
+	if firstModel == "" {
+		t.Fatal("demo snapshot has no models")
+	}
+	pf, err := evaluateOfflinePreflight(raw, firstModel, "")
+	if err != nil {
+		t.Fatalf("evaluateOfflinePreflight: %v", err)
+	}
+	if pf.Model != firstModel || pf.ReasonCode == "" {
+		t.Fatalf("unexpected preflight result: %+v", pf)
+	}
+
+	// Verify control mutation helper works with CSRF against demo watches endpoint
+	out, code, err := doControlMutation(http.MethodPost, ts.URL, "/api/v1/watches", map[string]any{
+		"model": "gpt-unavailable-test",
+		"note":  "unit test",
+	})
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("add watch mutation = %d %v %s", code, err, string(out))
+	}
+	var watchResp struct {
+		Accepted bool              `json:"accepted"`
+		Watches  []pool.ModelWatch `json:"watches"`
+	}
+	if err := json.Unmarshal(out, &watchResp); err != nil || !watchResp.Accepted || len(watchResp.Watches) != 1 {
+		t.Fatalf("unexpected watch response: %s", string(out))
+	}
+}

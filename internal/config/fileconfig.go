@@ -83,11 +83,25 @@ type LocalListenerConfig struct {
 	MaxBodyBytes  int64          `yaml:"max_body_bytes,omitempty" json:"maxBodyBytes,omitempty"`
 }
 
+type ControlTLSConfig struct {
+	CertFile    string `yaml:"cert_file,omitempty" json:"certFile,omitempty"`
+	KeyFile     string `yaml:"key_file,omitempty" json:"keyFile,omitempty"`
+	TLSJSONFile string `yaml:"tls_json_file,omitempty" json:"tlsJsonFile,omitempty"`
+}
+
+type CloudflareAccessFileConfig struct {
+	TeamOrigin      string   `yaml:"team_origin" json:"teamOrigin"`
+	Audience        string   `yaml:"audience" json:"audience"`
+	AllowedSubjects []string `yaml:"allowed_subjects,omitempty" json:"allowedSubjects,omitempty"`
+}
+
 type ControlListenerConfig struct {
-	Addr           string   `yaml:"addr,omitempty" json:"addr,omitempty"`
-	Dashboard      *bool    `yaml:"dashboard,omitempty" json:"dashboard,omitempty"`
-	UIOverridesDir string   `yaml:"ui_overrides_dir,omitempty" json:"uiOverridesDir,omitempty"`
-	AllowedOrigins []string `yaml:"allowed_origins,omitempty" json:"allowedOrigins,omitempty"`
+	Addr             string                      `yaml:"addr,omitempty" json:"addr,omitempty"`
+	Dashboard        *bool                       `yaml:"dashboard,omitempty" json:"dashboard,omitempty"`
+	UIOverridesDir   string                      `yaml:"ui_overrides_dir,omitempty" json:"uiOverridesDir,omitempty"`
+	AllowedOrigins   []string                    `yaml:"allowed_origins,omitempty" json:"allowedOrigins,omitempty"`
+	TLS              *ControlTLSConfig           `yaml:"tls,omitempty" json:"tls,omitempty"`
+	CloudflareAccess *CloudflareAccessFileConfig `yaml:"cloudflare_access,omitempty" json:"cloudflareAccess,omitempty"`
 }
 
 func (c ControlListenerConfig) DashboardEnabled() bool {
@@ -139,13 +153,13 @@ type UpstreamConfig struct {
 }
 
 type PoolControllerConfig struct {
-	Enabled                          bool     `yaml:"enabled" json:"enabled"`
-	Interval                         Duration `yaml:"interval,omitempty" json:"interval,omitempty"`
-	CreditModels                     []string `yaml:"credit_models,omitempty" json:"creditModels,omitempty"`
-	ClaudeRequireExtraUsageDisabled  bool     `yaml:"claude_require_extra_usage_disabled,omitempty" json:"claudeRequireExtraUsageDisabled,omitempty"`
-	ResetWindowAlertsEnabled         bool     `yaml:"reset_window_alerts,omitempty" json:"resetWindowAlerts,omitempty"`
-	ResetWindowLeadMinutes           int      `yaml:"reset_window_lead_minutes,omitempty" json:"resetWindowLeadMinutes,omitempty"`
-	ResetWindowMinRemainingPercent   int      `yaml:"reset_window_min_remaining_percent,omitempty" json:"resetWindowMinRemainingPercent,omitempty"`
+	Enabled                         bool     `yaml:"enabled" json:"enabled"`
+	Interval                        Duration `yaml:"interval,omitempty" json:"interval,omitempty"`
+	CreditModels                    []string `yaml:"credit_models,omitempty" json:"creditModels,omitempty"`
+	ClaudeRequireExtraUsageDisabled bool     `yaml:"claude_require_extra_usage_disabled,omitempty" json:"claudeRequireExtraUsageDisabled,omitempty"`
+	ResetWindowAlertsEnabled        bool     `yaml:"reset_window_alerts,omitempty" json:"resetWindowAlerts,omitempty"`
+	ResetWindowLeadMinutes          int      `yaml:"reset_window_lead_minutes,omitempty" json:"resetWindowLeadMinutes,omitempty"`
+	ResetWindowMinRemainingPercent  int      `yaml:"reset_window_min_remaining_percent,omitempty" json:"resetWindowMinRemainingPercent,omitempty"`
 }
 
 type RouteRule struct {
@@ -331,6 +345,11 @@ func (fc *FileConfig) ApplyDefaults() {
 	} else if fc.StateDir != "" {
 		fc.Listeners.Control.UIOverridesDir = filepath.Join(fc.StateDir, "ui")
 	}
+	if fc.Listeners.Control.TLS != nil {
+		fc.Listeners.Control.TLS.CertFile = ExpandPath(fc.Listeners.Control.TLS.CertFile)
+		fc.Listeners.Control.TLS.KeyFile = ExpandPath(fc.Listeners.Control.TLS.KeyFile)
+		fc.Listeners.Control.TLS.TLSJSONFile = ExpandPath(fc.Listeners.Control.TLS.TLSJSONFile)
+	}
 	if fc.Timeouts.ResponseHeader.Duration <= 0 {
 		fc.Timeouts.ResponseHeader.Duration = 60 * time.Second
 	}
@@ -453,6 +472,23 @@ func (fc *FileConfig) Validate() error {
 	if fc.Listeners.Local.DefaultClient != "" {
 		if _, ok := fc.Clients[fc.Listeners.Local.DefaultClient]; !ok {
 			return fmt.Errorf("listeners.local.default_client %q is not defined in clients", fc.Listeners.Local.DefaultClient)
+		}
+	}
+	if fc.Listeners.Control.TLS != nil {
+		t := fc.Listeners.Control.TLS
+		hasPair := t.CertFile != "" && t.KeyFile != ""
+		hasJSON := t.TLSJSONFile != ""
+		if !hasPair && !hasJSON {
+			return errors.New("listeners.control.tls requires either cert_file+key_file or tls_json_file")
+		}
+	}
+	if fc.Listeners.Control.CloudflareAccess != nil {
+		ca := fc.Listeners.Control.CloudflareAccess
+		if !strings.HasPrefix(strings.TrimSpace(ca.TeamOrigin), "https://") {
+			return errors.New("listeners.control.cloudflare_access.team_origin must be an https:// origin")
+		}
+		if strings.TrimSpace(ca.Audience) == "" {
+			return errors.New("listeners.control.cloudflare_access.audience is required")
 		}
 	}
 	return nil

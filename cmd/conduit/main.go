@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/ingress"
 	"github.com/kylebegeman/conduit/internal/ops"
 	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/pool"
@@ -52,10 +54,28 @@ func main() {
 		runBurn(args[1:])
 	case "explain":
 		runExplain(args[1:])
+	case "preflight":
+		runPreflight(args[1:])
 	case "pin", "unpin", "pause", "resume":
 		runOverride(args[0], args[1:])
 	case "auto":
 		runOverride("clear", args[1:])
+	case "clients":
+		runClients(args[1:])
+	case "traffic":
+		runTraffic(args[1:])
+	case "watch":
+		runWatch(args[1:])
+	case "accounts":
+		runAccounts(args[1:])
+	case "login":
+		runLogin(args[1:])
+	case "key":
+		runKey(args[1:])
+	case "snapshot":
+		runSnapshot(args[1:])
+	case "replay":
+		runReplay(args[1:])
 	case "models":
 		runModels(args[1:])
 	case "dashboard":
@@ -91,6 +111,7 @@ Usage:
   conduit status [--json]         Show running gateway and subscription pool health
   conduit burn [--json]           Show automatic burn-order priorities, limits, and resets
   conduit explain <model>         Explain per-account model eligibility and next reset
+  conduit preflight <model>       Check live or offline readiness (--client, --provider, --snapshot)
   conduit pin <account> [--credits] [--for 2h | --until-reset]
                                   Route a whole provider through one account
   conduit pause <account> [--for 2h | --until-reset]
@@ -98,10 +119,26 @@ Usage:
   conduit resume <account>        Put a paused account back
   conduit unpin [provider]        Remove a pin
   conduit auto [provider]         Remove every manual rule: back to the automatic order
+  conduit clients [show|preview <file>|apply <file>]
+                                  Inspect, preview, or apply client resource policies
+  conduit traffic [--client c] [--status s] [--model m] [--limit 50]
+                                  View recent request telemetry and latency percentiles
+  conduit watch [list|add <model>|remove <model>]
+                                  Manage one-shot model recovery watches
+  conduit accounts [list|rename <acct> <name>|remove <acct>]
+                                  List, label, or remove connected subscription accounts
+  conduit login <claude|codex|antigravity|xai> [--name label]
+                                  Start OAuth sign-in via CLIProxyAPI
+  conduit key <account> [--service conduit] [--copy]
+                                  Read or copy a stored secret key (never passed on argv)
+  conduit snapshot --output <file> Export an anonymized 0600 snapshot (refuses overwrite)
+  conduit replay <snapshot> [--settings <file>] [--at <RFC3339>]
+                                  Evaluate a policy snapshot completely offline
   conduit models [--json]         List discovered models from Conduit
   conduit dashboard               Open the minimalist dashboard in your browser
   conduit run claude|codex [args] Launch a CLI session routed through Conduit
-  conduit service install|uninstall|status  Manage start-on-login service (macOS/Linux)
+  conduit service install|uninstall|restart|logs [lines]|status
+                                  Manage start-on-login service (macOS/Linux)
   conduit version                 Print version and exit
 
 Legacy single-upstream flags (v0.2.0 compatible):
@@ -364,14 +401,51 @@ func runServe(args []string) {
 			Pool:      poolCtrl,
 			UI:        uiMgr,
 		})
-		ctrlHTTP := &http.Server{Addr: fc.Listeners.Control.Addr, Handler: opsSrv, ReadHeaderTimeout: 15 * time.Second}
+		var ctrlHandler http.Handler = opsSrv
+		if cf := fc.Listeners.Control.CloudflareAccess; cf != nil {
+			cfMiddleware, err := ingress.NewCloudflareAccess(ingress.CloudflareAccessConfig{
+				TeamOrigin:      cf.TeamOrigin,
+				Audience:        cf.Audience,
+				AllowedSubjects: cf.AllowedSubjects,
+			})
+			if err != nil {
+				logger.Error("cloudflare access init failed", "err", err)
+				os.Exit(1)
+			}
+			ctrlHandler = cfMiddleware.Wrap(ctrlHandler)
+		}
+		var tlsReloader *ingress.CertReloader
+		if tlsCfg := fc.Listeners.Control.TLS; tlsCfg != nil {
+			reloader, err := ingress.NewCertReloader(tlsCfg.CertFile, tlsCfg.KeyFile, tlsCfg.TLSJSONFile, nil)
+			if err != nil {
+				logger.Error("control TLS init failed", "err", err)
+				os.Exit(1)
+			}
+			tlsReloader = reloader
+		}
+		ctrlHTTP := &http.Server{Addr: fc.Listeners.Control.Addr, Handler: ctrlHandler, ReadHeaderTimeout: 15 * time.Second}
+		if tlsReloader != nil {
+			ctrlHTTP.TLSConfig = tlsReloader.TLSConfig()
+		}
 		servers = append(servers, ctrlHTTP)
 		go func() {
+			scheme := "http"
+			if tlsReloader != nil {
+				scheme = "https"
+			}
 			logger.Info("conduit dashboard & control API listening",
-				"url", "http://"+fc.Listeners.Control.Addr,
+				"url", scheme+"://"+fc.Listeners.Control.Addr,
 				"dashboard", fc.Listeners.Control.DashboardEnabled(),
+				"tls", tlsReloader != nil,
+				"cloudflare_access", fc.Listeners.Control.CloudflareAccess != nil,
 			)
-			if err := ctrlHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			var err error
+			if tlsReloader != nil {
+				err = ctrlHTTP.ListenAndServeTLS("", "")
+			} else {
+				err = ctrlHTTP.ListenAndServe()
+			}
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logger.Error("control server error", "err", err)
 				os.Exit(1)
 			}
@@ -693,7 +767,7 @@ func runDoctor(args []string) {
 
 func runStatus(args []string) {
 	fs := flag.NewFlagSet("status", flag.ExitOnError)
-	ctrl := fs.String("control", "http://127.0.0.1:8318", "Control API origin")
+	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	_ = fs.Parse(args)
 
@@ -710,7 +784,7 @@ func runStatus(args []string) {
 
 func runBurn(args []string) {
 	fs := flag.NewFlagSet("burn", flag.ExitOnError)
-	ctrl := fs.String("control", "http://127.0.0.1:8318", "Control API origin")
+	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	_ = fs.Parse(args)
 
@@ -751,21 +825,9 @@ func runBurn(args []string) {
 
 func runExplain(args []string) {
 	fs := flag.NewFlagSet("explain", flag.ExitOnError)
-	ctrl := fs.String("control", "http://127.0.0.1:8318", "Control API origin")
+	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
-	// Allow flags both before and after the positional <model> argument.
-	var flagArgs, posArgs []string
-	for i := 0; i < len(args); i++ {
-		if strings.HasPrefix(args[i], "-") {
-			flagArgs = append(flagArgs, args[i])
-			if (args[i] == "--control" || args[i] == "-control") && i+1 < len(args) {
-				i++
-				flagArgs = append(flagArgs, args[i])
-			}
-		} else {
-			posArgs = append(posArgs, args[i])
-		}
-	}
+	flagArgs, posArgs := splitOverrideArgs(args, map[string]bool{"control": true})
 	_ = fs.Parse(flagArgs)
 	if len(posArgs) < 1 {
 		fatalf("usage: conduit explain <model> [--json] [--control URL]")
@@ -826,7 +888,7 @@ func runModels(args []string) {
 
 func runDashboard(args []string) {
 	fs := flag.NewFlagSet("dashboard", flag.ExitOnError)
-	url := fs.String("url", "http://127.0.0.1:8318", "Dashboard URL")
+	url := fs.String("url", defaultControlURL(), "Dashboard URL")
 	_ = fs.Parse(args)
 
 	var cmd *exec.Cmd
@@ -903,7 +965,7 @@ func runRoutedCLI(args []string) {
 
 func runService(args []string) {
 	if len(args) < 1 {
-		fatalf("usage: conduit service install|uninstall|status")
+		fatalf("usage: conduit service install|uninstall|restart|logs [lines]|status")
 	}
 	ctx := context.Background()
 	switch args[0] {
@@ -928,11 +990,30 @@ func runService(args []string) {
 			fatalf("service uninstall: %v", err)
 		}
 		fmt.Println("Uninstalled Conduit login service.")
+	case "restart":
+		if err := service.Restart(ctx); err != nil {
+			fatalf("service restart: %v", err)
+		}
+		fmt.Println("Restarted Conduit login service.")
+	case "logs":
+		lines := 100
+		if len(args) > 1 {
+			n, err := strconv.Atoi(strings.TrimSpace(args[1]))
+			if err != nil || n <= 0 {
+				fatalf("usage: conduit service logs [lines]")
+			}
+			lines = n
+		}
+		out, err := service.Logs(ctx, lines)
+		if err != nil {
+			fatalf("service logs: %v", err)
+		}
+		fmt.Print(out)
 	case "status":
 		inst, running, path := service.Status(ctx)
 		fmt.Printf("installed=%v running=%v path=%s\n", inst, running, path)
 	default:
-		fatalf("unknown service subcommand %q (expected install|uninstall|status)", args[0])
+		fatalf("unknown service subcommand %q (expected install|uninstall|restart|logs|status)", args[0])
 	}
 }
 

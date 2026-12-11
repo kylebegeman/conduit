@@ -16,13 +16,13 @@ import (
 )
 
 const (
-	mgmtTimeout        = 20 * time.Second
-	maxMgmtRespBytes   = 8 << 20
-	claudeUsageURL     = "https://api.anthropic.com/api/oauth/usage"
-	codexUsageURL      = "https://chatgpt.com/backend-api/wham/usage"
-	codexCreditsURL    = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
-	xaiBillingURL      = "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
-	daySeconds         = 86400
+	mgmtTimeout      = 20 * time.Second
+	maxMgmtRespBytes = 8 << 20
+	claudeUsageURL   = "https://api.anthropic.com/api/oauth/usage"
+	codexUsageURL    = "https://chatgpt.com/backend-api/wham/usage"
+	codexCreditsURL  = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
+	xaiBillingURL    = "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
+	daySeconds       = 86400
 )
 
 // RateLimitedError signals an upstream 429 on a provider usage endpoint.
@@ -269,6 +269,41 @@ func (m *ManagementClient) LoginStatus(ctx context.Context, state string) (statu
 	return resp.Status, resp.Account, nil
 }
 
+// SubmitLogin sends an OAuth localhost callback redirect URL back to CLIProxyAPI.
+func (m *ManagementClient) SubmitLogin(ctx context.Context, provider Provider, state, callbackURL string) error {
+	parsed, err := url.Parse(strings.TrimSpace(callbackURL))
+	if err != nil {
+		return errors.New("callback URL is not a valid URL")
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		(host != "localhost" && host != "127.0.0.1" && host != "::1") ||
+		parsed.Query().Get("state") != state ||
+		parsed.Query().Get("code") == "" {
+		return errors.New("callback URL does not match this localhost OAuth sign-in")
+	}
+	_, err = m.doJSON(ctx, http.MethodPost, "/oauth/callback", map[string]string{
+		"provider":     string(provider),
+		"redirect_url": strings.TrimSpace(callbackURL),
+	})
+	return err
+}
+
+// CancelLogin aborts an in-progress OAuth login session.
+func (m *ManagementClient) CancelLogin(ctx context.Context, state string) error {
+	_, err := m.doJSON(ctx, http.MethodDelete, "/oauth/session?state="+url.QueryEscape(state), nil)
+	return err
+}
+
+// RemoveCredential removes a stored OAuth credential by exact filename.
+func (m *ManagementClient) RemoveCredential(ctx context.Context, name string) error {
+	if strings.TrimSpace(name) == "" || strings.ContainsAny(name, "/\\") {
+		return errors.New("invalid credential name")
+	}
+	_, err := m.doJSON(ctx, http.MethodDelete, "/credentials?name="+url.QueryEscape(name), nil)
+	return err
+}
+
 // Usage queries the provider's native usage endpoint through CLIProxyAPI's
 // tokenized api-call endpoint.
 func (m *ManagementClient) Usage(ctx context.Context, cred Credential) (*Usage, error) {
@@ -345,9 +380,9 @@ func (m *ManagementClient) apiCall(ctx context.Context, cred Credential, method,
 		return nil, err
 	}
 	var resp struct {
-		StatusCode int                 `json:"status_code"`
-		Header     map[string]any      `json:"header"`
-		Body       json.RawMessage     `json:"body"`
+		StatusCode int             `json:"status_code"`
+		Header     map[string]any  `json:"header"`
+		Body       json.RawMessage `json:"body"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, errors.New("usage: malformed api-call response")
@@ -470,10 +505,10 @@ func ParseCodexUsage(raw []byte) (*Usage, error) {
 			SecondaryWindow *winShape `json:"secondary_window"`
 		} `json:"rate_limit"`
 		Credits *struct {
-			HasCredits          bool    `json:"has_credits"`
-			Unlimited           bool    `json:"unlimited"`
-			Balance             any     `json:"balance"`
-			OverageLimitReached bool    `json:"overage_limit_reached"`
+			HasCredits          bool `json:"has_credits"`
+			Unlimited           bool `json:"unlimited"`
+			Balance             any  `json:"balance"`
+			OverageLimitReached bool `json:"overage_limit_reached"`
 		} `json:"credits"`
 		RateLimitResetCredits *struct {
 			AvailableCount int `json:"available_count"`
