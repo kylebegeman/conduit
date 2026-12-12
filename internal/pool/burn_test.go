@@ -202,7 +202,7 @@ func TestAppendAvailabilityJSONParity(t *testing.T) {
 
 	accounts := []AccountStatus{
 		{
-			ID: "c1", Name: "c1", DisplayName: "Codex <Main> & \"1\"", Provider: ProviderCodex, State: StateReady, Priority: 100,
+			ID: "c1", Name: "c1", DisplayName: "Codex <Main> & \"1\"\xff\ufffd", Provider: ProviderCodex, State: StateReady, Priority: 100,
 			Models: []string{"m-avail", "m-ambig"}, UsageAt: &usageAt,
 			Usage: &Usage{Provider: ProviderCodex, Weekly: &UsageWindow{UsedPercent: 30, ResetsAt: &resetLater}},
 		},

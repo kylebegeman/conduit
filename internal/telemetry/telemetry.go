@@ -1045,6 +1045,7 @@ func appendOptInt64(dst []byte, v *int64) []byte {
 
 func appendJSONString(dst []byte, s string) []byte {
 	const hexDigits = "0123456789abcdef"
+	base := len(dst)
 	dst = append(dst, '"')
 	start := 0
 	for i := 0; i < len(s); {
@@ -1079,13 +1080,10 @@ func appendJSONString(dst []byte, s string) []byte {
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if r == utf8.RuneError && size == 1 {
-			if start < i {
-				dst = append(dst, s[start:i]...)
-			}
-			dst = append(dst, "\ufffd"...)
-			i += size
-			start = i
-			continue
+			// Go 1.26 and 1.27 escape invalid UTF-8 differently. Let the
+			// current encoder handle just this malformed string.
+			quoted, _ := json.Marshal(s)
+			return append(dst[:base], quoted...)
 		}
 		if r == '\u2028' || r == '\u2029' {
 			if start < i {
