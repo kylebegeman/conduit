@@ -732,7 +732,6 @@ func (c *Client) processJSONBodyRawMap(raw []byte, route string) (outBody []byte
 		return nil, publicModel, rErr
 	}
 
-	mutated := false
 	if forwardedModel != publicModel && publicModel != "" {
 		b, mErr := json.Marshal(forwardedModel)
 		if mErr != nil {
@@ -744,7 +743,7 @@ func (c *Client) processJSONBodyRawMap(raw []byte, route string) (outBody []byte
 			}
 		}
 		obj["model"] = json.RawMessage(b)
-		mutated = true
+
 	}
 
 	if c.MaxOutputTokens > 0 {
@@ -752,7 +751,7 @@ func (c *Client) processJSONBodyRawMap(raw []byte, route string) (outBody []byte
 		if route == "messages" {
 			if cur, ok := asRawJSONInt(obj["max_tokens"]); !ok || cur <= 0 || cur > c.MaxOutputTokens {
 				obj["max_tokens"] = capRaw
-				mutated = true
+
 			}
 		} else if route == "responses" || route == "chat" {
 			key := "max_output_tokens"
@@ -760,29 +759,28 @@ func (c *Client) processJSONBodyRawMap(raw []byte, route string) (outBody []byte
 				key = "max_completion_tokens"
 				if cur, ok := asRawJSONInt(obj["max_tokens"]); ok && cur > c.MaxOutputTokens {
 					obj["max_tokens"] = capRaw
-					mutated = true
+
 				}
 			}
 			if cur, ok := asRawJSONInt(obj[key]); !ok || cur <= 0 || cur > c.MaxOutputTokens {
 				obj[key] = capRaw
-				mutated = true
+
 			}
 		}
 	}
 
-	if mutated {
-		canon, mErr := json.Marshal(obj)
-		if mErr != nil {
-			return nil, publicModel, &RefusalError{
-				HTTPStatus: http.StatusBadRequest,
-				Reason:     "policy",
-				Type:       "invalid_request_error",
-				Message:    "Could not serialize canonical request body.",
-			}
+	// Duplicate or escaped keys reached the map fallback. Forward the same
+	// single value per field that policy checked, even without a pin or cap.
+	canon, mErr := json.Marshal(obj)
+	if mErr != nil {
+		return nil, publicModel, &RefusalError{
+			HTTPStatus: http.StatusBadRequest,
+			Reason:     "policy",
+			Type:       "invalid_request_error",
+			Message:    "Could not serialize canonical request body.",
 		}
-		return canon, publicModel, nil
 	}
-	return raw, publicModel, nil
+	return canon, publicModel, nil
 }
 
 func asInt(v any) (int, bool) {

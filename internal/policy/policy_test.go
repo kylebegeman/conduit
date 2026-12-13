@@ -560,3 +560,19 @@ func TestFastJSONValidParity(t *testing.T) {
 		}
 	}
 }
+
+func TestShallowPolicyForwardsOnlyValidatedFields(t *testing.T) {
+	allowed := []string{"fixture"}
+	c := &Client{AllowedModels: &allowed, MaxOutputTokens: 10}
+	c.compile()
+	for _, raw := range []string{
+		`{"model":"first","model":"fixture","max_tokens":9}`,
+		`{"model":"fixture","max_tokens":12,"max_tokens":9}`,
+		`{"model":"first","mo\u0064el":"fixture","max_tokens":12,"max_to\u006bens":9}`,
+	} {
+		out, model, err := c.ProcessJSONBody([]byte(raw), "messages")
+		if err != nil || model != "fixture" || string(out) != `{"max_tokens":9,"model":"fixture"}` {
+			t.Errorf("expected one approved value per field, got %s (%v)", out, err)
+		}
+	}
+}
