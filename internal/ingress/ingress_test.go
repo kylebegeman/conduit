@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -197,5 +198,28 @@ func TestCloudflareAccessVerifyAndStripHeaders(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != 401 {
 		t.Fatalf("expired token = %d, want 401", rec.Code)
+	}
+}
+
+func TestCloudflareKeysStayAtConfiguredEndpoint(t *testing.T) {
+	if _, err := NewCloudflareAccess(CloudflareAccessConfig{TeamOrigin: "https://team.test/path", Audience: "fixture"}); err == nil {
+		t.Error("accepted a path instead of an origin")
+	}
+	var redirected atomic.Bool
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/cdn-cgi/access/certs" {
+			http.Redirect(w, r, "/other", http.StatusFound)
+			return
+		}
+		redirected.Store(true)
+	}))
+	defer srv.Close()
+	client := srv.Client()
+	ca, err := NewCloudflareAccess(CloudflareAccessConfig{TeamOrigin: srv.URL + "/", Audience: "fixture", HTTPClient: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ca.fetchJWKS(t.Context()); err == nil || redirected.Load() || client.CheckRedirect != nil {
+		t.Fatal("redirect followed or shared HTTP client changed")
 	}
 }

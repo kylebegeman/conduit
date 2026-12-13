@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kylebegeman/conduit/internal/config"
 )
 
 const (
@@ -53,9 +55,9 @@ type CloudflareAccess struct {
 }
 
 func NewCloudflareAccess(cfg CloudflareAccessConfig) (*CloudflareAccess, error) {
-	origin := strings.TrimRight(strings.TrimSpace(cfg.TeamOrigin), "/")
+	origin := strings.TrimSuffix(strings.TrimSpace(cfg.TeamOrigin), "/")
 	aud := strings.TrimSpace(cfg.Audience)
-	if !strings.HasPrefix(origin, "https://") {
+	if team, ok := config.ParseHTTPOrigin(cfg.TeamOrigin); !ok || team.Scheme != "https" {
 		return nil, errors.New("cloudflare_access.team_origin must be an https:// origin")
 	}
 	if aud == "" {
@@ -73,10 +75,11 @@ func NewCloudflareAccess(cfg CloudflareAccessConfig) (*CloudflareAccess, error) 
 			return nil, errors.New("cloudflare_access.allowed_subjects cannot contain only empty entries")
 		}
 	}
-	client := cfg.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+	client := http.Client{Timeout: 5 * time.Second}
+	if cfg.HTTPClient != nil {
+		client = *cfg.HTTPClient
 	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	nowFn := cfg.NowFn
 	if nowFn == nil {
 		nowFn = time.Now
@@ -86,7 +89,7 @@ func NewCloudflareAccess(cfg CloudflareAccessConfig) (*CloudflareAccess, error) 
 		certsURL:        origin + "/cdn-cgi/access/certs",
 		audience:        aud,
 		allowedSubjects: allowed,
-		client:          client,
+		client:          &client,
 		nowFn:           nowFn,
 		keys:            make(map[string]*rsa.PublicKey),
 	}, nil

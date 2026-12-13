@@ -643,7 +643,7 @@ func (ctrl *ControlListenerConfig) validate() error {
 	}
 	if ctrl.CloudflareAccess != nil {
 		ca := ctrl.CloudflareAccess
-		if !strings.HasPrefix(strings.TrimSpace(ca.TeamOrigin), "https://") {
+		if origin, ok := ParseHTTPOrigin(ca.TeamOrigin); !ok || origin.Scheme != "https" {
 			return errors.New("listeners.control.cloudflare_access.team_origin must be an https:// origin")
 		}
 		if strings.TrimSpace(ca.Audience) == "" {

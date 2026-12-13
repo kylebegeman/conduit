@@ -26,3 +26,20 @@ func TestProtectedControlConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestCloudflareTeamOrigin(t *testing.T) {
+	cf := &CloudflareAccessFileConfig{Audience: "fixture"}
+	ctrl := ControlListenerConfig{CloudflareAccess: cf}
+	for _, raw := range []string{"https://", "http://team.test", "https://team.test/path", "https://team.test?query", "https://team.test#fragment", "https://label@team.test", "https://team.test:65536", "https://:8443"} {
+		cf.TeamOrigin = raw
+		if err := ctrl.validate(); err == nil {
+			t.Errorf("accepted non-origin %q", raw)
+		}
+	}
+	for _, raw := range []string{"https://team.test/", "https://[::1]:9443"} {
+		cf.TeamOrigin = raw
+		if err := ctrl.validate(); err != nil {
+			t.Error(err)
+		}
+	}
+}
