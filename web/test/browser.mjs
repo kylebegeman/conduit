@@ -117,6 +117,12 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
   await t.test("empty pool to Connect and cached health checks", async () => {
     const page = await open("scenario=empty", true);
     await button(page, "Open Connect").click();
+    const config = page.locator("pre").filter({ hasText: "[model_providers.conduit]" });
+    const toml = await config.innerText();
+    assert.match(toml, /^base_url = "http:\/\/127\.0\.0\.1:8317\/v1"$/m);
+    assert.match(toml, /^wire_api = "responses"$/m);
+    assert.match(toml, /^env_key = "CONDUIT_API_KEY"$/m);
+    await fits(page);
     await button(page, "Check connection").click();
     await page.getByText("Demo API connected").first().waitFor();
     await page.getByRole("combobox", { name: "Client to connect" }).selectOption({ label: "Browser / CORS" });
@@ -156,7 +162,14 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
         await fits(page);
         await capture(page, `readonly-${mobile ? "phone" : "desktop"}-${view}`);
       }
+      if (mobile) {
+        await page.setViewportSize({ width: 320, height: 720 });
+        await fits(page);
+        const badge = page.getByText("Read only", { exact: true }).first();
+        assert.ok(await badge.evaluate((el) => el.scrollWidth <= el.clientWidth), "read-only badge clipped");
+      }
       await button(page, "Settings").click();
+      if (mobile) await page.setViewportSize({ width: 390, height: 844 });
       await page.getByRole("tab", { name: "Routing" }).click();
       await page.getByText("Embedded routing", { exact: true }).waitFor();
       assert.equal(await page.getByText("Dry run", { exact: true }).count(), 0);

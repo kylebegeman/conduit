@@ -2122,8 +2122,8 @@ dialog.iris-dialog.cd-settings {
   .cd-bar-inner {
     gap: 10px;
   }
-  /* The name is never the thing that gives way. */
-  .cd-brand {
+  /* Let a long title shorten before the read-only badge or actions. */
+  .cd-brand > .iris-chip {
     flex: none;
   }
   .cd-demo-more {
@@ -2157,8 +2157,8 @@ dialog.iris-dialog.cd-settings {
   }
 }
 
-@media (max-width: 380px) {
-  /* The narrowest phones keep every action; Settings gives up its word, not its place. */
+@media (max-width: 440px) {
+  /* Keep room for the read-only badge even with wider system fonts. */
   .cd-bar-settings > span {
     display: none;
   }

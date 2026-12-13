@@ -70,9 +70,15 @@ export function ConnectSettings() {
 
   const recipes: Record<Client, { intro: string; blocks: [string, string][] }> = {
     t3: {
-      intro: "In T3 Code, set the hub URL to the gateway and the controller API to the control address. Use your gateway client key when prompted. Copy the configured starter key on the Conduit host with conduit key --client personal --copy.",
+      intro: "In T3 Code, add a Codex provider manually. Choose a new CODEX_HOME directory on this computer and save config.toml inside it. On that provider, add your Conduit client key as a sensitive variable named CONDUIT_API_KEY. To copy the starter key, run conduit key --client personal --copy.",
       blocks: [
-        ["T3 Code addresses", `Hub URL:        ${gateway}\nController API: ${control}\nUsage:          ${control}/api/v1/usage\nAvailability:   ${control}/api/v1/availability`],
+        ["config.toml", `model_provider = "conduit"
+
+[model_providers.conduit]
+name = "Conduit"
+base_url = "${gateway}/v1"
+wire_api = "responses"
+env_key = "CONDUIT_API_KEY"`],
       ],
     },
     browser: {

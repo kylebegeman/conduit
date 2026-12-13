@@ -72,7 +72,7 @@ export function TopBar() {
               <Icon name={dark ? "sun" : "moon"} size={18} />
             </IconButton>
           </Tooltip>
-          <Button variant="primary" className="cd-bar-settings" onClick={() => openSettings()}>
+          <Button variant="primary" className="cd-bar-settings" aria-label="Settings" onClick={() => openSettings()}>
             <Icon name="settings" size={16} />
             <span>Settings</span>
           </Button>

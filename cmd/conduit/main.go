@@ -789,7 +789,9 @@ clients:
 	fmt.Println("  2. Or preview demo UI first: conduit serve --demo")
 	fmt.Println("  3. Run on login:             conduit service install")
 	fmt.Println("  4. Open dashboard:           conduit dashboard   (http://127.0.0.1:8318)")
-	fmt.Println("  5. Point T3 Code at hub:     http://127.0.0.1:8317 (controller: http://127.0.0.1:8318)")
+	if *preset != "local" {
+		fmt.Println("  5. In T3 Code, add a Codex provider. See Settings > Connect in the Conduit dashboard.")
+	}
 }
 
 func runDoctor(args []string) {
