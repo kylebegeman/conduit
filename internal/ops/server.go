@@ -12,7 +12,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"reflect"
 	"sort"
 	"strconv"
@@ -52,20 +51,21 @@ type ServerOptions struct {
 // Server serves Conduit's cached operational API (/status, /api/v1/*), dashboard
 // control API (/api/*), live UI override files (/ui/overrides/*), and embedded SPA.
 type Server struct {
-	trafficCache atomic.Pointer[trafficResponse]
-	fc           *config.FileConfig
-	router       *router.Router
-	policies     *policy.Manager
-	cooldowns    *proxy.CooldownTracker
-	telemetry    *telemetry.Store
-	pool         *pool.Controller
-	ui           *ui.Manager
-	demo         bool
-	nowFn        func() time.Time
-	csrfToken    string
-	serviceName  string
-	allowedHosts map[string]struct{}
-	handler      http.Handler
+	trafficCache   atomic.Pointer[trafficResponse]
+	fc             *config.FileConfig
+	router         *router.Router
+	policies       *policy.Manager
+	cooldowns      *proxy.CooldownTracker
+	telemetry      *telemetry.Store
+	pool           *pool.Controller
+	ui             *ui.Manager
+	demo           bool
+	nowFn          func() time.Time
+	csrfToken      string
+	serviceName    string
+	allowedHosts   map[string]struct{}
+	allowedOrigins map[config.HTTPOrigin]struct{}
+	handler        http.Handler
 
 	demoMu                               sync.Mutex
 	demoAnchor                           time.Time
@@ -95,6 +95,7 @@ func NewServer(opts ServerOptions) *Server {
 		"localhost": {},
 		"::1":       {},
 	}
+	allowedOrigins := make(map[config.HTTPOrigin]struct{})
 	if opts.Config != nil {
 		if h, _, err := net.SplitHostPort(strings.TrimSpace(opts.Config.Listeners.Control.Addr)); err == nil {
 			h = strings.ToLower(strings.Trim(h, "[]"))
@@ -103,8 +104,9 @@ func NewServer(opts ServerOptions) *Server {
 			}
 		}
 		for _, o := range opts.Config.Listeners.Control.AllowedOrigins {
-			if u, err := url.Parse(o); err == nil && u.Hostname() != "" {
-				allowedHosts[strings.ToLower(u.Hostname())] = struct{}{}
+			if origin, ok := config.ParseHTTPOrigin(o); ok {
+				allowedHosts[origin.Hostname] = struct{}{}
+				allowedOrigins[origin] = struct{}{}
 			}
 		}
 	}
@@ -119,10 +121,11 @@ func NewServer(opts ServerOptions) *Server {
 		ui:                opts.UI,
 		demo:              opts.Demo,
 		demoPolicyVersion: 1, demoClientVersion: 1,
-		nowFn:        nowFn,
-		csrfToken:    hex.EncodeToString(tokBytes),
-		serviceName:  svc,
-		allowedHosts: allowedHosts,
+		nowFn:          nowFn,
+		csrfToken:      hex.EncodeToString(tokBytes),
+		serviceName:    svc,
+		allowedHosts:   allowedHosts,
+		allowedOrigins: allowedOrigins,
 	}
 	if s.demo {
 		s.demoAnchor = nowFn().Truncate(time.Second)
@@ -282,19 +285,36 @@ func parseRequestHostname(host string) (string, bool) {
 	return raw, true
 }
 
+func (s *Server) allowsMutationOrigin(r *http.Request) bool {
+	values := r.Header.Values("Origin")
+	if len(values) == 0 {
+		return true // CLI clients still require the CSRF token.
+	}
+	if len(values) != 1 {
+		return false
+	}
+	origin, ok := config.ParseHTTPOrigin(values[0])
+	if !ok {
+		return false
+	}
+	if _, allowed := s.allowedOrigins[origin]; allowed {
+		return true
+	}
+	// guardHost already checked Host. Use the actual connection scheme,
+	// leaving proxy-facing origins to the explicit list above.
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	local, ok := config.ParseHTTPOrigin(scheme + "://" + r.Host)
+	return ok && origin == local
+}
+
 func (s *Server) requireMutation(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-			u, err := url.Parse(origin)
-			if err != nil {
-				writeJSON(w, http.StatusForbidden, map[string]any{"error": "invalid origin"})
-				return
-			}
-			h := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
-			if _, ok := s.allowedHosts[h]; !ok {
-				writeJSON(w, http.StatusForbidden, map[string]any{"error": "cross-site origin rejected"})
-				return
-			}
+		if !s.allowsMutationOrigin(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "cross-site origin rejected"})
+			return
 		}
 		tok := strings.TrimSpace(r.Header.Get("X-Conduit-CSRF"))
 		if tok == "" {
