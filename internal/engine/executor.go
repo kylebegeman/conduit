@@ -1,10 +1,12 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 
+	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/httptransport"
@@ -65,21 +67,107 @@ func (a *attempt) response(result executor.Response, err error) (executor.Respon
 		a.failed(err)
 		return result, err
 	}
+	failed, incomplete := inspectResponseEnvelope(result.Payload)
+	if failed {
+		a.failed(nil)
+		return executor.Response{}, &executor.RequestTerminatedError{HTTPStatus: http.StatusBadGateway}
+	}
+	if result.Incomplete || incomplete {
+		a.failed(nil)
+	}
+	return result, nil
+}
+
+func inspectResponseEnvelope(payload []byte) (failed, incomplete bool) {
+	var typeRaw, statusRaw, errRaw, incRaw []byte
+	typeCnt, statusCnt, errCnt, incCnt := 0, 0, 0, 0
+	nonASCII := false
+	ok, fb, _ := policy.WalkValidTopLevelObjectSpans(payload, func(key []byte, valStart, valEnd int) {
+		if nonASCII {
+			return
+		}
+		for _, c := range key {
+			if c >= 0x80 {
+				nonASCII = true
+				return
+			}
+		}
+		switch len(key) {
+		case 4:
+			if eqASCIIFold(key, "type") {
+				typeRaw = payload[valStart:valEnd]
+				typeCnt++
+			}
+		case 5:
+			if eqASCIIFold(key, "error") {
+				errRaw = payload[valStart:valEnd]
+				errCnt++
+			}
+		case 6:
+			if eqASCIIFold(key, "status") {
+				statusRaw = payload[valStart:valEnd]
+				statusCnt++
+			}
+		case 18:
+			if eqASCIIFold(key, "incomplete_details") {
+				incRaw = payload[valStart:valEnd]
+				incCnt++
+			}
+		}
+	})
+	if fb || nonASCII || typeCnt > 1 || statusCnt > 1 || errCnt > 1 || incCnt > 1 {
+		return inspectResponseEnvelopeFallback(payload)
+	}
+	if !ok {
+		return true, false
+	}
+	evType, validType := decodeOptionalJSONString(typeRaw)
+	if !validType {
+		return true, false
+	}
+	evStatus, validStatus := decodeOptionalJSONString(statusRaw)
+	if !validStatus {
+		return true, false
+	}
+	hasErr, validErr := isNonNullJSONObject(errRaw)
+	if !validErr || hasErr || evType == "error" || evType == "response.failed" || evStatus == "failed" {
+		return true, false
+	}
+	hasInc, validInc := isNonNullJSONObject(incRaw)
+	if !validInc {
+		return true, false
+	}
+	if hasInc || evType == "response.incomplete" || (evStatus != "" && evStatus != "completed") {
+		return false, true
+	}
+	return false, false
+}
+
+func isNonNullJSONObject(raw []byte) (present, valid bool) {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return false, true
+	}
+	if raw[0] == '{' {
+		return true, true
+	}
+	return false, false
+}
+
+func inspectResponseEnvelopeFallback(payload []byte) (failed, incomplete bool) {
 	var envelope *struct {
 		Type, Status string
 		Error        *struct{}
 		Incomplete   *struct{} `json:"incomplete_details"`
 	}
-	if json.Unmarshal(result.Payload, &envelope) != nil || envelope == nil || envelope.Error != nil ||
+	if json.Unmarshal(payload, &envelope) != nil || envelope == nil || envelope.Error != nil ||
 		envelope.Type == "error" || envelope.Type == "response.failed" || envelope.Status == "failed" {
-		a.failed(nil)
-		return executor.Response{}, &executor.RequestTerminatedError{HTTPStatus: http.StatusBadGateway}
+		return true, false
 	}
-	if result.Incomplete || envelope.Incomplete != nil || envelope.Type == "response.incomplete" ||
+	if envelope.Incomplete != nil || envelope.Type == "response.incomplete" ||
 		(envelope.Status != "" && envelope.Status != "completed") {
-		a.failed(nil)
+		return false, true
 	}
-	return result, nil
+	return false, false
 }
 
 func (g *guarded) ShouldPrepareRequestAuth(a *auth.Auth) bool {

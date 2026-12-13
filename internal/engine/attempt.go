@@ -121,7 +121,8 @@ func (a *attempt) failed(err error) {
 // bootstrap errors before v8 decides to retry, and honor Incomplete even when
 // the provider translator emits a normal-looking terminal frame.
 func (a *attempt) observe(ctx context.Context, stream *executor.StreamResult) *executor.StreamResult {
-	out := make(chan executor.StreamChunk)
+	bufCap := min(max(cap(stream.Chunks), 16), 64)
+	out := make(chan executor.StreamChunk, bufCap)
 	go func() {
 		defer close(out)
 		for {

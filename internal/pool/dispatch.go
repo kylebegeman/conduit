@@ -12,22 +12,20 @@ func (c *Controller) Dispatch(name, index, provider, model string, preserve bool
 	if idx == nil {
 		return
 	}
-	for _, p := range idx.byProvider[Provider(provider)] {
-		a := &p.acct
-		if a.Name != name || a.AuthIndex != index {
-			continue
-		}
-		age := now.Sub(time.UnixMilli(p.usageAtMs))
-		if len(a.Models) == 0 || a.ModelsError != "" || !p.hasUsageAt || age > StaleUsageMaxAge || age < -FutureClockSkewMax || a.Usage == nil || a.LoginRejected || a.ProxyUnavailable {
-			return
-		}
-		d := evaluatePreparedAccount(p, model, now.UnixMilli(), nil)
-		if !d.Eligible || preserve && d.CreditOnly {
-			return
-		}
-		return d.Priority, a.Usage.Plan, true
+	p := idx.byDispatch[dispatchKey{provider: Provider(provider), name: name, authIndex: index}]
+	if p == nil {
+		return
 	}
-	return
+	a := &p.acct
+	age := now.Sub(time.UnixMilli(p.usageAtMs))
+	if len(a.Models) == 0 || a.ModelsError != "" || !p.hasUsageAt || age > StaleUsageMaxAge || age < -FutureClockSkewMax || a.Usage == nil || a.LoginRejected || a.ProxyUnavailable {
+		return
+	}
+	d := evaluatePreparedAccount(p, model, now.UnixMilli(), nil)
+	if !d.Eligible || preserve && d.CreditOnly {
+		return
+	}
+	return d.Priority, a.Usage.Plan, true
 }
 
 // EnableEmbeddedDispatch is called once before starting the collector. The

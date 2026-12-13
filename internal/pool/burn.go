@@ -493,9 +493,16 @@ func (p *preparedAccount) isExcludedApplied(modelID string) bool {
 	return false
 }
 
+type dispatchKey struct {
+	provider  Provider
+	name      string
+	authIndex string
+}
+
 type availabilityIndex struct {
 	overrideEnd time.Time
 	accounts    []preparedAccount
+	byDispatch  map[dispatchKey]*preparedAccount
 	modelProv   map[string]Provider
 	modelIDs    []string
 	byProvider  map[Provider][]*preparedAccount
@@ -504,6 +511,7 @@ type availabilityIndex struct {
 func buildAvailabilityIndex(accounts []AccountStatus) *availabilityIndex {
 	idx := &availabilityIndex{
 		accounts:   make([]preparedAccount, len(accounts)),
+		byDispatch: make(map[dispatchKey]*preparedAccount, len(accounts)),
 		modelProv:  make(map[string]Provider, 32),
 		byProvider: make(map[Provider][]*preparedAccount, 4),
 	}
@@ -523,6 +531,10 @@ func buildAvailabilityIndex(accounts []AccountStatus) *availabilityIndex {
 		p := &idx.accounts[i]
 		p.idx = i
 		p.acct = a
+		dk := dispatchKey{provider: a.Provider, name: a.Name, authIndex: a.AuthIndex}
+		if _, exists := idx.byDispatch[dk]; !exists {
+			idx.byDispatch[dk] = p
+		}
 		if a.Manual != nil && a.Manual.Until != "" {
 			if end, err := time.Parse(time.RFC3339, a.Manual.Until); err == nil && (idx.overrideEnd.IsZero() || end.Before(idx.overrideEnd)) {
 				idx.overrideEnd = end

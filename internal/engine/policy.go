@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -54,11 +56,15 @@ func (denied) StatusCode() int       { return http.StatusForbidden }
 func (denied) IsRequestScoped() bool { return true }
 
 func (e *Engine) eligible(t *Turn, a *auth.Auth) (int, bool, bool) {
-	if t == nil || t.Model == "" || a == nil || a.ID == "" || a.Disabled || a.Status == auth.StatusDisabled ||
-		(t.Provider != "" && t.Provider != a.Provider) || (t.Pinned != "" && t.Pinned != a.ID) {
+	if t == nil || t.Model == "" || t.Check == nil || !t.Check() {
 		return 0, false, false
 	}
-	if t.Check == nil || !t.Check() {
+	return e.eligibleChecked(t, a, time.Now())
+}
+
+func (e *Engine) eligibleChecked(t *Turn, a *auth.Auth, now time.Time) (int, bool, bool) {
+	if a == nil || a.ID == "" || a.Disabled || a.Status == auth.StatusDisabled ||
+		(t.Provider != "" && t.Provider != a.Provider) || (t.Pinned != "" && t.Pinned != a.ID) {
 		return 0, false, false
 	}
 	var rank int
@@ -71,7 +77,7 @@ func (e *Engine) eligible(t *Turn, a *auth.Auth) (int, bool, bool) {
 			name = a.ID
 		}
 		var ok bool
-		rank, plan, ok = e.accounts.Load().Dispatch(name, a.Index, a.Provider, t.Model, t.Preserve, time.Now())
+		rank, plan, ok = e.accounts.Load().Dispatch(name, a.Index, a.Provider, t.Model, t.Preserve, now)
 		if !ok {
 			return 0, false, false
 		}
@@ -86,15 +92,22 @@ func (e *Engine) eligible(t *Turn, a *auth.Auth) (int, bool, bool) {
 func (*Engine) SchedulerWantsAcrossPriorities() bool { return true }
 func (e *Engine) PickAuth(ctx context.Context, r pluginapi.SchedulerPickRequest) (pluginapi.SchedulerPickResponse, bool, error) {
 	t := currentTurn(ctx)
+	if t == nil || t.Model == "" || t.Check == nil || !t.Check() {
+		return pluginapi.SchedulerPickResponse{Handled: true, Reject: true, RejectHTTPStatus: 403, RejectCode: "policy_denied", RejectReason: "No eligible account for this request"}, true, nil
+	}
+	now := time.Now()
 	best := ""
 	var priority int
 	var preferred bool
 	for _, c := range r.Candidates {
+		if (t.Provider != "" && t.Provider != c.Provider) || (t.Pinned != "" && t.Pinned != c.ID) {
+			continue
+		}
 		a, ok := e.manager.GetByID(c.ID)
 		if !ok || a.Provider != c.Provider {
 			continue
 		}
-		rank, fast, ok := e.eligible(t, a)
+		rank, fast, ok := e.eligibleChecked(t, a, now)
 		if !ok {
 			continue
 		}
@@ -130,6 +143,54 @@ func matchesBilling(body []byte, admitted string) bool {
 	if len(body) == 0 {
 		return true
 	}
+	var tierRaw, speedRaw []byte
+	tierCount, speedCount := 0, 0
+	nonASCII := false
+	ok, fb, _ := policy.WalkValidTopLevelObjectSpans(body, func(key []byte, valStart, valEnd int) {
+		if nonASCII {
+			return
+		}
+		for _, c := range key {
+			if c >= 0x80 {
+				nonASCII = true
+				return
+			}
+		}
+		switch len(key) {
+		case 12:
+			if eqASCIIFold(key, "service_tier") {
+				tierRaw = body[valStart:valEnd]
+				tierCount++
+			}
+		case 5:
+			if eqASCIIFold(key, "speed") {
+				speedRaw = body[valStart:valEnd]
+				speedCount++
+			}
+		}
+	})
+	if fb || nonASCII || tierCount > 1 || speedCount > 1 {
+		return matchesBillingFallback(body, admitted)
+	}
+	if !ok {
+		// Top-level "null" is valid for encoding/json.Unmarshal into a struct.
+		if bytes.Equal(trimJSONSpace(body), []byte("null")) {
+			return matchesBillingValues("", "", admitted)
+		}
+		return false
+	}
+	rawTier, validTier := decodeOptionalJSONString(tierRaw)
+	if !validTier {
+		return false
+	}
+	rawSpeed, validSpeed := decodeOptionalJSONString(speedRaw)
+	if !validSpeed {
+		return false
+	}
+	return matchesBillingValues(rawTier, rawSpeed, admitted)
+}
+
+func matchesBillingFallback(body []byte, admitted string) bool {
 	var fields struct {
 		Tier  string `json:"service_tier"`
 		Speed string `json:"speed"`
@@ -137,17 +198,74 @@ func matchesBilling(body []byte, admitted string) bool {
 	if json.Unmarshal(body, &fields) != nil {
 		return false
 	}
-	tier, err := Tier(fields.Tier)
+	return matchesBillingValues(fields.Tier, fields.Speed, admitted)
+}
+
+func matchesBillingValues(rawTier, rawSpeed, admitted string) bool {
+	tier, err := Tier(rawTier)
 	if err != nil {
 		return false
 	}
-	if fields.Speed == "fast" {
+	if rawSpeed == "fast" {
 		if tier != "" && tier != "priority" {
 			return false
 		}
 		tier = "priority"
 	}
 	return tier == admitted || tier == "" && (admitted == "default" || admitted == "auto")
+}
+
+func eqASCIIFold(b []byte, lower string) bool {
+	if len(b) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeOptionalJSONString(raw []byte) (string, bool) {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return "", true
+	}
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return "", false
+	}
+	inner := raw[1 : len(raw)-1]
+	if bytes.IndexByte(inner, '\\') >= 0 {
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			return "", false
+		}
+		return s, true
+	}
+	return string(inner), true
+}
+
+func trimJSONSpace(b []byte) []byte {
+	i := 0
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	j := len(b)
+	for j > i && (b[j-1] == ' ' || b[j-1] == '\t' || b[j-1] == '\n' || b[j-1] == '\r') {
+		j--
+	}
+	return b[i:j]
+}
+
+func sameByteSlice(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	return len(a) == 0 || &a[0] == &b[0]
 }
 
 func rewriteTier(body []byte, tier string) ([]byte, error) {
@@ -180,7 +298,7 @@ func (e *Engine) authorize(ctx context.Context, a *auth.Auth, r *executor.Reques
 		return nil, denied{}
 	}
 	tier := t.Tier
-	if !matchesBilling(r.Payload, tier) || !matchesBilling(o.OriginalRequest, tier) {
+	if !matchesBilling(r.Payload, tier) || (!sameByteSlice(r.Payload, o.OriginalRequest) && !matchesBilling(o.OriginalRequest, tier)) {
 		return nil, denied{}
 	}
 	if a.Provider == "codex" && (tier == "flex" || tier == "scale" || tier == "standard_only") {

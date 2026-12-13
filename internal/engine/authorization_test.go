@@ -139,3 +139,85 @@ func TestExecutorTierAndCredentialChecks(t *testing.T) {
 		t.Fatal("config key escaped pool decision")
 	}
 }
+
+func TestMatchesBillingParity(t *testing.T) {
+	bodies := []string{
+		``,
+		`{}`,
+		`null`,
+		" \t\n\rnull\r\n ",
+		"\vnull",
+		`[]`,
+		`{"service_tier":"default"}`,
+		`{"service_tier":"priority"}`,
+		`{"service_tier":"fast"}`,
+		`{"service_tier":"ultrafast"}`,
+		`{"service_tier":null}`,
+		`{"service_tier":123}`,
+		`{"service_tier":"default","speed":"fast"}`,
+		`{"service_tier":"priority","speed":"fast"}`,
+		`{"service_tier":"","speed":"fast"}`,
+		`{"speed":"fast"}`,
+		`{"speed":null}`,
+		`{"speed":true}`,
+		`{"SERVICE_TIER":"priority"}`,
+		`{"service_tier":"default","SERVICE_TIER":"priority"}`,
+		`{"service\u005ftier":"priority"}`,
+		`{"service_tier":"prio\u0072ity"}`,
+		`{"service_tier":"default","nested":{"service_tier":"priority","speed":"fast"}}`,
+		`{"service_tier":"bogus"}`,
+		`{"service_tier":"default"`,
+		`{"service_tier":"default"} trailing`,
+		`{"s\u017fpeed":"fast"}`,
+	}
+	admittedList := []string{"", "default", "auto", "priority", "ultrafast", "flex"}
+	for _, raw := range bodies {
+		b := []byte(raw)
+		for _, admitted := range admittedList {
+			got := matchesBilling(b, admitted)
+			want := len(b) == 0 || matchesBillingFallback(b, admitted)
+			if got != want {
+				t.Fatalf("matchesBilling(%q, %q) = %v, want %v", raw, admitted, got, want)
+			}
+		}
+	}
+}
+
+func TestInspectResponseEnvelopeParity(t *testing.T) {
+	payloads := []string{
+		``,
+		`null`,
+		`[]`,
+		`{}`,
+		`{"id":"resp_1","type":"response.completed","status":"completed","error":null,"incomplete_details":null}`,
+		`{"type":"error","status":"completed"}`,
+		`{"type":"response.failed","status":"completed"}`,
+		`{"type":"response.completed","status":"failed"}`,
+		`{"type":"response.incomplete","status":"completed"}`,
+		`{"type":"response.completed","status":"in_progress"}`,
+		`{"status":"completed","error":{"message":"boom"}}`,
+		`{"status":"completed","error":{}}`,
+		`{"status":"completed","error":"bad"}`,
+		`{"status":"completed","error":[]}`,
+		`{"status":"completed","incomplete_details":{"reason":"max_output_tokens"}}`,
+		`{"status":"completed","incomplete_details":{}}`,
+		`{"status":"completed","incomplete_details":"max_tokens"}`,
+		`{"status":123}`,
+		`{"type":123}`,
+		`{"TYPE":"error"}`,
+		`{"type":"response.completed","TYPE":"error"}`,
+		`{"err\u006fr":{"message":"escaped"}}`,
+		`{"status":"fail\u0065d"}`,
+		`{"status":"completed","nested":{"error":{"message":"ignored"},"status":"failed"}}`,
+		`{"status":"completed"`,
+		`{"status":"completed"} trailing`,
+	}
+	for _, raw := range payloads {
+		b := []byte(raw)
+		gotFailed, gotInc := inspectResponseEnvelope(b)
+		wantFailed, wantInc := inspectResponseEnvelopeFallback(b)
+		if gotFailed != wantFailed || gotInc != wantInc {
+			t.Fatalf("inspectResponseEnvelope(%q) = (%v, %v), want (%v, %v)", raw, gotFailed, gotInc, wantFailed, wantInc)
+		}
+	}
+}
