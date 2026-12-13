@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -291,4 +292,26 @@ func TestOccupiedControlPortReleasesGatewayBeforeStartingProviders(t *testing.T)
 		t.Fatal(err)
 	}
 	retry.Close()
+}
+
+func TestOverrideCommandStopsAtRedirect(t *testing.T) {
+	var attempted, redirected atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/dashboard":
+			io.WriteString(w, `{"csrfToken":"fixture"}`)
+		case "/api/v1/overrides":
+			attempted.Store(true)
+			http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+		default:
+			redirected.Store(true)
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCommandProcess$", "--", "pin", "fixture", "--json")
+	cmd.Env = []string{"HOME=" + dir, "CONDUIT_TEST_CHILD=1", "CONDUIT_CONTROL_URL=" + srv.URL, "GORACE=atexit_sleep_ms=0"}
+	if err := cmd.Run(); err == nil || !attempted.Load() || redirected.Load() {
+		t.Fatalf("expected refusal without replay, err=%v redirected=%v", err, redirected.Load())
+	}
 }
