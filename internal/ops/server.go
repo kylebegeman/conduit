@@ -936,6 +936,14 @@ func (s *Server) handleAnonymizedSnapshot(w http.ResponseWriter, r *http.Request
 	for i, a := range snap.Accounts {
 		safeID := fmt.Sprintf("%s-account-%d", a.Provider, i+1)
 		safeName := safeID + ".json"
+		// Failed readings can use the provider diagnostic as the routing
+		// reason. The state alone is enough for replay in these cases.
+		reason := a.Reason
+		if a.Error != "" || a.State == pool.StateUnknown || a.State == pool.StateSignedOut {
+			reason = failure(reason)
+		} else {
+			reason = scrub(reason)
+		}
 		safeAccounts = append(safeAccounts, map[string]any{
 			"id":               safeID,
 			"name":             safeName,
@@ -944,7 +952,7 @@ func (s *Server) handleAnonymizedSnapshot(w http.ResponseWriter, r *http.Request
 			"state":            a.State,
 			"priority":         a.Priority,
 			"excludedModels":   a.ExcludedModels,
-			"reason":           scrub(a.Reason),
+			"reason":           reason,
 			"applied":          a.Applied,
 			"models":           a.Models,
 			"modelsError":      failure(a.ModelsError),

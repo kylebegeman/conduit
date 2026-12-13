@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -493,5 +495,33 @@ func TestDashboardReadOnlyReflectsControlListener(t *testing.T) {
 		if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ReadOnly == nil || *result.ReadOnly != readOnly {
 			t.Fatalf("dashboard read-only=%v: HTTP %d", readOnly, w.Code)
 		}
+	}
+}
+
+func TestSnapshotOmitsDiagnosticsCopiedIntoAccountReasons(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "state"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const detail = "private diagnostic marker"
+	raw, err := json.Marshal(pool.PoolSnapshot{Accounts: []pool.AccountStatus{{
+		Name: "fixture.json", Provider: pool.ProviderCodex, State: pool.StateUnknown, Error: detail, Reason: detail,
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state", "status.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := pool.NewController(nil, pool.DefaultPolicySettings(), dir, false, nil, nil)
+	s := NewServer(ServerOptions{Pool: ctrl})
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("GET", "http://localhost/api/snapshot", nil))
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), detail) {
+		t.Fatal("snapshot retained upstream diagnostic")
+	}
+	snap, err := pool.ParseReplaySnapshot(rec.Body.Bytes())
+	if err != nil || len(snap.Accounts) != 1 || snap.Accounts[0].State != pool.StateUnknown || snap.Accounts[0].Error == "" {
+		t.Fatalf("missing replay status: %v", err)
 	}
 }
