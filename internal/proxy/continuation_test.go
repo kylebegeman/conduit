@@ -44,6 +44,23 @@ func TestContinuationRefusalRequiresUnambiguousEvidence(t *testing.T) {
 	}
 }
 
+func TestGenericRefusalDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ raw, field, source string }{
+		{`{"type":"error","status":400,"error":{"param":"input[47].private","code":"private-response"}}`, "input", "other"},
+		{`{"type":"response.error","status":400,"error":{"param":"tools.private","code":"invalid_request_error"}}`, "tools", "generic"},
+		{`{"type":"response.failed","response":{"error":{"type":"invalid_request_error","param":"previous_response_id"}}}`, "previous_response_id", "absent"},
+		{`{"type":"error","status":400,"param":"service_tier"}`, "service_tier", "absent"},
+		{`{"type":"error","status":400,"error":{"param":null,"code":null,"message":"private"}}`, "absent", "absent"},
+		{`{"type":"error","status":400,"error":{"param":"private","code":"private"}}`, "other", "other"},
+	} {
+		result, event := sanitizeEvent([]byte(tc.raw), "responses", "")
+		if result.field != tc.field || result.codeSource != tc.source || result.code != "invalid_request_error" ||
+			bytes.Contains(event, []byte("private")) || bytes.Contains(event, []byte("previous_response")) || confirmedMissingPrevious([]byte(tc.raw)) {
+			t.Fatalf("unexpected generic diagnostics: %+v, %s", result, event)
+		}
+	}
+}
+
 func TestResponsesClassificationsAreBounded(t *testing.T) {
 	for _, code := range []string{"invalid_encrypted_content", "invalid_tool_output", "invalid_value", "context_length_exceeded"} {
 		raw := `{"error":{"type":"invalid_request_error","message":"private","param":"private","code":"` + code + `"}}`

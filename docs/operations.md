@@ -227,6 +227,10 @@ For an embedded Responses WebSocket, `previous_response_not_found` asks the clie
 
 If the WebSocket closes with an unknown outcome, check for completed work before resubmitting. Conduit does not automatically replay ambiguous failures. The service log keeps fixed outcome codes and timings beyond the traffic window without provider messages, response IDs or conversation content.
 
+For a generic WebSocket 400, look for `responses_invalid_request` in the service log. It records the recognized field group, whether the error code was absent, generic or unrecognized, and whether earlier events or output were observed. A field name alone cannot confirm a missing response.
+
+At startup, embedded requests wait up to five seconds for the first account check. A `503` with `pool_starting` means the gateway has no fresh account snapshot yet. These requests consume no client budget. Check pool health if the error persists.
+
 ## Agent prompts
 
 Use these prompts in your project after checking [provider restrictions](#provider-restrictions). Keep keys, account files and callback URLs out of the conversation.

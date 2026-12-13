@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -166,7 +167,13 @@ func TestEmbeddedGateway(t *testing.T) {
 	}
 	traffic := telemetry.NewStore(dir)
 	cooldowns := proxy.NewCooldownTracker(nil)
-	gw, err := proxy.NewGateway(proxy.GatewayOptions{Config: configFile, Router: rt, Policies: pm, RequireAuth: true, Restricted: true, Telemetry: traffic, Cooldowns: cooldowns})
+	logFile, err := os.CreateTemp(dir, "gateway-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { logFile.Close() })
+	logger := slog.New(slog.NewTextHandler(logFile, nil))
+	gw, err := proxy.NewGateway(proxy.GatewayOptions{Config: configFile, Router: rt, Policies: pm, RequireAuth: true, Restricted: true, Telemetry: traffic, Cooldowns: cooldowns, Logger: logger})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,6 +213,10 @@ func TestEmbeddedGateway(t *testing.T) {
 	})
 	t.Run("continuation", func(t *testing.T) {
 		checkContinuation(t, front.URL, seen, traffic)
+		logs, err := os.ReadFile(logFile.Name())
+		if err != nil || !bytes.Contains(logs, []byte("responses_invalid_request field=input code_source=other continuation=true prior_event=false output_seen=false")) {
+			t.Fatalf("missing redacted continuation diagnostics: %v", err)
+		}
 		_, _, ledger := pm.Snapshot()
 		if client := ledger.Clients["continuity"]; client.Requests != 10 || client.Active != 0 {
 			t.Fatalf("unexpected recovery accounting %+v", client)

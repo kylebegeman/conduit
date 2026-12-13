@@ -82,6 +82,9 @@ func codexFixture(t *testing.T, model string) ([]sdk.CodexKey, <-chan turn) {
 						_ = conn.Write(r.Context(), websocket.MessageText, []byte(created))
 					}
 					event := fmt.Sprintf(`{"type":"response.error","sequence_number":52,"status":400,"error":{"type":"invalid_request_error","code":%q,"message":"secret-provider-marker"}}`, code)
+					if code == "private-response" {
+						event = strings.Replace(event, `"code":`, `"param":"input[1].secret-provider-marker","code":`, 1)
+					}
 					_ = conn.Write(r.Context(), websocket.MessageText, []byte(event))
 					continue
 				}

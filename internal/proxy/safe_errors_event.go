@@ -14,11 +14,11 @@ import (
 // Decode only the envelope. In particular, a tool argument or model output
 // containing the word "error" must not trigger the filter.
 type eventOutcome struct {
-	Type         string
-	Code, Status json.RawMessage
-	StatusCode   int `json:"status_code"`
-	Error        *json.RawMessage
-	Incomplete   *struct{ Reason string } `json:"incomplete_details"`
+	Type                string
+	Code, Status, Param json.RawMessage
+	StatusCode          int `json:"status_code"`
+	Error               *json.RawMessage
+	Incomplete          *struct{ Reason string } `json:"incomplete_details"`
 }
 
 type engineEvent struct {
@@ -155,9 +155,31 @@ func safeResponseEvent(data []byte, route string) []byte {
 // A successful HTTP handshake says nothing about the terminal event.
 // Keep only the normalized outcome for cooldowns and settlement.
 type eventResult struct {
-	complete      bool
-	status, retry int
-	kind, code    string
+	complete          bool
+	status, retry     int
+	kind, code        string
+	field, codeSource string // Fixed diagnostic labels for generic Responses refusals.
+}
+
+// Some providers return only a parameter path and a generic 400. Keep the
+// field family, never a tool name, array index, user key or message. This is
+// evidence for operators only and must not trigger continuation recovery.
+func refusalField(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "absent"
+	}
+	if len(raw) > 256 || raw[0] != '"' {
+		return "other"
+	}
+	name := eventValue(raw)
+	if i := strings.IndexAny(name, ".["); i >= 0 {
+		name = name[:i]
+	}
+	switch name {
+	case "previous_response_id", "input", "tools", "tool_choice", "model", "instructions", "reasoning", "text", "service_tier", "max_output_tokens":
+		return name
+	}
+	return "other"
 }
 
 func (e engineEvent) completed(route string) bool {
@@ -213,6 +235,7 @@ func sanitizeEvent(data []byte, route, name string) (eventResult, []byte) {
 	}
 	status := eventErrorStatus(e, detail.eventOutcome)
 	code := classifyError(status).code
+	var field, codeSource string
 	if valid {
 		candidate := eventValue(detail.Code)
 		if candidate == "" {
@@ -220,6 +243,21 @@ func sanitizeEvent(data []byte, route, name string) (eventResult, []byte) {
 		}
 		if specificFailure(status, candidate) != "" {
 			code = candidate
+		}
+		if route == "responses" && status == 400 && code == "invalid_request_error" {
+			param := detail.Param
+			if param == nil {
+				param = e.Param
+			}
+			field = refusalField(param)
+			switch candidate {
+			case "", "null":
+				codeSource = "absent"
+			case "invalid_request_error":
+				codeSource = "generic"
+			default:
+				codeSource = "other"
+			}
 		}
 	}
 	var retry int
@@ -283,7 +321,7 @@ func sanitizeEvent(data []byte, route, name string) (eventResult, []byte) {
 	}
 	addEventAccounting(target, data, route)
 	b, _ := json.Marshal(out)
-	return eventResult{kind: kind, code: code, status: status, retry: retry}, b
+	return eventResult{kind: kind, code: code, status: status, retry: retry, field: field, codeSource: codeSource}, b
 }
 
 // Usage may arrive on the terminal event. Reuse the accounting allowlist

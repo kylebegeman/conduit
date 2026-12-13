@@ -340,6 +340,7 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	}
 	var activeID string
 	canRecover := !useHTTP && rec.Continuation
+	var eventSeen, outputSeen bool
 	for {
 		select {
 		case <-ctx.Done():
@@ -369,6 +370,10 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			event := frame.data
 			result, replacement := sanitizeEvent(event, "responses", frame.name)
 			if replacement != nil {
+				if !useHTTP && result.codeSource != "" && s.log != nil {
+					s.log.Info("responses_invalid_request", "field", result.field, "code_source", result.codeSource,
+						"continuation", rec.Continuation, "prior_event", eventSeen, "output_seen", outputSeen)
+				}
 				event = replacement
 				rec.HTTPStatus, rec.Reason = result.status, telemetry.FailureReason(result.status)
 				rec.ErrorCode = result.code
@@ -385,8 +390,12 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			if json.Unmarshal(event, &env) != nil {
 				return c.fail(ctx, 502, "invalid_upstream_event")
 			}
-			if env.Type == "response.created" {
+			eventSeen = true
+			switch env.Type {
+			case "response.created":
 				activeID = env.Response.ID
+			case "response.output_item.added", "response.output_item.done", "response.output_text.delta", "response.function_call_arguments.delta":
+				outputSeen = true
 			}
 			if tier := telemetry.ExtractUsageAndServiceTier(event, &usage, true); tier != "" {
 				observed = tier
