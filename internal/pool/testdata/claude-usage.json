@@ -1,0 +1,9 @@
+{
+  "five_hour": {"utilization": 42.5, "resets_at": "2030-04-01T13:00:00.123456+00:00"},
+  "seven_day": {"utilization": "25", "resets_at": "2030-04-07T12:00:00Z"},
+  "extra_usage": {"is_enabled": false},
+  "limits": [
+    {"kind": "session", "percent": 42.5},
+    {"kind": "weekly_scoped", "percent": 101, "resets_at": "2030-04-04T12:00:00Z", "scope": {"model": {"display_name": "Opus 4.5"}}}
+  ]
+}

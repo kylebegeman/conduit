@@ -30,6 +30,7 @@ type AccountInput struct {
 	Email         string
 	Models        []string
 	ModelsError   string
+	Applied       *AppliedPolicy
 	Usage         *Usage
 	UsageAt       *time.Time
 	Error         string
@@ -41,7 +42,7 @@ func ClassifyState(a AccountInput) AccountState {
 	if a.LoginRejected {
 		return StateSignedOut
 	}
-	if a.Usage == nil {
+	if a.Usage == nil || a.Error != "" || a.Provider != "" && a.Usage.Provider != a.Provider {
 		return StateUnknown
 	}
 	u := a.Usage
@@ -95,7 +96,7 @@ func isFull(w *UsageWindow) bool {
 }
 
 func canSpendCodexCredits(c *CreditInfo) bool {
-	if c == nil || c.OverageLimitReached {
+	if c == nil || c.OverageLimitReached || c.Balance != nil && (*c.Balance < 0 || math.IsNaN(*c.Balance) || math.IsInf(*c.Balance, 0)) {
 		return false
 	}
 	if c.Unlimited {
@@ -116,18 +117,21 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 	nowMs := now.UnixMilli()
 	byProvider := make(map[Provider][]AccountInput)
 	var providers []Provider
+	byName := make(map[string]AccountInput, len(accounts))
 	for _, a := range accounts {
+		if a.Usage != nil && (a.UsageAt != nil && !freshReading(a.UsageAt, now) || expiredUsage(a.Usage, nowMs)) {
+			a.Usage = nil
+			if a.Error == "" {
+				a.Error = "usage reading stale"
+			}
+		}
+		byName[a.Name] = a
 		if _, ok := byProvider[a.Provider]; !ok {
 			providers = append(providers, a.Provider)
 		}
 		byProvider[a.Provider] = append(byProvider[a.Provider], a)
 	}
 	sort.Slice(providers, func(i, j int) bool { return providers[i] < providers[j] })
-
-	byName := make(map[string]AccountInput, len(accounts))
-	for _, a := range accounts {
-		byName[a.Name] = a
-	}
 
 	var out []Decision
 	for _, prov := range providers {
@@ -162,10 +166,7 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 			if sw := sessionWindow(a); sw != nil && sw.UsedPercent >= SessionNearlyFull {
 				prefix = fmt.Sprintf("5-hour window %d%% used, %s; ", int(math.Floor(sw.UsedPercent)), formatResetDelta(sessionResetMs(a), nowMs))
 			}
-			label := "allowance"
-			if a.Provider == ProviderClaude || a.Provider == ProviderCodex {
-				label = "weekly"
-			}
+			label := allowanceLabel(a.Usage)
 			reason := fmt.Sprintf("%s%s %s", prefix, label, formatResetDelta(primaryResetMs(a), nowMs))
 			out = append(out, Decision{
 				Name:           a.Name,
@@ -185,8 +186,14 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 			var excluded []string
 			if a.Provider == ProviderCodex {
 				excluded = CreditExclusions(effectiveCatalog(a), settings.CodexCreditModels)
+				if a.Applied != nil {
+					excluded = mergeModelLists(excluded, a.Applied.ExcludedModels)
+					if slices.Contains(excluded, "*") {
+						excluded = []string{"*"}
+					}
+				}
 			} else {
-				excluded = []string{}
+				excluded = []string{"*"}
 			}
 			reason := a.Error
 			if reason == "" {
@@ -246,7 +253,7 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 				State:          StateCredits,
 				Priority:       priorityCredits - min(idx, 89),
 				ExcludedModels: excluded,
-				Reason:         fmt.Sprintf("on credits, models allowed: %s; weekly %s", allowedLabel, formatResetDelta(primaryResetMs(a), nowMs)),
+				Reason:         fmt.Sprintf("on credits, models allowed: %s; %s %s", allowedLabel, allowanceLabel(a.Usage), formatResetDelta(primaryResetMs(a), nowMs)),
 			})
 		}
 
@@ -260,10 +267,7 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 			return exhausted[i].Name < exhausted[j].Name
 		})
 		for _, a := range exhausted {
-			label := "allowance"
-			if a.Provider == ProviderClaude || a.Provider == ProviderCodex {
-				label = "weekly"
-			}
+			label := allowanceLabel(a.Usage)
 			out = append(out, Decision{
 				Name:           a.Name,
 				Provider:       a.Provider,
@@ -300,7 +304,7 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 		d := &out[i]
 		a := byName[d.Name]
 		if a.Provider == ProviderAntigravity && d.State != StateSignedOut {
-			applyAntigravityGuard(a, d)
+			applyAntigravityGuard(a, d, nowMs)
 		} else if a.Provider == ProviderClaude && d.State != StateSignedOut {
 			applyClaudeGuard(a, d, settings, now)
 		}
@@ -309,52 +313,26 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 	return out
 }
 
-func applyAntigravityGuard(a AccountInput, d *Decision) {
-	if a.Usage == nil || a.Usage.Provider != ProviderAntigravity || len(a.Models) == 0 || a.ModelsError != "" {
+func applyAntigravityGuard(a AccountInput, d *Decision, nowMs int64) {
+	if d.State == StateUnknown || len(effectiveCatalog(a)) == 0 || a.Usage.SupportedModels != nil && len(a.Usage.SupportedModels) == 0 {
 		d.ExcludedModels = []string{"*"}
 		d.Reason += "; Google model quota or catalog unconfirmed; routing blocked"
 		return
 	}
-	supported := make(map[string]struct{})
-	if len(a.Usage.SupportedModels) > 0 {
-		for _, m := range a.Usage.SupportedModels {
-			supported[m] = struct{}{}
-		}
-	} else {
-		for _, sc := range a.Usage.Scoped {
-			supported[sc.Model] = struct{}{}
-		}
-	}
-	if len(supported) == 0 {
-		d.ExcludedModels = []string{"*"}
-		d.Reason += "; Google supported model list empty; routing blocked"
-		return
-	}
-	exhausted := make(map[string]struct{})
-	for _, sc := range a.Usage.Scoped {
-		if sc.UsedPercent >= FullPercent {
-			exhausted[sc.Model] = struct{}{}
-		}
-	}
-	excluded := []string{}
 	for _, m := range a.Models {
-		_, isSup := supported[m]
-		_, isExh := exhausted[m]
-		if !isSup || isExh {
-			excluded = append(excluded, m)
+		if allowed, _ := geminiAllowance(a.Usage, m, nowMs); !allowed {
+			d.ExcludedModels = append(d.ExcludedModels, m)
 		}
 	}
-	sort.Strings(excluded)
-	d.ExcludedModels = excluded
+	sort.Strings(d.ExcludedModels)
 }
 
 func applyClaudeGuard(a AccountInput, d *Decision, settings PolicySettings, now time.Time) {
 	if settings.ClaudeRequireExtraUsageDisabled {
-		fresh := a.Usage != nil && a.Error == "" && a.UsageAt != nil &&
-			now.Sub(*a.UsageAt) <= StaleUsageMaxAge && a.UsageAt.Sub(now) <= FutureClockSkewMax
+		fresh := d.State != StateUnknown && freshReading(a.UsageAt, now)
 		if !fresh || a.Usage.ExtraUsageEnabled == nil || *a.Usage.ExtraUsageEnabled {
 			state := "unconfirmed"
-			if a.Usage != nil && a.Usage.ExtraUsageEnabled != nil && *a.Usage.ExtraUsageEnabled {
+			if fresh && a.Usage.ExtraUsageEnabled != nil && *a.Usage.ExtraUsageEnabled {
 				state = "enabled"
 			}
 			d.ExcludedModels = []string{"*"}
@@ -362,12 +340,12 @@ func applyClaudeGuard(a AccountInput, d *Decision, settings PolicySettings, now 
 			return
 		}
 	}
-	if a.Usage == nil || len(a.Usage.Scoped) == 0 {
+	if d.State == StateUnknown || a.Usage == nil || len(a.Usage.Scoped) == 0 {
 		return
 	}
 	var exhaustedScopes []ScopedLimit
 	for _, sc := range a.Usage.Scoped {
-		if sc.UsedPercent >= FullPercent {
+		if sc.UsedPercent >= FullPercent || resetPassed(sc.ResetsAt, now.UnixMilli()) {
 			exhaustedScopes = append(exhaustedScopes, sc)
 		}
 	}
@@ -385,10 +363,8 @@ func applyClaudeGuard(a AccountInput, d *Decision, settings PolicySettings, now 
 		scopeNames = append(scopeNames, sc.Model)
 	}
 	for _, m := range a.Models {
-		ml := "-" + normalizeScopeToken(m) + "-"
 		for _, sc := range exhaustedScopes {
-			norm := normalizeScopeToken(sc.Model)
-			if norm != "" && strings.Contains(ml, "-"+norm+"-") {
+			if claudeScopeMatches(m, sc.Model) {
 				excluded = append(excluded, m)
 				break
 			}
@@ -468,7 +444,7 @@ type preparedAccount struct {
 
 func (p *preparedAccount) supportsModel(modelID string) bool {
 	if len(p.acct.Models) == 0 {
-		return true
+		return false
 	}
 	if p.modelSet != nil {
 		_, ok := p.modelSet[modelID]
@@ -537,6 +513,12 @@ func buildAvailabilityIndex(accounts []AccountStatus) *availabilityIndex {
 
 	for i := range accounts {
 		a := accounts[i]
+		// Older snapshots may identify the provider only on the account.
+		if a.Usage != nil && a.Usage.Provider == "" {
+			u := *a.Usage
+			u.Provider = a.Provider
+			a.Usage = &u
+		}
 		p := &idx.accounts[i]
 		p.idx = i
 		p.acct = a
@@ -594,6 +576,11 @@ func buildAvailabilityIndex(accounts []AccountStatus) *availabilityIndex {
 
 		idx.byProvider[a.Provider] = append(idx.byProvider[a.Provider], p)
 		for _, m := range a.Models {
+			// The native Google catalog can also list third-party model IDs.
+			// Those must not make a supported Claude or Codex ID ambiguous.
+			if a.Provider == ProviderAntigravity && !geminiModel(m) {
+				continue
+			}
 			if prev, exists := idx.modelProv[m]; !exists {
 				idx.modelProv[m] = a.Provider
 			} else if prev != a.Provider {
@@ -697,7 +684,7 @@ func (idx *availabilityIndex) computeAll(now time.Time) []ModelAvailability {
 						avail.PrimaryAccount = p.acct.Name
 					}
 				}
-			} else if dec.ReasonCode == "usage-reading-stale" || dec.ReasonCode == "usage-read-failed" || dec.ReasonCode == "route-unknown" {
+			} else if dec.unconfirmed() {
 				unknownCount++
 			}
 			if dec.ResetsAt != nil && *dec.ResetsAt > nowMs {
@@ -780,87 +767,41 @@ func (idx *availabilityIndex) computeAll(now time.Time) []ModelAvailability {
 	return results
 }
 
-// creditPreserveBlocked checks in O(accounts_for_provider) with zero allocations
-// whether modelKey is currently in the "restricted" (credit-only) availability state,
-// returning the same (blocked, retryAfterSec) result as scanning ComputeAvailability.
+func (d ModelAccountDecision) unconfirmed() bool {
+	return d.ReasonCode == "usage-reading-stale" || d.ReasonCode == "usage-read-failed" || d.ReasonCode == "route-unknown"
+}
+
+// An unknown Codex allowance could be drawing on credits. A preserve-only
+// client needs at least one confirmed plan route before using that model.
 func (idx *availabilityIndex) creditPreserveBlocked(modelKey string, now time.Time) (blocked bool, retryAfterSec int) {
 	if idx == nil || modelKey == "" {
 		return false, 0
 	}
 	prov, ok := idx.modelProv[modelKey]
-	if !ok || prov == providerAmbiguous {
+	if !ok || prov != ProviderCodex {
 		return false, 0
 	}
 	accts := idx.byProvider[prov]
 	nowMs := now.UnixMilli()
-	creditCount := 0
 	var earliestReset int64
 	hasReset := false
 
 	for _, p := range accts {
-		a := &p.acct
-		// Check proxy cooldowns first.
-		cooldownHit := false
-		for j := range a.Cooldowns {
-			cd := &a.Cooldowns[j]
-			if cd.RetryAt > nowMs && (cd.Scope == "credential" || (cd.Scope == "model" && cd.Model == modelKey)) {
-				if !hasReset || cd.RetryAt < earliestReset {
-					earliestReset = cd.RetryAt
-					hasReset = true
-				}
-				cooldownHit = true
-				break
+		dec := evaluatePreparedAccount(p, modelKey, nowMs, nil)
+		if dec.Eligible {
+			if !dec.CreditOnly {
+				return false, 0
 			}
+			blocked = true
+		} else if dec.unconfirmed() && p.supportsModel(modelKey) {
+			blocked = true
 		}
-		if cooldownHit || a.State == StateSignedOut || a.Stale || (a.Error != "" && a.Usage == nil) {
-			continue
-		}
-		if !p.supportsModel(modelKey) {
-			continue
-		}
-		if p.isExcludedNow(modelKey) || p.isExcludedApplied(modelKey) {
-			if a.Usage != nil && a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
-				r := *a.Usage.Weekly.ResetsAt
-				if r > nowMs && (!hasReset || r < earliestReset) {
-					earliestReset = r
-					hasReset = true
-				}
-			}
-			continue
-		}
-		switch a.State {
-		case StateReady:
-			// At least one non-credit ready account exists -> model is "available", never restricted.
-			return false, 0
-		case StateCredits:
-			creditCount++
-			if a.Usage != nil && a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
-				r := *a.Usage.Weekly.ResetsAt
-				if r > nowMs && (!hasReset || r < earliestReset) {
-					earliestReset = r
-					hasReset = true
-				}
-			}
-		case StateSessionLimited:
-			if a.Usage != nil && a.Usage.Session != nil && a.Usage.Session.ResetsAt != nil {
-				r := *a.Usage.Session.ResetsAt
-				if r > nowMs && (!hasReset || r < earliestReset) {
-					earliestReset = r
-					hasReset = true
-				}
-			}
-		case StateExhausted:
-			if a.Usage != nil && a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
-				r := *a.Usage.Weekly.ResetsAt
-				if r > nowMs && (!hasReset || r < earliestReset) {
-					earliestReset = r
-					hasReset = true
-				}
-			}
+		if dec.ResetsAt != nil && *dec.ResetsAt > nowMs && (!hasReset || *dec.ResetsAt < earliestReset) {
+			earliestReset, hasReset = *dec.ResetsAt, true
 		}
 	}
 
-	if creditCount == 0 {
+	if !blocked {
 		return false, 0
 	}
 	if hasReset {
@@ -887,27 +828,33 @@ func evaluatePreparedAccount(p *preparedAccount, modelID string, nowMs int64, re
 	for i := range a.Cooldowns {
 		cd := &a.Cooldowns[i]
 		if cd.RetryAt > nowMs && (cd.Scope == "credential" || (cd.Scope == "model" && cd.Model == modelID)) {
-			v := cd.RetryAt
-			dec.ResetsAt = &v
+			dec.ResetsAt = &cd.RetryAt
 			dec.ReasonCode = "proxy-cooldown"
 			dec.Explanation = "Proxy cooling down (" + cd.Reason + ")"
 			return dec
 		}
 	}
 
-	if a.State == StateSignedOut {
+	if a.State == StateSignedOut || a.LoginRejected {
 		dec.ReasonCode = "login-required"
 		dec.Explanation = "Account sign-in was rejected and needs reauthentication"
 		return dec
 	}
-	if a.Stale {
-		dec.ReasonCode = "usage-reading-stale"
-		dec.Explanation = "Usage reading is stale"
-		return dec
-	}
-	if a.Error != "" && a.Usage == nil {
+	if a.Error != "" {
 		dec.ReasonCode = "usage-read-failed"
 		dec.Explanation = a.Error
+		return dec
+	}
+	u := a.Usage
+	if a.Stale || !p.hasUsageAt || p.usageAtMs > nowMs || nowMs-p.usageAtMs > StaleUsageMaxAge.Milliseconds() ||
+		expiredUsage(u, nowMs) || u.Provider != a.Provider {
+		dec.ReasonCode = "usage-reading-stale"
+		dec.Explanation = "Usage reading is missing or stale"
+		return dec
+	}
+	if a.ModelsError != "" || a.ProxyUnavailable || a.ApplyError != "" {
+		dec.ReasonCode = "route-unknown"
+		dec.Explanation = "The proxy route or model catalog is unconfirmed"
 		return dec
 	}
 
@@ -915,6 +862,39 @@ func evaluatePreparedAccount(p *preparedAccount, modelID string, nowMs int64, re
 		dec.ReasonCode = "model-unsupported"
 		dec.Explanation = "Account does not expose this model"
 		return dec
+	}
+
+	// Use the reset that gates this model, including nonweekly subscriptions
+	// and scoped limits. Other families cannot lend this model headroom.
+	switch a.Provider {
+	case ProviderAntigravity:
+		allowed, reset := geminiAllowance(u, modelID, nowMs)
+		dec.ResetsAt = reset
+		if !allowed {
+			dec.ReasonCode, dec.Explanation = "model-excluded", "Google model quota unavailable or exhausted"
+			if resetPassed(reset, nowMs) {
+				dec.ReasonCode, dec.Explanation = "usage-reading-stale", "Google quota reset needs a fresh reading"
+			}
+			return dec
+		}
+	case ProviderXAI:
+		dec.ResetsAt = u.Windows[0].ResetsAt
+	case ProviderClaude:
+		for _, scope := range u.Scoped {
+			if (scope.UsedPercent >= FullPercent || resetPassed(scope.ResetsAt, nowMs)) && claudeScopeMatches(modelID, scope.Model) {
+				dec.ResetsAt = scope.ResetsAt
+				dec.ReasonCode, dec.Explanation = "model-excluded", "Claude scoped allowance exhausted or awaiting a fresh reading"
+				return dec
+			}
+		}
+	}
+	if a.Provider == ProviderClaude || a.Provider == ProviderCodex {
+		if a.State != StateSessionLimited && u.Weekly != nil {
+			dec.ResetsAt = u.Weekly.ResetsAt
+		}
+		if u.Session != nil && (a.State == StateReady || dec.ResetsAt == nil) {
+			dec.ResetsAt = earlierReset(dec.ResetsAt, u.Session.ResetsAt)
+		}
 	}
 
 	// Check both current decision exclusions (including manual pauses/sidelines) and
@@ -929,9 +909,6 @@ func evaluatePreparedAccount(p *preparedAccount, modelID string, nowMs int64, re
 		} else {
 			dec.Explanation = "Excluded by last applied upstream policy"
 		}
-		if a.Usage != nil && a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
-			dec.ResetsAt = a.Usage.Weekly.ResetsAt
-		}
 		return dec
 	}
 
@@ -945,21 +922,12 @@ func evaluatePreparedAccount(p *preparedAccount, modelID string, nowMs int64, re
 		dec.CreditOnly = true
 		dec.ReasonCode = "credits"
 		dec.Explanation = a.Reason
-		if a.Usage != nil && a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
-			dec.ResetsAt = a.Usage.Weekly.ResetsAt
-		}
 	case StateSessionLimited:
 		dec.ReasonCode = "session-limit"
 		dec.Explanation = a.Reason
-		if a.Usage != nil && a.Usage.Session != nil && a.Usage.Session.ResetsAt != nil {
-			dec.ResetsAt = a.Usage.Session.ResetsAt
-		}
 	case StateExhausted:
 		dec.ReasonCode = "allowance-exhausted"
 		dec.Explanation = a.Reason
-		if a.Usage != nil && a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
-			dec.ResetsAt = a.Usage.Weekly.ResetsAt
-		}
 	default:
 		dec.ReasonCode = "route-unknown"
 		dec.Explanation = a.Reason
@@ -1007,18 +975,34 @@ func ComputeResetWindows(accounts []AccountStatus, settings PolicySettings, now 
 	}
 
 	for _, a := range accounts {
-		if a.Stale || a.Usage == nil || a.State == StateSignedOut {
+		u := a.Usage
+		if a.Stale || a.Error != "" || a.UsageAt == nil || a.State == StateSignedOut || a.State == StateUnknown ||
+			expiredUsage(u, nowMs) || u.Provider != a.Provider {
 			continue
 		}
-		check(a, "session", "Five-hour", a.Usage.Session)
-		// Antigravity's Weekly summary is derived from its per-model Scoped quotas;
-		// emit the individual scoped windows without double-counting a synthetic Weekly notice.
-		if a.Provider != ProviderAntigravity || len(a.Usage.Scoped) == 0 {
-			check(a, "weekly", "Weekly", a.Usage.Weekly)
+		at, err := time.Parse(time.RFC3339, *a.UsageAt)
+		if err != nil || !freshReading(&at, now) {
+			continue
 		}
-		for _, sc := range a.Usage.Scoped {
-			w := UsageWindow{UsedPercent: sc.UsedPercent, ResetsAt: sc.ResetsAt}
-			check(a, "scoped", sc.Model, &w)
+		if a.Provider == ProviderClaude && settings.ClaudeRequireExtraUsageDisabled && (u.ExtraUsageEnabled == nil || *u.ExtraUsageEnabled) {
+			continue
+		}
+		if len(u.Windows) != 0 && (a.Provider == ProviderAntigravity || a.Provider == ProviderXAI) {
+			for _, w := range u.Windows {
+				kind := w.Kind
+				if kind == "model" {
+					kind = "scoped"
+				}
+				check(a, kind, w.Label, &UsageWindow{UsedPercent: w.UsedPercent, ResetsAt: w.ResetsAt})
+			}
+			continue
+		}
+		check(a, "session", "Five-hour", u.Session)
+		if a.Provider != ProviderAntigravity {
+			check(a, "weekly", "Weekly", u.Weekly)
+		}
+		for _, sc := range u.Scoped {
+			check(a, "scoped", sc.Model, &UsageWindow{UsedPercent: sc.UsedPercent, ResetsAt: sc.ResetsAt})
 		}
 	}
 
@@ -1033,48 +1017,59 @@ func ComputeResetWindows(accounts []AccountStatus, settings PolicySettings, now 
 
 const neverReset = int64(math.MaxInt64)
 
+func allowanceLabel(u *Usage) string {
+	switch u.Provider {
+	case ProviderCodex, ProviderClaude:
+		if u.Weekly != nil && u.Weekly.ResetsAt != nil {
+			return "weekly"
+		}
+		if u.Session != nil {
+			return "5-hour window"
+		}
+	case ProviderXAI:
+		if len(u.Windows) == 1 {
+			return u.Windows[0].Kind
+		}
+	}
+	return "allowance"
+}
+
 func primaryResetMs(a AccountInput) int64 {
-	if a.Usage == nil {
+	u := a.Usage
+	if u == nil {
 		return neverReset
 	}
-	if a.Usage.Weekly != nil && a.Usage.Weekly.ResetsAt != nil {
-		return *a.Usage.Weekly.ResetsAt
+	if u.Provider != ProviderAntigravity && u.Provider != ProviderXAI {
+		if u.Weekly != nil && u.Weekly.ResetsAt != nil {
+			return *u.Weekly.ResetsAt
+		}
+		return sessionResetMs(a)
 	}
-	best := neverReset
-	for _, w := range a.Usage.Windows {
-		if w.UsedPercent < FullPercent && w.ResetsAt != nil && *w.ResetsAt < best {
-			best = *w.ResetsAt
+	var open, anyWindow *int64
+	for _, w := range u.Windows {
+		anyWindow = earlierReset(anyWindow, w.ResetsAt)
+		if w.UsedPercent < FullPercent {
+			open = earlierReset(open, w.ResetsAt)
 		}
 	}
-	if best != neverReset {
-		return best
+	if open != nil {
+		return *open
 	}
-	for _, sc := range a.Usage.Scoped {
-		if sc.ResetsAt != nil && *sc.ResetsAt < best {
-			best = *sc.ResetsAt
-		}
+	if anyWindow != nil {
+		return *anyWindow
 	}
-	return best
+	var scoped *int64
+	for _, sc := range u.Scoped {
+		scoped = earlierReset(scoped, sc.ResetsAt)
+	}
+	if scoped != nil {
+		return *scoped
+	}
+	return neverReset
 }
 
 func sessionWindow(a AccountInput) *UsageWindow {
-	if a.Usage == nil {
-		return nil
-	}
-	if a.Usage.Session != nil {
-		return a.Usage.Session
-	}
-	var worst *UsageWindow
-	for i := range a.Usage.Windows {
-		w := a.Usage.Windows[i]
-		if w.Kind == "session" {
-			cand := &UsageWindow{UsedPercent: w.UsedPercent, ResetsAt: w.ResetsAt}
-			if worst == nil || cand.UsedPercent > worst.UsedPercent {
-				worst = cand
-			}
-		}
-	}
-	return worst
+	return sharedWindow(a.Usage, "session")
 }
 
 func sessionResetMs(a AccountInput) int64 {

@@ -1,0 +1,16 @@
+{
+  "groups": [
+    {"buckets": [
+      {"bucketId": "gemini-argon-weekly", "window": "weekly", "remainingFraction": 0.7, "resetTime": "2030-04-06T13:00:00Z"},
+      {"bucketId": "gemini-argon-5h", "window": "5h", "resetTime": "2030-04-01T12:20:00Z"},
+      {"bucketId": "gemini-carbon-5h", "window": "5h", "remainingFraction": 0.6, "resetTime": "2030-04-01T12:30:00Z"},
+      {"bucketId": "gemini-carbon-weekly", "window": "weekly", "remainingFraction": 0.3, "resetTime": "2030-04-03T12:00:00Z"}
+    ]},
+    {"buckets": [
+      {"bucketId": "gemini-ignored", "window": "5h", "remainingFraction": 1, "disabled": true},
+      {"bucketId": "gemini-invalid", "window": "5h", "remainingFraction": "invalid"},
+      {"bucketId": "gemini-other", "window": "daily", "remainingFraction": 1},
+      {"bucketId": "other-weekly", "window": "weekly", "remainingFraction": 1}
+    ]}
+  ]
+}

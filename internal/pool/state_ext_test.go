@@ -263,7 +263,7 @@ func TestCredentialPatchClearsExcludedModelsAndLoginRejectedSurvivesBackoffAndRe
 	}
 }
 
-func TestAntigravityWeeklySynthesisAvailabilityAndClaudeDotScope(t *testing.T) {
+func TestAntigravityModelWindowsAvailabilityAndClaudeDotScope(t *testing.T) {
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	u, err := ParseAntigravityUsage([]byte(`{
 		"models": {
@@ -274,17 +274,21 @@ func TestAntigravityWeeklySynthesisAvailabilityAndClaudeDotScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseAntigravityUsage: %v", err)
 	}
-	if u.Weekly == nil || u.Weekly.UsedPercent < 64.9 || u.Weekly.UsedPercent > 65.1 {
-		t.Fatalf("expected synthesized Weekly ~65%% used from tightest usable scoped model, got %+v", u.Weekly)
+	if u.Weekly != nil || len(u.Windows) != 2 || u.Windows[1].Kind != "model" || u.Windows[1].UsedPercent != 65 {
+		t.Fatalf("expected independent Google model windows without a weekly estimate, got %+v", u)
 	}
 	if len(u.SupportedModels) != 2 || u.SupportedModels[0] != "gemini-4-flash" {
 		t.Fatalf("expected sorted SupportedModels, got %+v", u.SupportedModels)
 	}
 
-	// ComputeResetWindows should not double-emit Weekly + Scoped for Antigravity
+	// Each model gets a single notice when no shared summary is available.
+	stamp := now.Format(time.RFC3339)
 	notices := ComputeResetWindows([]AccountStatus{{
-		ID: "ag-1", Name: "ag-1", Provider: ProviderAntigravity, State: StateReady, Usage: u,
+		ID: "ag-1", Name: "ag-1", Provider: ProviderAntigravity, State: StateReady, Usage: u, UsageAt: &stamp,
 	}}, DefaultPolicySettings(), now)
+	if len(notices) != 2 {
+		t.Fatalf("expected two model notices, got %+v", notices)
+	}
 	for _, n := range notices {
 		if n.Window == "weekly" {
 			t.Fatalf("unexpected duplicate synthetic weekly notice for Antigravity: %+v", notices)
@@ -296,6 +300,7 @@ func TestAntigravityWeeklySynthesisAvailabilityAndClaudeDotScope(t *testing.T) {
 	avail := ComputeAvailability([]AccountStatus{
 		{
 			ID: "codex-a", Name: "codex-a", Provider: ProviderCodex, State: StateReady, Priority: 100,
+			UsageAt: &stamp, Usage: &Usage{Provider: ProviderCodex, Weekly: &UsageWindow{UsedPercent: 10}},
 			Models:         []string{"gpt-6-luna", "gpt-6.2-sol"},
 			ExcludedModels: []string{"*"},
 			Applied:        &AppliedPolicy{Priority: 100, ExcludedModels: []string{"gpt-6.2-sol"}},
@@ -303,6 +308,7 @@ func TestAntigravityWeeklySynthesisAvailabilityAndClaudeDotScope(t *testing.T) {
 		},
 		{
 			ID: "codex-b", Name: "codex-b", Provider: ProviderCodex, State: StateReady, Priority: 99,
+			UsageAt: &stamp, Usage: &Usage{Provider: ProviderCodex, Weekly: &UsageWindow{UsedPercent: 10}},
 			Models: []string{"gpt-6-luna"},
 		},
 	}, now)

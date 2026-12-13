@@ -1,0 +1,10 @@
+{
+  "config": {
+    "creditUsagePercent": 12.5,
+    "currentPeriod": {
+      "type": "USAGE_PERIOD_TYPE_MONTHLY",
+      "start": "2030-03-01T13:00:00Z",
+      "end": "2030-04-01T13:00:00Z"
+    }
+  }
+}
