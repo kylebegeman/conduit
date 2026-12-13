@@ -75,6 +75,7 @@ type ManagementClient struct {
 	base   string
 	key    string
 	client *http.Client
+	logins oauthSessions
 }
 
 // NewManagementClient creates a CLIProxyAPI v8 management client.
@@ -92,6 +93,10 @@ func NewManagementClient(rootURL, managementKey string, httpClient *http.Client)
 }
 
 func (m *ManagementClient) doJSON(ctx context.Context, method, path string, body any) ([]byte, error) {
+	return m.doJSONWithLoginID(ctx, method, path, body, "")
+}
+
+func (m *ManagementClient) doJSONWithLoginID(ctx context.Context, method, path string, body any, loginID string) ([]byte, error) {
 	var bodyReader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -105,6 +110,9 @@ func (m *ManagementClient) doJSON(ctx context.Context, method, path string, body
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+m.key)
+	if loginID != "" {
+		req.Header.Set(loginIDHeader, loginID)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -118,7 +126,7 @@ func (m *ManagementClient) doJSON(ctx context.Context, method, path string, body
 		return nil, err
 	}
 	if len(raw) > maxMgmtRespBytes {
-		return nil, fmt.Errorf("%s %s: response too large", method, path)
+		return nil, fmt.Errorf("%s %s: response too large", method, strings.Split(path, "?")[0])
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("%s %s: HTTP %d", method, strings.Split(path, "?")[0], resp.StatusCode)
@@ -126,39 +134,55 @@ func (m *ManagementClient) doJSON(ctx context.Context, method, path string, body
 	return raw, nil
 }
 
-// Credentials fetches all supported provider credentials from CLIProxyAPI.
-func (m *ManagementClient) Credentials(ctx context.Context) ([]Credential, error) {
+// A v8 auth ID identifies the runtime record. Conduit indexes metadata by
+// persisted filename, which can differ from that ID.
+type credentialFile struct {
+	ID          string `json:"id"`
+	Source      string `json:"source"`
+	RuntimeOnly bool   `json:"runtime_only"`
+	Adopted     *bool  `json:"adopted"`
+	Name        string `json:"name"`
+	AuthIndex   string `json:"auth_index"`
+	Provider    string `json:"provider"`
+	Email       string `json:"email"`
+	Priority    int    `json:"priority"`
+	Disabled    bool   `json:"disabled"`
+	WebSockets  bool   `json:"websockets"`
+	Unavailable bool   `json:"unavailable"`
+	ProjectID   string `json:"project_id"`
+	IDToken     *struct {
+		ChatGPTAccountID string `json:"chatgpt_account_id"`
+	} `json:"id_token"`
+	Cooldowns []struct {
+		Scope      string `json:"scope"`
+		ModelKey   string `json:"model_key"`
+		RetryAt    string `json:"retry_at"`
+		HTTPStatus int    `json:"http_status"`
+	} `json:"cooldowns"`
+}
+
+func (m *ManagementClient) credentialFiles(ctx context.Context) ([]credentialFile, error) {
 	raw, err := m.doJSON(ctx, http.MethodGet, "/credentials", nil)
 	if err != nil {
 		return nil, err
 	}
 	var payload struct {
-		Files []struct {
-			Name        string `json:"name"`
-			AuthIndex   string `json:"auth_index"`
-			Provider    string `json:"provider"`
-			Email       string `json:"email"`
-			Priority    int    `json:"priority"`
-			Disabled    bool   `json:"disabled"`
-			WebSockets  bool   `json:"websockets"`
-			Unavailable bool   `json:"unavailable"`
-			ProjectID   string `json:"project_id"`
-			IDToken     *struct {
-				ChatGPTAccountID string `json:"chatgpt_account_id"`
-			} `json:"id_token"`
-			Cooldowns []struct {
-				Scope      string `json:"scope"`
-				ModelKey   string `json:"model_key"`
-				RetryAt    string `json:"retry_at"`
-				HTTPStatus int    `json:"http_status"`
-			} `json:"cooldowns"`
-		} `json:"files"`
+		Files []credentialFile `json:"files"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, errors.New("malformed credential list")
 	}
-	out := make([]Credential, 0, len(payload.Files))
-	for _, f := range payload.Files {
+	return payload.Files, nil
+}
+
+// Credentials fetches all supported provider credentials from CLIProxyAPI.
+func (m *ManagementClient) Credentials(ctx context.Context) ([]Credential, error) {
+	files, err := m.credentialFiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Credential, 0, len(files))
+	for _, f := range files {
 		if !IsValidProvider(f.Provider) || f.Name == "" || f.AuthIndex == "" {
 			continue
 		}
@@ -231,76 +255,9 @@ func (m *ManagementClient) Patch(ctx context.Context, patch CredentialPatch) err
 	return err
 }
 
-// StartLogin initiates an OAuth login session via CLIProxyAPI.
-func (m *ManagementClient) StartLogin(ctx context.Context, provider Provider, name string) (authURL, state, userCode string, err error) {
-	q := url.Values{"provider": {string(provider)}}
-	if name != "" {
-		q.Set("name", name)
-	}
-	raw, err := m.doJSON(ctx, http.MethodGet, "/oauth/auth-url?"+q.Encode(), nil)
-	if err != nil {
-		return "", "", "", err
-	}
-	var resp struct {
-		URL      string `json:"url"`
-		State    string `json:"state"`
-		UserCode string `json:"user_code"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil || resp.URL == "" || resp.State == "" {
-		return "", "", "", errors.New("provider sign-in could not be started")
-	}
-	parsed, err := url.Parse(resp.URL)
-	if err != nil || parsed.Scheme != "https" {
-		return "", "", "", errors.New("provider returned an unsafe sign-in address")
-	}
-	return resp.URL, resp.State, resp.UserCode, nil
-}
-
-// LoginStatus polls an in-progress OAuth login session.
-func (m *ManagementClient) LoginStatus(ctx context.Context, state string) (status, account string, err error) {
-	raw, err := m.doJSON(ctx, http.MethodGet, "/oauth/status?state="+url.QueryEscape(state), nil)
-	if err != nil {
-		return "", "", err
-	}
-	var resp struct {
-		Status  string `json:"status"`
-		Account string `json:"account"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return "", "", errors.New("provider sign-in status unavailable")
-	}
-	return resp.Status, resp.Account, nil
-}
-
-// SubmitLogin sends an OAuth localhost callback redirect URL back to CLIProxyAPI.
-func (m *ManagementClient) SubmitLogin(ctx context.Context, provider Provider, state, callbackURL string) error {
-	parsed, err := url.Parse(strings.TrimSpace(callbackURL))
-	if err != nil {
-		return errors.New("callback URL is not a valid URL")
-	}
-	host := strings.ToLower(parsed.Hostname())
-	if (parsed.Scheme != "http" && parsed.Scheme != "https") ||
-		(host != "localhost" && host != "127.0.0.1" && host != "::1") ||
-		parsed.Query().Get("state") != state ||
-		parsed.Query().Get("code") == "" {
-		return errors.New("callback URL does not match this localhost OAuth sign-in")
-	}
-	_, err = m.doJSON(ctx, http.MethodPost, "/oauth/callback", map[string]string{
-		"provider":     string(provider),
-		"redirect_url": strings.TrimSpace(callbackURL),
-	})
-	return err
-}
-
-// CancelLogin aborts an in-progress OAuth login session.
-func (m *ManagementClient) CancelLogin(ctx context.Context, state string) error {
-	_, err := m.doJSON(ctx, http.MethodDelete, "/oauth/session?state="+url.QueryEscape(state), nil)
-	return err
-}
-
 // RemoveCredential removes a stored OAuth credential by exact filename.
 func (m *ManagementClient) RemoveCredential(ctx context.Context, name string) error {
-	if strings.TrimSpace(name) == "" || strings.ContainsAny(name, "/\\") {
+	if !validCredentialName(name) {
 		return errors.New("invalid credential name")
 	}
 	_, err := m.doJSON(ctx, http.MethodDelete, "/credentials?name="+url.QueryEscape(name), nil)

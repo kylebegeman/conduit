@@ -509,6 +509,7 @@ func (s *Server) handleAccountName(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	var body struct {
 		Action      string `json:"action"` // start | status | callback | cancel | remove
 		Provider    string `json:"provider"`
@@ -526,7 +527,7 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.pool == nil || s.pool.Management() == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "CLIProxyAPI management is not configured"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "account management is not configured"})
 		return
 	}
 	mgmt := s.pool.Management()
@@ -538,7 +539,12 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "provider must be claude, codex, antigravity, or xai"})
 			return
 		}
-		authURL, state, userCode, err := mgmt.StartLogin(r.Context(), pool.Provider(prov), strings.TrimSpace(body.Name))
+		label, err := pool.ValidateDisplayName(body.Name)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		authURL, state, userCode, err := mgmt.StartLogin(r.Context(), pool.Provider(prov), label)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
@@ -551,31 +557,26 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			"userCode": userCode,
 		})
 	case "status":
-		state := strings.TrimSpace(body.State)
-		if state == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "state is required"})
-			return
-		}
-		status, account, err := mgmt.LoginStatus(r.Context(), state)
+		status, account, connected, err := s.pool.LoginStatus(r.Context(), body.State)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			code := http.StatusBadGateway
+			if err == pool.ErrLoginState {
+				code = http.StatusBadRequest
+			}
+			writeJSON(w, code, map[string]any{"error": err.Error()})
 			return
 		}
-		lower := strings.ToLower(strings.TrimSpace(status))
-		if lower == "ok" || lower == "completed" || lower == "complete" || lower == "succeeded" {
-			s.pool.TriggerSync()
-			if s.telemetry != nil {
-				s.telemetry.RecordActivity(telemetry.ActivityEvent{
-					Severity: "info",
-					Category: "account",
-					Title:    "Connected subscription account",
-					Detail:   account,
-				})
-			}
+		if connected && s.telemetry != nil {
+			s.telemetry.RecordActivity(telemetry.ActivityEvent{
+				Severity: "info",
+				Category: "account",
+				Title:    "Connected subscription account",
+			})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"status":  status,
-			"account": account,
+			"status":    status,
+			"account":   account,
+			"confirmed": account != "",
 		})
 	case "callback":
 		prov := strings.ToLower(strings.TrimSpace(body.Provider))
@@ -583,19 +584,18 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "valid provider is required"})
 			return
 		}
-		if err := mgmt.SubmitLogin(r.Context(), pool.Provider(prov), strings.TrimSpace(body.State), strings.TrimSpace(body.CallbackURL)); err != nil {
+		if err := mgmt.SubmitLogin(r.Context(), pool.Provider(prov), body.State, body.CallbackURL); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"accepted": true})
 	case "cancel":
-		state := strings.TrimSpace(body.State)
-		if state == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "state is required"})
-			return
-		}
-		if err := mgmt.CancelLogin(r.Context(), state); err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		if err := mgmt.CancelLogin(r.Context(), body.State); err != nil {
+			code := http.StatusBadGateway
+			if err == pool.ErrLoginState {
+				code = http.StatusBadRequest
+			}
+			writeJSON(w, code, map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"accepted": true})
@@ -611,7 +611,7 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err := mgmt.RemoveCredential(r.Context(), target); err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "credential could not be removed"})
 			return
 		}
 		s.pool.RemoveAccount(target)
