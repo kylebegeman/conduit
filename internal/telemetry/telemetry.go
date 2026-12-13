@@ -344,6 +344,13 @@ func (s *Store) RecordActivity(ev ActivityEvent) {
 	}
 }
 
+// TrafficGeneration changes on each append, including when the ring is full.
+func (s *Store) TrafficGeneration() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.trafficGen
+}
+
 // Records returns a newest-first copy of retained request records.
 func (s *Store) Records() []RequestRecord {
 	s.mu.Lock()

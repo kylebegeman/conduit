@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
@@ -51,6 +52,7 @@ type ServerOptions struct {
 // Server serves Conduit's cached operational API (/status, /api/v1/*), dashboard
 // control API (/api/*), live UI override files (/ui/overrides/*), and embedded SPA.
 type Server struct {
+	trafficCache atomic.Pointer[trafficResponse]
 	fc           *config.FileConfig
 	router       *router.Router
 	policies     *policy.Manager
@@ -787,7 +789,23 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type trafficResponse struct {
+	generation uint64
+	compressed []byte
+}
+
 func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {
+	// The records and insights have no clock-dependent fields. Reuse a single
+	// compressed response while idle, never a response from an earlier append.
+	cacheable := !s.demo && s.telemetry != nil && acceptsGzipHeader(r.Header.Get("Accept-Encoding"))
+	var generation uint64
+	if cacheable {
+		generation = s.telemetry.TrafficGeneration()
+		if cached := s.trafficCache.Load(); cached != nil && cached.generation == generation {
+			writeJSONPayload(w, http.StatusOK, cached.compressed, true)
+			return
+		}
+	}
 	var records []telemetry.RequestRecord
 	var insights telemetry.TrafficInsights
 	if s.demo {
@@ -820,7 +838,15 @@ func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {
 	b = append(b, `,"retention":{"maxRecords":`...)
 	b = strconv.AppendInt(b, telemetry.MaxTrafficRecords, 10)
 	b = append(b, "}}\n"...)
-	writeJSONBytesCompressed(w, r, http.StatusOK, b)
+	var remember func([]byte)
+	if cacheable {
+		remember = func(compressed []byte) {
+			if len(compressed) <= maxPooledJSONBuf && generation == s.telemetry.TrafficGeneration() {
+				s.trafficCache.Store(&trafficResponse{generation, bytes.Clone(compressed)})
+			}
+		}
+	}
+	writeCompressed(w, r, http.StatusOK, b, remember)
 	if cap(b) <= maxPooledJSONBuf {
 		*bp = b[:0]
 		trafficBufPool.Put(bp)
@@ -1231,13 +1257,11 @@ func writeJSONCompressed(w http.ResponseWriter, r *http.Request, status int, pay
 }
 
 func writeJSONBytesCompressed(w http.ResponseWriter, r *http.Request, status int, raw []byte) {
-	hdr := w.Header()
-	hdr.Set("Content-Type", "application/json")
-	hdr.Set("Cache-Control", "no-store")
-	hdr.Set("X-Content-Type-Options", "nosniff")
+	writeCompressed(w, r, status, raw, nil)
+}
+
+func writeCompressed(w http.ResponseWriter, r *http.Request, status int, raw []byte, remember func([]byte)) {
 	if len(raw) >= gzipMinJSONBytes && r != nil && acceptsGzipHeader(r.Header.Get("Accept-Encoding")) {
-		hdr.Add("Vary", "Accept-Encoding")
-		hdr.Set("Content-Encoding", "gzip")
 		gzBuf := getPoolBuffer(&gzBufPool, 8<<10)
 		defer putPoolBuffer(&gzBufPool, gzBuf)
 		zw := acquireGzipWriter(gzBuf)
@@ -1245,16 +1269,28 @@ func writeJSONBytesCompressed(w http.ResponseWriter, r *http.Request, status int
 		cerr := zw.Close()
 		releaseGzipWriter(zw)
 		if werr == nil && cerr == nil {
-			hdr.Set("Content-Length", strconv.Itoa(gzBuf.Len()))
-			w.WriteHeader(status)
-			_, _ = w.Write(gzBuf.Bytes())
+			if remember != nil {
+				remember(gzBuf.Bytes())
+			}
+			writeJSONPayload(w, status, gzBuf.Bytes(), true)
 			return
 		}
-		hdr.Del("Content-Encoding")
 	}
-	hdr.Set("Content-Length", strconv.Itoa(len(raw)))
+	writeJSONPayload(w, status, raw, false)
+}
+
+func writeJSONPayload(w http.ResponseWriter, status int, body []byte, compressed bool) {
+	hdr := w.Header()
+	hdr.Set("Content-Type", "application/json")
+	hdr.Set("Cache-Control", "no-store")
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	if compressed {
+		hdr.Add("Vary", "Accept-Encoding")
+		hdr.Set("Content-Encoding", "gzip")
+	}
+	hdr.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(status)
-	_, _ = w.Write(raw)
+	_, _ = w.Write(body)
 }
 
 func acceptsGzipHeader(ae string) bool {
