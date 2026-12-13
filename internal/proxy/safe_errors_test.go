@@ -249,3 +249,47 @@ func TestExternalFailureAccountingPreservesWire(t *testing.T) {
 		}
 	}
 }
+
+type frameCounter struct {
+	*httptest.ResponseRecorder
+	writes, flushes int
+}
+
+func (c *frameCounter) Write(p []byte) (int, error) {
+	c.writes++
+	return c.ResponseRecorder.Write(p)
+}
+func (c *frameCounter) Flush() { c.flushes++; c.ResponseRecorder.Flush() }
+
+func TestStreamFlushesExactlyOncePerEvent(t *testing.T) {
+	data := buildSampleSSEStream(250)
+	for _, passthrough := range []bool{true, false} {
+		src := safeEventStream(iotest.OneByteReader(bytes.NewReader(data)), "responses")
+		src.passthrough = passthrough
+		w := &frameCounter{ResponseRecorder: httptest.NewRecorder()}
+		var usage telemetry.TokenUsage
+		var tier string
+		up, down := streamBodyWithUsage(w, src, &usage, &tier, time.Second, func() {})
+		if up || down || !bytes.Equal(w.Body.Bytes(), data) || w.flushes != 252 || w.writes != 252 {
+			t.Fatalf("passthrough=%v writes=%d flushes=%d upstream=%v downstream=%v", passthrough, w.writes, w.flushes, up, down)
+		}
+		if (!passthrough && !src.result.complete) || usage.InputTokens == nil || *usage.InputTokens != 4200 || tier != "priority" {
+			t.Fatal("lost accounting or completion")
+		}
+	}
+}
+
+func TestPlainDeltaRequiresUnambiguousTextOnly(t *testing.T) {
+	const delta = `{"type":"response.output_text.delta","delta":"café {}","sequence_number":5,"output_index":0,"content_index":0,"item_id":"item","logprobs":[]}`
+	if !plainTextDelta([]byte(delta), "") || plainTextDelta([]byte(delta), "error") {
+		t.Fatal("wrong event classification")
+	}
+	for _, extra := range []string{
+		`"error":{}`, `"status":503`, `"response":{"status":"failed"}`, `"usage":{}`, `"service_tier":"default"`,
+		`"type":"response.failed"`, `"delta":"duplicate"`, `"delta":{}`, `"sequence_number":-1`, `"unknown":false`, `"\u0065rror":{}`,
+	} {
+		if plainTextDelta([]byte(delta[:len(delta)-1]+","+extra+"}"), "response.output_text.delta") {
+			t.Errorf("skipped full decoder with %s", extra)
+		}
+	}
+}

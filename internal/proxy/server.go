@@ -1097,22 +1097,38 @@ func containsASCIIFold(s, lowerNeedle string) bool {
 	return false
 }
 
-// streamBodyWithUsage streams SSE bytes token-by-token with zero buffering while
-// opportunistically extracting numeric usage counters and observed service_tier
-// metadata from "data: {...}" lines.
-// Returns (upstreamAborted, clientClosed).
+// For filtered streams, the scanner has already assembled and inspected
+// each frame. Write it directly instead of splitting it back into lines.
+// Plain readers still need line-by-line usage extraction.
 func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage, observedTier *string, idleTimeout time.Duration, cancel context.CancelFunc) (upstreamAborted, clientClosed bool) {
 	var timer *time.Timer
-	// Embedded SSE frames are already joined and validated by the filter.
-	// Individual lines may only contain fragments of a usage object.
-	filtered, embedded := src.(*safeStreamReader)
-	if embedded {
-		filtered.usage, filtered.observedTier = usage, observedTier
-	}
-	pooled := sseReaderPool.Get().(*ssePooledReader)
 	if idleTimeout > 0 && cancel != nil {
 		timer = time.AfterFunc(idleTimeout, cancel)
 		defer timer.Stop()
+	}
+	if stream, ok := src.(*safeStreamReader); ok {
+		stream.usage, stream.observedTier = usage, observedTier
+		flusher, canFlush := w.(http.Flusher)
+		for {
+			if err := stream.nextFrame(); err != nil {
+				return err != io.EOF, false
+			}
+			if timer != nil {
+				timer.Reset(idleTimeout)
+			}
+			n, err := w.Write(stream.pending)
+			if err != nil || n != len(stream.pending) {
+				return false, true
+			}
+			stream.pending = nil
+			if canFlush {
+				flusher.Flush()
+			}
+		}
+	}
+
+	pooled := sseReaderPool.Get().(*ssePooledReader)
+	if timer != nil {
 		pooled.ir = idleResetReader{src: src, timer: timer, idleTimeout: idleTimeout}
 		pooled.br.Reset(&pooled.ir)
 	} else {
@@ -1145,7 +1161,7 @@ func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.
 		}
 
 		if len(line) > 0 {
-			if !embedded && len(line) > len(sseDataPrefix) && bytes.HasPrefix(line, sseDataPrefix) {
+			if len(line) > len(sseDataPrefix) && bytes.HasPrefix(line, sseDataPrefix) {
 				payload := trimASCIISpace(line[len(sseDataPrefix):])
 				if len(payload) > 0 && payload[0] == '{' {
 					wantTier := observedTier != nil && *observedTier == ""

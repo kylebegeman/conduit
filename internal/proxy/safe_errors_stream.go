@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"strconv"
 
+	"github.com/kylebegeman/conduit/internal/jsonscan"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
 
@@ -37,12 +39,23 @@ func (r *safeStreamReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	if err := r.nextFrame(); err != nil {
+		return 0, err
+	}
+	n := copy(p, r.pending)
+	r.pending = r.pending[n:]
+	return n, nil
+}
+
+// nextFrame keeps the scanner buffer valid until the pending event is
+// consumed, whether through Read or a direct write to the client.
+func (r *safeStreamReader) nextFrame() error {
 	for len(r.pending) == 0 {
 		if !r.scanner.Scan() {
 			if err := r.scanner.Err(); err != nil {
-				return 0, err
+				return err
 			}
-			return 0, io.EOF
+			return io.EOF
 		}
 		// The wire may already be committed as 200 when an error arrives.
 		var result eventResult
@@ -51,9 +64,7 @@ func (r *safeStreamReader) Read(p []byte) (int, error) {
 			r.result = result
 		}
 	}
-	n := copy(p, r.pending)
-	r.pending = r.pending[n:]
-	return n, nil
+	return nil
 }
 
 // Recognize LF, CRLF and bare CR. Resume at the last inspected byte when a
@@ -90,7 +101,44 @@ func (r *safeStreamReader) scanEvent(data []byte, atEOF bool) (int, []byte, erro
 	return 0, nil, nil
 }
 
+// plainTextDelta recognizes only ordinary Responses text chunks. Unknown,
+// escaped, nested or outcome fields always go through the full event decoder.
+func plainTextDelta(data []byte, name string) bool {
+	const kind = "response.output_text.delta"
+	if name != "" && name != kind {
+		return false
+	}
+	var typed, text, other bool
+	ok, _, _ := jsonscan.WalkObject(data, func(key []byte, start, end int) {
+		if other {
+			return
+		}
+		value := data[start:end]
+		switch string(key) {
+		case "type":
+			other = typed || string(value) != `"response.output_text.delta"`
+			typed = true
+		case "delta":
+			other = text || value[0] != '"'
+			text = true
+		case "item_id", "obfuscation":
+			other = value[0] != '"'
+		case "output_index", "content_index", "sequence_number":
+			_, err := strconv.ParseUint(string(value), 10, 64)
+			other = err != nil
+		case "logprobs":
+			other = string(value) != "[]"
+		default:
+			other = true
+		}
+	})
+	return ok && typed && text && !other
+}
+
 func (r *safeStreamReader) inspect(data []byte, name string) (eventResult, []byte) {
+	if r.route == "responses" && plainTextDelta(data, name) {
+		return eventResult{}, nil
+	}
 	var result eventResult
 	var replacement []byte
 	if r.passthrough {
