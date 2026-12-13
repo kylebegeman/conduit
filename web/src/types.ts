@@ -14,6 +14,13 @@ export interface UsageWindow {
   resetsAt: number | null;
 }
 
+export interface SubscriptionWindow extends UsageWindow {
+  id: string;
+  label: string;
+  kind: "session" | "weekly" | "monthly" | "model";
+  startsAt?: number;
+}
+
 export interface ScopedLimit {
   model: string;
   usedPercent: number;
@@ -44,6 +51,7 @@ export interface Usage {
   limitReached?: boolean;
   credits?: CreditInfo | null;
   bankedResets?: number;
+  windows?: SubscriptionWindow[];
   scoped?: ScopedLimit[];
   supportedModels?: string[];
 }
@@ -385,7 +393,11 @@ export interface HistoryPoint {
   provider: Provider;
   at: number;
   sessionUsed?: number;
+  sessionResetsAt?: number | null;
   weeklyUsed?: number;
+  weeklyResetsAt?: number | null;
+  windows?: SubscriptionWindow[];
+  scoped?: ScopedLimit[];
 }
 
 export interface PolicyPreview {

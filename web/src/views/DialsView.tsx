@@ -31,7 +31,7 @@ const turn = (percent: number) => -135 + 2.7 * percent;
 
 function Dial({ cell, showRemaining, entered }: { cell: PoolCell; showRemaining: boolean; entered: boolean }) {
   const weekly = weeklyFigure(cell, showRemaining);
-  const hasSession = Boolean(cell.account.usage?.session) && cell.tone !== "blocked";
+  const hasSession = Boolean(cell.session) && cell.tone !== "blocked";
   const session = shown(cell.sessionLeft, showRemaining);
   const pace = shown(cell.weeklyTimeLeft, showRemaining);
   const arc = (value: number | null) => `${entered && value ? (SWEEP * value) / 100 : 0} 100`;

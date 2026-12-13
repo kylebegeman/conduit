@@ -15,6 +15,8 @@ function scenarioQuery(scenario?: string): string {
   return scenario ? `?scenario=${encodeURIComponent(scenario)}` : "";
 }
 
+export class RevisionConflict extends Error {}
+
 async function parseJSON<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -22,6 +24,7 @@ async function parseJSON<T>(res: Response): Promise<T> {
       data && typeof data === "object" && "error" in data && typeof data.error === "string"
         ? data.error
         : `HTTP ${res.status}`;
+    if (res.status === 409) throw new RevisionConflict(msg);
     throw new Error(msg);
   }
   return data as T;
@@ -42,7 +45,8 @@ export async function fetchLimitsHistory(
   hours = 24,
   scenario?: string,
 ): Promise<HistoryPoint[]> {
-  const q = new URLSearchParams({ account, hours: String(hours) });
+  const q = new URLSearchParams({ hours: String(hours) });
+  if (account) q.set("account", account);
   if (scenario) q.set("scenario", scenario);
   const res = await fetch(`/api/limits/history?${q}`, { cache: "no-store" });
   const out = await parseJSON<{ points: HistoryPoint[] }>(res);
@@ -127,4 +131,30 @@ export function reloadOverrideStylesheets() {
   if (theme) theme.href = `/ui/overrides/theme.css${stamp}`;
   const custom = document.getElementById("conduit-custom-override") as HTMLLinkElement | null;
   if (custom) custom.href = `/ui/overrides/custom.css${stamp}`;
+}
+
+/** Exercise the cached control endpoints T3 reads without triggering quota checks,
+ * sending an inference request, or depending on gateway CORS from this dashboard. */
+export async function checkConnection(scenario?: string) {
+  const signal = AbortSignal.timeout(8_000);
+  async function read<T>(name: string) {
+    const res = await fetch(`/api/v1/${name}${scenarioQuery(scenario)}`, { cache: "no-store", signal });
+    if (!res.ok) throw new Error(`${name} returned HTTP ${res.status}.`);
+    const body = await parseJSON<T & { version: number }>(res);
+    if (body?.version !== 1) throw new Error(`Unexpected ${name} response.`);
+    return body;
+  }
+  const [health, usage, availability] = await Promise.all([
+    read<{ gateway: { draining: boolean }; pool: { enabled: boolean; stale: boolean } }>("health"),
+    read<{ accounts: unknown[] }>("usage"),
+    read<{ models: unknown[] }>("availability"),
+  ]);
+  if (typeof health.gateway?.draining !== "boolean" || typeof health.pool?.enabled !== "boolean" ||
+      !Array.isArray(usage.accounts) || !Array.isArray(availability.models)) {
+    throw new Error("The control API returned incomplete data.");
+  }
+  return {
+    draining: health.gateway.draining, enabled: health.pool.enabled, stale: health.pool.stale,
+    accounts: usage.accounts.length, models: availability.models.length,
+  };
 }

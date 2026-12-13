@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { checkConnection, fetchLimitsHistory, RevisionConflict, saveClients, savePolicy } from "../src/api.ts";
+import { endpoint, loginCommand } from "../src/connection.ts";
+import { clientDiff, draftConflict, editDraft, modelText } from "../src/settings/drafts.ts";
+
+const policy = {
+  version: 1, maxConcurrent: 8, interactiveReserved: 1,
+  clients: {
+    editor: { allowedModels: [], credits: "preserve", maxConcurrent: 0, requestsPerDay: 500, tokensPerDay: 0, maxOutputTokens: 0 },
+  },
+};
+
+test("edits keep their original revision on subsequent polls and changes", () => {
+  for (const [base, field] of [[policy, "maxConcurrent"], [{ intervalSeconds: 90 }, "intervalSeconds"]]) {
+    const saved = { ...base, [field]: 6 };
+    const first = editDraft(null, base, "rev-a", { ...base, [field]: 5 });
+    const edited = editDraft(first, saved, "rev-b", { ...base, [field]: 4 });
+    assert.equal(edited.revision, "rev-a");
+    assert.equal(edited.base, base);
+    assert.equal(edited.value[field], 4);
+    assert.equal(draftConflict(edited, saved, "rev-b"), true);
+    assert.equal(draftConflict(edited, base, "rev-b"), true);
+    assert.equal(draftConflict(edited, saved, "rev-a"), true);
+    assert.equal(draftConflict(edited, structuredClone(base), "rev-a"), false);
+    assert.equal(editDraft(edited, saved, "rev-b", base), null);
+    assert.equal(editDraft(null, saved, "rev-b", saved), null);
+  }
+});
+
+test("raw model text never hides another editor's saved list", () => {
+  assert.equal(modelText("alpha, ", ["alpha"]), "alpha, ");
+  assert.equal(modelText("alpha, ", ["beta", "gamma"]), "beta, gamma");
+  assert.equal(modelText("alpha, ", null), "");
+});
+
+test("client preview describes changed fields, including unlimited and disabled model access", () => {
+  const draft = structuredClone(policy);
+  draft.interactiveReserved = 0;
+  draft.maxConcurrent = 4;
+  Object.assign(draft.clients.editor, {
+    allowedModels: null, credits: "inherit", requestsPerDay: 0, maxConcurrent: 5, tokensPerDay: 100, maxOutputTokens: 50,
+  });
+  assert.deepEqual(clientDiff(policy, structuredClone(policy)), []);
+  const changes = clientDiff(policy, draft);
+  assert.equal(changes.length, 8);
+  assert.deepEqual(changes.find((row) => row.setting.endsWith("Models")), {
+    setting: "editor · Models", before: "No models", after: "Every model",
+  });
+  assert.equal(changes.find((row) => row.setting.endsWith("Paid credits")).after, "Follow routing rules");
+  assert.equal(changes.find((row) => row.setting.endsWith("Requests per day")).after, "Unlimited");
+  assert.equal(changes.find((row) => row.setting.startsWith("Held")).after, "0");
+});
+
+test("both writes send the draft revision and surface HTTP conflicts", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push([url, JSON.parse(init.body).revision]);
+    return Response.json({ error: "changed" }, { status: 409 });
+  });
+  await assert.rejects(saveClients("", policy, "original", "healthy"), RevisionConflict);
+  await assert.rejects(savePolicy("", { intervalSeconds: 100 }, "initial"), RevisionConflict);
+  assert.deepEqual(calls, [["/api/clients?scenario=healthy", "original"], ["/api/policy", "initial"]]);
+});
+
+test("history uses one pooled request, with account-specific history still supported", async (t) => {
+  const urls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    urls.push(url);
+    return Response.json({ points: [] });
+  });
+  await fetchLimitsHistory("", 6, "credits");
+  await fetchLimitsHistory("one.json", 24);
+  assert.deepEqual(urls, ["/api/limits/history?hours=6&scenario=credits", "/api/limits/history?hours=24&account=one.json"]);
+});
+
+test("connection checks read the selected scenario without provider operations", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(init.method ?? "GET", "GET");
+    calls.push(url);
+    return Response.json({ version: 1, gateway: { draining: false }, pool: { enabled: true, stale: false },
+      accounts: [{}, {}], models: [{}] });
+  });
+  const report = await checkConnection("healthy");
+  assert.deepEqual(report, { accounts: 2, models: 1, draining: false, enabled: true, stale: false });
+  assert.deepEqual(calls, ["health", "usage", "availability"].map((name) => `/api/v1/${name}?scenario=healthy`));
+});
+
+test("a rejected or invalid connection check cannot report success", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({}, { status: 403 }));
+  await assert.rejects(checkConnection(), /HTTP 403/);
+  globalThis.fetch.mock.mockImplementation(async () => Response.json({ version: 1 }));
+  await assert.rejects(checkConnection(), /incomplete data/);
+});
+
+test("login recipes use the configured control listener and a routable host", () => {
+  assert.equal(loginCommand("codex", endpoint("127.0.0.1:8318")), "conduit login codex");
+  assert.equal(endpoint("0.0.0.0:8317"), "http://127.0.0.1:8317");
+  assert.equal(endpoint("[::]:8317"), "http://[::1]:8317");
+  assert.equal(loginCommand("antigravity", endpoint("localhost:8443", "https:")),
+    'conduit login antigravity --control "https://localhost:8443"');
+  assert.throws(() => endpoint("file:///etc"));
+});
+
+test("traffic filters retain failover causes on successful requests", async () => {
+  const { requestMatches } = await import("../src/model.ts");
+  const record = { status: "success", failovers: 1, routeAttempts: [
+    { status: "failed", upstream: "pool-a", reason: "rate-limit", httpStatus: 429 },
+    { status: "success", upstream: "pool-b", reason: "none", httpStatus: 200 },
+  ] };
+  for (const query of ["failover", "429", "rate-limit", "pool-a", "pool-b", "success"]) {
+    assert.equal(requestMatches(record, query), true);
+  }
+  assert.equal(requestMatches({ status: "success" }, "failover"), false);
+});

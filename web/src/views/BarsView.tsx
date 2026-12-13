@@ -28,7 +28,7 @@ export function BarsView() {
 
 function Columns({ cell, showRemaining, entered }: { cell: PoolCell; showRemaining: boolean; entered: boolean }) {
   const weekly = weeklyFigure(cell, showRemaining);
-  const hasSession = Boolean(cell.account.usage?.session) && cell.tone !== "blocked";
+  const hasSession = Boolean(cell.session) && cell.tone !== "blocked";
   const session = shown(cell.sessionLeft, showRemaining);
   const height = (value: number | null) => ({ "--cd-bar": `${entered && value ? value : 0}%` }) as CSSProperties;
   return (

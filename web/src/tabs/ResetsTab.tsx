@@ -1,11 +1,12 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { AccountDisc } from "../components/Identity";
 import { Meter } from "../components/Meter";
 import { Figure, RowLine, RowList, useNarrow } from "../components/RowList";
 import { accountTitle, formatUntil, formatWhen, plural } from "../format";
 import { DataTable, type DataColumn } from "../iris/dashboard";
-import { Badge, EmptyState, Icon } from "../iris/react";
+import { Badge, EmptyState, Icon, SegmentedControl } from "../iris/react";
 import { upcomingResets, type UpcomingReset } from "../model";
+import { BankedResets, CapacityTable, useCapacity } from "./Capacity";
 import { useConduit } from "../store";
 
 /** When each window refills, soonest first, with what would go unused. */
@@ -21,11 +22,8 @@ export function ResetsTab() {
     [data.pool.accounts, data.resetWindows, scope, now],
   );
   const expiring = rows.filter((reset) => reset.expiring);
-  const banked = data.pool.accounts.filter(
-    (account) =>
-      (!scope || account.provider === scope) &&
-      ((account.resetCredits?.availableCount ?? 0) > 0 || (account.usage?.bankedResets ?? 0) > 0),
-  );
+  const [view, setView] = useState<"schedule" | "forecast">("schedule");
+  const plan = useCapacity();
 
   const columns: DataColumn<UpcomingReset>[] = [
     {
@@ -57,7 +55,7 @@ export function ResetsTab() {
     },
     {
       id: "unused",
-      label: "Unused at reset",
+      label: "Unused now",
       // The bar always draws what is left here: this column is about what would be lost.
       render: (reset) => (
         <Meter used={100 - reset.unused} showRemaining plain series={reset.kind === "session" ? "session" : "weekly"} />
@@ -79,14 +77,20 @@ export function ResetsTab() {
   return (
     <div className="cd-panel">
       <div className="cd-panel-head">
-        <p>
-          {plural(rows.length, "window")} ahead, soonest first. Anything left when a window resets is lost.
-          {expiring.length
-            ? ` ${plural(expiring.length, "window")} marked "Use it or lose it" ${expiring.length === 1 ? "resets" : "reset"} soon with allowance to spare.`
-            : ""}
-        </p>
+        {view === "forecast" ? (
+          <p>Estimate how long each allowance could last at your planned workload.</p>
+        ) : (
+          <p>
+            {plural(rows.length, "window")} ahead, soonest first. Anything left when a window resets is lost.
+            {expiring.length
+              ? ` ${plural(expiring.length, "window")} marked "Use it or lose it" ${expiring.length === 1 ? "resets" : "reset"} soon with allowance to spare.`
+              : ""}
+          </p>
+        )}
+        <SegmentedControl label="Reset view" fit="content" value={view} onChange={setView}
+          options={[{ value: "schedule", label: "Schedule" }, { value: "forecast", label: "Capacity forecast" }]} />
       </div>
-      {narrow ? (
+      {view === "forecast" ? <CapacityTable plan={plan} /> : narrow ? (
         <RowList label="Upcoming resets" rows={rows} rowKey={(reset) => reset.id} empty={empty}>
           {(reset) => (
             <>
@@ -116,32 +120,7 @@ export function ResetsTab() {
       ) : (
         <DataTable caption="Upcoming resets" columns={columns} rows={rows} rowKey={(reset) => reset.id} empty={empty} />
       )}
-      {banked.length ? (
-        <section className="cd-panel-extra" aria-labelledby="cd-banked-title">
-          <h3 id="cd-banked-title">Banked resets</h3>
-          <p className="cd-subtle">
-            A banked reset refills an account's allowance on demand. Conduit never spends one for you.
-          </p>
-          <ul className="cd-plainlist">
-            {banked.map((account) => {
-              const count = account.resetCredits?.availableCount ?? account.usage?.bankedResets ?? 0;
-              return (
-                <li key={account.id}>
-                  <button type="button" className="cd-rowlink" onClick={() => openAccount(account.id)}>
-                    {accountTitle(account)}
-                  </button>
-                  <span>
-                    {plural(count, "banked reset")}
-                    {account.resetCredits?.nextExpiresAt
-                      ? `, the next expires ${formatWhen(account.resetCredits.nextExpiresAt, now)}`
-                      : ""}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ) : null}
+      <BankedResets plan={plan} />
     </div>
   );
 }

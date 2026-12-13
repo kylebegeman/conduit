@@ -1,3 +1,4 @@
+import type { Forecast, ResetAdvice } from "./capacity";
 import type { AccountStatus, ModelAvailability, Provider, RequestRecord } from "./types";
 
 export type Tone = "ok" | "warn" | "danger" | "accent";
@@ -182,4 +183,35 @@ export function plural(count: number, one: string, many = `${one}s`): string {
 export function sentenceCase(text: string | null | undefined): string {
   const trimmed = (text ?? "").trim();
   return trimmed ? trimmed.charAt(0).toUpperCase() + trimmed.slice(1) : "";
+}
+
+/** Distinguish a missing estimate from an estimate that lasts to the next reset. */
+export function forecastResult(row: Forecast, now: number): string {
+  switch (row.state) {
+    case "unknown":
+      if (row.account.loginRejected || row.account.state === "signed-out") return "Sign in again";
+      if (row.limit && !row.limit.resetsAt) return "Reset time unknown";
+      return "Check usage";
+    case "awaiting-reset": return "Awaiting a new reading";
+    case "insufficient-history": return "Insufficient history";
+    case "flat": return "No usage change";
+    case "exhausted": return "Already exhausted";
+    case "forecast":
+      if (row.exhaustsAt === null) return "Lasts until reset";
+      if (row.exhaustsAt <= now) return "May be exhausted. Check usage";
+      return `Around ${formatWhen(row.exhaustsAt, now)}`;
+  }
+}
+
+export function resetAdviceText(advice: ResetAdvice, now: number): string {
+  const time = formatWhen(advice.at, now);
+  switch (advice.action) {
+    case "refresh": return "Check usage to confirm the weekly allowance and banked balance.";
+    case "verify": return "Confirm the balance and expiry with Codex before using a reset.";
+    case "use": return `Weekly allowance is exhausted until ${time}. Use one now if work is waiting.`;
+    case "consider": return `At the recent pace, weekly allowance runs out around ${time}. Recheck then before using one.`;
+    case "review-expiry": return "Review before expiry. This reset expires before the weekly allowance renews.";
+    case "save": return `Save a reset if work can wait. Weekly allowance renews at ${time}.`;
+    case "hold": return `Hold for now. Weekly allowance renews at ${time}, and there is no reliable pace estimate yet.`;
+  }
 }

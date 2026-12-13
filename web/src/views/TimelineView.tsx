@@ -6,6 +6,7 @@ import { WEEK_MS, type PoolCell } from "../model";
 import { useConduit } from "../store";
 import { ProviderHead, cellStatus, cellSummary, useEntered, usePoolDensity, weeklyFigure } from "./shared";
 
+const monthDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 
 // Past a dozen accounts each provider opens with this many lanes, the next to be burned,
@@ -25,17 +26,20 @@ export function TimelineView() {
   const density = usePoolDensity();
   const [open, setOpen] = useState<readonly string[]>([]);
 
-  // Midnights inside the week ahead, as a position along the track.
+  // Cover the next week, extending the shared axis for longer billing periods.
+  const spanMs = Math.max(WEEK_MS, ...pools.flatMap((pool) => pool.cells.map((cell) => (cell.weeklyResetAt ?? now) - now)));
+  const step = Math.ceil(spanMs / WEEK_MS);
   const days: { at: number; left: number }[] = [];
   const cursor = new Date(now);
   cursor.setHours(24, 0, 0, 0);
-  for (let at = cursor.getTime(); at < now + WEEK_MS; at += 24 * 60 * 60 * 1000) {
-    days.push({ at, left: ((at - now) / WEEK_MS) * 100 });
+  cursor.setDate(cursor.getDate() + step - 1);
+  for (let at = cursor.getTime(); at < now + spanMs; at += step * 24 * 60 * 60 * 1000) {
+    days.push({ at, left: ((at - now) / spanMs) * 100 });
   }
   const dayStops = days.map((day) => day.left);
 
   return (
-    <div className="cd-timeline" role="group" aria-label="When each weekly allowance resets over the next week" data-density={density}>
+    <div className="cd-timeline" role="group" aria-label="When each plan allowance resets" data-density={density}>
       <div className="cd-tl-group cd-tl-axis" aria-hidden="true">
         <span />
         <div className="cd-tl-row">
@@ -44,7 +48,7 @@ export function TimelineView() {
             <span style={{ left: 0 }}>Now</span>
             {days.map((day) => (
               <span key={day.at} style={{ left: `${day.left}%` }}>
-                {weekday.format(day.at)}
+                {(step > 1 ? monthDay : weekday).format(day.at)}
               </span>
             ))}
           </div>
@@ -63,7 +67,7 @@ export function TimelineView() {
             <div className="cd-tl-lanes">
               <ul>
                 {cells.map((cell) => (
-                  <Lane key={cell.account.id} cell={cell} entered={entered} dayStops={dayStops} />
+                  <Lane key={cell.account.id} cell={cell} entered={entered} dayStops={dayStops} spanMs={spanMs} />
                 ))}
               </ul>
               {folds ? (
@@ -99,11 +103,11 @@ function stateCounts(cells: readonly PoolCell[], now: number): string {
   return [...counts].map(([word, count]) => `${count} ${word}`).join(", ");
 }
 
-function Lane({ cell, entered, dayStops }: { cell: PoolCell; entered: boolean; dayStops: number[] }) {
+function Lane({ cell, entered, dayStops, spanMs }: { cell: PoolCell; entered: boolean; dayStops: number[]; spanMs: number }) {
   const { now, layout, openAccount } = useConduit();
   const showRemaining = layout.showRemaining;
   const status = cellStatus(cell, now);
-  const span = cell.weeklyResetAt ? Math.min(100, Math.max(0, ((cell.weeklyResetAt - now) / WEEK_MS) * 100)) : 0;
+  const span = cell.weeklyResetAt ? Math.min(100, Math.max(0, ((cell.weeklyResetAt - now) / spanMs) * 100)) : 0;
   const weekly = weeklyFigure(cell, showRemaining);
   // What the right-hand column says when there is no figure, or the figure is not the point.
   const word = cell.carrying ? "On credits" : cell.tone === "blocked" ? "Signed out" : weekly === null ? "Unknown" : null;
@@ -155,7 +159,7 @@ function Lane({ cell, entered, dayStops }: { cell: PoolCell; entered: boolean; d
               <span className="cd-tl-date">, {formatWhen(cell.weeklyResetAt, now)}</span>
             </>
           ) : (
-            "No weekly window read"
+            "No reset time known"
           )}
         </small>
       </p>

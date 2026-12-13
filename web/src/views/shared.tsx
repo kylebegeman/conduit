@@ -57,10 +57,13 @@ export function usePoolDensity(): Density {
 export function cellSummary(cell: PoolCell, showRemaining: boolean, now: number): string {
   const side = showRemaining ? "left" : "used";
   if (cell.tone === "blocked") return "Signed out. Not usable until you sign in again.";
-  if (cell.weeklyLeft === null) return `${accountState(cell.account).word}. No usage reading yet.`;
-  const parts = [`${formatPercent(shown(cell.weeklyLeft, showRemaining))} of the week ${side}, resets ${formatUntil(cell.weeklyResetAt, now)}`];
-  if (cell.account.usage?.session) {
-    parts.push(`${formatPercent(shown(cell.sessionLeft, showRemaining))} of the 5-hour window ${side}, resets ${formatUntil(cell.sessionResetAt, now)}`);
+  if (cell.weeklyLeft === null) {
+    const reason = cell.account.usage?.scoped?.length ? "See account for model limits." : "No usage reading yet.";
+    return `${accountState(cell.account).word}. ${reason}`;
+  }
+  const parts = [`${formatPercent(shown(cell.weeklyLeft, showRemaining))} of the ${cell.plan?.label ?? "plan"} allowance ${side}, resets ${formatUntil(cell.weeklyResetAt, now)}`];
+  if (cell.session) {
+    parts.push(`${formatPercent(shown(cell.sessionLeft, showRemaining))} of the ${cell.session.label} window ${side}, resets ${formatUntil(cell.sessionResetAt, now)}`);
   }
   return `${cellStatus(cell, now).text}. ${parts.join(". ")}.`;
 }
@@ -117,7 +120,7 @@ export function ProviderHead({ pool, narrow = false }: { pool: ProviderPool; nar
           <strong>
             {figure === null ? "Unknown" : <AnimatedNumber value={figure} format={(value) => `${Math.round(value)}%`} />}
           </strong>
-          <small>{figure === null ? "no reading" : `${side} this week`}</small>
+          <small>{figure === null ? "no reading" : pool.cells.some((cell) => cell.plan && cell.plan.kind !== "weekly") ? `${side} on plan` : `${side} this week`}</small>
         </p>
       ) : null}
     </header>

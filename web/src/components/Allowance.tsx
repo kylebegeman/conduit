@@ -60,6 +60,10 @@ export function Allowance() {
   const narrow = useMediaQuery("(width < 560px)");
   if (pools.length === 0) return null;
   const View = COMPONENTS[layout.view] ?? DialsView;
+  const mixed = pools.some((pool) => pool.cells.some((cell) => cell.plan && cell.plan.kind !== "weekly"));
+  const primary = mixed ? "Plan allowance" : "Weekly";
+  const showSession = pools.some((pool) => pool.cells.some((cell) => cell.session));
+  const showWeek = pools.some((pool) => pool.cells.some((cell) => cell.weeklyTimeLeft !== null));
   const side = layout.showRemaining ? "left" : "used";
   return (
     <section className="cd-allowance" aria-labelledby="cd-allowance-title" data-view={layout.view}>
@@ -69,14 +73,14 @@ export function Allowance() {
           {/* Each view names only what it draws. */}
           <ul className="cd-legend" aria-label="What the colors mean">
             {layout.view === "timeline" ? (
-              <li data-series="span">Weekly, each bar ending at its reset</li>
+              <li data-series="span">{primary}, each bar ending at its reset</li>
             ) : (
               <>
-                <li data-series="weekly">Weekly</li>
-                <li data-series="session">5-hour window</li>
+                <li data-series="weekly">{primary}</li>
+                {showSession ? <li data-series="session">5-hour window</li> : null}
               </>
             )}
-            {layout.view === "dials" ? <li data-series="pace">Time {side} in the week</li> : null}
+            {layout.view === "dials" && showWeek ? <li data-series="pace">Time {side} in the week</li> : null}
           </ul>
         </div>
         <SegmentedControl
