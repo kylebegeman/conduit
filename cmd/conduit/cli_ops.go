@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -775,6 +776,13 @@ func runLogin(args []string) {
 	}
 	origin := strings.TrimRight(*ctrl, "/")
 
+	submit := func(state, callbackURL string) bool {
+		_, status, err := doControlMutation(http.MethodPost, origin, "/api/accounts/connect", map[string]any{
+			"action": "callback", "provider": provider, "state": state, "callbackUrl": callbackURL,
+		})
+		return err == nil && status >= 200 && status < 300
+	}
+
 	// Direct callback submission mode (useful over SSH)
 	if strings.TrimSpace(*callback) != "" {
 		st := strings.TrimSpace(*stateFlag)
@@ -786,17 +794,8 @@ func runLogin(args []string) {
 		if st == "" {
 			fatalf("--state is required when callback URL does not contain a state parameter")
 		}
-		out, status, err := doControlMutation(http.MethodPost, origin, "/api/accounts/connect", map[string]any{
-			"action":      "callback",
-			"provider":    provider,
-			"state":       st,
-			"callbackUrl": strings.TrimSpace(*callback),
-		})
-		if err != nil {
-			fatalf("submit OAuth callback: %v", err)
-		}
-		if status >= 300 {
-			fatalf("%s", extractAPIError(out))
+		if !submit(st, strings.TrimSpace(*callback)) {
+			fatalf("sign-in callback was rejected")
 		}
 		fmt.Println("Submitted OAuth callback. Run `conduit accounts` to confirm connection.")
 		return
@@ -822,6 +821,31 @@ func runLogin(args []string) {
 		fatalf("invalid login start response from control server")
 	}
 
+	redirect, ok := pool.LoginRedirect(pool.Provider(provider), started.AuthURL, started.State)
+	if !ok {
+		fatalf("invalid sign-in address or state")
+	}
+	if redirect != "" {
+		// The SDK's web UI forwarder binds every interface. Receive the
+		// browser redirect on this machine's loopback interface instead.
+		u, _ := url.Parse(redirect)
+		ln, err := net.Listen("tcp4", "127.0.0.1:"+u.Port())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Local callback port unavailable. Paste the redirected URL here to finish sign-in.")
+		} else {
+			srv := &http.Server{
+				Handler: pool.LoginCallbackHandler(redirect, started.State, func(callbackURL string) bool {
+					return submit(started.State, callbackURL)
+				}),
+				ReadHeaderTimeout: 5 * time.Second,
+				IdleTimeout:       5 * time.Second,
+				MaxHeaderBytes:    16 << 10,
+			}
+			defer srv.Close()
+			go func() { _ = srv.Serve(ln) }()
+		}
+	}
+
 	fmt.Printf("Open this URL to sign in with %s:\n  %s\n", provider, started.AuthURL)
 	if started.UserCode != "" {
 		fmt.Printf("Device code: %s\n", started.UserCode)
@@ -829,7 +853,25 @@ func runLogin(args []string) {
 	if !*noOpen {
 		openBrowser(started.AuthURL)
 	}
-	fmt.Println("Waiting for sign-in (or paste a localhost callback URL and press Enter; Ctrl+C to cancel)...")
+	if provider == string(pool.ProviderXAI) {
+		fmt.Println("Waiting for device sign-in. Press Ctrl+C to cancel.")
+	} else {
+		fmt.Println("Waiting for sign-in. You can paste the localhost callback URL here or press Ctrl+C to cancel.")
+		go func() {
+			scanner := bufio.NewScanner(os.Stdin)
+			for scanner.Scan() {
+				line := strings.TrimSpace(scanner.Text())
+				if line == "" {
+					continue
+				}
+				if submit(started.State, line) {
+					fmt.Println("Callback accepted. Finalizing sign-in...")
+					return
+				}
+				fmt.Fprintln(os.Stderr, "conduit: callback rejected")
+			}
+		}()
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -838,28 +880,6 @@ func runLogin(args []string) {
 		ctx, cancel = context.WithTimeout(ctx, *timeout)
 		defer cancel()
 	}
-
-	// Listen for an optional pasted localhost callback URL on stdin.
-	go func() {
-		scanner := bufio.NewScanner(os.Stdin)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
-				continue
-			}
-			cbOut, cbStatus, cbErr := doControlMutation(http.MethodPost, origin, "/api/accounts/connect", map[string]any{
-				"action":      "callback",
-				"provider":    provider,
-				"state":       started.State,
-				"callbackUrl": line,
-			})
-			if cbErr != nil || cbStatus >= 300 {
-				fmt.Fprintf(os.Stderr, "conduit: callback rejected: %s\n", firstNonEmpty(extractAPIError(cbOut), fmt.Sprint(cbErr)))
-			} else {
-				fmt.Println("Callback accepted; finalizing...")
-			}
-		}
-	}()
 
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -876,6 +896,9 @@ func runLogin(args []string) {
 				"action": "status",
 				"state":  started.State,
 			})
+			if stStatus == http.StatusBadRequest {
+				fatalf("invalid or expired sign-in state")
+			}
 			if stErr != nil || stStatus >= 300 {
 				continue
 			}
@@ -887,8 +910,11 @@ func runLogin(args []string) {
 				continue
 			}
 			switch strings.ToLower(strings.TrimSpace(stResp.Status)) {
-			case "ok", "completed", "complete", "succeeded":
-				fmt.Printf("Connected %s account: %s\n", provider, firstNonEmpty(stResp.Account, "ok"))
+			case "ok", "completed", "complete", "succeeded", "unconfirmed":
+				if stResp.Account == "" || stResp.Status == "unconfirmed" {
+					fatalf("sign-in finished but the saved account could not be confirmed. Check `conduit accounts`")
+				}
+				fmt.Printf("Connected %s account: %s\n", provider, stResp.Account)
 				return
 			case "failed", "error", "canceled", "cancelled", "expired":
 				fatalf("sign-in ended with status %q", stResp.Status)
