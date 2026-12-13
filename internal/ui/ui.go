@@ -213,6 +213,12 @@ func (m *Manager) SaveOverrides(layout *LayoutConfig, themeCSS, customCSS *strin
 	if m.overridesDir == "" {
 		return m.LoadOverrides(), errors.New("UI overrides directory is not configured (running in ephemeral mode)")
 	}
+	if themeCSS != nil && len(*themeCSS) > maxOverrideBytes {
+		return m.LoadOverrides(), errors.New("theme.css exceeds 256 KiB limit")
+	}
+	if customCSS != nil && len(*customCSS) > maxOverrideBytes {
+		return m.LoadOverrides(), errors.New("custom.css exceeds 256 KiB limit")
+	}
 	if err := os.MkdirAll(m.overridesDir, 0o700); err != nil {
 		return m.LoadOverrides(), err
 	}
@@ -233,18 +239,12 @@ func (m *Manager) SaveOverrides(layout *LayoutConfig, themeCSS, customCSS *strin
 		invalidate()
 	}
 	if themeCSS != nil {
-		if len(*themeCSS) > maxOverrideBytes {
-			return m.LoadOverrides(), errors.New("theme.css exceeds 256 KiB limit")
-		}
 		if err := writeAtomic(m.themePath, []byte(*themeCSS)); err != nil {
 			return m.LoadOverrides(), err
 		}
 		invalidate()
 	}
 	if customCSS != nil {
-		if len(*customCSS) > maxOverrideBytes {
-			return m.LoadOverrides(), errors.New("custom.css exceeds 256 KiB limit")
-		}
 		if err := writeAtomic(m.customPath, []byte(*customCSS)); err != nil {
 			return m.LoadOverrides(), err
 		}

@@ -261,3 +261,23 @@ func TestServeStaticGzipAndHeadParity(t *testing.T) {
 		t.Fatalf("HEAD status=%d len=%d ce=%q", headRec.Code, headRec.Body.Len(), headRec.Header().Get("Content-Encoding"))
 	}
 }
+
+func TestOverrideSizeValidationPrecedesAllWrites(t *testing.T) {
+	m := NewManager(t.TempDir())
+	original := DefaultLayout()
+	original.Title = "Original"
+	css := "body {}"
+	if _, err := m.SaveOverrides(&original, &css, &css); err != nil {
+		t.Fatal(err)
+	}
+	next := DefaultLayout()
+	updated := "html {}"
+	oversize := strings.Repeat(" ", maxOverrideBytes+1)
+	if _, err := m.SaveOverrides(&next, &updated, &oversize); err == nil {
+		t.Fatal("accepted oversize CSS")
+	}
+	got := NewManager(m.overridesDir).LoadOverrides()
+	if got.Layout.Title != original.Title || got.ThemeCSS != css || got.CustomCSS != css {
+		t.Fatal("validation failure applied part of the change")
+	}
+}
