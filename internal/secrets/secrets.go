@@ -203,14 +203,17 @@ func readSecretFile(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("stat secret file %q: %w", path, err)
 	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("secret file %q must be a regular file", path)
+	if !privateSecretFile(info) {
+		return "", fmt.Errorf("secret file %q must be a private regular file", path)
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("open secret file %q: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) || !privateSecretFile(opened) {
+		return "", errors.New("secret file changed while opening")
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxSecretBytes+1))
 	if err != nil {
 		return "", fmt.Errorf("read secret file %q: %w", path, err)
@@ -223,6 +226,10 @@ func readSecretFile(path string) (string, error) {
 		return "", fmt.Errorf("secret file %q is empty", path)
 	}
 	return val, nil
+}
+
+func privateSecretFile(info os.FileInfo) bool {
+	return info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode().Perm()&0077 == 0)
 }
 
 func readCredentialsDir(name string) (string, error) {

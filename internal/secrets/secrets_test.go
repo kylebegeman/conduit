@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -90,5 +91,40 @@ func TestGenerateHexKeyAndHashing(t *testing.T) {
 	}
 	if EqualDigest(HashKey(k1), HashKey(k2)) {
 		t.Fatal("EqualDigest returned true for different keys")
+	}
+}
+
+func TestFileReferenceRequiresPrivateRegularFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows uses ACLs instead of POSIX permission bits")
+	}
+	path := filepath.Join(t.TempDir(), "fixture")
+	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []os.FileMode{0640, 0604, 0620, 0400, 0600} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		got, err := Resolve(t.Context(), "file:"+path)
+		if mode&0077 != 0 {
+			if err == nil || got != "" {
+				t.Errorf("accepted shared secret file with mode %o", mode)
+			}
+		} else if err != nil || got != "fixture" {
+			t.Errorf("private mode %o: %v", mode, err)
+		}
+	}
+	if err := os.Symlink(path, path+".link"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(t.Context(), "file:"+path+".link"); err == nil {
+		t.Fatal("accepted symlink")
+	}
+	if err := os.WriteFile(path, make([]byte, maxSecretBytes+1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(t.Context(), "file:"+path); err == nil {
+		t.Fatal("accepted oversized file")
 	}
 }
