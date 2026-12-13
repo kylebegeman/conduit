@@ -396,6 +396,9 @@ func runServe(args []string) {
 			if embedded != nil {
 				embedded.BindPool(poolCtrl)
 			}
+			if fc.Notifications.Desktop {
+				poolCtrl.EnableDesktopAlerts()
+			}
 			go poolCtrl.Run(ctx)
 			logger.Info("pool burn-order controller started", "upstream", name, "interval_sec", ps.IntervalSeconds)
 			break

@@ -35,6 +35,7 @@ type WatchCompletion struct {
 // AccountMetadata stores non-secret local labels and model recovery watches in
 // state/account-metadata.json.
 type AccountMetadata struct {
+	Recoveries   []RecoveryNotice  `json:"recoveries,omitempty"`
 	Version      int               `json:"version"`
 	DisplayNames map[string]string `json:"displayNames"`
 	Watches      []ModelWatch      `json:"watches"`
@@ -479,6 +480,7 @@ func (c *Controller) AddWatch(model string, allowCredits bool, note string) (Mod
 		Note:         strings.TrimSpace(note),
 		AllowCredits: allowCredits,
 	}
+	c.pruneRecoveriesLocked(now, w.Model)
 	c.metadata.Watches = append(c.metadata.Watches, w)
 	c.persistMetadataLocked()
 	return w, nil
@@ -527,6 +529,9 @@ func (c *Controller) evaluateWatchesLocked(accounts []AccountStatus, now time.Ti
 		}
 		ready := m.State == "available" || (w.AllowCredits && m.State == "restricted")
 		if ready {
+			if c.desktopAlerts {
+				c.rememberRecoveryLocked(w, now)
+			}
 			completed = append(completed, WatchCompletion{
 				Model:          w.Model,
 				State:          m.State,
@@ -567,4 +572,56 @@ func (c *Controller) RemoveAccount(name string) {
 	c.persistRuntimeLocked()
 	c.mu.Unlock()
 	c.TriggerSync()
+}
+
+// RecoveryNotice holds only the information needed to recheck a confirmed
+// recovery after a restart. The user's watch note and account are omitted.
+type RecoveryNotice struct {
+	Model        string `json:"model"`
+	At           int64  `json:"at"`
+	AllowCredits bool   `json:"allowCredits,omitempty"`
+}
+
+func (c *Controller) EnableDesktopAlerts() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.desktopAlerts = true
+}
+
+func (c *Controller) rememberRecoveryLocked(w ModelWatch, now time.Time) {
+	c.pruneRecoveriesLocked(now, w.Model)
+	if len(c.metadata.Recoveries) >= 256 {
+		c.metadata.Recoveries = c.metadata.Recoveries[len(c.metadata.Recoveries)-255:]
+	}
+	c.metadata.Recoveries = append(c.metadata.Recoveries, RecoveryNotice{Model: w.Model, At: now.UnixMilli(), AllowCredits: w.AllowCredits})
+}
+
+func (c *Controller) pruneRecoveriesLocked(now time.Time, replace string) {
+	keep := c.metadata.Recoveries[:0]
+	for _, v := range c.metadata.Recoveries {
+		if v.Model != "" && v.Model != replace && v.At <= now.UnixMilli() && v.At > now.Add(-StaleUsageMaxAge).UnixMilli() {
+			keep = append(keep, v)
+		}
+	}
+	c.metadata.Recoveries = keep
+}
+
+// RecentRecoveries bridges the gap between controller passes and desktop
+// polls, including watches added and completed between consecutive polls.
+func (c *Controller) RecentRecoveries() []ModelWatch {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.desktopAlerts {
+		return nil
+	}
+	before := len(c.metadata.Recoveries)
+	c.pruneRecoveriesLocked(c.nowFn(), "")
+	if len(c.metadata.Recoveries) != before {
+		c.persistMetadataLocked()
+	}
+	out := make([]ModelWatch, 0, len(c.metadata.Recoveries))
+	for _, v := range c.metadata.Recoveries {
+		out = append(out, ModelWatch{Model: v.Model, CreatedAt: time.UnixMilli(v.At).UTC().Truncate(time.Second).Format(time.RFC3339), AllowCredits: v.AllowCredits})
+	}
+	return out
 }

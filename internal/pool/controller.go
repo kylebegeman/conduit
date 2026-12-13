@@ -83,6 +83,7 @@ type Controller struct {
 	// metadata stores friendly account display names and one-shot model watches.
 	metadata       AccountMetadata
 	watchCompleted func(WatchCompletion)
+	desktopAlerts  bool
 }
 
 // NewController initializes a pool controller backed by stateDir.

@@ -92,6 +92,7 @@ func TestSettingsNamesAndWatchesSurviveRestart(t *testing.T) {
 	}
 
 	// Now allowance recovers -> watch fires once and clears.
+	c2.EnableDesktopAlerts()
 	var fired []WatchCompletion
 	c2.OnWatchCompleted(func(wc WatchCompletion) {
 		fired = append(fired, wc)
@@ -105,6 +106,19 @@ func TestSettingsNamesAndWatchesSurviveRestart(t *testing.T) {
 	}
 	if len(c2.Watches()) != 0 {
 		t.Fatalf("completed watch should be removed, remaining: %+v", c2.Watches())
+	}
+	restart := NewController(mgmt, DefaultPolicySettings(), stateDir, false, nil, func() time.Time { return now.Add(3 * time.Minute) })
+	if len(restart.RecentRecoveries()) != 0 {
+		t.Fatal("notification history available without opt-in")
+	}
+	restart.EnableDesktopAlerts()
+	if pending := restart.RecentRecoveries(); len(pending) != 1 || pending[0].Model != "gpt-6-astra" || pending[0].Note != "" {
+		t.Fatal("completion was lost between polls")
+	}
+	later := NewController(mgmt, DefaultPolicySettings(), stateDir, false, nil, func() time.Time { return now.Add(time.Hour) })
+	later.EnableDesktopAlerts()
+	if len(later.RecentRecoveries()) != 0 {
+		t.Fatal("expired watch replayed")
 	}
 	if c2.Snapshot().Accounts[0].DisplayName != "Work Codex" {
 		t.Fatalf("displayName lost after RunPass: %+v", c2.Snapshot().Accounts[0])
@@ -450,5 +464,23 @@ func TestHistoryRingWraparoundRetentionAndDirtyPersistence(t *testing.T) {
 	both := ctrl2.History("", 2)
 	if len(both) != 2 {
 		t.Fatalf("expected 2 points after backward clock jump, got %d", len(both))
+	}
+}
+
+func TestSettingsPersistenceFailureLeavesPreviousPolicy(t *testing.T) {
+	dir := t.TempDir()
+	c := NewController(nil, DefaultPolicySettings(), dir, false, nil, nil)
+	snap := c.Snapshot()
+	if err := os.MkdirAll(filepath.Join(dir, "state", "settings.json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	candidate := snap.Settings
+	candidate.ClaudeRequireExtraUsageDisabled = false
+	if _, err := c.UpdateSettings(candidate, snap.SettingsRevision); err == nil {
+		t.Fatal("settings save unexpectedly succeeded")
+	}
+	after := c.Snapshot()
+	if after.SettingsRevision != snap.SettingsRevision || !after.Settings.ClaudeRequireExtraUsageDisabled {
+		t.Fatal("policy changed on failed save")
 	}
 }

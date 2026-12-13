@@ -32,9 +32,8 @@ func Run(ctx context.Context, ctrl *pool.Controller, stateDir string, logger *sl
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		// Read watches first so a pass completing between reads cannot pair a
-		// removed watch with a pre-recovery snapshot.
-		watches := ctrl.Watches()
+		// Read completed watches first, then confirm availability on the latest snapshot.
+		watches := ctrl.RecentRecoveries()
 		m.poll(ctx, ctrl.Snapshot(), watches, time.Now())
 		select {
 		case <-ctx.Done():
