@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // ModelWatch is a one-shot watch that notifies once a currently unavailable or
@@ -87,8 +88,8 @@ func ValidateDisplayName(name string) (string, error) {
 	if len([]rune(trimmed)) > 60 {
 		return "", errors.New("friendly name must be 60 characters or fewer")
 	}
-	for _, r := range trimmed {
-		if r < 32 || r == 127 {
+	for _, r := range name {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return "", errors.New("friendly name cannot contain control characters")
 		}
 	}

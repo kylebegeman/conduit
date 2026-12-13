@@ -580,3 +580,14 @@ func TestReplaySnapshotRequiresDistinctAccountNames(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountLabelValidationMatchesImportedLabels(t *testing.T) {
+	for _, label := range []string{"Work\u0085Profile", "Work\u2066Profile", "\tWork"} {
+		if _, err := ValidateDisplayName(label); err == nil {
+			t.Error("accepted a control character in a display name")
+		}
+	}
+	if got, err := ValidateDisplayName("  Équipe  "); err != nil || got != "Équipe" {
+		t.Fatal("valid label rejected")
+	}
+}

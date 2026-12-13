@@ -160,9 +160,7 @@ func (p *plan) metadata(raw []byte) error {
 	enrollment := false
 	for name, account := range src.Accounts {
 		var label string
-		if !validName(name) || json.Unmarshal(account.Label, &label) != nil || strings.ContainsFunc(label, func(r rune) bool {
-			return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
-		}) {
+		if !validName(name) || json.Unmarshal(account.Label, &label) != nil {
 			return errInvalid
 		}
 		clean, err := pool.ValidateDisplayName(label)
