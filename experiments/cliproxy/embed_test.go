@@ -1,4 +1,4 @@
-// This nested module deliberately keeps the SDK out of the shipped gateway.
+// This nested module characterizes the SDK independently of the production gateway.
 package cliproxy_test
 
 import (
@@ -288,6 +288,7 @@ func TestEmbeddedGateway(t *testing.T) {
 		UpstreamURL:    engine + "/v1",
 		UpstreamAPIKey: engineKey,
 		ClientAPIKey:   callerKey,
+		MaxBodyBytes:   32 << 20, // Match the subscription starter for the 17 MiB histories.
 	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)

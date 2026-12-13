@@ -131,3 +131,17 @@ func TestSocketCumulativeUsageAndFailedTurns(t *testing.T) {
 		t.Fatalf("incorrect charge %+v", got)
 	}
 }
+
+func TestSocketRespectsListenerAndClientLimits(t *testing.T) {
+	for _, tc := range []struct{ listener, client, want int64 }{
+		{32 << 20, 8 << 20, 8 << 20},
+		{8 << 20, 32 << 20, 8 << 20},
+		{64 << 20, 64 << 20, 32 << 20},
+		{32 << 20, 0, 32 << 20},
+	} {
+		s := &Server{maxBodyBytes: tc.listener}
+		if got := s.socketReadLimit(&policy.Client{MaxBodyBytes: tc.client}); got != tc.want {
+			t.Fatalf("limits %+v: got %d", tc, got)
+		}
+	}
+}

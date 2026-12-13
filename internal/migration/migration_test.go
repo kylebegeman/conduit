@@ -161,6 +161,9 @@ func TestStageRestartAndRollback(t *testing.T) {
 	fc, err := config.LoadFile(filepath.Join(opts.Stage, "config.yaml"))
 	check(t, err)
 	up := fc.Upstreams["pool"]
+	if fc.Listeners.Local.MaxBodyBytes != 32<<20 {
+		t.Fatal("staged gateway must accept large Responses histories like the subscription starter")
+	}
 	if !up.Embedded || up.AuthDir != filepath.Join(fc.StateDir, "accounts") || !fc.Listeners.Local.RequireAuth ||
 		fc.Listeners.Local.DefaultClient != "" || up.PoolController.CreditModels == nil || len(*up.PoolController.CreditModels) != 0 ||
 		!up.PoolController.RequireClaudeExtraUsageDisabled() || up.PoolController.ResetWindowAlerts() {

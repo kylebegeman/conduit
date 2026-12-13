@@ -176,7 +176,7 @@ func (p *plan) configure(dir string) error {
 	s := p.settings
 	p.cfg.Version = 1
 	p.cfg.StateDir = dir
-	p.cfg.Listeners.Local = config.LocalListenerConfig{Addr: "127.0.0.1:18317", RequireAuth: true, MaxBodyBytes: 8 << 20}
+	p.cfg.Listeners.Local = config.LocalListenerConfig{Addr: "127.0.0.1:18317", RequireAuth: true, MaxBodyBytes: 32 << 20}
 	p.cfg.Listeners.Control.Addr = "127.0.0.1:18318"
 	p.cfg.Upstreams = map[string]config.UpstreamConfig{"pool": {
 		Kind: "cliproxyapi", Embedded: true, AuthDir: filepath.Join(dir, "accounts"),
