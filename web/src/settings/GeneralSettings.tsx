@@ -8,7 +8,7 @@ import type { LayoutConfig } from "../types";
 
 /** How the dashboard looks, its accent color and which tabs it shows. Every change saves as it is made. */
 export function GeneralSettings() {
-  const { layout, saveLayout } = useConduit();
+  const { data, layout, saveLayout } = useConduit();
   const set = (patch: Partial<LayoutConfig>) => void saveLayout({ ...layout, ...patch });
   const title = useDraft(layout.title, "");
   useUnsavedChanges(title.dirty, false);
@@ -37,7 +37,7 @@ export function GeneralSettings() {
 
   return (
     <>
-      <SettingsSection title="Appearance" description="Saved with Conduit, so every browser on this machine matches.">
+      <SettingsSection title="Appearance" description={data.readOnly ? "Appearance changes last until you reload this page." : "Saved with Conduit, so every browser on this machine matches."}>
         <SettingsRow
           title="Theme"
           description="Follows the system until you choose. The button in the top bar swaps light and dark."

@@ -36,7 +36,7 @@ export function RoutingNotice() {
           ))}
         </ul>
       </div>
-      <Button
+      {!data.readOnly && <Button
         size="sm"
         variant="outline"
         pending={leaving}
@@ -48,7 +48,7 @@ export function RoutingNotice() {
         }}
       >
         {overrides.length > 1 ? "Back to automatic for everything" : "Back to automatic"}
-      </Button>
+      </Button>}
     </section>
   );
 }

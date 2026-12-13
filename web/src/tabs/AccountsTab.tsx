@@ -94,7 +94,7 @@ export function AccountsTab() {
   // the pin instead, and a paused row resumes.
   const steer = (row: Row) => {
     const account = row.account;
-    if (row.tone === "blocked") return null;
+    if (data.readOnly || row.tone === "blocked") return null;
     const provider = providerLabel(account.provider);
     const alone = (providerCounts.get(account.provider) ?? 1) < 2;
     const pin = (
@@ -200,7 +200,7 @@ export function AccountsTab() {
           <span className="cd-subtle">Unknown</span>
         ),
     },
-    { id: "steer", label: "Routing", render: steer },
+    ...(data.readOnly ? [] : [{ id: "steer", label: "Routing", render: steer }]),
   ];
 
   return (

@@ -25,7 +25,7 @@ export function AccountRouting({ account }: { account: AccountStatus }) {
   const canEndAtReset = resetAt !== null && resetAt > now && limitsFor(account.usage).some((limit) => limit.kind === "weekly");
   // Only Codex accounts carry credits that Conduit guards.
   const hasCredits = account.provider === "codex";
-  const until = manual?.until ? ` It ends ${formatUntil(Date.parse(manual.until), now)}.` : " It stays until you turn it off.";
+  const until = manual?.until ? ` It ends ${formatUntil(Date.parse(manual.until), now)}.` : " It has no end time.";
 
   const run = async (key: string, request: OverrideRequest) => {
     setBusy(key);
@@ -34,15 +34,11 @@ export function AccountRouting({ account }: { account: AccountStatus }) {
   };
   const duration = (): Pick<OverrideRequest, "minutes" | "untilReset"> =>
     lasts === "hour" ? { minutes: 60 } : lasts === "reset" && canEndAtReset ? { untilReset: true } : {};
-  // Changing the credits switch on a live pin keeps the time the pin has left.
-  const timeLeft = (): Pick<OverrideRequest, "minutes"> =>
-    manual?.until ? { minutes: Math.max(1, Math.ceil((Date.parse(manual.until) - Date.now()) / 60000)) } : {};
-
   const creditsSwitch = (checked: boolean, onChange: (next: boolean) => void) => (
     <div className="cd-routing-credits">
       {/* The switch names itself to assistive technology; the words beside it are for the eye. */}
       <div className="cd-routing-switch">
-        <Switch label="Allow credits on every model" checked={checked} onCheckedChange={onChange} />
+        <Switch label="Allow credits on every model" checked={checked} disabled={data.readOnly || !!busy} onCheckedChange={onChange} />
         <span aria-hidden="true">Allow credits on every model</span>
       </div>
       <p className="cd-subtle">
@@ -63,25 +59,25 @@ export function AccountRouting({ account }: { account: AccountStatus }) {
           </p>
           {hasCredits
             ? creditsSwitch(Boolean(manual.allowCredits), (next) =>
-                void run("credits", { op: "pin", account: account.id, allowCredits: next, ...timeLeft() }),
+                void run("credits", { op: "credits", account: account.id, allowCredits: next, expectedUntil: manual.until }),
               )
             : null}
-          <div className="cd-routing-actions">
+          {!data.readOnly && <div className="cd-routing-actions">
             <Button variant="primary" pending={busy === "unpin"} pendingLabel="Going back" onClick={() => void run("unpin", { op: "unpin", provider: account.provider })}>
               Back to automatic for {provider}
             </Button>
-          </div>
+          </div>}
         </>
       ) : manual?.kind === "paused" ? (
         <>
           <p className="cd-routing-say">
             <strong>Paused.</strong> Conduit sends this account nothing.{until}
           </p>
-          <div className="cd-routing-actions">
+          {!data.readOnly && <div className="cd-routing-actions">
             <Button variant="primary" pending={busy === "resume"} pendingLabel="Resuming" onClick={() => void run("resume", { op: "resume", account: account.id })}>
               Resume
             </Button>
-          </div>
+          </div>}
         </>
       ) : manual?.kind === "sidelined" ? (
         <>
@@ -89,15 +85,17 @@ export function AccountRouting({ account }: { account: AccountStatus }) {
             <strong>Set aside.</strong> {provider} is using only{" "}
             {accountShortName(findAccount(data, manual.by) ?? { name: manual.by ?? "another account", provider: account.provider })}.{until}
           </p>
-          <div className="cd-routing-actions">
+          {!data.readOnly && <div className="cd-routing-actions">
             <Button variant="primary" pending={busy === "unpin"} pendingLabel="Going back" onClick={() => void run("unpin", { op: "unpin", provider: account.provider })}>
               Back to automatic for {provider}
             </Button>
             <Button variant="outline" pending={busy === "pin"} pendingLabel="Switching" onClick={() => void run("pin", { op: "pin", account: account.id })}>
               Pin this account instead
             </Button>
-          </div>
+          </div>}
         </>
+      ) : data.readOnly ? (
+        <p className="cd-routing-say">Conduit picks this account by its place in the burn order.</p>
       ) : (
         <>
           <p className="cd-routing-say">

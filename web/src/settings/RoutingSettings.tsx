@@ -29,7 +29,7 @@ export function RoutingSettings() {
   };
 
   async function run(kind: "preview" | "save") {
-    if (conflict || busy || !dirty || !editor.revision) return;
+    if (data.readOnly || conflict || busy || !dirty || !editor.revision) return;
     setBusy(kind);
     try {
       if (kind === "preview") {
@@ -58,7 +58,7 @@ export function RoutingSettings() {
 
   return (
     <>
-      <fieldset disabled={!!busy} className="cd-draft">
+      <fieldset disabled={data.readOnly || !!busy} className="cd-draft">
         <SettingsSection
           title="Manual routing"
           description="Conduit sets the burn order itself. To overrule it for a while, open an account and pin it (so its provider uses no other account) or pause it, or use the Routing column in the Accounts tab."
@@ -180,11 +180,15 @@ export function RoutingSettings() {
         </SettingsSection>
 
         <SettingsSection title="Applying the order">
-          <SettingsRow
-            title="Dry run"
-            description="Show the proposed burn order without applying it to the pool."
-            control={<Switch label="Dry run" checked={draft.dryRun} onCheckedChange={(dryRun) => patch({ dryRun })} />}
-          />
+          {data.upstreams.some((up) => up.origin === "embedded") ? (
+            <SettingsRow title="Embedded routing" description="Conduit applies saved rules directly when it selects an account. Preview changes before saving." />
+          ) : (
+            <SettingsRow
+              title="Dry run"
+              description="Show the proposed burn order without applying it to the pool."
+              control={<Switch label="Dry run" checked={draft.dryRun} onCheckedChange={(dryRun) => patch({ dryRun })} />}
+            />
+          )}
         </SettingsSection>
       </fieldset>
 
@@ -220,10 +224,10 @@ export function RoutingSettings() {
           actions={
             <>
               <Button disabled={!!busy} onClick={discard}>Discard</Button>
-              <Button variant="outline" disabled={conflict || !editor.revision || busy === "save"} pending={busy === "preview"} pendingLabel="Previewing" onClick={() => void run("preview")}>
+              <Button variant="outline" disabled={data.readOnly || conflict || !editor.revision || busy === "save"} pending={busy === "preview"} pendingLabel="Previewing" onClick={() => void run("preview")}>
                 Preview
               </Button>
-              <Button variant="primary" disabled={conflict || !editor.revision || busy === "preview"} pending={busy === "save"} pendingLabel="Saving" onClick={() => void run("save")}>
+              <Button variant="primary" disabled={data.readOnly || conflict || !editor.revision || busy === "preview"} pending={busy === "save"} pendingLabel="Saving" onClick={() => void run("save")}>
                 Save
               </Button>
             </>

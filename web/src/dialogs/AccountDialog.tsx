@@ -134,13 +134,15 @@ function AccountDetail({ account }: { account: AccountStatus }) {
           tone="danger"
           role="status"
           icon={<Icon name="triangle-alert" size={16} />}
-          action={
+          action={data.readOnly ? undefined :
             <Button size="sm" variant="outline" pending={rechecking} pendingLabel="Rechecking" onClick={() => void recheck()}>
               Recheck sign-in
             </Button>
           }
         >
-          Sign in again with <code className="cd-code">{loginCommand(account.provider, endpoint(data.controlAddr, location.protocol))}</code> on the Conduit host, then recheck.
+          {data.readOnly ? "Sign in again from a writable control listener on the Conduit host." : (
+            <>Sign in again with <code className="cd-code">{loginCommand(account.provider, endpoint(data.controlAddr, location.protocol))}</code> on the Conduit host, then recheck.</>
+          )}
           {data.demo ? " Sign-in is disabled in the demo." : data.upstreams.some((up) => up.kind === "cliproxyapi" && up.origin !== "embedded")
             ? " You can also sign in through your external CLIProxyAPI service." : ""}
         </Notice>

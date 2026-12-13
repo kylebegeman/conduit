@@ -622,6 +622,7 @@ type dashboardResponse struct {
 }
 
 type dashboardLiveHeader struct {
+	ReadOnly     bool                       `json:"readOnly"`
 	Service      string                     `json:"service"`
 	Version      string                     `json:"version"`
 	Demo         bool                       `json:"demo"`
@@ -755,6 +756,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		Service:      s.serviceName,
 		Version:      proxy.Version,
 		Demo:         false,
+		ReadOnly:     s.fc != nil && s.fc.Listeners.Control.ReadOnly,
 		CSRFToken:    s.csrfToken,
 		EvaluatedAt:  nowISO,
 		GatewayAddr:  gwAddr,

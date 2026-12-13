@@ -40,7 +40,7 @@ export function ClientsSettings() {
     });
 
   async function save() {
-    if (conflict || invalid || saving || !dirty || !editor.revision) return;
+    if (data.readOnly || conflict || invalid || saving || !dirty || !editor.revision) return;
     setSaving(true);
     try {
       await saveClients(data.csrfToken, draft, editor.revision, scenario);
@@ -69,6 +69,7 @@ export function ClientsSettings() {
         className="iris-field cd-input cd-input-num"
         type="number"
         min={0}
+        disabled={data.readOnly}
         aria-label={label}
         value={value}
         onChange={(event) => onChange(Math.max(0, Math.floor(Number(event.target.value) || 0)))}
@@ -130,28 +131,49 @@ export function ClientsSettings() {
                         aria-controls={`client-${client.name}`}
                         onClick={() => setEditing(open ? null : client.name)}
                       >
-                        {open ? "Done" : "Edit"}
+                        {open ? "Done" : data.readOnly ? "View" : "Edit"}
                       </Button>
                     </>
                   }
                 >
                   {open ? (
-                    <div className="cd-form" id={`client-${client.name}`}>
-                      <label className="cd-form-wide">
+                    <fieldset className="cd-draft cd-form" id={`client-${client.name}`} disabled={data.readOnly}>
+                      <div className="cd-form-wide">
                         <span className="iris-label">Models it may use</span>
-                        <input
-                          className="iris-field cd-input"
-                          placeholder={policy.allowedModels?.length === 0 ? "No models" : "Every model"}
-                          value={modelText(modelInputs[client.name], policy.allowedModels)}
-                          onChange={(event) => {
-                            const raw = event.target.value;
-                            setModelInputs((current) => ({ ...current, [client.name]: raw }));
-                            const models = commaList(raw);
-                            patchClient(client.name, { allowedModels: models.length > 0 ? models : null });
+                        <SegmentedControl
+                          label="Model access"
+                          value={policy.allowedModels === null ? "all" : "listed"}
+                          fit="content"
+                          options={[
+                            { value: "all", label: "Every model" },
+                            { value: "listed", label: "Only listed" },
+                          ]}
+                          onChange={(mode) => {
+                            if (mode === "all") {
+                              setModelInputs((current) => ({ ...current, [client.name]: modelText(current[client.name], policy.allowedModels) }));
+                              patchClient(client.name, { allowedModels: null });
+                            } else if (policy.allowedModels === null) {
+                              patchClient(client.name, { allowedModels: commaList(modelInputs[client.name] ?? "") });
+                            }
                           }}
                         />
-                        <span className="iris-help">Separate model names with commas. Leave it empty for every model.</span>
-                      </label>
+                      </div>
+                      {policy.allowedModels !== null ? (
+                        <label className="cd-form-wide">
+                          <span className="iris-label">Allowed models</span>
+                          <input
+                            className="iris-field cd-input"
+                            placeholder="No models"
+                            value={modelText(modelInputs[client.name], policy.allowedModels)}
+                            onChange={(event) => {
+                              const raw = event.target.value;
+                              setModelInputs((current) => ({ ...current, [client.name]: raw }));
+                              patchClient(client.name, { allowedModels: commaList(raw) });
+                            }}
+                          />
+                          <span className="iris-help">Separate model IDs with commas. An empty list blocks every model.</span>
+                        </label>
+                      ) : null}
                       <div className="cd-form-wide">
                         <span className="iris-label" id={`credits-${client.name}`}>
                           Paid credits
@@ -192,7 +214,7 @@ export function ClientsSettings() {
                         )}
                       </div>
                       <p className="iris-help cd-form-wide">0 means no limit.</p>
-                    </div>
+                    </fieldset>
                   ) : null}
                 </SettingsRow>
               );
@@ -215,7 +237,7 @@ export function ClientsSettings() {
             <>
               <Button disabled={saving} onClick={discard}>Discard</Button>
               <Button disabled={saving} variant="outline" onClick={() => setPreview(true)}>Preview</Button>
-              <Button variant="primary" disabled={conflict || invalid || !editor.revision} pending={saving} pendingLabel="Saving" onClick={() => void save()}>
+              <Button variant="primary" disabled={data.readOnly || conflict || invalid || !editor.revision} pending={saving} pendingLabel="Saving" onClick={() => void save()}>
                 Save
               </Button>
             </>

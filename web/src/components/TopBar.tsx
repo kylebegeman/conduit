@@ -24,14 +24,16 @@ export function TopBar() {
     : health.enabled
       ? `Usage checked ${formatAgo(health.lastSuccessAt, now)}`
       : "Usage checks are off";
-  const canCheck = health.enabled || data.demo || offline;
+  const canCheck = data.readOnly || health.enabled || data.demo || offline;
+  const checkLabel = data.readOnly ? "Reload cached usage" : "Check usage";
+  const checkHelp = data.readOnly ? "Reload cached usage without contacting providers." : "Press to ask your providers again.";
   return (
     <header {...bandProps(layout, "cd-bar")}>
       <div className="cd-bar-inner">
         <div className="cd-brand">
           <Mark />
           <span>{layout.title}</span>
-          {data.demo ? (
+          {data.readOnly ? <Badge>Read only</Badge> : data.demo ? (
             <Tooltip content="Synthetic accounts for trying Conduit. Nothing here is real." placement="bottom">
               <span className="cd-demo" tabIndex={0}>
                 <Badge tone="accent">
@@ -47,11 +49,11 @@ export function TopBar() {
           <KeyboardShortcut keys={[mac ? "⌘K" : "Ctrl K"]} />
         </button>
         <div className="cd-bar-actions">
-          <Tooltip content={canCheck ? `${freshness}. Press to ask your providers again.` : `${freshness}.`} placement="bottom">
+          <Tooltip content={canCheck ? `${freshness}. ${checkHelp}` : `${freshness}.`} placement="bottom">
             <button
               type="button"
               className="cd-bar-check"
-              aria-label={canCheck ? `Check usage. ${freshness}` : freshness}
+              aria-label={canCheck ? `${checkLabel}. ${freshness}` : freshness}
               aria-busy={checking || undefined}
               data-tone={offline || health.stale ? "warn" : undefined}
               disabled={checking || !canCheck}

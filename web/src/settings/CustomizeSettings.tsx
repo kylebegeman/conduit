@@ -23,7 +23,7 @@ export function CustomizeSettings() {
 
   async function save(file: "theme" | "custom") {
     const editor = file === "theme" ? theme : custom;
-    if (editor.conflict || !editor.dirty || saving) return;
+    if (data.readOnly || editor.conflict || !editor.dirty || saving) return;
     setSaving(file);
     try {
       await saveUIConfig(data.csrfToken, file === "theme" ? { themeCss: theme.draft } : { customCss: custom.draft });
@@ -46,7 +46,7 @@ export function CustomizeSettings() {
     <>
       <SettingsSection
         title="Files"
-        description="Everything you change in Settings is written here. Edit the files directly, or ask a coding agent to; the dashboard reads them on reload, with no rebuild."
+        description="Conduit reads appearance settings and custom CSS from this directory on reload."
       >
         <SettingsRow title={directory} description="Created the first time something is saved.">
           <DescriptionList>
@@ -70,20 +70,20 @@ export function CustomizeSettings() {
               spellCheck={false}
               placeholder={THEME_EXAMPLE}
               value={theme.draft}
-              disabled={!!saving}
+              disabled={data.readOnly || !!saving}
               onChange={(event) => theme.change(event.target.value)}
             />
             <div className="cd-editor-actions">
-              <Button onClick={() => theme.change(THEME_EXAMPLE)} disabled={!!saving || Boolean(theme.draft.trim())}>
+              <Button onClick={() => theme.change(THEME_EXAMPLE)} disabled={data.readOnly || !!saving || Boolean(theme.draft.trim())}>
                 Insert example
               </Button>
               {theme.conflict ? <span className="cd-row-note" role="alert">File changed on disk. Discard to reload it.</span> : null}
-              {theme.dirty ? <Button disabled={!!saving} onClick={theme.discard}>Discard</Button> : null}
+              {theme.dirty ? <Button disabled={data.readOnly || !!saving} onClick={theme.discard}>Discard</Button> : null}
               <Button
                 variant="primary"
                 pending={saving === "theme"}
                 pendingLabel="Saving"
-                disabled={!!saving || !theme.dirty || theme.conflict}
+                disabled={data.readOnly || !!saving || !theme.dirty || theme.conflict}
                 onClick={() => void save("theme")}
               >
                 Save theme.css
@@ -103,17 +103,17 @@ export function CustomizeSettings() {
               spellCheck={false}
               placeholder={".cd-verdict h1 {\n  font-size: 40px;\n}"}
               value={custom.draft}
-              disabled={!!saving}
+              disabled={data.readOnly || !!saving}
               onChange={(event) => custom.change(event.target.value)}
             />
             <div className="cd-editor-actions">
               {custom.conflict ? <span className="cd-row-note" role="alert">File changed on disk. Discard to reload it.</span> : null}
-              {custom.dirty ? <Button disabled={!!saving} onClick={custom.discard}>Discard</Button> : null}
+              {custom.dirty ? <Button disabled={data.readOnly || !!saving} onClick={custom.discard}>Discard</Button> : null}
               <Button
                 variant="primary"
                 pending={saving === "custom"}
                 pendingLabel="Saving"
-                disabled={!!saving || !custom.dirty || custom.conflict}
+                disabled={data.readOnly || !!saving || !custom.dirty || custom.conflict}
                 onClick={() => void save("custom")}
               >
                 Save custom.css

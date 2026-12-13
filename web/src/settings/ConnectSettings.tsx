@@ -102,7 +102,11 @@ export function ConnectSettings() {
 
   return (
     <>
-      <SettingsSection title="Connect a subscription" description={
+      {data.readOnly ? (
+        <SettingsSection title="Connect a subscription">
+          <SettingsRow title="Sign in" description="Use a writable control listener on the Conduit host to connect accounts." />
+        </SettingsSection>
+      ) : <SettingsSection title="Connect a subscription" description={
         data.demo ? "Demo sign-in is off. These examples are for a running Conduit installation."
           : external ? "Keep your external CLIProxyAPI service running. Use its sign-in flow or the Conduit CLI with account management enabled."
           : "Run this command in another terminal on the Conduit host. Complete sign-in with your provider."
@@ -112,7 +116,7 @@ export function ConnectSettings() {
             options={PROVIDER_ORDER.map((value) => ({ value, label: providerLabel(value) }))} />}>
           {block("Terminal", loginCommand(provider, control))}
         </SettingsRow>
-      </SettingsSection>
+      </SettingsSection>}
 
       <SettingsSection title="Addresses">
         <SettingsRow title="Gateway" description="Where clients send requests." control={address(gateway, "the gateway address")} />

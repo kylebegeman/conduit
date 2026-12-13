@@ -134,3 +134,25 @@ func TestOverridesEndpointPauseResumeAndErrors(t *testing.T) {
 		t.Errorf("a request without the token must be refused, got %d", rec.Code)
 	}
 }
+
+func TestCreditEditKeepsPinDeadlineAndCannotReviveExpiredRule(t *testing.T) {
+	f := newOverridesFixture(t)
+	const id = "codex-promax.json"
+	if code, out := f.post(map[string]any{"op": "pin", "account": id, "minutes": 1}); code != 200 {
+		t.Fatalf("%d %v", code, out)
+	}
+	pin := f.server.currentOverrides()[0]
+	f.now = f.now.Add(45 * time.Second)
+	edit := map[string]any{"op": "credits", "account": id, "expectedUntil": pin.Until, "allowCredits": true}
+	if code, out := f.post(edit); code != 200 {
+		t.Fatalf("%d %v", code, out)
+	}
+	pin.AllowCredits = true
+	if got := f.server.currentOverrides()[0]; got != pin {
+		t.Fatalf("pin changed %+v", got)
+	}
+	f.now = f.now.Add(15 * time.Second)
+	if code, _ := f.post(edit); code != 409 || len(f.server.currentOverrides()) != 0 {
+		t.Fatal("expired pin revived")
+	}
+}

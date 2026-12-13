@@ -19,7 +19,7 @@ const maxOverrideMinutes = 30 * 24 * 60
 
 // overrideRequest is the body of POST /api/v1/overrides.
 type overrideRequest struct {
-	// Op is "pin", "pause", "resume", "unpin" or "clear".
+	// Op is "pin", "credits", "pause", "resume", "unpin" or "clear".
 	Op string `json:"op"`
 	// Account names the account: its id, its email or its display name.
 	Account string `json:"account"`
@@ -27,6 +27,8 @@ type overrideRequest struct {
 	Provider string `json:"provider"`
 	// AllowCredits lets a pinned account spend credits on every model.
 	AllowCredits bool `json:"allowCredits"`
+	// A credits-only edit must still refer to the active pin the reader saw.
+	ExpectedUntil string `json:"expectedUntil"`
 	// Minutes ends the rule after that long; UntilReset ends it at the account's weekly
 	// reset. With neither, the rule stays until it is turned off.
 	Minutes    int  `json:"minutes"`
@@ -130,6 +132,9 @@ func accountLabel(a pool.AccountStatus) string {
 // of minutes, or never (empty).
 func overrideEnd(req overrideRequest, account pool.AccountStatus, now time.Time) (string, error) {
 	if req.UntilReset {
+		if req.Minutes != 0 {
+			return "", fmt.Errorf("choose either minutes or the weekly reset")
+		}
 		if account.Usage == nil || account.Usage.Weekly == nil || account.Usage.Weekly.ResetsAt == nil {
 			return "", fmt.Errorf("%s has no weekly reset on record", accountLabel(account))
 		}
@@ -178,6 +183,31 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 	var title, detail string
 	req.Op = strings.ToLower(strings.TrimSpace(req.Op))
 	switch req.Op {
+	case "credits":
+		account, err := findAccount(accounts, req.Account)
+		if err != nil {
+			fail(http.StatusNotFound, err)
+			return
+		}
+		if account.Provider != pool.ProviderCodex || req.Minutes != 0 || req.UntilReset {
+			fail(http.StatusBadRequest, fmt.Errorf("credit edits require a Codex pin and cannot change its duration"))
+			return
+		}
+		for i, rule := range current {
+			if rule.Kind == pool.OverridePin && rule.Account == account.Name && rule.Provider == account.Provider && rule.Until == req.ExpectedUntil {
+				next = slices.Clone(current)
+				next[i].AllowCredits = req.AllowCredits
+				break
+			}
+		}
+		if next == nil {
+			fail(http.StatusConflict, pool.ErrOverridesChanged)
+			return
+		}
+		title = "Restored credit rules for " + accountLabel(account)
+		if req.AllowCredits {
+			title = "Allowed credits on every model for " + accountLabel(account)
+		}
 	case "pin", "pause":
 		account, err := findAccount(accounts, req.Account)
 		if err != nil {
@@ -264,7 +294,7 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 		title = scope + " is back to the automatic order"
 		detail = fmt.Sprintf("%d manual rule(s) removed.", len(dropped))
 	default:
-		fail(http.StatusBadRequest, fmt.Errorf("op must be pin, pause, resume, unpin or clear"))
+		fail(http.StatusBadRequest, fmt.Errorf("op must be pin, credits, pause, resume, unpin or clear"))
 		return
 	}
 

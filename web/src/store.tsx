@@ -211,6 +211,7 @@ export function ConduitProvider({
       reload: load,
       checking,
       checkUsage: async () => {
+        if (data.readOnly) return load();
         setChecking(true);
         try {
           const result = await api.requestRefresh(data.csrfToken, scenario);
@@ -239,6 +240,7 @@ export function ConduitProvider({
       },
       saveLayout: (next) => {
         setDraftLayout(next);
+        if (data.readOnly) return Promise.resolve();
         const write = layoutSaves.current.then(async () => {
           try {
             const saved = await api.saveUIConfig(data.csrfToken, { layout: next });
@@ -260,6 +262,7 @@ export function ConduitProvider({
       },
       overrides: data.overrides ?? [],
       route: async (request) => {
+        if (data.readOnly) return false;
         try {
           const result = await api.sendOverride(data.csrfToken, request, scenario);
           await load();

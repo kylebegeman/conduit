@@ -104,10 +104,11 @@ export interface Override {
 
 /** The body of POST /api/v1/overrides. */
 export interface OverrideRequest {
-  op: "pin" | "pause" | "resume" | "unpin" | "clear";
+  op: "pin" | "credits" | "pause" | "resume" | "unpin" | "clear";
   account?: string;
   provider?: Provider;
   allowCredits?: boolean;
+  expectedUntil?: string;
   /** End the rule after this many minutes. */
   minutes?: number;
   /** End the rule at the account's weekly reset. */
@@ -294,6 +295,7 @@ export interface DashboardPayload {
   version: string;
   demo: boolean;
   demoScenario?: string;
+  readOnly?: boolean;
   csrfToken: string;
   evaluatedAt: string;
   gatewayAddr: string;

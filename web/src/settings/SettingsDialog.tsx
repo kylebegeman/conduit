@@ -5,7 +5,7 @@ import { SETTINGS } from "./index";
 
 /** The settings window: sections down the side, one section's rows on the right. */
 export function SettingsDialog() {
-  const { settings, openSettings, closeSettings } = useConduit();
+  const { data, settings, openSettings, closeSettings } = useConduit();
   const narrow = useMediaQuery("(width < 760px)");
   const retained = useRetained(settings);
   const active = SETTINGS.some((section) => section.id === retained) ? retained! : SETTINGS[0]!.id;
@@ -14,7 +14,7 @@ export function SettingsDialog() {
       open={settings !== null}
       size="xl"
       className="cd-settings"
-      title="Settings"
+      title={data.readOnly ? "Settings (read only)" : "Settings"}
       closeLabel="Close settings"
       onClose={closeSettings}
     >

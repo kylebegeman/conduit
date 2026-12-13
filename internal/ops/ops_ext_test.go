@@ -479,3 +479,19 @@ func itoa64(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func TestDashboardReadOnlyReflectsControlListener(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		cfg := &config.FileConfig{}
+		cfg.Listeners.Control.ReadOnly = readOnly
+		srv := NewServer(ServerOptions{Config: cfg})
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:8318/api/dashboard", nil))
+		var result struct {
+			ReadOnly *bool `json:"readOnly"`
+		}
+		if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ReadOnly == nil || *result.ReadOnly != readOnly {
+			t.Fatalf("dashboard read-only=%v: HTTP %d", readOnly, w.Code)
+		}
+	}
+}

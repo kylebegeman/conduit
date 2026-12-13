@@ -47,7 +47,7 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const errors = [];
-  const open = async (query, mobile = false) => {
+  const open = async (query, mobile = false, readOnly = false) => {
     const page = await browser.newPage({
       viewport: mobile ? { width: 390, height: 844 } : { width: 1366, height: 900 },
       colorScheme: mobile ? "dark" : "light",
@@ -60,6 +60,19 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
       errors.push("Unexpected external request");
       return route.abort();
     });
+    if (readOnly) {
+      await page.route("**/api/**", async (route) => {
+        if (route.request().method() !== "GET") {
+          errors.push("Read-only page attempted a write");
+          return route.abort();
+        }
+        if (!route.request().url().includes("/api/dashboard")) return route.fallback();
+        const response = await route.fetch();
+        const data = await response.json();
+        return route.fulfill({ json: { ...data, demo: false, readOnly: true,
+          upstreams: [{ name: "pool", kind: "cliproxyapi", origin: "embedded" }] } });
+      });
+    }
     await page.goto(origin + "/?" + query);
     await page.getByRole("heading", { level: 1 }).first().waitFor({state:"attached"});
     return page;
@@ -114,6 +127,48 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
     }), "active settings item clipped");
     await page.getByText("Connection checks", { exact: true }).evaluate((el) => el.scrollIntoView({ block: "start" }));
     await capture(page, "connect-phone");
+    await page.close();
+  });
+
+  for (const mobile of [false, true]) {
+    await t.test(`read-only controls and all four allowance views on ${mobile ? "phone" : "desktop"}`, async () => {
+      const page = await open("scenario=swarm", mobile, true);
+      await page.getByText("Read only", { exact: true }).first().waitFor();
+      assert.equal(await page.getByRole("button", { name: /^(Pause |Pin )/ }).count(), 0);
+      await page.getByRole("button", { name: /^Reload cached usage/ }).click();
+      for (const [view, name] of [
+        ["Dials", "Allowance dials by account"], ["Bars", "Allowance bars by account"],
+        ["Cells", "Allowance cells by provider"], ["Timeline", "When each plan allowance resets"],
+      ]) {
+        await button(page, view).click();
+        await page.getByRole("group", { name, exact: true }).waitFor();
+        await fits(page);
+        await capture(page, `readonly-${mobile ? "phone" : "desktop"}-${view}`);
+      }
+      await button(page, "Settings").click();
+      await page.getByRole("tab", { name: "Routing" }).click();
+      await page.getByText("Embedded routing", { exact: true }).waitFor();
+      assert.equal(await page.getByText("Dry run", { exact: true }).count(), 0);
+      assert.ok(await page.getByRole("spinbutton", { name: "Seconds between usage checks" }).isDisabled());
+      await page.getByRole("tab", { name: "Clients" }).click();
+      assert.ok(await page.getByRole("spinbutton", { name: "Requests at once" }).isDisabled());
+      await button(page, "View").first().click();
+      assert.ok(await button(page, "Only listed").isDisabled());
+      await fits(page);
+      await page.close();
+    });
+  }
+
+  await t.test("clearing a client allowlist does not open the catalog", async () => {
+    const page = await open("settings=clients");
+    await button(page, "Edit").first().click();
+    await button(page, "Only listed").click();
+    const list = page.getByRole("textbox", { name: /Allowed models/ });
+    await list.fill("fixture-model");
+    await list.fill("");
+    assert.equal(await button(page, "Only listed").getAttribute("aria-pressed"), "true");
+    await button(page, "Preview").click();
+    await page.getByRole("dialog", { name: "Client policy preview" }).getByText("No models", {exact: true}).first().waitFor();
     await page.close();
   });
 

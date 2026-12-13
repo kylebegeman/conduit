@@ -48,8 +48,8 @@ export function PaletteDialog() {
       {
         id: "action:check",
         group: "Actions",
-        label: "Check usage",
-        description: "Ask your providers for fresh usage",
+        label: data.readOnly ? "Reload cached usage" : "Check usage",
+        description: data.readOnly ? "Read the latest saved usage" : "Ask your providers for fresh usage",
         icon: <Icon name="refresh-cw" size={16} />,
         onSelect: () => void checkUsage(),
       },
@@ -75,7 +75,7 @@ export function PaletteDialog() {
         onSelect: () => void saveLayout({ ...layout, showRemaining: !layout.showRemaining }),
       },
       // Steering: back to automatic when a rule is on, and a pin and a pause for every account.
-      ...(overrides.length
+      ...(!data.readOnly && overrides.length
         ? [
             {
               id: "route:auto",
@@ -88,7 +88,7 @@ export function PaletteDialog() {
           ]
         : []),
       ...data.pool.accounts
-        .filter((account) => !isBlocked(account))
+        .filter((account) => !data.readOnly && !isBlocked(account))
         .flatMap((account) => {
           const alone = (providerCounts.get(account.provider) ?? 1) < 2;
           if (account.manual?.kind === "paused") {
