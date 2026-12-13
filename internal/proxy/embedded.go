@@ -37,8 +37,298 @@ func embeddedRequest(body []byte, model, route string, client *policy.Client) ([
 		}
 		t.Preserve = client.Credits == "preserve"
 	}
-	// A single canonical object prevents conflicting first/last-key decoders
-	// from authorizing a different model or tier than the provider sees.
+	// Fast single-pass validation and span extraction. Falls back to map
+	// unmarshal/marshal if duplicate keys, escaped top-level keys, or deep
+	// nesting are present so conflicting first/last-key decoders can never
+	// authorize a different model or tier than the provider sees.
+	var (
+		stackKeys [32][]byte
+		seenKeys  = stackKeys[:0]
+		seenMap   map[string]struct{}
+		duplicate bool
+		nonASCII  bool
+		forbidden bool
+		badCase   bool
+		hasModel  bool
+		modelSpan [2]int
+		hasTier   bool
+		tierSpan  [2]int
+		hasSpeed  bool
+		speedSpan [2]int
+	)
+	ok, fb, _ := policy.WalkValidTopLevelObjectSpans(body, func(key []byte, valStart, valEnd int) {
+		if forbidden || badCase || duplicate || nonASCII {
+			return
+		}
+		for _, c := range key {
+			if c >= 0x80 {
+				nonASCII = true
+				return
+			}
+		}
+		if seenMap != nil {
+			if _, exists := seenMap[string(key)]; exists {
+				duplicate = true
+				return
+			}
+			seenMap[string(key)] = struct{}{}
+		} else {
+			for _, prev := range seenKeys {
+				if bytes.Equal(prev, key) {
+					duplicate = true
+					return
+				}
+			}
+			if len(seenKeys) < cap(seenKeys) {
+				seenKeys = append(seenKeys, key)
+			} else {
+				seenMap = make(map[string]struct{}, len(seenKeys)+16)
+				for _, prev := range seenKeys {
+					seenMap[string(prev)] = struct{}{}
+				}
+				seenMap[string(key)] = struct{}{}
+			}
+		}
+		switch classifyEmbeddedKey(key) {
+		case embeddedKeyForbidden:
+			forbidden = true
+		case embeddedKeyBadCase:
+			badCase = true
+		case embeddedKeyModel:
+			hasModel = true
+			modelSpan = [2]int{valStart, valEnd}
+		case embeddedKeyTier:
+			hasTier = true
+			tierSpan = [2]int{valStart, valEnd}
+		case embeddedKeySpeed:
+			hasSpeed = true
+			speedSpan = [2]int{valStart, valEnd}
+		}
+	})
+	if forbidden || badCase {
+		return nil, nil, errEmbeddedPolicy
+	}
+	if fb || duplicate || nonASCII {
+		return embeddedRequestFallback(body, model, forwarded, route, t)
+	}
+	if !ok {
+		return nil, nil, errEmbeddedPolicy
+	}
+
+	type spanReplace struct {
+		start, end int
+		val        []byte
+	}
+	var reps [2]spanReplace
+	nReps := 0
+
+	if route != "gemini" {
+		if !hasModel {
+			return nil, nil, errEmbeddedPolicy
+		}
+		rawModel := body[modelSpan[0]:modelSpan[1]]
+		actual, validStr := decodeSimpleJSONString(rawModel)
+		if !validStr || strings.TrimSpace(actual) != forwarded {
+			return nil, nil, errEmbeddedPolicy
+		}
+		if actual != model || bytes.IndexByte(rawModel, '\\') >= 0 {
+			quoted, err := json.Marshal(model)
+			if err != nil {
+				return nil, nil, errEmbeddedPolicy
+			}
+			reps[nReps] = spanReplace{start: modelSpan[0], end: modelSpan[1], val: quoted}
+			nReps++
+		}
+	} else if hasModel {
+		return nil, nil, errEmbeddedPolicy
+	}
+
+	if hasTier {
+		rawTier := body[tierSpan[0]:tierSpan[1]]
+		v, validStr := decodeSimpleJSONString(rawTier)
+		if !validStr {
+			return nil, nil, errEmbeddedPolicy
+		}
+		tier, err := engine.Tier(v)
+		if err != nil || tier == "" {
+			return nil, nil, errEmbeddedPolicy
+		}
+		t.Tier = tier
+		if v != tier || bytes.IndexByte(rawTier, '\\') >= 0 {
+			quoted, err := json.Marshal(tier)
+			if err != nil {
+				return nil, nil, errEmbeddedPolicy
+			}
+			reps[nReps] = spanReplace{start: tierSpan[0], end: tierSpan[1], val: quoted}
+			nReps++
+		}
+	}
+
+	// The Claude translator maps speed=fast to priority after executor
+	// authorization. Resolve it here so it cannot override an explicit cap.
+	if hasSpeed {
+		if route != "messages" && route != "messages_count" {
+			return nil, nil, errEmbeddedPolicy
+		}
+		speed, validStr := decodeSimpleJSONString(body[speedSpan[0]:speedSpan[1]])
+		if !validStr {
+			return nil, nil, errEmbeddedPolicy
+		}
+		switch speed {
+		case "fast":
+			if t.Tier != "" && t.Tier != "priority" {
+				return nil, nil, errEmbeddedPolicy
+			}
+			t.Tier = "priority"
+		case "standard":
+			if t.Tier == "priority" || t.Tier == "ultrafast" {
+				return nil, nil, errEmbeddedPolicy
+			}
+		default:
+			return nil, nil, errEmbeddedPolicy
+		}
+	}
+
+	if nReps == 0 {
+		return body, t, nil
+	}
+	if nReps == 2 && reps[1].start < reps[0].start {
+		reps[0], reps[1] = reps[1], reps[0]
+	}
+	out := make([]byte, 0, len(body)+32)
+	cursor := 0
+	for i := 0; i < nReps; i++ {
+		out = append(out, body[cursor:reps[i].start]...)
+		out = append(out, reps[i].val...)
+		cursor = reps[i].end
+	}
+	out = append(out, body[cursor:]...)
+	return out, t, nil
+}
+
+type embeddedKeyKind uint8
+
+const (
+	embeddedKeyOther embeddedKeyKind = iota
+	embeddedKeyForbidden
+	embeddedKeyBadCase
+	embeddedKeyModel
+	embeddedKeyTier
+	embeddedKeySpeed
+)
+
+func classifyEmbeddedKey(key []byte) embeddedKeyKind {
+	switch len(key) {
+	case 4:
+		if string(key) == "type" {
+			return embeddedKeyOther
+		}
+		if eqFoldBytes(key, "type") {
+			return embeddedKeyBadCase
+		}
+	case 5:
+		if string(key) == "model" {
+			return embeddedKeyModel
+		}
+		if string(key) == "speed" {
+			return embeddedKeySpeed
+		}
+		if eqFoldBytes(key, "model") || eqFoldBytes(key, "speed") {
+			return embeddedKeyBadCase
+		}
+	case 8:
+		if eqFoldBytes(key, "provider") {
+			return embeddedKeyForbidden
+		}
+		if string(key) == "generate" {
+			return embeddedKeyOther
+		}
+		if eqFoldBytes(key, "generate") {
+			return embeddedKeyBadCase
+		}
+	case 9:
+		if eqFoldBytes(key, "providers") || eqFoldBytes(key, "fallbacks") {
+			return embeddedKeyForbidden
+		}
+	case 10:
+		if string(key) == "max_tokens" {
+			return embeddedKeyOther
+		}
+		if eqFoldBytes(key, "max_tokens") {
+			return embeddedKeyBadCase
+		}
+	case 12:
+		if string(key) == "service_tier" {
+			return embeddedKeyTier
+		}
+		if eqFoldBytes(key, "service_tier") {
+			return embeddedKeyBadCase
+		}
+	case 14:
+		if eqFoldBytes(key, "model_provider") {
+			return embeddedKeyForbidden
+		}
+	case 15:
+		if eqFoldBytes(key, "fallback_models") {
+			return embeddedKeyForbidden
+		}
+	case 17:
+		if string(key) == "max_output_tokens" {
+			return embeddedKeyOther
+		}
+		if eqFoldBytes(key, "max_output_tokens") {
+			return embeddedKeyBadCase
+		}
+	case 20:
+		if string(key) == "previous_response_id" {
+			return embeddedKeyOther
+		}
+		if eqFoldBytes(key, "previous_response_id") {
+			return embeddedKeyBadCase
+		}
+	case 21:
+		if string(key) == "max_completion_tokens" {
+			return embeddedKeyOther
+		}
+		if eqFoldBytes(key, "max_completion_tokens") {
+			return embeddedKeyBadCase
+		}
+	}
+	return embeddedKeyOther
+}
+
+func eqFoldBytes(b []byte, lower string) bool {
+	if len(b) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeSimpleJSONString(raw []byte) (string, bool) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return "", false
+	}
+	inner := raw[1 : len(raw)-1]
+	if bytes.IndexByte(inner, '\\') >= 0 {
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			return "", false
+		}
+		return s, true
+	}
+	return string(inner), true
+}
+
+func embeddedRequestFallback(body []byte, model, forwarded, route string, t *engine.Turn) ([]byte, *engine.Turn, error) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(body, &fields) != nil || fields == nil {
 		return nil, nil, errEmbeddedPolicy
@@ -74,8 +364,6 @@ func embeddedRequest(body []byte, model, route string, client *policy.Client) ([
 		t.Tier = tier
 		fields["service_tier"], _ = json.Marshal(tier)
 	}
-	// The Claude translator maps speed=fast to priority after executor
-	// authorization. Resolve it here so it cannot override an explicit cap.
 	if raw, ok := fields["speed"]; ok {
 		var speed string
 		if json.Unmarshal(raw, &speed) != nil || (route != "messages" && route != "messages_count") {

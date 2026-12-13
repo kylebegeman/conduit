@@ -313,6 +313,12 @@ func fastJSONValid(b []byte) bool {
 	return skipWS(b, end) == len(b)
 }
 
+// WalkValidTopLevelObjectSpans validates the entire JSON object per RFC 8259
+// while reporting top-level key/value spans in a single pass.
+func WalkValidTopLevelObjectSpans(b []byte, fn func(key []byte, valStart, valEnd int)) (ok, needFallback bool, closeIdx int) {
+	return walkValidTopLevelObjectSpans(b, fn)
+}
+
 // walkValidTopLevelObjectSpans validates the entire JSON object per RFC 8259
 // while reporting top-level key/value spans in a single pass.
 func walkValidTopLevelObjectSpans(b []byte, fn func(key []byte, valStart, valEnd int)) (ok, needFallback bool, closeIdx int) {

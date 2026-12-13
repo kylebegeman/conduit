@@ -47,6 +47,43 @@ func TestEmbeddedBillingAndProvider(t *testing.T) {
 			t.Errorf("routing %s: %+v %v", tc.fields, turn, err)
 		}
 	}
+	// Verify fast path and fallback parity on duplicate keys, pinned rewrite, tier normalization, and gemini route.
+	for _, tc := range []struct {
+		name, body, model, route string
+		client                   *policy.Client
+		wantErr                  bool
+		wantTier, wantModel      string
+	}{
+		{"pinned and fast tier rewrite", `{"service_tier":"fast","model":"codex/test","input":[{"role":"user","content":"hi"}]}`, "test", "responses", client, false, "priority", "test"},
+		{"duplicate keys canonicalized", `{"model":"codex/other","model":"codex/test","service_tier":"default","service_tier":"priority"}`, "test", "responses", client, false, "priority", "test"},
+		{"escaped forbidden key rejected", `{"model":"codex/test","pro\u0076ider":"evil"}`, "test", "responses", client, true, "", ""},
+		{"mixed case Model rejected", `{"Model":"codex/test"}`, "test", "responses", client, true, "", ""},
+		{"gemini forbids top-level model", `{"model":"gemini-4-neon","contents":[]}`, "gemini-4-neon", "gemini", nil, true, "", ""},
+		{"gemini valid no model", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, "gemini-4-neon", "gemini", nil, false, "", ""},
+		{"non-ascii key fallback", `{"model":"codex/test","max_to` + "\u212a" + `ens":10}`, "test", "responses", client, true, "", ""},
+	} {
+		out, turn, err := embeddedRequest([]byte(tc.body), tc.model, tc.route, tc.client)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("%s: expected error", tc.name)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: unexpected err %v", tc.name, err)
+			continue
+		}
+		if turn.Tier != tc.wantTier {
+			t.Errorf("%s: tier=%q want %q", tc.name, turn.Tier, tc.wantTier)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(out, &parsed); err != nil {
+			t.Errorf("%s: invalid output JSON: %v (%s)", tc.name, err, out)
+		}
+		if tc.wantModel != "" && parsed["model"] != tc.wantModel {
+			t.Errorf("%s: output model=%v want %q", tc.name, parsed["model"], tc.wantModel)
+		}
+	}
 }
 
 // Drive the gateway with adversarial *engine output*, after translation.
