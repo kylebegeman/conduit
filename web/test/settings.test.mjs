@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkConnection, fetchLimitsHistory, RevisionConflict, saveClients, savePolicy } from "../src/api.ts";
+import { checkConnection, fetchLimitsHistory, requestRefresh, RevisionConflict, saveClients, savePolicy } from "../src/api.ts";
 import { endpoint, loginCommand } from "../src/connection.ts";
 import { clientDiff, draftConflict, editDraft, modelText } from "../src/settings/drafts.ts";
 
@@ -113,4 +113,15 @@ test("traffic filters retain failover causes on successful requests", async () =
     assert.equal(requestMatches(record, query), true);
   }
   assert.equal(requestMatches({ status: "success" }, "failover"), false);
+});
+
+test("dashboard mutations do not follow redirects with a CSRF token", async (t) => {
+  const policies = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    policies.push(init.redirect);
+    return Response.json({ accepted: true });
+  });
+  await saveClients("fixture", policy, "revision");
+  await requestRefresh("fixture");
+  assert.deepEqual(policies, ["error", "error"]);
 });

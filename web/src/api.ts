@@ -56,6 +56,7 @@ export async function fetchLimitsHistory(
 async function postMutation<T>(path: string, csrf: string, body: unknown, scenario?: string): Promise<T> {
   const res = await fetch(`${path}${scenarioQuery(scenario)}`, {
     method: "POST",
+    redirect: "error",
     headers: {
       "Content-Type": "application/json",
       "X-Conduit-CSRF": csrf,
@@ -71,6 +72,7 @@ export async function requestRefresh(
 ): Promise<{ accepted: boolean; nextAllowedAt?: string }> {
   const res = await fetch(`/api/v1/refresh${scenarioQuery(scenario)}`, {
     method: "POST",
+    redirect: "error",
     headers: { "Content-Type": "application/json", "X-Conduit-CSRF": csrf },
     body: "{}",
   });
