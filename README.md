@@ -42,6 +42,27 @@
 - Forecast usage and see when banked resets expire.
 - Inspect latency, token use, cache hits and failovers without logging prompts or replies.
 
+<a name="ask-your-agent"></a>
+
+## Ask your agent how to use Conduit in your own setup
+
+Paste this into an agent that can browse GitHub.
+
+```text
+Explore https://github.com/kylebegeman/conduit. Read the README and
+check the docs and source code as needed. Link to the files you use.
+
+Briefly explain Conduit, then ask which tools and AI providers I use
+and what I’d like to improve. Wait for my answer.
+
+Show me how Conduit would handle a request from one of my tools.
+How would it choose an account? What if that account hits a limit?
+If CLIProxyAPI alone or my current setup is a better fit, explain why.
+
+Flag relevant costs, privacy risks and provider restrictions. Keep
+replies short. Don’t ask for credentials or make any changes.
+```
+
 ## When to use Conduit
 
 | If you need | Start with |
@@ -53,8 +74,6 @@
 Conduit groups accounts by provider. For each request, it checks the client’s permissions and budget, then selects an eligible account. Each subscription keeps its own limits.
 
 One Go binary includes the gateway, dashboard and [CLIProxyAPI SDK](https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.23). The SDK handles sign-in, token refresh, API translation and provider requests.
-
-[Ask your agent](#ask-your-agent) to walk through a request and help you decide whether Conduit fits your setup.
 
 ## Try the demo
 
@@ -214,28 +233,6 @@ console.log(choices[0].message.content)
 </details>
 
 ## Agent prompts
-
-### Ask your agent
-
-Paste this into an agent that can browse GitHub.
-
-```text
-Explore https://github.com/kylebegeman/conduit. Read the README and
-check the docs and source code as needed. Link to the files you use.
-
-Explain Conduit in plain English. Walk me through one request from
-a coding tool to an AI provider. How does Conduit choose an account?
-What happens if that account hits a limit?
-
-Then ask which tools and providers I use and wait for my answer.
-Help me decide whether to use Conduit, run CLIProxyAPI alone or keep
-my current setup. Flag any relevant costs, privacy risks and provider
-restrictions.
-
-Keep replies short. Don’t ask for credentials or make any changes.
-```
-
-### Build with Conduit
 
 Give your agent an approved model ID and the [operations guide](./docs/operations.md). Keep credentials, account files and callback URLs out of chat.
 
