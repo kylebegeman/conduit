@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { ProviderDisc } from "../components/Identity";
 import { accountShortName, accountState, accountTitle, formatPercent, formatUntil, plural } from "../format";
 import { AnimatedNumber, Icon, Tooltip } from "../iris/react";
-import { isHeld, type PoolCell, type ProviderPool } from "../model";
+import { LOW_PERCENT, isHeld, type PoolCell, type ProviderPool } from "../model";
 import { useConduit } from "../store";
 import { densityOf, layoutGroups, type Density } from "./layout";
 
@@ -40,9 +40,7 @@ export function cellStatus(
     const word = accountState(account).word;
     return { text: brief ? word.replace(/^On /, "").replace(/^\w/, (letter) => letter.toUpperCase()) : word, tone: account.state === "exhausted" ? "danger" : "warn" };
   }
-  const s = cell.sessionResetAt;
-  const w = cell.weeklyResetAt;
-  const next = s && w ? (s < w ? s : w) : s || w;
+  const next = cell.nextLimit?.resetsAt;
   if (!next) return { text: brief ? "No reset" : "No reset known" };
   return { text: brief ? formatUntil(next, now) : `Resets ${formatUntil(next, now)}` };
 }
@@ -57,15 +55,39 @@ export function usePoolDensity(): Density {
 export function cellSummary(cell: PoolCell, showRemaining: boolean, now: number): string {
   const side = showRemaining ? "left" : "used";
   if (cell.tone === "blocked") return "Signed out. Not usable until you sign in again.";
-  if (cell.weeklyLeft === null) {
+  if (cell.weeklyLeft === null && cell.account.provider !== "claude") {
     const reason = cell.account.usage?.scoped?.length ? "See account for model limits." : "No usage reading yet.";
     return `${accountState(cell.account).word}. ${reason}`;
   }
-  const parts = [`${formatPercent(shown(cell.weeklyLeft, showRemaining))} of the ${cell.plan?.label ?? "plan"} allowance ${side}, resets ${formatUntil(cell.weeklyResetAt, now)}`];
+  const reading = (label: string, left: number | null, reset?: number | null) => {
+    if (left === null) return `${label} unknown`;
+    const when = reset ? `, resets ${formatUntil(reset, now)}` : "";
+    return `${formatPercent(shown(left, showRemaining))} of the ${label} ${side}${when}`;
+  };
+  const parts = [reading(`${cell.plan?.label ?? "Weekly"} allowance`, cell.weeklyLeft, cell.weeklyResetAt)];
   if (cell.session) {
-    parts.push(`${formatPercent(shown(cell.sessionLeft, showRemaining))} of the ${cell.session.label} window ${side}, resets ${formatUntil(cell.sessionResetAt, now)}`);
+    parts.push(reading(`${cell.session.label} window`, cell.sessionLeft, cell.sessionResetAt));
+  } else if (cell.account.provider === "claude") {
+    parts.push(cell.sessionIdle ? "5-hour window idle" : "5-hour window unknown");
   }
+  if (cell.fable) parts.push(reading("Fable limit", cell.fableLeft, cell.fable.resetsAt));
   return `${cellStatus(cell, now).text}. ${parts.join(". ")}.`;
+}
+
+/** Claude's session and model allowances are independent of the main weekly figure. */
+export function ClaudeLimits({ cell, showRemaining }: { cell: PoolCell; showRemaining: boolean }) {
+  if (cell.account.provider !== "claude" || cell.tone === "blocked") return null;
+  const figure = (left: number | null) => (
+    <b data-low={(left !== null && left <= LOW_PERCENT) || undefined}>
+      {left === null ? "?" : formatPercent(shown(left, showRemaining))}
+    </b>
+  );
+  return (
+    <span className="cd-claude-limits" aria-hidden="true">
+      <span>5h {cell.sessionIdle ? "Idle" : figure(cell.sessionLeft)}</span>
+      {cell.fable ? <span>Fable {figure(cell.fableLeft)}</span> : null}
+    </span>
+  );
 }
 
 /** True one frame after mounting, so a drawing can ease in from empty instead of appearing whole. */
@@ -258,6 +280,7 @@ export function ProviderGroups({
                             {cell.pinned ? <Icon name="pin" size={12} /> : null}
                             {accountShortName(cell.account)}
                           </span>
+                          <ClaudeLimits cell={cell} showRemaining={layout.showRemaining} />
                           <span className="cd-slot-status" data-tone={status.tone} aria-hidden="true">
                             {status.text}
                           </span>

@@ -12,7 +12,7 @@ import {
   plural,
   providerLabel,
 } from "./format.ts";
-import { limitsFor, planLimit, sharedLimit, validPercent, type Limit } from "./limits.ts";
+import { currentLimit, hasFreshUsage, limitsFor, planLimit, sharedLimit, validPercent, type Limit } from "./limits.ts";
 import type { AccountStatus, DashboardPayload, ModelAvailability, Provider, RequestRecord, ThreadSummary, TrafficInsights } from "./types";
 
 /** At or below this much left, an allowance reads as running low. */
@@ -26,6 +26,10 @@ export interface PoolCell {
   /** The outer drawing uses a monthly or model allowance on plans without a week. */
   plan?: Limit;
   session?: Limit;
+  sessionIdle: boolean;
+  fable?: Limit;
+  fableLeft: number | null;
+  nextLimit?: Limit;
   /** Percent of the plan allowance left, or null when there is no reading. */
   weeklyLeft: number | null;
   /** Percent of the 5-hour window left, or null when the provider has none or it is unread. */
@@ -133,7 +137,7 @@ function cellTone(account: AccountStatus, weeklyLeft: number | null): CellTone {
 const collator = new Intl.Collator();
 
 /** Accounts grouped by provider, each group in the order Conduit will burn them. */
-export function buildPools(accounts: readonly AccountStatus[], now = Date.now()): ProviderPool[] {
+export function buildPools(accounts: readonly AccountStatus[], now = Date.now(), poolStale = false): ProviderPool[] {
   const byProvider = new Map<Provider, AccountStatus[]>();
   for (let i = 0; i < accounts.length; i += 1) {
     const account = accounts[i]!;
@@ -179,8 +183,23 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now())
       const usable = !blocked && !held && !parked;
       const usage = account.usage;
       const limits = limitsFor(usage);
-      const plan = planLimit(usage, limits);
-      const session = sharedLimit(limits, "session");
+      const claude = provider === "claude";
+      const fresh = !claude || (!poolStale && hasFreshUsage(account, now));
+      const readable = (limit: Limit | undefined) =>
+        limit && fresh && (!claude || currentLimit(limit, now)) ? limit : undefined;
+      const plan = readable(planLimit(usage, limits));
+      const reportedSession = sharedLimit(limits, "session");
+      const session = readable(reportedSession);
+      // The Claude parser accepts a null five_hour only for an unstarted window.
+      const sessionIdle = claude && fresh && !reportedSession;
+      const fable = claude ? limits.find((limit) => limit.kind === "model" && limit.id.toLowerCase() === "fable") : undefined;
+      const fableLeft = left(readable(fable)?.usedPercent);
+      let nextLimit: Limit | undefined;
+      for (const limit of [session, plan, fableLeft === null ? undefined : fable]) {
+        if (limit?.resetsAt && limit.resetsAt > now && (!nextLimit?.resetsAt || limit.resetsAt < nextLimit.resetsAt)) {
+          nextLimit = limit;
+        }
+      }
       const weeklyLeft = blocked ? null : left(plan?.usedPercent);
       const weeklyResetAt = plan?.resetsAt ?? null;
       const sessionResetAt = session?.resetsAt ?? null;
@@ -194,6 +213,10 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now())
         account,
         plan,
         session,
+        sessionIdle,
+        fable,
+        fableLeft,
+        nextLimit,
         weeklyLeft,
         sessionLeft: blocked ? null : left(session?.usedPercent),
         weeklyResetAt,
@@ -224,7 +247,7 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now())
       }
       cells[i] = cell;
 
-      if (blocked || account.stale) continue;
+      if (blocked || account.stale || !fresh) continue;
       for (const limit of limits) {
         const at = limit.resetsAt;
         if (!at || at <= now || at >= bestAt || !validPercent(limit.usedPercent)) continue;

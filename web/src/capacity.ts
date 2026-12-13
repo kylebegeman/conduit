@@ -1,4 +1,4 @@
-import { historyValue, limitsFor, validPercent, type Limit } from "./limits.ts";
+import { hasFreshUsage, historyValue, limitsFor, validPercent, type Limit } from "./limits.ts";
 import type { AccountStatus, HistoryPoint } from "./types";
 
 const MINUTE = 60_000;
@@ -6,7 +6,6 @@ const HOUR = 60 * MINUTE;
 export const LOOKBACK_HOURS = 6;
 const MAX_GAP = 15 * MINUTE;
 const MIN_SPAN = 20 * MINUTE;
-const MAX_AGE = 30 * MINUTE;
 
 export interface Pace {
   perHour: number;
@@ -28,13 +27,6 @@ export interface Forecast {
 export interface Workload {
   hours: number;
   multiplier: number;
-}
-
-function fresh(account: AccountStatus, now: number) {
-  const at = Date.parse(account.usageAt ?? "");
-  return account.usage?.provider === account.provider && !account.stale && !account.error &&
-    !account.loginRejected && account.state !== "signed-out" && account.state !== "unknown" &&
-    at <= now && now - at <= MAX_AGE;
 }
 
 /** Only the uninterrupted run ending on this exact reading says anything about this window. */
@@ -68,7 +60,7 @@ function project(
   account: AccountStatus, limit: Limit | null, points: readonly HistoryPoint[], now: number, workload: Workload,
 ): Forecast {
   const base: Forecast = { account, limit, state: "unknown", usedAfter: null, exhaustsAt: null };
-  if (!limit || !fresh(account, now) || !validPercent(limit.usedPercent)) return base;
+  if (!limit || !hasFreshUsage(account, now) || !validPercent(limit.usedPercent)) return base;
   const { usedPercent, resetsAt } = limit;
   if (limit.startsAt !== undefined && limit.startsAt > Date.parse(account.usageAt!)) return base;
   if (resetsAt !== null && resetsAt <= now) return { ...base, state: "awaiting-reset" };
@@ -131,7 +123,7 @@ export function bankedResetAdvice(
   const count = account.usage?.bankedResets ?? 0;
   if (account.provider !== "codex" || (!count && !credits?.availableCount)) return null;
   const unknown = { count: null, expiresAt: null };
-  if (!fresh(account, now)) return { ...unknown, action: "refresh" };
+  if (!hasFreshUsage(account, now)) return { ...unknown, action: "refresh" };
   const checked = Date.parse(credits?.checkedAt ?? "");
   const expiry = Date.parse(credits?.nextExpiresAt ?? "");
   if (!Number.isSafeInteger(count) || count < 1 || (credits && (credits.error || credits.availableCount !== count ||

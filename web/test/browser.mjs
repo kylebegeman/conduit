@@ -85,6 +85,50 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
   };
 
   for (const mobile of [false, true]) {
+    await t.test(`Claude sessions and Fable limits on ${mobile ? "phone" : "desktop"}`, async () => {
+      const page = await open("tab=accounts", mobile);
+      await page.route("**/api/dashboard*", async (route) => {
+        const data = await (await route.fetch()).json();
+        const studio = data.pool.accounts.find((account) => account.name === "claude-studio.json");
+        delete studio.usage.session;
+        data.ui.layout = { ...data.ui.layout, appearance: "dark", accent: "cobalt", view: "dials", showRemaining: true };
+        return route.fulfill({ json: { ...data, readOnly: true } });
+      });
+      await page.reload();
+      const idle = page.locator(".cd-slot").filter({ hasText: "Studio" });
+      const active = page.locator(".cd-slot").filter({ hasText: "Work" });
+      await idle.getByText("5h Idle").waitFor();
+      assert.match(await idle.getAttribute("aria-label"), /38% of the Weekly allowance left.*5-hour window idle.*52% of the Fable limit left/);
+      assert.equal(await idle.locator(".cd-dial-idle").count(), 1);
+      assert.equal(await idle.locator('[data-series="session"]').count(), 0);
+      assert.equal(await active.locator('.cd-dial-arc[data-series="session"]').count(), 1);
+      await active.getByText("5h 82%").waitFor();
+      await active.getByText("Fable 0%").waitFor();
+      const row = page.locator(mobile ? ".cd-row" : "tbody tr").filter({ hasText: "Studio" });
+      assert.match(await row.textContent(), /Idle.*38%.*Fable 52%/);
+      await fits(page);
+      await capture(page, mobile ? "claude-phone" : "claude-desktop");
+      await idle.click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByText("5-hour window idle").waitFor();
+      await dialog.getByText("Fable limit left", { exact: true }).waitFor();
+      await button(page, "Close account").click();
+      await page.keyboard.press("Control+k");
+      await page.getByText("Show allowance used", { exact: true }).click();
+      await active.getByText("5h 18%").waitFor();
+      await active.getByText("Fable 100%").waitFor();
+      for (const [view, selector] of [["Bars", ".cd-columns"], ["Cells", ".cd-pack"], ["Timeline", ".cd-tl-lane"]]) {
+        await button(page, view).click();
+        await page.locator(selector).first().waitFor();
+        await page.locator(".cd-claude-limits").getByText("5h Idle").waitFor();
+        await page.locator(".cd-claude-limits").getByText("Fable 48%").waitFor();
+        await fits(page);
+      }
+      await page.close();
+    });
+  }
+
+  for (const mobile of [false, true]) {
     await t.test(mobile ? "phone forecast in dark mode" : "desktop forecast in light mode", async () => {
       const page = await open("tab=resets", mobile);
       await button(page, "Capacity forecast").click();
@@ -102,6 +146,10 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
 
   await t.test("stale data, failed history and retry", async () => {
     const page = await open("scenario=stale&tab=resets");
+    const studio = page.locator(".cd-slot").filter({ hasText: "Studio" });
+    await studio.getByText("Fable ?").waitFor();
+    assert.match(await studio.getAttribute("aria-label"), /5-hour window unknown.*Fable limit unknown/);
+    assert.equal(await studio.locator(".cd-dial-idle").count(), 0);
     await button(page, "Capacity forecast").click();
     await page.getByText(/Forecast paused/).waitFor();
     await page.route("**/api/limits/history*", (route) => route.fulfill({ status: 503, body: "{}" }));

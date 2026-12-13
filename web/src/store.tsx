@@ -150,7 +150,7 @@ export function ConduitProvider({
   const rememberAppearance = data != null && !data.readOnly && draftLayout == null;
   useEffect(() => applyLayout(layout, rememberAppearance), [layout, rememberAppearance]);
 
-  const pools = useMemo(() => (data ? buildPools(data.pool.accounts, now) : []), [data, now]);
+  const pools = useMemo(() => (data ? buildPools(data.pool.accounts, now, offline || data.pool.health.stale) : []), [data, now, offline]);
   const verdict = useMemo<Verdict>(
     () => (data ? buildVerdict(data, pools, now) : { tone: "unknown", headline: "", detail: "" }),
     [data, pools, now],

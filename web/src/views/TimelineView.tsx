@@ -4,7 +4,7 @@ import { accountShortName, accountTitle, formatPercent, formatUntil, formatWhen,
 import { Button, Icon, Tooltip } from "../iris/react";
 import { WEEK_MS, type PoolCell } from "../model";
 import { useConduit } from "../store";
-import { ProviderHead, cellStatus, cellSummary, useEntered, usePoolDensity, weeklyFigure } from "./shared";
+import { ClaudeLimits, ProviderHead, cellStatus, cellSummary, useEntered, usePoolDensity, weeklyFigure } from "./shared";
 
 const monthDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
@@ -17,7 +17,7 @@ const OPENING_LANES = 4;
  * Timeline: the week ahead. Each account's bar runs from now to the moment its weekly
  * allowance resets, and is filled by what is still unspent, so a full bar that ends soon
  * is allowance about to be lost. The 5-hour window is too short to draw at this scale,
- * so it is left to the other views. Past a dozen accounts the lanes become one line each
+ * so Claude shows it as a figure beside Fable. Past a dozen accounts the lanes tighten
  * and every provider opens with its first few, until asked for the rest.
  */
 export function TimelineView() {
@@ -162,6 +162,7 @@ function Lane({ cell, entered, dayStops, spanMs }: { cell: PoolCell; entered: bo
             "No reset time known"
           )}
         </small>
+        <ClaudeLimits cell={cell} showRemaining={showRemaining} />
       </p>
     </li>
   );

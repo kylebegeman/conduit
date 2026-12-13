@@ -18,7 +18,7 @@ import {
   useRetained,
   type TimeSeriesPoint,
 } from "../iris/react";
-import { historyValue, limitsFor, planLimit, sharedLimit, type Limit } from "../limits";
+import { currentLimit, hasFreshUsage, historyValue, limitsFor, planLimit, sharedLimit, type Limit } from "../limits";
 import { LOW_PERCENT, burnPosition, findAccount, isBlocked } from "../model";
 import { useConduit } from "../store";
 import type { AccountStatus, HistoryPoint } from "../types";
@@ -89,21 +89,25 @@ function AccountDetail({ account }: { account: AccountStatus }) {
 
   const state = accountState(account);
   const usage = account.usage;
+  const fresh = !offline && !data.pool.health.stale && hasFreshUsage(account, now);
+  const idle = account.provider === "claude" && fresh && !session;
   const banked = bankedResetAdvice(offline || data.pool.health.stale ? { ...account, stale: true } : account, now);
   const position = burnPosition(pools, account.id);
   const burning = pools.some((pool) => pool.burning?.account.id === account.id);
   const side = layout.showRemaining ? "left" : "used";
 
-  const meter = ({ key, label, usedPercent: used, resetsAt, kind }: Limit) => {
+  const meter = (limit: Limit) => {
+    const { key, label, usedPercent: used, resetsAt, kind } = limit;
     const remaining = 100 - used;
+    const unavailable = account.provider === "claude" ? !fresh || !currentLimit(limit, now) : account.stale || isBlocked(account);
     return (
       <CapacityMeter
         key={key}
         className={kind === "session" ? "cd-capacity-session" : undefined}
         label={`${label} ${kind === "model" ? "limit" : kind === "session" ? "window" : "allowance"} ${side}`}
-        value={account.stale || isBlocked(account) ? null : shownPercent(used, layout.showRemaining)}
+        value={unavailable ? null : shownPercent(used, layout.showRemaining)}
         tone={remaining <= 0 ? "danger" : remaining <= LOW_PERCENT ? "warn" : "accent"}
-        description={resetsAt ? `Resets ${formatUntil(resetsAt, now)}, ${formatWhen(resetsAt, now)}` : "No reset time known"}
+        description={unavailable ? "Waiting for a fresh reading." : resetsAt ? `Resets ${formatUntil(resetsAt, now)}, ${formatWhen(resetsAt, now)}` : "No reset time known"}
       />
     );
   };
@@ -160,8 +164,14 @@ function AccountDetail({ account }: { account: AccountStatus }) {
       </div>
 
       <div className="cd-meters">
+        {idle ? (
+          <div className="cd-cellstack">
+            <strong>5-hour window idle</strong>
+            <span className="cd-subtle">The window starts with the next Claude request.</span>
+          </div>
+        ) : null}
         {limits.map(meter)}
-        {!limits.length ? <CapacityMeter label="Allowance" value={null} description="No usage reading yet." /> : null}
+        {!limits.length && !idle ? <CapacityMeter label="Allowance" value={null} description="No usage reading yet." /> : null}
       </div>
 
       {isBlocked(account) ? null : <AccountRouting account={account} />}

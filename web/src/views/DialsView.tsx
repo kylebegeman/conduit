@@ -47,7 +47,9 @@ function Dial({ cell, showRemaining, entered }: { cell: PoolCell; showRemaining:
           {weekly ? (
             <circle className="cd-dial-arc" data-series="weekly" cx="60" cy="60" r="49" pathLength="100" strokeDasharray={arc(weekly)} />
           ) : null}
-          {hasSession ? (
+          {cell.sessionIdle ? (
+            <path className="cd-dial-idle" d="M97 60 A37 37 0 1 1 60 23" pathLength="75" />
+          ) : hasSession ? (
             <>
               <circle className="cd-dial-track cd-dial-inner" cx="60" cy="60" r="37" pathLength="100" strokeDasharray={`${SWEEP} 100`} />
               {session ? (

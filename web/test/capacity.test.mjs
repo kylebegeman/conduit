@@ -23,6 +23,64 @@ const history = [0, 1, 2].map((i) => ({
 const workload = { hours: 1, multiplier: 1 };
 const forecast = (acct = account, points = history, work = workload) => capacityForecast([acct], points, now, work)[0];
 
+const claude = {
+  ...account, provider: "claude",
+  usage: {
+    provider: "claude", weekly: { usedPercent: 25, resetsAt: reset },
+    scoped: [{ model: "Fable", usedPercent: 90, resetsAt: reset }],
+  },
+};
+const claudeCell = (usage, patch = {}, stale = false) =>
+  buildPools([{ ...claude, usage, ...patch }], now, stale)[0].cells[0];
+
+test("an idle Claude session leaves weekly and Fable independent even at a shared reset", () => {
+  for (const usage of [claude.usage, { ...claude.usage, session: null }]) {
+    const cell = claudeCell(usage);
+    assert.equal(cell.sessionIdle, true);
+    assert.equal(cell.sessionLeft, null);
+    assert.equal(cell.sessionResetAt, null);
+    assert.equal(cell.weeklyLeft, 75);
+    assert.equal(cell.fableLeft, 10);
+    assert.equal(cell.nextLimit.label, "Weekly");
+  }
+  const onlyFable = claudeCell({ ...claude.usage, weekly: null });
+  assert.equal(onlyFable.weeklyLeft, null);
+  assert.equal(onlyFable.fableLeft, 10);
+  assert.equal(onlyFable.nextLimit.label, "Fable");
+  assert.equal(buildPools([account], now)[0].cells[0].sessionIdle, false);
+});
+
+test("active Claude sessions include both endpoints and respect an earlier Fable reset", () => {
+  for (const usedPercent of [0, 34, 100]) {
+    const cell = claudeCell({
+      ...claude.usage, session: { usedPercent, resetsAt: now + hour },
+      scoped: [{ model: "fable", usedPercent: 100, resetsAt: now + minute }],
+    });
+    assert.equal(cell.sessionIdle, false);
+    assert.equal(cell.sessionLeft, 100 - usedPercent);
+    assert.equal(cell.fableLeft, 0);
+    assert.equal(cell.nextLimit, cell.fable);
+  }
+  const expired = claudeCell({ ...claude.usage, scoped: [{ model: "Fable", usedPercent: 100, resetsAt: now }] });
+  assert.equal(expired.fableLeft, null);
+  assert.equal(expired.nextLimit.label, "Weekly");
+  assert.equal(claudeCell({ ...claude.usage, scoped: [] }).fable, undefined);
+});
+
+test("missing, stale, failed and blocked Claude readings never imply idle or available quota", () => {
+  for (const cell of [
+    claudeCell(null), claudeCell(claude.usage, {}, true),
+    ...[{ state: "signed-out" }, { loginRejected: true }, { state: "unknown" }, { error: "failed" },
+      { stale: true }, { usageAt: null }, { usageAt: iso(now - 31 * minute) }].map((patch) => claudeCell(claude.usage, patch)),
+  ]) {
+    assert.equal(cell.sessionIdle, false);
+    assert.equal(cell.fableLeft, null);
+    assert.equal(cell.weeklyLeft, null);
+    assert.equal(cell.nextLimit, undefined);
+  }
+  assert.equal(claudeCell({ ...claude.usage, session: { usedPercent: 30, resetsAt: now } }).sessionIdle, false);
+});
+
 test("history is matched to RFC3339 seconds, sorted, and projected from the last reading", () => {
   const row = forecast(account, history.toReversed());
   assert.equal(row.state, "forecast");

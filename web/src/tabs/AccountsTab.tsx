@@ -9,9 +9,6 @@ import type { AccountStatus, Provider } from "../types";
 
 interface Row extends PoolCell {
   position: number;
-  /** The soonest window to reset for this account. */
-  nextAt: number | null;
-  nextWindow: string;
 }
 
 /**
@@ -43,20 +40,10 @@ export function AccountsTab() {
     const list: Row[] = [];
     for (const pool of pools) {
       if (scope && pool.provider !== scope) continue;
-      pool.cells.forEach((cell, index) => {
-        const session = cell.sessionResetAt;
-        const plan = cell.weeklyResetAt;
-        const sessionFirst = session && session > now && (!plan || plan <= now || session <= plan);
-        list.push({
-          ...cell,
-          position: index + 1,
-          nextAt: sessionFirst ? session : plan && plan > now ? plan : null,
-          nextWindow: sessionFirst ? cell.session!.label : cell.plan?.label ?? "Unknown",
-        });
-      });
+      pool.cells.forEach((cell, index) => list.push({ ...cell, position: index + 1 }));
     }
     return list;
-  }, [pools, scope, now]);
+  }, [pools, scope]);
 
   if (data.pool.accounts.length === 0) {
     return (
@@ -144,20 +131,22 @@ export function AccountsTab() {
     return isNotable(row) && row.account.reason ? sentenceCase(row.account.reason) : null;
   };
   // Some providers have no 5-hour window at all. That is said in words, never as a figure.
-  const hasSession = (row: Row) => !row.account.usage || Boolean(row.session);
+  const hasSession = (row: Row) => row.account.provider === "claude" || !row.account.usage || Boolean(row.session);
   const session = (row: Row) =>
-    row.tone === "blocked" ? "Off" : hasSession(row) ? (
+    row.tone === "blocked" ? "Off" : row.sessionIdle ? "Idle" : hasSession(row) ? (
       percent(row.session?.usedPercent)
     ) : (
       <span className="cd-subtle cd-nowrap">No 5-hour window</span>
     );
 
-  const mixed = rows.some((row) => row.plan ? row.plan.kind !== "weekly" : row.account.usage?.scoped?.length);
+  const perModel = (row: Row) => row.account.provider !== "claude" && !row.plan && row.account.usage?.scoped?.length;
+  const mixed = rows.some((row) => row.plan ? row.plan.kind !== "weekly" : perModel(row));
   const plan = (row: Row) => {
     if (row.tone === "blocked") return "Off";
-    if (!row.plan && row.account.usage?.scoped?.length) return "Per model";
+    if (perModel(row)) return "Per model";
     return percent(row.plan?.usedPercent);
   };
+  const fable = (row: Row) => percent(row.fableLeft === null ? null : row.fable?.usedPercent);
   const columns: DataColumn<Row>[] = [
     // Within one provider the position is the burn order; across providers it would only repeat.
     ...(scope
@@ -183,7 +172,12 @@ export function AccountsTab() {
     { id: "session", label: `5-hour ${side}`, numeric: true, render: session },
     {
       id: "weekly", label: `${mixed ? "Plan" : "Weekly"} ${side}`, numeric: true,
-      render: (row) => mixed && row.plan
+      render: (row) => row.fable && row.tone !== "blocked" ? (
+        <span className="cd-cellstack">
+          <span>{plan(row)}{mixed && row.plan ? <span className="cd-subtle"> {row.plan.label}</span> : null}</span>
+          <span className="cd-subtle cd-nowrap">Fable {fable(row)}</span>
+        </span>
+      ) : mixed && row.plan
         ? <span className="cd-cellstack">{plan(row)}<span className="cd-subtle">{row.plan.label}</span></span>
         : plan(row),
     },
@@ -191,10 +185,10 @@ export function AccountsTab() {
       id: "resets",
       label: "Next reset",
       render: (row) =>
-        row.nextAt ? (
+        row.nextLimit ? (
           <span className="cd-nowrap">
-            <span className="cd-num">{formatUntil(row.nextAt, now)}</span>{" "}
-            <span className="cd-subtle">{row.nextWindow}</span>
+            <span className="cd-num">{formatUntil(row.nextLimit.resetsAt, now)}</span>{" "}
+            <span className="cd-subtle">{row.nextLimit.label}</span>
           </span>
         ) : (
           <span className="cd-subtle">Unknown</span>
@@ -235,9 +229,10 @@ export function AccountsTab() {
                         <span className="cd-figure">No 5-hour window</span>
                       )}
                       <Figure label={row.plan?.label ?? "Plan"}>{plan(row)}</Figure>
+                      {row.fable && row.tone !== "blocked" ? <Figure label="Fable">{fable(row)}</Figure> : null}
                     </>
                   }
-                  end={row.nextAt ? <span className="cd-subtle cd-num">resets {formatUntil(row.nextAt, now)}</span> : null}
+                  end={row.nextLimit ? <span className="cd-subtle cd-num">resets {formatUntil(row.nextLimit.resetsAt, now)}</span> : null}
                 />
                 {rowNote ? <p className="cd-row-note">{rowNote}</p> : null}
               </>

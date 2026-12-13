@@ -1,4 +1,4 @@
-import type { HistoryPoint, SubscriptionWindow, Usage, UsageWindow } from "./types";
+import type { AccountStatus, HistoryPoint, SubscriptionWindow, Usage, UsageWindow } from "./types";
 
 /** A real allowance bucket, including its identity in the history API. */
 export interface Limit extends UsageWindow {
@@ -12,6 +12,18 @@ export interface Limit extends UsageWindow {
 
 export const validPercent = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
+
+export function hasFreshUsage(account: AccountStatus, now: number) {
+  const at = Date.parse(account.usageAt ?? "");
+  return account.usage?.provider === account.provider && !account.stale && !account.error &&
+    !account.loginRejected && account.state !== "signed-out" && account.state !== "unknown" &&
+    at <= now && now - at <= 30 * 60_000;
+}
+
+// A scoped reset can pass while the shared Claude windows are still current.
+export function currentLimit(limit: Limit, now: number) {
+  return validPercent(limit.usedPercent) && (limit.resetsAt == null || limit.resetsAt > now);
+}
 
 /** Some providers also mirror a monthly or model bucket into a summary weekly field.
  * Never forecast that summary as a second, independent allowance. */
@@ -69,7 +81,8 @@ export function sharedLimit(limits: Limit[], kind: "weekly" | "session") {
 export function planLimit(usage: Usage | null, limits = limitsFor(usage)) {
   const plans = limits.filter((limit) => limit.kind !== "session");
   const weekly = sharedLimit(plans, "weekly");
-  if (weekly) return weekly;
+  // Claude can report a model limit before the shared week has started.
+  if (weekly || usage?.provider === "claude") return weekly;
   if (plans.length === 1) return plans[0];
   return plans.find((limit) => limit.usedPercent === usage?.weekly?.usedPercent &&
     limit.resetsAt === usage?.weekly?.resetsAt);

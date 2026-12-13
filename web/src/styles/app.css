@@ -551,6 +551,33 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.cd-claude-limits {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 10px;
+  min-width: 0;
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption-sm);
+  font-variant-numeric: tabular-nums;
+}
+.cd-claude-limits > span {
+  white-space: nowrap;
+}
+.cd-claude-limits b {
+  color: var(--iris-ui-text);
+  font-weight: 600;
+}
+.cd-claude-limits b[data-low] {
+  color: var(--iris-ui-warn);
+}
+.cd-pack .cd-claude-limits {
+  justify-content: flex-start;
+}
+.cd-tl-when .cd-claude-limits {
+  justify-content: flex-end;
+  flex-basis: 100%;
+}
 /* A crowded pool: tighter slots and smaller names. A very crowded one keeps the status
    line only for an account with something to report. */
 .cd-groups:not([data-density="roomy"]) .cd-slot {
@@ -628,6 +655,12 @@ body {
 }
 .cd-dial-track {
   stroke: var(--cd-track);
+}
+.cd-dial-idle {
+  fill: none;
+  stroke: var(--cd-outline);
+  stroke-width: 1.5;
+  stroke-dasharray: 1.5 1.5;
 }
 .cd-dial-arc {
   stroke: var(--cd-weekly-quiet);
@@ -1297,9 +1330,10 @@ body {
 }
 .cd-timeline:not([data-density="roomy"]) .cd-tl-when {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 1px 8px;
 }
 .cd-timeline:not([data-density="roomy"]) .cd-tl-when strong {
   font-size: var(--iris-t-caption);

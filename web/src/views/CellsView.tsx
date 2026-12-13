@@ -4,7 +4,7 @@ import { accountShortName, accountTitle, formatPercent, formatUntil, plural } fr
 import { AnimatedNumber, Icon, Tooltip } from "../iris/react";
 import type { PoolCell, ProviderPool } from "../model";
 import { useConduit } from "../store";
-import { cellStatus, cellSummary, shown, useEntered, usePoolDensity, weeklyFigure } from "./shared";
+import { ClaudeLimits, cellStatus, cellSummary, shown, useEntered, usePoolDensity, weeklyFigure } from "./shared";
 
 // Each account is a pack of ten cells: one cell is a tenth of the allowance.
 const UNITS = 10;
@@ -84,6 +84,7 @@ function PoolRow({ pool }: { pool: ProviderPool }) {
                       </span>
                     ) : null}
                   </span>
+                  <ClaudeLimits cell={cell} showRemaining={showRemaining} />
                 </button>
               </Tooltip>
             </li>
