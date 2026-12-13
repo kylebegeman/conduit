@@ -13,18 +13,22 @@ import (
 type unauthorized struct {
 	auth.ProviderExecutor
 	calls, refreshes int
+	onRefresh        func()
 }
 
 func (*unauthorized) Identifier() string { return "codex" }
 func (p *unauthorized) Execute(ctx context.Context, a *auth.Auth, r executor.Request, o executor.Options) (executor.Response, error) {
 	p.calls++
 	if a.Metadata["access_token"] == "expired" {
-		return executor.Response{}, &auth.Error{HTTPStatus: 401, Message: "unauthorized"}
+		return executor.Response{}, &auth.Error{HTTPStatus: 401, Message: "unauthorized detail"}
 	}
-	return executor.Response{Payload: []byte("ok")}, nil
+	return executor.Response{Payload: []byte(`{"id":"private-response","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":3}}`)}, nil
 }
 func (p *unauthorized) Refresh(ctx context.Context, a *auth.Auth) (*auth.Auth, error) {
 	p.refreshes++
+	if p.onRefresh != nil {
+		p.onRefresh()
+	}
 	fresh := a.Clone()
 	fresh.Metadata["access_token"] = "renewed"
 	return fresh, nil
@@ -57,7 +61,7 @@ func TestRefreshRequiresFreshPermission(t *testing.T) {
 				if err == nil || p.calls != 1 {
 					t.Fatalf("revoked retry sent, calls %d err %v", p.calls, err)
 				}
-			} else if err != nil || p.calls != 2 || string(result.Payload) != "ok" {
+			} else if err != nil || p.calls != 2 || len(result.Payload) == 0 {
 				t.Fatalf("valid retry failed, calls %d err %v", p.calls, err)
 			}
 		})

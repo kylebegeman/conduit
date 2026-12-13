@@ -23,10 +23,12 @@ type eventOutcome struct {
 
 type engineEvent struct {
 	eventOutcome
-	Response, Body eventOutcome
-	Message        json.RawMessage
-	Sequence       *uint64 `json:"sequence_number"`
-	Headers        struct {
+	Response   *eventOutcome
+	Body       eventOutcome
+	Candidates []struct{ FinishReason string }
+	Message    json.RawMessage
+	Sequence   *uint64 `json:"sequence_number"`
+	Headers    struct {
 		RetryAfter json.RawMessage `json:"Retry-After"`
 	}
 }
@@ -67,7 +69,7 @@ func (o eventOutcome) incomplete() bool {
 
 func (o eventOutcome) failed() bool {
 	switch strings.ToLower(eventValue(o.Status)) {
-	case "failed", "incomplete", "error":
+	case "failed", "incomplete", "error", "cancelled", "canceled":
 		return true
 	}
 	return o.Error != nil || o.Incomplete != nil || o.httpStatus() != 0 || failureType(o.Type)
@@ -82,7 +84,7 @@ func (e engineEvent) failed() bool {
 
 // Use codes solely for classification. They are never copied to the wire.
 func eventErrorStatus(e engineEvent, detail eventOutcome) int {
-	for _, outcome := range []eventOutcome{e.eventOutcome, detail, e.Response, e.Body} {
+	for _, outcome := range []eventOutcome{e.eventOutcome, detail, *e.Response, e.Body} {
 		if status := outcome.httpStatus(); status != 0 {
 			return status
 		}
@@ -148,18 +150,52 @@ func safeResponseEvent(data []byte, route string) []byte {
 	return replacement
 }
 
+// A successful HTTP handshake says nothing about the terminal event.
+// Keep only the normalized outcome for cooldowns and settlement.
+type eventResult struct {
+	complete      bool
+	status, retry int
+	kind          string
+}
+
+func (e engineEvent) completed(route string) bool {
+	switch route {
+	case "responses":
+		return e.Type == "response.completed" || e.Type == "response.done"
+	case "messages":
+		return e.Type == "message_stop"
+	case "gemini":
+		for _, candidate := range e.Candidates {
+			if candidate.FinishReason != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // An SSE event name can identify a failure even if the data does not.
 // A nil replacement means the original frame can pass through verbatim.
-func sanitizeEvent(data []byte, route, name string) (string, []byte) {
+func sanitizeEvent(data []byte, route, name string) (eventResult, []byte) {
 	explicit := failureType(name)
 	trimmed := bytes.TrimSpace(data)
 	if !explicit && bytes.Equal(trimmed, []byte("[DONE]")) {
-		return "", nil
+		return eventResult{complete: route == "chat"}, nil
 	}
 	var e engineEvent
 	valid := len(trimmed) > 0 && trimmed[0] == '{' && json.Unmarshal(trimmed, &e) == nil
+	complete := e.completed(route)
+	if e.Response == nil {
+		e.Response = &eventOutcome{}
+		if route == "responses" && complete {
+			valid = false
+		}
+	}
+	if route == "responses" && complete && e.Response.Status != nil && eventValue(e.Response.Status) != "completed" {
+		valid = false
+	}
 	if valid && !explicit && !e.failed() {
-		return "", nil
+		return eventResult{complete: complete}, nil
 	}
 
 	var detail struct {
@@ -226,7 +262,7 @@ func sanitizeEvent(data []byte, route, name string) (string, []byte) {
 	}
 	addEventAccounting(target, data, route)
 	b, _ := json.Marshal(out)
-	return kind, b
+	return eventResult{kind: kind, status: status, retry: retry}, b
 }
 
 // Usage may arrive on the terminal event. Reuse the accounting allowlist

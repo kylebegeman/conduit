@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,13 +30,25 @@ type RouteAttempt struct {
 	Upstream         string `json:"upstream"`
 	Status           string `json:"status"` // success | failed
 	Transport        string `json:"transport"`
-	Reason           string `json:"reason"` // none | authentication | rate-limit | upstream
+	Reason           string `json:"reason"` // none | authentication | rate-limit | upstream | aborted
 	HTTPStatus       int    `json:"httpStatus,omitempty"`
 	LatencyMs        int64  `json:"latencyMs"`
 	InputTokens      *int64 `json:"inputTokens"`
 	OutputTokens     *int64 `json:"outputTokens"`
 	CacheReadTokens  *int64 `json:"cacheReadTokens"`
 	CacheWriteTokens *int64 `json:"cacheWriteTokens"`
+}
+
+// FailureReason maps provider statuses to the fixed traffic vocabulary.
+func FailureReason(status int) string {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return "authentication"
+	case http.StatusTooManyRequests:
+		return "rate-limit"
+	default:
+		return "upstream"
+	}
 }
 
 // RequestRecord stores privacy-safe metadata for a single completed request.
@@ -236,14 +249,23 @@ func NewStore(stateDir string) *Store {
 	return s
 }
 
+// Keep the terminal outcome even if the request exhausted the detail limit.
+// Copy only retained entries so an oversized backing array cannot stay live.
+func boundedAttempts(attempts []RouteAttempt) []RouteAttempt {
+	if len(attempts) <= MaxRouteAttempts {
+		return slices.Clone(attempts)
+	}
+	out := slices.Clone(attempts[:MaxRouteAttempts])
+	out[MaxRouteAttempts-1] = attempts[len(attempts)-1]
+	return out
+}
+
 // RecordRequest appends a completed request record to the ring buffer.
 func (s *Store) RecordRequest(rec RequestRecord) {
 	if rec.ID == "" {
 		rec.ID = formatRecordID(time.Now(), s.seq.Add(1))
 	}
-	if len(rec.RouteAttempts) > MaxRouteAttempts {
-		rec.RouteAttempts = rec.RouteAttempts[:MaxRouteAttempts]
-	}
+	rec.RouteAttempts = boundedAttempts(rec.RouteAttempts)
 	var encoded []byte
 	if s.trafficPath != "" {
 		encoded = AppendRequestRecordJSON(make([]byte, 0, 448), &rec)
@@ -335,6 +357,7 @@ func (s *Store) Records() []RequestRecord {
 			idx -= ringLen
 		}
 		out[i] = s.records[idx]
+		out[i].RouteAttempts = slices.Clone(out[i].RouteAttempts)
 	}
 	return out
 }
@@ -600,6 +623,10 @@ func applyUsageShape(u *usageShape, dst *TokenUsage) {
 }
 
 func (s *Store) pushLoadedRecordLocked(rec RequestRecord, rawJSON []byte) {
+	if len(rec.RouteAttempts) > MaxRouteAttempts {
+		rec.RouteAttempts = boundedAttempts(rec.RouteAttempts)
+		rawJSON = AppendRequestRecordJSON(nil, &rec)
+	}
 	if s.recCount < MaxTrafficRecords {
 		if len(s.records) < MaxTrafficRecords {
 			s.records = append(s.records, rec)

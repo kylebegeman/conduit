@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	sdk "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
@@ -44,8 +45,12 @@ func syntheticAuth(t *testing.T, provider string) (*Engine, *auth.Auth) {
 func TestProviderInternalRetryChecksCurrentTurn(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		w.WriteHeader(401)
+		if r.URL.Path == "/token" {
+			return
+		}
+		if calls.Add(1) == 1 {
+			w.WriteHeader(401)
+		}
 	}))
 	defer srv.Close()
 	e, a := syntheticAuth(t, "antigravity")
@@ -53,10 +58,11 @@ func TestProviderInternalRetryChecksCurrentTurn(t *testing.T) {
 	var permitted atomic.Bool
 	permitted.Store(true)
 	s := &Session{}
-	s.Set(&Turn{Model: "fixture", Check: permitted.Load})
-	ctx := g.dispatchContext(WithSession(t.Context(), s), a)
+	turn := &Turn{Model: "fixture", Check: permitted.Load}
+	s.Set(turn)
+	ctx := g.dispatchContext(WithSession(t.Context(), s), a, turn.begin(a.ID, "", "http"))
 	client := httptransport.Decorate(ctx, srv.Client())
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1internal:generateContent", nil)
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -65,12 +71,28 @@ func TestProviderInternalRetryChecksCurrentTurn(t *testing.T) {
 	if resp.StatusCode != 401 {
 		t.Fatal("expected 401")
 	}
+	for _, path := range []string{"/token", "/v1internal:generateContent"} {
+		retry, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+path, nil)
+		resp, err := client.Do(retry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatal("expected successful retry")
+		}
+	}
 	permitted.Store(false)
 	if resp, err := client.Do(req.Clone(ctx)); err == nil {
 		resp.Body.Close()
 		t.Fatal("revoked attempt was not cancelled")
 	}
-	if calls.Load() != 1 {
+	rec := telemetry.RequestRecord{Upstream: "pool", Status: "success", Reason: "none"}
+	turn.Finish(&rec)
+	if rec.Attempts != 2 || rec.Failovers != 0 || len(rec.RouteAttempts) != 2 || rec.RouteAttempts[0].HTTPStatus != 401 || rec.RouteAttempts[1].HTTPStatus != 200 || rec.RouteAttempts[1].Status != "success" {
+		t.Fatalf("wrong internal retry attribution: %+v", rec)
+	}
+	if calls.Load() != 2 {
 		t.Fatalf("provider received %d attempts", calls.Load())
 	}
 }
@@ -84,36 +106,36 @@ func TestExecutorTierAndCredentialChecks(t *testing.T) {
 	body := []byte(`{"service_tier":"ultrafast"}`)
 	req := executor.Request{Model: turn.Model, Payload: body}
 	opts := executor.Options{OriginalRequest: body, Metadata: map[string]any{executor.SelectedAuthMetadataKey: a.ID}}
-	if err := e.authorize(ctx, a, &req, &opts); err != nil {
+	if _, err := e.authorize(ctx, a, &req, &opts); err != nil {
 		t.Fatal(err)
 	}
 	if !matchesBilling(req.Payload, "priority") || !matchesBilling(opts.OriginalRequest, "priority") {
 		t.Fatal("unsupported tier survived")
 	}
 	turn.Tier = "default"
-	if e.authorize(ctx, a, &req, &opts) == nil {
+	if _, err := e.authorize(ctx, a, &req, &opts); err == nil {
 		t.Fatal("unexpected priority accepted")
 	}
 	req.Payload = []byte(`{"service_tier":"default"}`)
-	if e.authorize(ctx, a, &req, &opts) == nil {
+	if _, err := e.authorize(ctx, a, &req, &opts); err == nil {
 		t.Fatal("unexpected original tier accepted")
 	}
 	opts.OriginalRequest = req.Payload
-	if e.authorize(ctx, a, &req, &opts) != nil {
+	if _, err := e.authorize(ctx, a, &req, &opts); err != nil {
 		t.Fatal("default tier denied")
 	}
 	stale := a.Clone()
 	stale.RegistrationEpoch++
-	if e.authorize(ctx, stale, &req, &opts) == nil {
+	if _, err := e.authorize(ctx, stale, &req, &opts); err == nil {
 		t.Fatal("stale registration accepted")
 	}
 	stale = a.Clone()
 	stale.CredentialVersion++
-	if e.authorize(ctx, stale, &req, &opts) == nil {
+	if _, err := e.authorize(ctx, stale, &req, &opts); err == nil {
 		t.Fatal("stale version accepted")
 	}
 	e.allowFixtureKeys = false
-	if e.authorize(ctx, a, &req, &opts) == nil {
+	if _, err := e.authorize(ctx, a, &req, &opts); err == nil {
 		t.Fatal("config key escaped pool decision")
 	}
 }

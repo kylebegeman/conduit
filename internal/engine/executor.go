@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -27,23 +28,60 @@ func (g *guarded) ForAPIKey() auth.ProviderExecutor {
 	return g
 }
 func (g *guarded) Execute(ctx context.Context, a *auth.Auth, r executor.Request, o executor.Options) (executor.Response, error) {
-	if err := g.engine.authorize(ctx, a, &r, &o); err != nil {
+	attempt, err := g.engine.authorize(ctx, a, &r, &o)
+	if err != nil {
 		return executor.Response{}, err
 	}
-	return g.ProviderExecutor.Execute(g.dispatchContext(ctx, a), a, r, o)
+	result, err := g.ProviderExecutor.Execute(g.dispatchContext(ctx, a, attempt), a, r, o)
+	return attempt.response(result, err)
 }
 func (g *guarded) ExecuteStream(ctx context.Context, a *auth.Auth, r executor.Request, o executor.Options) (*executor.StreamResult, error) {
-	if err := g.engine.authorize(ctx, a, &r, &o); err != nil {
+	attempt, err := g.engine.authorize(ctx, a, &r, &o)
+	if err != nil {
 		return nil, err
 	}
-	return g.ProviderExecutor.ExecuteStream(g.dispatchContext(ctx, a), a, r, o)
+	result, err := g.ProviderExecutor.ExecuteStream(g.dispatchContext(ctx, a, attempt), a, r, o)
+	if err != nil {
+		attempt.failed(err)
+	} else if result != nil && result.Chunks != nil {
+		result = attempt.observe(ctx, result)
+	}
+	return result, err
 }
 func (g *guarded) CountTokens(ctx context.Context, a *auth.Auth, r executor.Request, o executor.Options) (executor.Response, error) {
-	if err := g.engine.authorize(ctx, a, &r, &o); err != nil {
+	attempt, err := g.engine.authorize(ctx, a, &r, &o)
+	if err != nil {
 		return executor.Response{}, err
 	}
-	return g.ProviderExecutor.CountTokens(g.dispatchContext(ctx, a), a, r, o)
+	result, err := g.ProviderExecutor.CountTokens(g.dispatchContext(ctx, a, attempt), a, r, o)
+	return attempt.response(result, err)
 }
+
+// A nominal 2xx can contain a failed or incomplete JSON response. Inspect
+// the translated envelope while v8 still owns the complete payload. Do not
+// replay an accepted generation or forward an embedded provider error.
+func (a *attempt) response(result executor.Response, err error) (executor.Response, error) {
+	if err != nil {
+		a.failed(err)
+		return result, err
+	}
+	var envelope *struct {
+		Type, Status string
+		Error        *struct{}
+		Incomplete   *struct{} `json:"incomplete_details"`
+	}
+	if json.Unmarshal(result.Payload, &envelope) != nil || envelope == nil || envelope.Error != nil ||
+		envelope.Type == "error" || envelope.Type == "response.failed" || envelope.Status == "failed" {
+		a.failed(nil)
+		return executor.Response{}, &executor.RequestTerminatedError{HTTPStatus: http.StatusBadGateway}
+	}
+	if result.Incomplete || envelope.Incomplete != nil || envelope.Type == "response.incomplete" ||
+		(envelope.Status != "" && envelope.Status != "completed") {
+		a.failed(nil)
+	}
+	return result, nil
+}
+
 func (g *guarded) ShouldPrepareRequestAuth(a *auth.Auth) bool {
 	p, ok := g.ProviderExecutor.(auth.RequestAuthPreparer)
 	return ok && p.ShouldPrepareRequestAuth(a)
@@ -114,11 +152,11 @@ func (g *guarded) SupportsNativeToolSearch(a *auth.Auth, model string) bool {
 // Antigravity can retry a 401 within a single executor invocation. Revalidate
 // on each HTTP attempt too. Delegate to the SDK-selected transport with a
 // cancelled context when authorization has expired. Never read or save bodies.
-func (g *guarded) dispatchContext(ctx context.Context, a *auth.Auth) context.Context {
-	turn := currentTurn(ctx)
+func (g *guarded) dispatchContext(ctx context.Context, a *auth.Auth, attempt *attempt) context.Context {
+	turn := attempt.turn
 	id, index, provider, epoch := a.ID, a.Index, a.Provider, a.RegistrationEpoch
 	return httptransport.WithDecorator(ctx, func(next http.RoundTripper) http.RoundTripper {
-		return dispatchTransport{next: next, allowed: func() bool {
+		return dispatchTransport{next: next, attempt: attempt, allowed: func() bool {
 			latest, ok := g.engine.manager.GetByID(id)
 			if !ok || latest.Index != index || latest.Provider != provider || latest.RegistrationEpoch != epoch {
 				return false
@@ -131,14 +169,26 @@ func (g *guarded) dispatchContext(ctx context.Context, a *auth.Auth) context.Con
 
 type dispatchTransport struct {
 	next    http.RoundTripper
+	attempt *attempt
 	allowed func() bool
 }
 
 func (d dispatchTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if !d.allowed() {
+	permitted := d.allowed()
+	var n int
+	if permitted && inferenceRequest(r) {
+		n = d.attempt.sendingHTTP()
+		permitted = n != 0
+	}
+	if !permitted {
 		ctx, cancel := context.WithCancel(r.Context())
 		cancel()
-		r = r.WithContext(ctx)
+		return d.next.RoundTrip(r.WithContext(ctx))
 	}
-	return d.next.RoundTrip(r)
+	if n == 0 {
+		return d.next.RoundTrip(r)
+	}
+	resp, err := d.next.RoundTrip(r)
+	d.attempt.receivedHTTP(n, resp)
+	return resp, err
 }

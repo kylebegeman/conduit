@@ -291,3 +291,27 @@ func TestAppendRequestRecordJSONParity(t *testing.T) {
 		t.Fatalf("AppendRequestRecordsJSON mismatch:\ngot:  %s\nwant: %s", got, want)
 	}
 }
+
+func TestBoundedRouteHistory(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	attempts := make([]RouteAttempt, MaxRouteAttempts+7)
+	for i := range attempts {
+		attempts[i] = RouteAttempt{Upstream: "pool", Status: "failed", Reason: "rate-limit", HTTPStatus: 429}
+	}
+	attempts[len(attempts)-1] = RouteAttempt{Upstream: "pool", Status: "success", Reason: "none", HTTPStatus: 200}
+	s.RecordRequest(RequestRecord{Status: "success", Attempts: len(attempts), Failovers: 5, RouteAttempts: attempts})
+	attempts[0].Upstream = "mutated"
+	s.Records()[0].RouteAttempts[0].Upstream = "mutated"
+	s.Flush()
+	for _, store := range []*Store{s, NewStore(dir)} {
+		rows := store.Records()
+		if len(rows) != 1 || rows[0].Attempts != len(attempts) || ComputeInsights(rows).Failovers != 5 {
+			t.Fatalf("full counts lost: %+v", rows)
+		}
+		a := rows[0].RouteAttempts
+		if len(a) != MaxRouteAttempts || a[0].Upstream != "pool" || a[len(a)-1].Status != "success" {
+			t.Fatalf("wrong saved attempts: %+v", a)
+		}
+	}
+}

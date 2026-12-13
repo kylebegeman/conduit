@@ -22,13 +22,14 @@ import (
 	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/proxy"
 	"github.com/kylebegeman/conduit/internal/router"
+	"github.com/kylebegeman/conduit/internal/telemetry"
 	sdk "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 )
 
 const callerKey = "synthetic-caller"
 const providerKey = "synthetic-provider"
 
-func request(t *testing.T, base, path, key, body string, want int) []byte {
+func request(t *testing.T, base, path, key, body string, want int, headers ...http.Header) []byte {
 	t.Helper()
 	method := http.MethodGet
 	if body != "" {
@@ -40,6 +41,11 @@ func request(t *testing.T, base, path, key, body string, want int) []byte {
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
+	for _, h := range headers {
+		for k := range h {
+			req.Header.Set(k, h.Get(k))
+		}
+	}
 	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +93,8 @@ func TestEmbeddedGateway(t *testing.T) {
 		fmt.Fprint(w, `{"id":"chatcmpl-test","object":"chat.completion","model":"fixture-model","choices":[{"index":0,"message":{"role":"assistant","content":"fixture-answer"},"finish_reason":"stop"}]}`)
 	}))
 	t.Cleanup(backend.Close)
-	codex, seen := codexFixture(t, "gpt-5.4", true)
+	routes := newRouteFixture(t)
+	codex, seen := codexFixture(t, "gpt-5.4")
 	dir := t.TempDir()
 	t.Setenv("MANAGEMENT_PASSWORD", "")
 	t.Setenv("HOME", dir)
@@ -108,7 +115,8 @@ func TestEmbeddedGateway(t *testing.T) {
 			Name: "fixture", BaseURL: backend.URL + "/v1", APIKeyEntries: []sdk.OpenAICompatibilityAPIKey{{APIKey: providerKey, ProxyURL: "direct"}},
 			Models: []sdk.OpenAICompatibilityModel{{Name: "fixture-model", Alias: "fixture-model"}},
 		}}
-		cfg.CodexKey = []sdk.CodexKey{codex}
+		cfg.OpenAICompatibility = append(cfg.OpenAICompatibility, routes.config...)
+		cfg.CodexKey = codex
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +138,9 @@ func TestEmbeddedGateway(t *testing.T) {
 		StateDir:  t.TempDir(),
 		Upstreams: map[string]config.UpstreamConfig{"pool": {Kind: "cliproxyapi", Embedded: true, PoolController: &config.PoolControllerConfig{Enabled: true}}},
 		Clients: map[string]config.ClientConfig{
-			"caller":  {Key: callerKey, AllowWebSockets: true, MaxBodyBytes: 32 << 20, RequestsPerDay: 10, ProviderPins: map[string]string{"gpt-*": "codex/"}},
+			"caller":  {Key: callerKey, AllowThreadHeader: true, AllowWebSockets: true, MaxBodyBytes: 32 << 20, RequestsPerDay: 11, ProviderPins: map[string]string{"gpt-*": "codex/"}},
+			"remote":  {Key: "remote-key", AllowWebSockets: true, Interactive: true, AllowDeviceHeader: true, AllowThreadHeader: true, TokensPerDay: 100_000, ProviderPins: map[string]string{"*": "openai-compatible-sample/"}},
+			"ci":      {Key: "ci-key", Routes: []string{"messages"}, AllowedModels: &[]string{"ci-model"}, MaxOutputTokens: 24, CanonicalizeJSON: true},
 			"blocked": {Key: "restricted-key", ProviderPins: map[string]string{"*": "claude/"}},
 		},
 	}
@@ -150,7 +160,9 @@ func TestEmbeddedGateway(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw, err := proxy.NewGateway(proxy.GatewayOptions{Config: configFile, Router: rt, Policies: pm, RequireAuth: true})
+	traffic := telemetry.NewStore(dir)
+	cooldowns := proxy.NewCooldownTracker(nil)
+	gw, err := proxy.NewGateway(proxy.GatewayOptions{Config: configFile, Router: rt, Policies: pm, RequireAuth: true, Restricted: true, Telemetry: traffic, Cooldowns: cooldowns})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,6 +170,9 @@ func TestEmbeddedGateway(t *testing.T) {
 	t.Cleanup(front.Close)
 	request(t, front.URL, "/v1/models", "invalid", "", 401)
 	request(t, front.URL, "/v1/chat/completions", "restricted-key", `{"model":"fixture-model","messages":[]}`, 403)
+	if rec := traffic.Records()[0]; rec.Status != "refused" || rec.Reason != "policy" || rec.Attempts != 0 || rec.Failovers != 0 || len(rec.RouteAttempts) != 0 {
+		t.Fatalf("ineligible provider recorded a phantom attempt: %+v", rec)
+	}
 	if !bytes.Contains(request(t, front.URL, "/v1/models", callerKey, "", 200), []byte("fixture-model")) {
 		t.Fatal("fixture model not registered")
 	}
@@ -168,26 +183,31 @@ func TestEmbeddedGateway(t *testing.T) {
 			t.Fatalf("unexpected response stream=%t: %.300s", stream, out)
 		}
 	}
+	before := len(traffic.Records())
 	ws := responsesSocket(t, front.URL)
 	completed := sendTurn(t, ws, []byte(`{"type":"response.create","model":"fixture-model","input":[{"role":"user","content":"fixture"}]}`))
 	if !bytes.Contains(completed, []byte("fixture-answer")) {
 		t.Fatalf("missing answer: %.300s", completed)
 	}
+	awaitRecords(t, traffic, before+1)
 	if calls.Load() != 3 {
 		t.Fatalf("unexpected provider calls %d", calls.Load())
 	}
-	t.Run("transport", func(t *testing.T) { checkHistory(t, front.URL, "gpt-5.4", seen) })
-	_, _, ledger := pm.Snapshot()
-	if got := ledger.Clients["caller"].Requests; got != 7 {
-		t.Fatalf("got %d requests, want seven distinct turns", got)
-	}
-	t.Run("file-account", func(t *testing.T) { checkFileAccount(t, e, front.URL, accounts[1], catalog) })
+	t.Run("transport", func(t *testing.T) {
+		checkHistory(t, front.URL, "gpt-5.4", seen, traffic)
+		_, _, ledger := pm.Snapshot()
+		if got := ledger.Clients["caller"].Requests; got != 7 {
+			t.Fatalf("got %d requests, want seven distinct turns", got)
+		}
+	})
+	t.Run("routes", func(t *testing.T) { routes.check(t, front.URL, traffic, pm, cooldowns) })
+	t.Run("file-account", func(t *testing.T) { checkFileAccount(t, e, front.URL, accounts[1], catalog, pm, traffic) })
 	if err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
 		}
 		raw, err := os.ReadFile(path)
-		for _, marker := range []string{"secret-provider-marker", "synthetic-private-prompt", "first-answer", "history-end", "fixture-answer", callerKey} {
+		for _, marker := range []string{"secret-provider-marker", "synthetic-private-prompt", "first-answer", "history-end", "fixture-answer", "fixture-attempt", "private-response", "raw-session", "resp_test", "msg_test", "unauthorized detail", callerKey} {
 			if bytes.Contains(raw, []byte(marker)) {
 				t.Errorf("private content persisted in %s", entry.Name())
 			}
@@ -199,10 +219,15 @@ func TestEmbeddedGateway(t *testing.T) {
 }
 func responsesSocket(t *testing.T, base string) *websocket.Conn {
 	t.Helper()
+	return dialSocket(t, base, callerKey, "raw-session")
+}
+
+func dialSocket(t *testing.T, base, key, session string) *websocket.Conn {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(base, "http")+"/v1/responses", &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + callerKey}},
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + key}, "X-Loom-Thread-Id": {session}},
 	})
 	if err != nil {
 		t.Fatal(err)

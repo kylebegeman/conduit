@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -28,13 +29,9 @@ type Turn struct {
 	Check                         func() bool
 	mu                            sync.Mutex
 	account, effective            string
-	attempts                      int
-}
-
-func (t *Turn) Result() (string, string, int) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.account, t.effective, t.attempts
+	attempts, failovers           int
+	routes                        []telemetry.RouteAttempt
+	current                       *attempt
 }
 
 func currentTurn(ctx context.Context) *Turn {
@@ -165,32 +162,32 @@ func rewriteTier(body []byte, tier string) ([]byte, error) {
 	return json.Marshal(obj)
 }
 
-func (e *Engine) authorize(ctx context.Context, a *auth.Auth, r *executor.Request, o *executor.Options) error {
+func (e *Engine) authorize(ctx context.Context, a *auth.Auth, r *executor.Request, o *executor.Options) (*attempt, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	t := currentTurn(ctx)
 	_, fast, ok := e.eligible(t, a)
 	if !ok || r.Model != t.Model {
-		return denied{}
+		return nil, denied{}
 	}
 	if id, _ := o.Metadata[executor.SelectedAuthMetadataKey].(string); id != a.ID {
-		return denied{}
+		return nil, denied{}
 	}
 	latest, exists := e.manager.GetByID(a.ID)
 	if !exists || latest.Disabled || latest.Status == auth.StatusDisabled || latest.Provider != a.Provider || latest.Index != a.Index ||
 		latest.CredentialVersion != a.CredentialVersion || latest.RegistrationEpoch != a.RegistrationEpoch {
-		return denied{}
+		return nil, denied{}
 	}
 	tier := t.Tier
 	if !matchesBilling(r.Payload, tier) || !matchesBilling(o.OriginalRequest, tier) {
-		return denied{}
+		return nil, denied{}
 	}
 	if a.Provider == "codex" && (tier == "flex" || tier == "scale" || tier == "standard_only") {
-		return denied{}
+		return nil, denied{}
 	}
 	if tier == "ultrafast" && a.Provider != "codex" {
-		return denied{}
+		return nil, denied{}
 	}
 	if tier == "ultrafast" && !fast {
 		tier = "priority"
@@ -199,18 +196,18 @@ func (e *Engine) authorize(ctx context.Context, a *auth.Auth, r *executor.Reques
 	if tier != t.Tier {
 		r.Payload, err = rewriteTier(r.Payload, tier)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		o.OriginalRequest, err = rewriteTier(o.OriginalRequest, tier)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	o.Headers = o.Headers.Clone()
 	o.Headers.Del("X-Codex-Routing-Hint")
-	t.mu.Lock()
-	t.account, t.effective = a.ID, tier
-	t.attempts++
-	t.mu.Unlock()
-	return nil
+	transport := "http"
+	if executor.DownstreamWebsocket(ctx) && a.Provider == "codex" {
+		transport = "websocket"
+	}
+	return t.begin(a.ID, tier, transport), nil
 }

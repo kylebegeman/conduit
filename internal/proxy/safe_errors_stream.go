@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+
+	"github.com/kylebegeman/conduit/internal/telemetry"
 )
 
 // Bound a whole event, including all its data lines. An oversized event
@@ -15,12 +17,14 @@ type safeStreamReader struct {
 	route             string
 	offset, lineStart int
 	pending           []byte
-	failed            bool
+	result            eventResult
+	usage             *telemetry.TokenUsage
+	observedTier      *string
 }
 
 // Read on demand so a caller that stops copying can close src directly.
 // No background reader owns the body or can outlive the request.
-func safeEventStream(src io.Reader, route string) io.Reader {
+func safeEventStream(src io.Reader, route string) *safeStreamReader {
 	r := &safeStreamReader{scanner: bufio.NewScanner(src), route: route}
 	r.scanner.Buffer(make([]byte, 16<<10), maxSafeEventBytes)
 	r.scanner.Split(r.scanEvent)
@@ -39,9 +43,11 @@ func (r *safeStreamReader) Read(p []byte) (int, error) {
 			return 0, io.EOF
 		}
 		// The wire may already be committed as 200 when an error arrives.
-		var failure bool
-		r.pending, failure = safeFrame(r.scanner.Bytes(), r.route)
-		r.failed = r.failed || failure
+		var result eventResult
+		r.pending, result = r.safeFrame(r.scanner.Bytes())
+		if r.result.status == 0 && (result.status != 0 || result.complete) {
+			r.result = result
+		}
 	}
 	n := copy(p, r.pending)
 	r.pending = r.pending[n:]
@@ -82,16 +88,50 @@ func (r *safeStreamReader) scanEvent(data []byte, atEOF bool) (int, []byte, erro
 	return 0, nil, nil
 }
 
-func safeFrame(frame []byte, route string) ([]byte, bool) {
+func (r *safeStreamReader) inspect(data []byte, name string) (eventResult, []byte) {
+	result, replacement := sanitizeEvent(data, r.route, name)
+	if replacement != nil {
+		data = replacement
+	}
+	if tier := telemetry.ExtractUsageAndServiceTier(data, r.usage, r.observedTier != nil); tier != "" && r.observedTier != nil {
+		*r.observedTier = tier
+	}
+	return result, replacement
+}
+
+func (r *safeStreamReader) safeFrame(frame []byte) ([]byte, eventResult) {
+	route := r.route
 	// Gemini's stream handler writes a bare API error between SSE records.
 	rest := bytes.TrimPrefix(frame, []byte("\xef\xbb\xbf"))
 	if route == "gemini" && bytes.HasPrefix(bytes.TrimSpace(rest), []byte("{")) {
-		if _, replacement := sanitizeEvent(rest, route, ""); replacement != nil {
-			return append(replacement, '\n', '\n'), true
+		result, replacement := r.inspect(rest, "")
+		if replacement != nil {
+			return append(replacement, '\n', '\n'), result
 		}
-		return frame, false
+		return frame, result
 	}
 
+	name, data, ok := frameData(rest)
+	if !ok {
+		return frame, eventResult{}
+	}
+	result, replacement := r.inspect(data, name)
+	if replacement == nil {
+		return frame, result
+	}
+	// Discard the entire original failure, including comments and IDs.
+	var out []byte
+	if name != "" || claudeRoute(route) || route == "responses" {
+		out = append(out, "event: "+result.kind+"\n"...)
+	}
+	out = append(out, "data: "...)
+	out = append(out, replacement...)
+	return append(out, '\n', '\n'), result
+}
+
+// Parse a complete frame for both public SSE and Responses replay. A named
+// failure still counts if a provider omits data or labels it as a success.
+func frameData(rest []byte) (string, []byte, bool) {
 	var name string
 	var data []byte
 	hasData, unknown := false, false
@@ -121,19 +161,5 @@ func safeFrame(frame []byte, route string) ([]byte, bool) {
 		}
 	}
 
-	if !hasData && !unknown && !failureType(name) {
-		return frame, false
-	}
-	kind, replacement := sanitizeEvent(data, route, name)
-	if replacement == nil {
-		return frame, false
-	}
-	// Discard the entire original failure, including comments and IDs.
-	var out []byte
-	if name != "" || claudeRoute(route) || route == "responses" {
-		out = append(out, "event: "+kind+"\n"...)
-	}
-	out = append(out, "data: "...)
-	out = append(out, replacement...)
-	return append(out, '\n', '\n'), true
+	return name, data, hasData || unknown || failureType(name)
 }

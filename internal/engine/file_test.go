@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,7 +12,9 @@ import (
 	"testing"
 
 	"github.com/kylebegeman/conduit/internal/engine"
+	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/pool"
+	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
@@ -33,7 +36,7 @@ func (f *fileProvider) Execute(_ context.Context, a *auth.Auth, _ executor.Reque
 
 // Use actual SDK metadata and catalogs with fake usage and inference. No
 // credential from the temporary account store ever goes to a real endpoint.
-func checkFileAccount(t *testing.T, e *engine.Engine, front string, account pool.Credential, catalog []string) {
+func checkFileAccount(t *testing.T, e *engine.Engine, front string, account pool.Credential, catalog []string, pm *policy.Manager, traffic *telemetry.Store) {
 	t.Helper()
 	mgmt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -59,7 +62,6 @@ func checkFileAccount(t *testing.T, e *engine.Engine, front string, account pool
 		t.Fatal(err)
 	}
 	p := &fileProvider{}
-	e.UseFileFixture(p)
 	model := ""
 	for _, candidate := range catalog {
 		if strings.HasPrefix(candidate, "gpt-") && candidate != "gpt-5.4" {
@@ -70,6 +72,28 @@ func checkFileAccount(t *testing.T, e *engine.Engine, front string, account pool
 	if model == "" {
 		t.Fatal("expected a free Codex model")
 	}
+	t.Run("revalidate", func(t *testing.T) {
+		defer pm.SetDraining(false)
+		_, _, before := pm.Snapshot()
+		for _, revoke := range []bool{false, true} {
+			want, attempts := 200, 2
+			if revoke {
+				want, attempts = 403, 1
+			}
+			var refreshed atomic.Bool
+			e.UseRefreshFixture(t, account.Name, func() { refreshed.Store(true); pm.SetDraining(revoke) })
+			data := request(t, front, "/v1/chat/completions", callerKey, fmt.Sprintf(`{"model":%q,"messages":[]}`, model), want)
+			r := traffic.Records()[0]
+			if !refreshed.Load() || bytes.Contains(data, []byte("unauthorized detail")) || r.Attempts != attempts || r.Failovers != 0 || len(r.RouteAttempts) != attempts || r.RouteAttempts[0].HTTPStatus != 401 || r.RouteAttempts[0].Reason != "authentication" || (r.Status == "success") == revoke {
+				t.Fatalf("unexpected refresh outcome: %+v", r)
+			}
+		}
+		_, _, after := pm.Snapshot()
+		if after.Clients["caller"].Requests-before.Clients["caller"].Requests != 2 || pm.ActiveRequests() != 0 {
+			t.Fatal("refresh did not settle once per request")
+		}
+	})
+	e.UseFileFixture(p)
 	body := fmt.Sprintf(`{"model":%q,"input":"synthetic-private-prompt"}`, model)
 	data := request(t, front, "/v1/responses", callerKey, body, 400)
 	if strings.Contains(string(data), "secret-provider-marker") || p.calls.Load() != 1 || p.wrong.Load() {
