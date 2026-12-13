@@ -229,3 +229,23 @@ func TestSafeEventStreamBoundsEntireFrame(t *testing.T) {
 		t.Fatalf("oversized frame returned %q (%v)", got, err)
 	}
 }
+
+func TestExternalFailureAccountingPreservesWire(t *testing.T) {
+	for body, want := range map[string]int{
+		`{"status_code":503}`:                         503,
+		`{"response":{"status":429}}`:                 429,
+		`{"body":{"status":"FAILED"}}`:                502,
+		`{"status":200,"output":{"status_code":503}}`: 0,
+	} {
+		if got := reportedFailure([]byte(body), "").status; got != want {
+			t.Errorf("JSON %s: status %d want %d", body, got, want)
+		}
+		frame := "data: " + body + "\n\n"
+		src := safeEventStream(strings.NewReader(frame), "responses")
+		src.passthrough = true
+		out, err := io.ReadAll(src)
+		if err != nil || string(out) != frame || src.result.status != want {
+			t.Errorf("SSE %s: status %d want %d, changed=%v err=%v", body, src.result.status, want, string(out) != frame, err)
+		}
+	}
+}

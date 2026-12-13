@@ -176,16 +176,14 @@ func frameData(rest []byte) (string, []byte, bool) {
 // and leave both the payload and the usage counters intact.
 func reportedFailure(data []byte, name string) eventResult {
 	if !failureType(name) {
-		if !bytes.Contains(data, []byte("error")) && !bytes.Contains(data, []byte("fail")) &&
-			!bytes.Contains(data, []byte("incomplete")) && !bytes.Contains(data, []byte("cancel")) {
-			return eventResult{}
+		// Status can be numeric. Inspect just the outcome fields so a success
+		// never needs a copy of the provider's message or output.
+		var e struct {
+			eventOutcome
+			Response, Body eventOutcome
 		}
-		var e engineEvent
 		if json.Unmarshal(data, &e) != nil {
 			return eventResult{}
-		}
-		if e.Response == nil {
-			e.Response = &eventOutcome{}
 		}
 		if !e.eventOutcome.failed() && !e.Response.failed() && !e.Body.failed() {
 			return eventResult{}
