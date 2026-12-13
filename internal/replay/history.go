@@ -8,6 +8,8 @@ import (
 	"io"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/kylebegeman/conduit/internal/jsonscan"
 )
 
 // Threshold is the inclusive size of a client frame that requires HTTP.
@@ -131,7 +133,7 @@ func (h *History) Prepare(frame []byte) (payload []byte, useHTTP bool, err error
 	if err != nil {
 		return nil, false, err
 	}
-	*h = History{state: pending, input: input, model: fields["model"], instructions: fields["instructions"]}
+	*h = History{state: pending, input: input, model: bytes.Clone(fields["model"]), instructions: bytes.Clone(fields["instructions"])}
 	return body, true, nil
 }
 
@@ -142,8 +144,47 @@ func decodeFrame(frame []byte) (map[string]json.RawMessage, error) {
 	if len(frame) > maxBytes {
 		return nil, errTooLarge
 	}
+	if !utf8.Valid(frame) {
+		return nil, errInvalid
+	}
+
+	// Borrow the frame until Prepare returns. Never retain slices of a
+	// large input for the small options inherited by later turns.
+	fields := make(map[string]json.RawMessage)
+	var err error
+	ok, fallback, _ := jsonscan.WalkObject(frame, func(key []byte, start, end int) {
+		if err != nil {
+			return
+		}
+		if len(fields) >= maxFields {
+			err = errTooLarge
+			return
+		}
+		if fields[string(key)] != nil {
+			err = errInvalid
+			return
+		}
+		fields[string(key)] = frame[start:end:end]
+	})
+	if err != nil {
+		return nil, err
+	}
+	if fallback {
+		fields, err = decodeFields(frame)
+		if err != nil {
+			return nil, err
+		}
+	} else if !ok {
+		return nil, errInvalid
+	}
+	return validateFields(fields)
+}
+
+// Escaped keys must be compared after decoding. The standard decoder
+// also handles nesting beyond the fast scanner's recursion bound.
+func decodeFields(frame []byte) (map[string]json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(frame))
-	if token, err := dec.Token(); err != nil || token != json.Delim('{') || !utf8.Valid(frame) {
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
 		return nil, errInvalid
 	}
 	fields := make(map[string]json.RawMessage)
@@ -168,6 +209,10 @@ func decodeFrame(frame []byte) (map[string]json.RawMessage, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, errInvalid
 	}
+	return fields, nil
+}
+
+func validateFields(fields map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 	if raw := fields["model"]; raw != nil {
 		var model string
 		if json.Unmarshal(raw, &model) != nil || strings.TrimSpace(model) == "" {
@@ -236,8 +281,36 @@ func (item) UnmarshalJSON(raw []byte) error {
 }
 
 func validItems(raw []byte) bool {
-	var items []item
-	return len(raw) != 0 && raw[0] == '[' && json.Unmarshal(raw, &items) == nil
+	// Both callers already validated JSON syntax, so only the element
+	// shapes need checking. Skip each opaque object without decoding it.
+	if len(raw) < 2 || raw[0] != '[' || raw[len(raw)-1] != ']' {
+		return false
+	}
+	for i := jsonscan.SkipSpace(raw, 1); i < len(raw)-1; {
+		if raw[i] != '{' {
+			return false
+		}
+		_, end, ok, deep := jsonscan.Value(raw, i, 1)
+		if deep {
+			var items []item
+			return json.Unmarshal(raw, &items) == nil
+		}
+		if !ok {
+			return false
+		}
+		i = jsonscan.SkipSpace(raw, end)
+		if i == len(raw)-1 {
+			return true
+		}
+		if i >= len(raw) || raw[i] != ',' {
+			return false
+		}
+		i = jsonscan.SkipSpace(raw, i+1)
+		if i == len(raw)-1 {
+			return false
+		}
+	}
+	return true
 }
 
 // request joins array interiors directly, keeping the original JSON numbers

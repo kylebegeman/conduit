@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/jsonscan"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/httptransport"
@@ -82,7 +82,7 @@ func inspectResponseEnvelope(payload []byte) (failed, incomplete bool) {
 	var typeRaw, statusRaw, errRaw, incRaw []byte
 	typeCnt, statusCnt, errCnt, incCnt := 0, 0, 0, 0
 	nonASCII := false
-	ok, fb, _ := policy.WalkValidTopLevelObjectSpans(payload, func(key []byte, valStart, valEnd int) {
+	ok, fb, _ := jsonscan.WalkObject(payload, func(key []byte, valStart, valEnd int) {
 		if nonASCII {
 			return
 		}

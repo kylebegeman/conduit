@@ -223,3 +223,32 @@ func TestBounds(t *testing.T) {
 	}
 	prepareHTTP(t, &h, []byte(create))
 }
+
+func TestFrameDecoderParity(t *testing.T) {
+	deep := strings.Repeat("[", 300) + "1" + strings.Repeat("]", 300)
+	for _, f := range []string{
+		`{"type":"response.create","model":"test","input":[ {} , {"text":"[,{}]"} ]}`,
+		`{"type":"response.create","model":"test","inp\u0075t":[{}]}`,
+		`{"model":"test","input":[{"nested":` + deep + `}]}`,
+		`{"model":"test","input":[{"nested":` + deep + `},null]}`,
+		`{"input":[{}],"inpu\u0074":[{}]}`,
+		`{"input":[{},[]]}`, `{"input":[{},1]}`,
+		`{"input":[{}],"input":[]}`, `{"input":[{},]}`,
+		`{"input":[{},{"text":"{}"}]} trailing`,
+	} {
+		raw := []byte(f)
+		got, err := decodeFrame(raw)
+		want, refErr := decodeFields(raw)
+		if refErr == nil {
+			want, refErr = validateFields(want)
+		}
+		if err != refErr || len(got) != len(want) {
+			t.Fatalf("frame parser disagrees with decoder: %v vs %v", err, refErr)
+		}
+		for k, v := range want {
+			if !bytes.Equal(got[k], v) {
+				t.Fatalf("value changed for %q", k)
+			}
+		}
+	}
+}

@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/jsonscan"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -146,7 +146,7 @@ func matchesBilling(body []byte, admitted string) bool {
 	var tierRaw, speedRaw []byte
 	tierCount, speedCount := 0, 0
 	nonASCII := false
-	ok, fb, _ := policy.WalkValidTopLevelObjectSpans(body, func(key []byte, valStart, valEnd int) {
+	ok, fb, _ := jsonscan.WalkObject(body, func(key []byte, valStart, valEnd int) {
 		if nonASCII {
 			return
 		}

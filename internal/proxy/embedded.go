@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/kylebegeman/conduit/internal/engine"
+	"github.com/kylebegeman/conduit/internal/jsonscan"
 	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
@@ -56,7 +57,7 @@ func embeddedRequest(body []byte, model, route string, client *policy.Client, so
 		hasSpeed  bool
 		speedSpan [2]int
 	)
-	ok, fb, _ := policy.WalkValidTopLevelObjectSpans(body, func(key []byte, valStart, valEnd int) {
+	ok, fb, _ := jsonscan.WalkObject(body, func(key []byte, valStart, valEnd int) {
 		if forbidden || badCase || duplicate || nonASCII {
 			return
 		}

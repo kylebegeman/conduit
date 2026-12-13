@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/jsonscan"
 	"github.com/kylebegeman/conduit/internal/router"
 	"github.com/kylebegeman/conduit/internal/secrets"
 )
@@ -234,9 +235,8 @@ func (c *Client) ProcessJSONBody(raw []byte, route string) (outBody []byte, publ
 		return raw, extractTopLevelModel(raw), nil
 	}
 
-	// When full recursive canonicalization is not requested, decode only the top-level
-	// JSON object keys into json.RawMessage so large prompt/message arrays are validated
-	// by encoding/json without allocating nested Go maps/slices/strings.
+	// Shallow validation locates the top-level fields without decoding
+	// large prompt arrays into nested maps, slices and strings.
 	if !c.CanonicalizeJSON {
 		return c.processJSONBodyShallow(raw, route)
 	}
@@ -253,7 +253,7 @@ func (c *Client) processJSONBodyCanonical(raw []byte, route string) (outBody []b
 	maxOutIdx := -1
 	maxCmpIdx := -1
 
-	i := skipWS(raw, 0)
+	i := jsonscan.SkipSpace(raw, 0)
 	if i >= len(raw) || raw[i] != '{' {
 		return nil, "", &RefusalError{
 			HTTPStatus: http.StatusBadRequest,
@@ -262,7 +262,7 @@ func (c *Client) processJSONBodyCanonical(raw []byte, route string) (outBody []b
 			Message:    "A valid JSON object request body is required.",
 		}
 	}
-	i = skipWS(raw, i+1)
+	i = jsonscan.SkipSpace(raw, i+1)
 	if i >= len(raw) {
 		return nil, "", &RefusalError{
 			HTTPStatus: http.StatusBadRequest,
@@ -272,7 +272,7 @@ func (c *Client) processJSONBodyCanonical(raw []byte, route string) (outBody []b
 		}
 	}
 	if raw[i] == '}' {
-		if skipWS(raw, i+1) != len(raw) {
+		if jsonscan.SkipSpace(raw, i+1) != len(raw) {
 			return nil, "", &RefusalError{
 				HTTPStatus: http.StatusBadRequest,
 				Reason:     "policy",
@@ -286,7 +286,7 @@ func (c *Client) processJSONBodyCanonical(raw []byte, route string) (outBody []b
 			if i >= len(raw) || raw[i] != '"' {
 				return c.processJSONBodyCanonicalFallback(raw, route)
 			}
-			kEnd, kOk := scanValidString(raw, i)
+			kEnd, kOk := jsonscan.String(raw, i)
 			if !kOk {
 				return c.processJSONBodyCanonicalFallback(raw, route)
 			}
@@ -294,11 +294,11 @@ func (c *Client) processJSONBodyCanonical(raw []byte, route string) (outBody []b
 			if bytes.IndexByte(key, '\\') >= 0 {
 				return c.processJSONBodyCanonicalFallback(raw, route)
 			}
-			j := skipWS(raw, kEnd)
+			j := jsonscan.SkipSpace(raw, kEnd)
 			if j >= len(raw) || raw[j] != ':' {
 				return c.processJSONBodyCanonicalFallback(raw, route)
 			}
-			vStart, vEnd, vOk, vDeep := scanValidValue(raw, j+1, 1)
+			vStart, vEnd, vOk, vDeep := jsonscan.Value(raw, j+1, 1)
 			if vDeep {
 				return c.processJSONBodyCanonicalFallback(raw, route)
 			}
@@ -333,7 +333,7 @@ func (c *Client) processJSONBodyCanonical(raw []byte, route string) (outBody []b
 			case "max_completion_tokens":
 				maxCmpIdx = idx
 			}
-			i = skipWS(raw, vEnd)
+			i = jsonscan.SkipSpace(raw, vEnd)
 			if i >= len(raw) {
 				return nil, "", &RefusalError{
 					HTTPStatus: http.StatusBadRequest,
@@ -343,11 +343,11 @@ func (c *Client) processJSONBodyCanonical(raw []byte, route string) (outBody []b
 				}
 			}
 			if raw[i] == ',' {
-				i = skipWS(raw, i+1)
+				i = jsonscan.SkipSpace(raw, i+1)
 				continue
 			}
 			if raw[i] == '}' {
-				if skipWS(raw, i+1) != len(raw) {
+				if jsonscan.SkipSpace(raw, i+1) != len(raw) {
 					return nil, "", &RefusalError{
 						HTTPStatus: http.StatusBadRequest,
 						Reason:     "policy",
@@ -538,7 +538,7 @@ func (c *Client) processJSONBodyShallow(raw []byte, route string) (outBody []byt
 		maxTokCnt, maxOutCnt, maxCmpCnt    int
 		closeBraceIdx                      int
 	)
-	ok, fb, closing := walkValidTopLevelObjectSpans(raw, func(key []byte, valStart, valEnd int) {
+	ok, fb, closing := jsonscan.WalkObject(raw, func(key []byte, valStart, valEnd int) {
 		switch string(key) {
 		case "model":
 			modelSpan = [2]int{valStart, valEnd}
@@ -743,7 +743,6 @@ func (c *Client) processJSONBodyRawMap(raw []byte, route string) (outBody []byte
 			}
 		}
 		obj["model"] = json.RawMessage(b)
-
 	}
 
 	if c.MaxOutputTokens > 0 {
@@ -751,7 +750,6 @@ func (c *Client) processJSONBodyRawMap(raw []byte, route string) (outBody []byte
 		if route == "messages" {
 			if cur, ok := asRawJSONInt(obj["max_tokens"]); !ok || cur <= 0 || cur > c.MaxOutputTokens {
 				obj["max_tokens"] = capRaw
-
 			}
 		} else if route == "responses" || route == "chat" {
 			key := "max_output_tokens"
@@ -759,12 +757,10 @@ func (c *Client) processJSONBodyRawMap(raw []byte, route string) (outBody []byte
 				key = "max_completion_tokens"
 				if cur, ok := asRawJSONInt(obj["max_tokens"]); ok && cur > c.MaxOutputTokens {
 					obj["max_tokens"] = capRaw
-
 				}
 			}
 			if cur, ok := asRawJSONInt(obj[key]); !ok || cur <= 0 || cur > c.MaxOutputTokens {
 				obj[key] = capRaw
-
 			}
 		}
 	}
