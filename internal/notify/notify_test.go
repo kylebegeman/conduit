@@ -413,3 +413,22 @@ func TestNativeCommandArgumentsOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryRetryExpiresAtOriginalDeadline(t *testing.T) {
+	dir := t.TempDir()
+	f := fake{fail: recovered}
+	m := f.monitor(t, dir)
+	w := []pool.ModelWatch{{Model: private, CreatedAt: start.Format(time.RFC3339)}}
+	for _, now := range []time.Time{start, start.Add(29 * time.Minute)} {
+		m.poll(t.Context(), snapshot(now), w, now)
+		f.want(t, recovered)
+	}
+	m = f.monitor(t, dir)
+	f.fail = ""
+	now := start.Add(pool.StaleUsageMaxAge)
+	m.poll(t.Context(), snapshot(now), nil, now)
+	f.want(t)
+	if len(m.Watches) != 0 {
+		t.Fatal("expired watch retained after restart")
+	}
+}

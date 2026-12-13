@@ -65,6 +65,13 @@ func (m *memory) observe(snap pool.PoolSnapshot, watches []pool.ModelWatch, now 
 	m.Health.update(!fresh, now, now, delay, stalePool, freshPool, send)
 
 	active := m.rememberWatches(watches)
+	// RecentRecoveries supplies the completion time as CreatedAt. Enforce
+	// its lifetime even for retry state loaded from an earlier version.
+	for id, w := range m.Watches {
+		if w.CreatedAt <= now.Add(-pool.StaleUsageMaxAge).UnixMilli() {
+			delete(m.Watches, id)
+		}
+	}
 	if !fresh {
 		// Do not let a cancellation during an outage turn into a recovery
 		// later. Only a previously confirmed, failed delivery warrants retry.
@@ -212,7 +219,7 @@ func (m *memory) routes(accounts []pool.AccountStatus, active map[string]bool, u
 			// On restart the embedded controller invalidates cached usage
 			// before its first pass. Allow time to reconfirm a failed alert.
 			if !w.Reported {
-				w.RetryUntil = now.Add(pool.StaleUsageMaxAge).UnixMilli()
+				w.RetryUntil = w.CreatedAt + pool.StaleUsageMaxAge.Milliseconds()
 			}
 			m.Watches[id] = w
 		}
