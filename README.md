@@ -23,7 +23,7 @@ Conduit pools accounts by provider and switches between them as usage limits and
 
 Explore eight sample accounts and simulated traffic without signing in. The demo runs only the dashboard and control API. It makes no model requests.
 
-You’ll need Node.js 24 with npm and [Go 1.26.11 or newer](./go.mod). From the repository root, build the dashboard first so Go can embed it.
+You’ll need Node.js 24 with npm and [Go 1.26.12 or newer](./go.mod). From the repository root, build the dashboard first so Go can embed it.
 
 ```sh
 npm --prefix web ci

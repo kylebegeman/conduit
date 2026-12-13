@@ -104,7 +104,7 @@ Verify startup, shutdown and rollback before changing a working installation.
 
 ## Reproduce
 
-From the repository root with Go 1.26.11 and a working race detector, run
+From the repository root with Go 1.26.12 and a working race detector, run
 
 ```sh
 npm --prefix web ci
