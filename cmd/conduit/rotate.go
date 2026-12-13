@@ -138,12 +138,16 @@ func rotateKey(ctx context.Context, fc *config.FileConfig, name, device string, 
 		}
 		return secrets.Store(ctx, service, account, key)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".conduit-key-*")
+	return replacePrivateFile(path, original, []byte(key+"\n"))
+}
+
+func replacePrivateFile(path string, original os.FileInfo, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".conduit-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err = tmp.WriteString(key + "\n"); err == nil {
+	if _, err = tmp.Write(data); err == nil {
 		err = tmp.Sync()
 	}
 	if closeErr := tmp.Close(); err == nil {
@@ -153,7 +157,7 @@ func rotateKey(ctx context.Context, fc *config.FileConfig, name, device string, 
 		return err
 	}
 	if st, err := os.Lstat(path); err != nil || !os.SameFile(st, original) || st.Mode() != original.Mode() {
-		return errors.New("key file changed during rotation")
+		return errors.New("file changed during replacement")
 	}
 	return os.Rename(tmp.Name(), path)
 }

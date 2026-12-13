@@ -625,6 +625,20 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 	return failure
 }
 
+func writeStarterConfig(path string, data []byte, force bool) error {
+	if !force {
+		return writeExclusiveSnapshot(path, data)
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return writeExclusiveSnapshot(path, data)
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return errors.New("config.yaml must be a regular file")
+	}
+	return replacePrivateFile(path, info, data)
+}
+
 func runInit(args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	preset := fs.String("preset", "t3-code", "Starter preset: t3-code | local")
@@ -636,9 +650,16 @@ func runInit(args []string) {
 	cfgPath := filepath.Join(dir, "config.yaml")
 	uiDir := filepath.Join(dir, "ui")
 
-	if _, err := os.Stat(cfgPath); err == nil && !*force {
-		fmt.Printf("Config already exists at %s (pass --force to overwrite).\n", cfgPath)
-		return
+	if info, err := os.Lstat(cfgPath); err == nil {
+		if !*force {
+			fmt.Printf("Config already exists at %s (pass --force to overwrite).\n", cfgPath)
+			return
+		}
+		if !info.Mode().IsRegular() {
+			fatalf("config.yaml must be a regular file")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		fatalf("inspect config: %v", err)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "state"), 0o700); err != nil {
 		fatalf("create state dir: %v", err)
@@ -754,7 +775,7 @@ clients:
 `, dir, uiDir, keyRef)
 	}
 
-	if err := os.WriteFile(cfgPath, []byte(yamlText), 0o600); err != nil {
+	if err := writeStarterConfig(cfgPath, []byte(yamlText), *force); err != nil {
 		fatalf("write config: %v", err)
 	}
 

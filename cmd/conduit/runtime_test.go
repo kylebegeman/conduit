@@ -315,3 +315,33 @@ func TestOverrideCommandStopsAtRedirect(t *testing.T) {
 		t.Fatalf("expected refusal without replay, err=%v redirected=%v", err, redirected.Load())
 	}
 }
+
+func TestInitWritesPrivateConfigWithoutFollowingLinks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := writeStarterConfig(path, []byte("old"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStarterConfig(path, []byte("new"), false); err == nil {
+		t.Error("replaced config without force")
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStarterConfig(path, []byte("new"), true); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+		t.Error("replacement is not private")
+	}
+	link := filepath.Join(dir, "linked.yaml")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStarterConfig(link, []byte("other"), true); err == nil {
+		t.Error("followed config link")
+	}
+	if contents, err := os.ReadFile(path); err != nil || string(contents) != "new" {
+		t.Error("changed link target")
+	}
+}
