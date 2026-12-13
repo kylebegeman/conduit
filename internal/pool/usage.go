@@ -281,7 +281,8 @@ func parseAntigravityAllowances(raw []byte) []SubscriptionWindow {
 		body.Groups = []json.RawMessage{raw}
 	}
 	var windows []SubscriptionWindow
-	seen := make(map[string]int)
+	type bucket struct{ id, kind string }
+	seen := make(map[bucket]int)
 	for _, group := range body.Groups {
 		var g struct {
 			Buckets []json.RawMessage `json:"buckets"`
@@ -318,10 +319,14 @@ func parseAntigravityAllowances(raw []byte) []SubscriptionWindow {
 			default:
 				continue
 			}
-			if i, found := seen[w.ID]; found {
-				windows[i] = w
+			key := bucket{w.ID, w.Kind}
+			if i, found := seen[key]; found {
+				// Repeated evidence cannot restore headroom or postpone a recheck.
+				prev := &windows[i]
+				prev.UsedPercent = max(prev.UsedPercent, w.UsedPercent)
+				prev.ResetsAt = earlierReset(prev.ResetsAt, w.ResetsAt)
 			} else {
-				seen[w.ID] = len(windows)
+				seen[key] = len(windows)
 				windows = append(windows, w)
 			}
 		}

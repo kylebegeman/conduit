@@ -353,3 +353,28 @@ func TestCancelledPassDoesNotBackOffAccounts(t *testing.T) {
 		t.Fatalf("artificial pause after cancellation: %+v", got)
 	}
 }
+
+func TestQuotaSharedBucketKeepsEachWindow(t *testing.T) {
+	const session = `{"bucketId":"gemini-argon-shared","window":"5h","remainingFraction":0,"resetTime":"2030-04-01T12:20:00Z"}`
+	const weekly = `{"bucketId":"gemini-argon-shared","window":"weekly","remainingFraction":0.8,"resetTime":"2030-04-06T13:00:00Z"}`
+	for _, buckets := range []string{session + "," + weekly, weekly + "," + session} {
+		windows := parseAntigravityAllowances([]byte(`{"buckets":[` + buckets + `]}`))
+		u := &Usage{Scoped: []ScopedLimit{{Model: "gemini-argon-flash"}}, Windows: windows}
+		ok, _ := geminiAllowance(u, "gemini-argon-flash", quotaNow.UnixMilli())
+		if ok || len(windows) != 2 || windows[0].Kind != "session" || windows[1].Kind != "weekly" {
+			t.Errorf("shared allowance: eligible=%v windows=%+v", ok, windows)
+		}
+	}
+}
+
+func TestQuotaRepeatedWindowRetainsConservativeEvidence(t *testing.T) {
+	const full = `{"bucketId":"gemini-argon-5h","window":"5h","remainingFraction":0,"resetTime":"2030-04-01T12:40:00Z"}`
+	const earlier = `{"bucketId":"gemini-argon-5h","window":"5h","remainingFraction":0.9,"resetTime":"2030-04-01T12:20:00Z"}`
+	for _, pair := range [][2]string{{full, earlier}, {earlier, full}} {
+		raw := fmt.Sprintf(`{"groups":[{"buckets":[%s]},{"buckets":[%s]}]}`, pair[0], pair[1])
+		windows := parseAntigravityAllowances([]byte(raw))
+		if len(windows) != 1 || windows[0].UsedPercent != 100 || windows[0].ResetsAt == nil || *windows[0].ResetsAt != quotaNow.Add(20*time.Minute).UnixMilli() {
+			t.Errorf("expected the strictest shared limit and earliest recheck: %+v", windows)
+		}
+	}
+}
