@@ -20,6 +20,7 @@ import (
 // Upstream is a validated, ready-to-dispatch backend target.
 type Upstream struct {
 	Embedded      bool
+	Pooled        bool
 	Name          string
 	Kind          string
 	RawURL        string
@@ -82,6 +83,7 @@ func New(ctx context.Context, fc *config.FileConfig, customClient *http.Client) 
 		}
 		r.upstreams[name] = &Upstream{
 			Embedded:      uc.Embedded,
+			Pooled:        uc.Embedded || (uc.PoolController != nil && uc.PoolController.Enabled),
 			Name:          name,
 			Kind:          uc.Kind,
 			RawURL:        strings.TrimRight(uc.URL, "/"),

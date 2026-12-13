@@ -824,7 +824,7 @@ func runDoctor(args []string) {
 			if up.Kind == "cliproxyapi" && !strings.HasSuffix(strings.TrimRight(up.URL, "/"), "/v1") {
 				probeURL = strings.TrimRight(up.URL, "/") + "/v1/models"
 			}
-			probeClient := &http.Client{Timeout: 2 * time.Second}
+			probeClient := cliHTTPClient(2 * time.Second)
 			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
 			if resolvedKey != "" {
 				req.Header.Set("Authorization", "Bearer "+resolvedKey)
@@ -836,7 +836,7 @@ func runDoctor(args []string) {
 				_ = resp.Body.Close()
 				status := "ok"
 				repair := ""
-				if resp.StatusCode >= 400 {
+				if resp.StatusCode >= 300 {
 					status = "warn"
 					repair = "Verify upstream URL and api_key"
 				}
@@ -878,16 +878,20 @@ func runDoctor(args []string) {
 	gwAddr := "127.0.0.1:8317"
 	ctrlAddr := "127.0.0.1:8318"
 	if fc != nil {
-		gwAddr = fc.Listeners.Local.Addr
+		gwAddr = dialAddress(fc.Listeners.Local.Addr)
 		if fc.Listeners.Control.Addr != "" {
-			ctrlAddr = fc.Listeners.Control.Addr
+			ctrlAddr = dialAddress(fc.Listeners.Control.Addr)
 		}
 	}
 
-	httpClient := &http.Client{Timeout: 2 * time.Second}
+	httpClient := cliHTTPClient(2 * time.Second)
 	if resp, err := httpClient.Get("http://" + gwAddr + "/healthz"); err == nil {
 		_ = resp.Body.Close()
-		add("gateway", "ok", "Gateway responding at http://"+gwAddr, "")
+		if resp.StatusCode != http.StatusOK {
+			add("gateway", "warn", fmt.Sprintf("Gateway health returned HTTP %d", resp.StatusCode), "Verify the local gateway listener")
+		} else {
+			add("gateway", "ok", "Gateway responding at http://"+gwAddr, "")
+		}
 	} else {
 		add("gateway", "warn", "Gateway not running at http://"+gwAddr, "Run: conduit serve  or  conduit service install")
 	}
@@ -898,7 +902,11 @@ func runDoctor(args []string) {
 	}
 	if resp, err := httpClient.Get(ctrlScheme + "://" + ctrlAddr + "/api/v1/health"); err == nil {
 		_ = resp.Body.Close()
-		add("control", "ok", "Control API & dashboard responding at "+ctrlScheme+"://"+ctrlAddr, "")
+		if resp.StatusCode != http.StatusOK {
+			add("control", "warn", fmt.Sprintf("Control health returned HTTP %d", resp.StatusCode), "Verify control access and listener settings")
+		} else {
+			add("control", "ok", "Control API & dashboard responding at "+ctrlScheme+"://"+ctrlAddr, "")
+		}
 	} else {
 		add("control", "warn", "Control API not running at "+ctrlScheme+"://"+ctrlAddr, "Run: conduit serve")
 	}
@@ -975,11 +983,11 @@ func runBurn(args []string) {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "PROVIDER\tACCOUNT\tSTATE\tPRIO\t5H USED\tWEEKLY\tREASON")
 	for _, a := range resp.Accounts {
-		s5 := "—"
+		s5 := "Unknown"
 		if a.Usage != nil && a.Usage.Session != nil {
 			s5 = fmt.Sprintf("%.0f%%", a.Usage.Session.UsedPercent)
 		}
-		wk := "—"
+		wk := "Unknown"
 		if a.Usage != nil && a.Usage.Weekly != nil {
 			wk = fmt.Sprintf("%.0f%%", a.Usage.Weekly.UsedPercent)
 		}
@@ -1017,7 +1025,7 @@ func runExplain(args []string) {
 				fmt.Println(string(b))
 				return
 			}
-			fmt.Printf("%s (%s): %s — %s\n", m.ID, m.Provider, strings.ToUpper(m.State), m.Reason)
+			fmt.Printf("%s (%s): %s. %s\n", m.ID, m.Provider, strings.ToUpper(m.State), m.Reason)
 			for _, a := range m.Accounts {
 				fmt.Printf("  P%-4d %-24s eligible=%-5v (%s) %s\n", a.Priority, a.Account, a.Eligible, a.ReasonCode, a.Explanation)
 			}
@@ -1032,7 +1040,7 @@ func runExplain(args []string) {
 
 func runModels(args []string) {
 	fs := flag.NewFlagSet("models", flag.ExitOnError)
-	gw := fs.String("gateway", "http://127.0.0.1:8317", "Gateway origin")
+	gw := fs.String("gateway", defaultGatewayURL(), "Gateway origin")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	_ = fs.Parse(args)
 
@@ -1044,7 +1052,7 @@ func runModels(args []string) {
 	if token := resolveCLIGatewayToken(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	resp, err := cliHTTPClient(5 * time.Second).Do(req)
 	if err != nil {
 		fatalf("request %s failed: %v", target, err)
 	}
@@ -1139,10 +1147,7 @@ func runRoutedCLI(args []string) {
 	}
 	target := args[0]
 	cliArgs := args[1:]
-	baseURL := "http://127.0.0.1:8317"
-	if env := strings.TrimSpace(os.Getenv("CONDUIT_URL")); env != "" {
-		baseURL = strings.TrimRight(env, "/")
-	}
+	baseURL := defaultGatewayURL()
 
 	token := resolveCLIGatewayToken()
 	switch target {
@@ -1277,7 +1282,7 @@ func filterEnv(env []string, drop ...string) []string {
 }
 
 func mustGET(targetURL string) []byte {
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := cliHTTPClient(5 * time.Second)
 	resp, err := client.Get(targetURL)
 	if err != nil {
 		fatalf("request %s failed: %v", targetURL, err)

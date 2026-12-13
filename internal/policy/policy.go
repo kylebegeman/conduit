@@ -1107,37 +1107,46 @@ func (m *Manager) ActiveRequests() int {
 	return int(m.activeTotalAtomic.Load())
 }
 
-// ClientReadinessInfo holds a race-safe snapshot of one client's policy,
-// daily ledger counter, and gateway concurrency ceilings for readiness checks.
-type ClientReadinessInfo struct {
-	Client              Client
-	Counter             ClientCounter
-	GatewayMaxConc      int
-	InteractiveReserved int
-	ActiveTotal         int
-	ActiveInteractive   int
-	Draining            bool
+// TokenReserve estimates the admission hold for one turn. A preflight
+// without a request body checks the minimum possible hold.
+func (client *Client) TokenReserve(bodyBytes int) int64 {
+	if client == nil || client.TokensPerDay <= 0 {
+		return 0
+	}
+	estIn := int64(bodyBytes/4) + 1
+	estOut := int64(client.MaxOutputTokens)
+	if estOut <= 0 {
+		estOut = 4096
+	}
+	reserve := min(estIn+min(estOut, 100_000), 100_000)
+	// Never let the conservative pre-attempt hold exceed a small client's daily budget
+	// so clients configured with modest budgets (< 100k tokens/day) can still execute.
+	budgetCap := max(int64(1), client.TokensPerDay/4)
+	if reserve > budgetCap {
+		reserve = budgetCap
+	}
+	return reserve
 }
 
-// ClientReadiness returns a snapshot of a named client's policy and counters,
-// or (zero, false) if no client with that name exists.
-func (m *Manager) ClientReadiness(name string) (ClientReadinessInfo, bool) {
+// ClientReadiness checks the same live limits as admission without taking
+// a slot or writing a charge. An empty name checks gateway-wide limits.
+func (m *Manager) ClientReadiness(name string) (*Client, *RefusalError) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.rolloverDayLocked(m.nowFn())
-	cl, ok := m.clients[name]
-	if !ok {
-		return ClientReadinessInfo{}, false
+	if refusal := m.checkAvailabilityLocked(m.nowFn()); refusal != nil {
+		return nil, refusal
 	}
-	return ClientReadinessInfo{
-		Client:              *cloneClient(cl),
-		Counter:             m.ledger.Clients[name],
-		GatewayMaxConc:      m.maxConcurrent,
-		InteractiveReserved: m.interactiveReserved,
-		ActiveTotal:         m.activeTotal,
-		ActiveInteractive:   m.activeInteractive,
-		Draining:            m.draining.Load(),
-	}, true
+	var cl *Client
+	if name != "" {
+		cl = m.clients[name]
+		if cl == nil {
+			return nil, &RefusalError{Type: "unknown_client", Reason: "unknown_client", Message: fmt.Sprintf("Client %q is not configured.", name)}
+		}
+	}
+	if refusal := m.checkLimitsLocked(cl, m.ledger.Clients[name], cl.TokenReserve(0), false); refusal != nil {
+		return nil, refusal
+	}
+	return cloneClient(cl), nil
 }
 
 // Snapshot returns current policies, revision hash, and durable UTC ledger.

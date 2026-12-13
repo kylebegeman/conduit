@@ -691,7 +691,7 @@ func TestGeminiPolicyAndStreamSettlement(t *testing.T) {
 	}
 	rec := tel.Records()[0]
 	_, _, ledger := pm.Snapshot()
-	if rec.Status != "failed" || rec.OutputTokens == nil || *rec.OutputTokens != 10 || ledger.Clients["app"].Tokens != estimateTokenReserve(&policy.Client{TokensPerDay: 4000, MaxOutputTokens: 5}, len(`{"generationConfig":{"maxOutputTokens":5,"temperature":0.4}}`)) {
+	if rec.Status != "failed" || rec.OutputTokens == nil || *rec.OutputTokens != 10 || ledger.Clients["app"].Tokens != (&policy.Client{TokensPerDay: 4000, MaxOutputTokens: 5}).TokenReserve(len(`{"generationConfig":{"maxOutputTokens":5,"temperature":0.4}}`)) {
 		t.Fatalf("incorrect failure settlement %+v %+v", rec, ledger)
 	}
 	if w = post("countTokens?key=discard", "{}", false); w.Code != 200 {

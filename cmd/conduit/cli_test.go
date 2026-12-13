@@ -138,6 +138,10 @@ func TestOfflinePreflightAndReplayFromDemoSnapshot(t *testing.T) {
 		t.Fatalf("unexpected preflight result: %+v", pf)
 	}
 
+	if missing, err := evaluateOfflinePreflight(raw, "", "missing"); err != nil || missing.Ready || missing.ReasonCode != "provider_unavailable" {
+		t.Fatalf("offline readiness for absent provider: %+v %v", missing, err)
+	}
+
 	// Verify control mutation helper works with CSRF against demo watches endpoint
 	out, code, err := doControlMutation(http.MethodPost, ts.URL, "/api/v1/watches", map[string]any{
 		"model": "gpt-unavailable-test",
@@ -152,5 +156,51 @@ func TestOfflinePreflightAndReplayFromDemoSnapshot(t *testing.T) {
 	}
 	if err := json.Unmarshal(out, &watchResp); err != nil || !watchResp.Accepted || len(watchResp.Watches) != 1 {
 		t.Fatalf("unexpected watch response: %s", string(out))
+	}
+}
+
+func TestCLIOriginsAndControlRedirects(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := `version: 1
+listeners:
+  local:
+    addr: "[::1]:18317"
+  control:
+    addr: "127.0.0.1:18318"
+    tls:
+      cert_file: "fixture.crt"
+      key_file: "fixture.key"
+upstreams:
+  test:
+    kind: openai
+    url: "http://127.0.0.1:1"
+`
+	if err := os.WriteFile(path, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONDUIT_CONFIG", path)
+	t.Setenv("CONDUIT_CONTROL_URL", "")
+	t.Setenv("CONDUIT_URL", "")
+	if defaultControlURL() != "https://127.0.0.1:18318" || defaultGatewayURL() != "http://[::1]:18317" {
+		t.Fatalf("configured CLI origins %q %q", defaultControlURL(), defaultGatewayURL())
+	}
+	t.Setenv("CONDUIT_CONTROL_URL", "http://localhost:9/")
+	t.Setenv("CONDUIT_URL", "http://localhost:8/")
+	if defaultControlURL() != "http://localhost:9" || defaultGatewayURL() != "http://localhost:8" {
+		t.Fatal("ignored environment overrides")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/dashboard":
+			_, _ = w.Write([]byte(`{"csrfToken":"fixture"}`))
+		case "/change":
+			http.Redirect(w, r, "/destination", http.StatusTemporaryRedirect)
+		default:
+			t.Error("followed control redirect")
+		}
+	}))
+	defer srv.Close()
+	if _, code, err := doControlMutation("POST", srv.URL, "/change", map[string]string{"name": "test"}); err != nil || code != 307 {
+		t.Fatalf("redirect: %d %v", code, err)
 	}
 }

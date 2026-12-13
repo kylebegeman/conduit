@@ -8,7 +8,7 @@ Run `conduit init --preset t3-code` once, then `conduit serve`. The starter requ
 
 Use `conduit login codex --name Work` on the host, for example. Complete sign-in in the browser. If the redirect fails, paste the full callback URL only into the waiting CLI. A sign-in is complete once the engine has adopted the exact credential. To recover an expired login, sign in with the same provider account, check the account identity in `conduit accounts list` and wait for a fresh allowance reading. Do not delete the old account until the replacement has been verified.
 
-The gateway defaults to loopback port 8317. The control API and dashboard use 8318. **Settings > Connect** checks cached control data and shows recipes for clients. Verify the gateway independently with `conduit models`. Use `conduit key --client personal --copy` to copy the configured key. Without `--copy`, this command prints the key to standard output. Keep it out of logs, browser code and shell arguments.
+The gateway defaults to loopback port 8317. The control API and dashboard use 8318. CLI commands use the local gateway and primary control listener from the selected configuration. Set `CONDUIT_URL` or `CONDUIT_CONTROL_URL` to override these destinations. **Settings > Connect** checks cached control data and shows recipes for clients. Verify the gateway independently with `conduit models`. Use `conduit key --client personal --copy` to copy the configured key. Without `--copy`, this command prints the key to standard output. Keep it out of logs, browser code and shell arguments.
 
 ## Separate tools and devices
 
@@ -74,7 +74,7 @@ notifications:
   desktop: false
 ```
 
-The restricted listener accepts inference routes only and requires authentication. It shares client profiles with the local listener. Keep it behind a private, authenticated network. The gateway itself speaks HTTP. A client with an omitted model list can use the full catalog. An explicit empty list disables all models. Zero numeric limits mean unlimited. Each active HTTP request or Responses turn consumes one shared slot and one daily request. Token holds survive interruption. Missing output usage cannot refund a hold. Limits reset at midnight UTC.
+The restricted listener accepts inference routes only and requires authentication. It shares client profiles with the local listener. Keep it behind a private, authenticated network. The gateway itself speaks HTTP. A client with an omitted model list can use the full catalog. An explicit empty list disables all models. Zero numeric limits mean unlimited. Each active HTTP request or Responses turn consumes one shared slot and one daily request. Live preflight checks the minimum token hold. A larger request may still exceed the remaining budget. Offline preflight checks only captured pool capacity, so `--snapshot` cannot be combined with `--client`. Token holds survive interruption. Missing output usage cannot refund a hold. Limits reset at midnight UTC.
 
 A device key fixes the device name, shares the client's limits and can be revoked independently. A shared parent key cannot establish which physical device used it. Give a remote device only its own key. `allow_device_header` permits caller-supplied attribution for trusted clients. If both headers are present, Loom's `X-Switchboard-Device` takes precedence. A device key overrides both. Enable thread headers only where client-supplied attribution is appropriate.
 

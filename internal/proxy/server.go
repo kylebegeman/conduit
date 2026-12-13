@@ -682,7 +682,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	}
 
 	// Enforce client credits="preserve" fail-closed against credit-only pooled models.
-	if blocked, retrySec := s.creditPreserveBlocked(client, modelKey); blocked {
+	if blocked, retrySec := s.creditPreserveBlocked(client, modelKey, up); blocked {
 		s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, http.StatusTooManyRequests, "policy")
 		if retrySec > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(retrySec))
@@ -699,7 +699,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	// Enforce concurrency limits, interactive slot reservations, and UTC daily budgets.
 	var lease *policy.Lease
 	if s.policies != nil {
-		reserve := estimateTokenReserve(client, len(forwardBody))
+		reserve := client.TokenReserve(len(forwardBody))
 		var rErr *policy.RefusalError
 		lease, rErr = s.policies.Admit(client, reserve)
 		if rErr != nil {
@@ -929,30 +929,15 @@ func (s *Server) recordCooldown(model, upstream string, status int, retry string
 	return seconds, until
 }
 
-func (s *Server) creditPreserveBlocked(client *policy.Client, modelKey string) (blocked bool, retryAfterSec int) {
+func (s *Server) creditPreserveBlocked(client *policy.Client, modelKey string, up *router.Upstream) (blocked bool, retryAfterSec int) {
 	if client == nil || client.Credits != "preserve" || s.pool == nil || modelKey == "" {
 		return false, 0
 	}
+	// A controller can also be supplied directly with a single external proxy.
+	if !up.Pooled && !(up.Kind == "cliproxyapi" && len(s.fc.Upstreams) == 1) {
+		return false, 0
+	}
 	return s.pool.CreditPreserveBlocked(modelKey, time.Now())
-}
-
-func estimateTokenReserve(client *policy.Client, bodyBytes int) int64 {
-	if client == nil || client.TokensPerDay <= 0 {
-		return 0
-	}
-	estIn := int64(bodyBytes/4) + 1
-	estOut := int64(client.MaxOutputTokens)
-	if estOut <= 0 {
-		estOut = 4096
-	}
-	reserve := min(estIn+min(estOut, 100_000), 100_000)
-	// Never let the conservative pre-attempt hold exceed a small client's daily budget
-	// so clients configured with modest budgets (< 100k tokens/day) can still execute.
-	budgetCap := max(int64(1), client.TokensPerDay/4)
-	if reserve > budgetCap {
-		reserve = budgetCap
-	}
-	return reserve
 }
 
 func (s *Server) applyUpstreamHeaders(upReq, incoming *http.Request, up *router.Upstream, client *policy.Client, hasJSONBody, isGemini bool) {

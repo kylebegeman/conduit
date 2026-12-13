@@ -99,7 +99,7 @@ func (p *socketPolicy) prepare(frame []byte) ([]byte, string, error) {
 			return nil, "", errWSPolicyViolation
 		}
 		frame = body
-		if blocked, _ := s.creditPreserveBlocked(c, model); blocked {
+		if blocked, _ := s.creditPreserveBlocked(c, model, p.upstream); blocked {
 			return nil, "", errWSPolicyViolation
 		}
 	}
@@ -109,7 +109,7 @@ func (p *socketPolicy) prepare(frame []byte) ([]byte, string, error) {
 		return nil, "", errWSPolicyViolation
 	}
 	if s.policies != nil {
-		l, refusal := s.policies.Admit(c, estimateTokenReserve(c, len(frame)))
+		l, refusal := s.policies.Admit(c, c.TokenReserve(len(frame)))
 		if refusal != nil {
 			return nil, "", errWSPolicyViolation
 		}

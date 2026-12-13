@@ -923,27 +923,37 @@ func (s *Server) handleAnonymizedSnapshot(w http.ResponseWriter, r *http.Request
 		return s
 	}
 
+	// Preserve availability signals without exporting upstream diagnostics.
+	failure := func(detail string) string {
+		if detail != "" {
+			return "unavailable"
+		}
+		return ""
+	}
 	safeAccounts := make([]map[string]any, 0, len(snap.Accounts))
 	for i, a := range snap.Accounts {
 		safeID := fmt.Sprintf("%s-account-%d", a.Provider, i+1)
 		safeName := safeID + ".json"
 		safeAccounts = append(safeAccounts, map[string]any{
-			"id":             safeID,
-			"name":           safeName,
-			"provider":       a.Provider,
-			"email":          fmt.Sprintf("account-%d@example.test", i+1),
-			"state":          a.State,
-			"priority":       a.Priority,
-			"excludedModels": a.ExcludedModels,
-			"reason":         scrub(a.Reason),
-			"applied":        a.Applied,
-			"models":         a.Models,
-			"modelsError":    scrub(a.ModelsError),
-			"usage":          a.Usage,
-			"usageAt":        a.UsageAt,
-			"stale":          a.Stale,
-			"loginRejected":  a.LoginRejected,
-			"error":          scrub(a.Error),
+			"id":               safeID,
+			"name":             safeName,
+			"provider":         a.Provider,
+			"email":            fmt.Sprintf("account-%d@example.test", i+1),
+			"state":            a.State,
+			"priority":         a.Priority,
+			"excludedModels":   a.ExcludedModels,
+			"reason":           scrub(a.Reason),
+			"applied":          a.Applied,
+			"models":           a.Models,
+			"modelsError":      failure(a.ModelsError),
+			"proxyUnavailable": a.ProxyUnavailable,
+			"cooldowns":        a.Cooldowns,
+			"applyError":       failure(a.ApplyError),
+			"usage":            a.Usage,
+			"usageAt":          a.UsageAt,
+			"stale":            a.Stale,
+			"loginRejected":    a.LoginRejected,
+			"error":            failure(a.Error),
 		})
 	}
 	writeJSONCompressed(w, r, http.StatusOK, map[string]any{

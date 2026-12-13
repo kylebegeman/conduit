@@ -176,3 +176,18 @@ func TestEmbeddedConfig(t *testing.T) {
 		t.Fatal("unprotected remote control accepted")
 	}
 }
+
+func TestRejectIgnoredPoolControllers(t *testing.T) {
+	up := UpstreamConfig{Kind: "cliproxyapi", URL: "http://localhost:8316", PoolController: &PoolControllerConfig{Enabled: true}}
+	fc := FileConfig{Upstreams: map[string]UpstreamConfig{"one": up, "two": up}}
+	fc.ApplyDefaults()
+	if fc.Validate() == nil {
+		t.Fatal("second controller would be silently ignored")
+	}
+	delete(fc.Upstreams, "two")
+	up.Kind = "openai"
+	fc.Upstreams["one"] = up
+	if fc.Validate() == nil {
+		t.Fatal("controller on unsupported upstream would be silently ignored")
+	}
+}

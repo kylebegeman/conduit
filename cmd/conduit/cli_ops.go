@@ -35,7 +35,45 @@ func defaultControlURL() string {
 	if env := strings.TrimSpace(os.Getenv("CONDUIT_CONTROL_URL")); env != "" {
 		return strings.TrimRight(env, "/")
 	}
+	if fc, err := config.LoadFile(config.DefaultConfigPath()); err == nil && fc.Listeners.Control.Addr != "" {
+		ctrl := fc.Listeners.Control
+		scheme := "http"
+		if ctrl.TLS != nil {
+			scheme = "https"
+		}
+		return scheme + "://" + dialAddress(ctrl.Addr)
+	}
 	return "http://127.0.0.1:8318"
+}
+
+func defaultGatewayURL() string {
+	if env := strings.TrimSpace(os.Getenv("CONDUIT_URL")); env != "" {
+		return strings.TrimRight(env, "/")
+	}
+	if fc, err := config.LoadFile(config.DefaultConfigPath()); err == nil {
+		return "http://" + dialAddress(fc.Listeners.Local.Addr)
+	}
+	return "http://127.0.0.1:8317"
+}
+
+// Wildcard bind addresses are not destinations for CLI requests.
+func dialAddress(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	switch host {
+	case "", "0.0.0.0":
+		return net.JoinHostPort("127.0.0.1", port)
+	case "::":
+		return net.JoinHostPort("::1", port)
+	}
+	return addr
+}
+
+// Never replay a gateway token, CSRF header or policy body to a redirect.
+func cliHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func fetchControlCSRF(origin string) (string, error) {
@@ -56,7 +94,7 @@ func fetchControlCSRF(origin string) (string, error) {
 }
 
 func httpGET(targetURL string) ([]byte, int, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := cliHTTPClient(10 * time.Second)
 	resp, err := client.Get(targetURL)
 	if err != nil {
 		return nil, 0, err
@@ -87,7 +125,7 @@ func doControlMutation(method, origin, path string, payload any) ([]byte, int, e
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("X-Conduit-CSRF", csrf)
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	resp, err := cliHTTPClient(15 * time.Second).Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -353,7 +391,7 @@ func runTraffic(args []string) {
 		return
 	}
 	ins := telemetry.ComputeInsights(filtered)
-	p50, p95 := "—", "—"
+	p50, p95 := "Unknown", "Unknown"
 	if ins.LatencyP50Ms != nil {
 		p50 = fmt.Sprintf("%dms", *ins.LatencyP50Ms)
 	}
@@ -372,7 +410,7 @@ func runTraffic(args []string) {
 		if t, err := time.Parse(time.RFC3339, r.CompletedAt); err == nil {
 			ts = t.Local().Format("15:04:05")
 		}
-		toks := "—"
+		toks := "Unknown"
 		if r.InputTokens != nil || r.OutputTokens != nil {
 			var in, out int64
 			if r.InputTokens != nil {
@@ -454,12 +492,11 @@ func evaluateOfflinePreflight(snapBytes []byte, model, provider string) (preflig
 		return res, nil
 	}
 	if res.Provider != "" {
-		saw := false
+		creditOnly := false
 		for _, m := range avail {
 			if string(m.Provider) != res.Provider {
 				continue
 			}
-			saw = true
 			if m.State == "available" {
 				res.Ready = true
 				res.ReasonCode = "ready"
@@ -467,19 +504,18 @@ func evaluateOfflinePreflight(snapBytes []byte, model, provider string) (preflig
 				return res, nil
 			}
 			if m.State == "restricted" {
-				res.Ready = true
-				res.CreditOnly = true
-				res.ReasonCode = "ready_credits"
-				res.Explanation = fmt.Sprintf("%s has credit-backed capacity in snapshot.", res.Provider)
-				return res, nil
+				creditOnly = true
 			}
 		}
-		if saw {
-			res.Ready = false
+		if creditOnly {
+			res.Ready, res.CreditOnly = true, true
+			res.ReasonCode = "ready_credits"
+			res.Explanation = fmt.Sprintf("%s has credit-backed capacity in snapshot.", res.Provider)
+		} else {
 			res.ReasonCode = "provider_unavailable"
 			res.Explanation = fmt.Sprintf("No %s models are eligible in snapshot.", res.Provider)
-			return res, nil
 		}
+		return res, nil
 	}
 	res.Ready = true
 	res.ReasonCode = "ready"
@@ -503,13 +539,16 @@ func runPreflight(args []string) {
 	if len(rest) > 0 {
 		model = strings.TrimSpace(rest[0])
 	}
-	if model == "" && strings.TrimSpace(*provider) == "" && strings.TrimSpace(*client) == "" {
+	if len(rest) > 1 || (model == "" && strings.TrimSpace(*provider) == "" && strings.TrimSpace(*client) == "") {
 		fatalf("usage: conduit preflight <model> [--client <name>] [--provider <p>] [--snapshot <file>] [--control URL] [--json]")
 	}
 
 	var res preflightResult
 	var rawOut []byte
 	if strings.TrimSpace(*snapshotFile) != "" {
+		if strings.TrimSpace(*client) != "" {
+			fatalf("--client requires live preflight because snapshots omit client policies and budgets")
+		}
 		b, err := os.ReadFile(strings.TrimSpace(*snapshotFile))
 		if err != nil {
 			fatalf("read snapshot: %v", err)
@@ -545,7 +584,7 @@ func runPreflight(args []string) {
 			verdict = "READY"
 		}
 		target := firstNonEmpty(res.Model, res.Provider, res.Client, "gateway")
-		fmt.Printf("%s: %s (%s) — %s\n", target, verdict, res.ReasonCode, res.Explanation)
+		fmt.Printf("%s: %s (%s). %s\n", target, verdict, res.ReasonCode, res.Explanation)
 		if res.CreditOnly {
 			fmt.Println("  Note: credit-backed capacity only.")
 		}
@@ -692,7 +731,7 @@ func runAccounts(args []string) {
 		_, _ = fmt.Fprintln(tw, "PROVIDER\tID\tNAME\tEMAIL\tSTATE\tPRIO")
 		for _, a := range resp.Accounts {
 			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\tP%d\n",
-				a.Provider, a.ID, firstNonEmpty(a.DisplayName, "—"), firstNonEmpty(a.Email, "—"), a.State, a.Priority)
+				a.Provider, a.ID, firstNonEmpty(a.DisplayName, "Unknown"), firstNonEmpty(a.Email, "Unknown"), a.State, a.Priority)
 		}
 		_ = tw.Flush()
 

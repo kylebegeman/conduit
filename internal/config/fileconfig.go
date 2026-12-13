@@ -463,6 +463,9 @@ func (fc *FileConfig) Validate() error {
 			return fmt.Errorf("upstream %q has unsupported kind %q", name, up.Kind)
 		}
 		if up.PoolController != nil && up.PoolController.Enabled {
+			if up.Kind != "cliproxyapi" {
+				return fmt.Errorf("upstream %q requires kind cliproxyapi for pool_controller", name)
+			}
 			controllers++
 		}
 		if up.Embedded {
@@ -483,6 +486,9 @@ func (fc *FileConfig) Validate() error {
 		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 			return fmt.Errorf("upstream %q URL must be a valid http:// or https:// URL", name)
 		}
+	}
+	if controllers > 1 {
+		return errors.New("only one pool controller can be enabled per gateway")
 	}
 	if embedded > 0 && (embedded != 1 || controllers != 1) {
 		return errors.New("embedded mode requires exactly one pool controller")

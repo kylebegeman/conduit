@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
@@ -85,17 +86,6 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var matched *pool.ModelAvailability
-	if qModel != "" {
-		for i := range models {
-			if models[i].ID == qModel {
-				if qProvider == "" || string(models[i].Provider) == qProvider {
-					matched = &models[i]
-					break
-				}
-			}
-		}
-	}
-
 	reply := func(ready bool, reasonCode, explanation string, creditOnly bool, extra map[string]any) {
 		payload := map[string]any{
 			"version":     1,
@@ -148,88 +138,76 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 3. Client policy, concurrency, and UTC daily budget checks
-	preserveCredits := false
-	if qClient != "" {
-		if s.demo {
-			found := false
-			for _, cs := range demoData.ClientSum {
-				if cs.Name != qClient {
-					continue
-				}
-				found = true
-				pol := demoData.ClientPols.Clients[qClient]
-				preserveCredits = pol.Credits == "preserve"
-				if qModel != "" && pol.AllowedModels != nil {
-					allowed := false
-					for _, m := range *pol.AllowedModels {
-						if m == qModel {
-							allowed = true
-							break
-						}
-					}
-					if !allowed {
-						reply(false, "model_not_allowed", fmt.Sprintf("Model %q is not in the allowlist for client %q.", qModel, qClient), false, nil)
-						return
-					}
-				}
-				counter := demoData.ClientLedger.Clients[qClient]
-				if pol.MaxConcurrent > 0 && counter.Active >= pol.MaxConcurrent {
-					reply(false, "concurrency", fmt.Sprintf("Concurrency limit reached for client %q.", qClient), false, nil)
-					return
-				}
-				if pol.RequestsPerDay > 0 && counter.Requests >= pol.RequestsPerDay {
-					reply(false, "requests_budget", fmt.Sprintf("Daily UTC request budget exhausted for client %q.", qClient), false, nil)
-					return
-				}
-				if pol.TokensPerDay > 0 && counter.Tokens+counter.ReservedTokens >= pol.TokensPerDay {
-					reply(false, "tokens_budget", fmt.Sprintf("Daily UTC token budget exhausted for client %q.", qClient), false, nil)
-					return
-				}
+	// Check the minimum admission hold as well as the current ledger.
+	var client *policy.Client
+	if !s.demo && s.policies != nil {
+		var refusal *policy.RefusalError
+		client, refusal = s.policies.ClientReadiness(qClient)
+		if refusal != nil {
+			code := refusal.Reason
+			if code == "requests" || code == "tokens" {
+				code += "_budget"
+			}
+			reply(false, code, refusal.Message, false, nil)
+			return
+		}
+	} else if qClient != "" {
+		pol, found := demoData.ClientPols.Clients[qClient]
+		if !found {
+			reply(false, "unknown_client", fmt.Sprintf("Client %q is not configured.", qClient), false, nil)
+			return
+		}
+		client = &policy.Client{Name: qClient, AllowedModels: pol.AllowedModels, Credits: pol.Credits, TokensPerDay: pol.TokensPerDay, MaxOutputTokens: pol.MaxOutputTokens}
+		counter := demoData.ClientLedger.Clients[qClient]
+		switch {
+		case pol.MaxConcurrent > 0 && counter.Active >= pol.MaxConcurrent:
+			reply(false, "concurrency", fmt.Sprintf("Concurrency limit reached for client %q.", qClient), false, nil)
+			return
+		case pol.RequestsPerDay > 0 && counter.Requests >= pol.RequestsPerDay:
+			reply(false, "requests_budget", fmt.Sprintf("Daily UTC request budget exhausted for client %q.", qClient), false, nil)
+			return
+		case pol.TokensPerDay > 0 && (counter.Tokens >= pol.TokensPerDay || counter.ReservedTokens > pol.TokensPerDay-counter.Tokens-client.TokenReserve(0)):
+			reply(false, "tokens_budget", fmt.Sprintf("Daily UTC token budget exhausted for client %q.", qClient), false, nil)
+			return
+		}
+	}
+	preserveCredits := client != nil && client.Credits == "preserve"
+	if qModel != "" && client != nil {
+		if _, refusal := client.ValidateModel(qModel); refusal != nil {
+			reply(false, refusal.Type, refusal.Message, false, nil)
+			return
+		}
+	}
+	// A local route can share a public ID with a pooled model. Only apply
+	// the account's restrictions when this request would reach the pool.
+	pooled := func(id string) (bool, bool) {
+		if s.demo || s.router == nil {
+			return s.demo || s.pool != nil, false
+		}
+		up, err := s.router.Resolve(id)
+		if err != nil {
+			return false, false
+		}
+		return up.Pooled, up.Embedded
+	}
+	eligible := func(m pool.ModelAvailability) bool {
+		inPool, embedded := pooled(m.ID)
+		if !inPool {
+			return false
+		}
+		if client != nil {
+			forwarded, refusal := client.ValidateModel(m.ID)
+			if refusal != nil || embedded && forwarded != m.ID && !strings.EqualFold(forwarded, string(m.Provider)+"/"+m.ID) {
+				return false
+			}
+		}
+		return true
+	}
+	if qModel != "" {
+		for i, m := range models {
+			if m.ID == qModel && (qProvider == "" || string(m.Provider) == qProvider) && eligible(m) {
+				matched = &models[i]
 				break
-			}
-			if !found {
-				reply(false, "unknown_client", fmt.Sprintf("Client %q is not configured.", qClient), false, nil)
-				return
-			}
-		} else if s.policies != nil {
-			info, ok := s.policies.ClientReadiness(qClient)
-			if !ok {
-				reply(false, "unknown_client", fmt.Sprintf("Client %q is not configured.", qClient), false, nil)
-				return
-			}
-			preserveCredits = info.Client.Credits == "preserve"
-			if qModel != "" {
-				if _, rErr := info.Client.ValidateModel(qModel); rErr != nil {
-					reply(false, rErr.Type, rErr.Message, false, nil)
-					return
-				}
-			}
-			if info.GatewayMaxConc > 0 {
-				if info.ActiveTotal >= info.GatewayMaxConc {
-					reply(false, "concurrency", "Gateway concurrency ceiling reached.", false, nil)
-					return
-				}
-				if !info.Client.Interactive && info.InteractiveReserved > 0 {
-					nonInteractiveSlots := info.GatewayMaxConc - info.InteractiveReserved
-					activeNonInteractive := info.ActiveTotal - info.ActiveInteractive
-					if activeNonInteractive >= nonInteractiveSlots {
-						reply(false, "concurrency", "Remaining concurrency slots are reserved for interactive clients.", false, nil)
-						return
-					}
-				}
-			}
-			if info.Client.MaxConcurrent > 0 && info.Counter.Active >= info.Client.MaxConcurrent {
-				reply(false, "concurrency", fmt.Sprintf("Concurrency limit reached for client %q.", qClient), false, nil)
-				return
-			}
-			if info.Client.RequestsPerDay > 0 && info.Counter.Requests >= info.Client.RequestsPerDay {
-				reply(false, "requests_budget", fmt.Sprintf("Daily UTC request budget exhausted for client %q.", qClient), false, nil)
-				return
-			}
-			if info.Client.TokensPerDay > 0 && info.Counter.Tokens+info.Counter.ReservedTokens >= info.Client.TokensPerDay {
-				reply(false, "tokens_budget", fmt.Sprintf("Daily UTC token budget exhausted for client %q.", qClient), false, nil)
-				return
 			}
 		}
 	}
@@ -257,40 +235,46 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if qModel != "" && matched == nil && (s.demo || (s.pool != nil && len(models) > 0)) {
-		pooledTarget := qProvider != "" || s.router == nil
-		if !pooledTarget && s.router != nil {
-			if up, err := s.router.Resolve(qModel); err == nil && up != nil && up.Kind == "cliproxyapi" {
-				pooledTarget = true
-			}
-		}
-		if pooledTarget {
-			reply(false, "model_not_found", fmt.Sprintf("Model %q was not found in cached pool availability.", qModel), false, nil)
+	if qModel != "" {
+		if inPool, _ := pooled(qModel); inPool || qProvider != "" {
+			reply(false, "model_not_found", fmt.Sprintf("Model %q was not found for this route and provider in cached pool availability.", qModel), false, nil)
 			return
 		}
-	}
-
-	if qModel == "" && qProvider != "" && (s.demo || s.pool != nil) {
-		sawProvider := false
+	} else if qProvider != "" {
+		creditOnly := false
 		for _, m := range models {
-			if string(m.Provider) != qProvider {
+			if string(m.Provider) != qProvider || !eligible(m) {
 				continue
 			}
-			sawProvider = true
+			if s.demo {
+				cooling := false
+				for _, cd := range demoData.Cooldowns {
+					if cd.Model == m.ID {
+						cooling = true
+						break
+					}
+				}
+				if cooling {
+					continue
+				}
+			} else if s.cooldowns != nil {
+				if active, _, _, _ := s.cooldowns.Active(m.ID); active {
+					continue
+				}
+			}
 			if m.State == "available" {
 				reply(true, "ready", fmt.Sprintf("%s has eligible capacity.", qProvider), false, nil)
 				return
 			}
 			if m.State == "restricted" && !preserveCredits {
-				reply(true, "ready_credits", fmt.Sprintf("%s has credit-backed capacity.", qProvider), true, nil)
-				return
+				creditOnly = true
 			}
 		}
-		if sawProvider {
+		if creditOnly {
+			reply(true, "ready_credits", fmt.Sprintf("%s has credit-backed capacity.", qProvider), true, nil)
+		} else {
 			reply(false, "provider_unavailable", fmt.Sprintf("No %s models are currently eligible.", qProvider), false, nil)
-			return
 		}
-		reply(false, "provider_unavailable", fmt.Sprintf("No %s accounts are currently connected.", qProvider), false, nil)
 		return
 	}
 

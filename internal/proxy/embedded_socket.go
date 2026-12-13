@@ -171,7 +171,7 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	if up, err := s.router.Resolve(model); err != nil || up != c.up {
 		return refuse(403, "route_changed", "policy")
 	}
-	if blocked, _ := s.creditPreserveBlocked(c.client, model); blocked {
+	if blocked, _ := s.creditPreserveBlocked(c.client, model, c.up); blocked {
 		return refuse(429, "credits_preserve", "policy")
 	}
 	if active, _, _, _ := s.cooldowns.Active(model); active {
@@ -186,7 +186,7 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	if msg.Previous != "" || msg.Type == "response.append" {
 		turn.Pinned = c.account
 	}
-	lease, refusal := s.policies.Admit(c.client, estimateTokenReserve(c.client, len(payload)))
+	lease, refusal := s.policies.Admit(c.client, c.client.TokenReserve(len(payload)))
 	if refusal != nil {
 		return refuse(refusal.HTTPStatus, refusal.Type, refusal.Reason)
 	}

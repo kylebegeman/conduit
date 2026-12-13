@@ -134,6 +134,9 @@ func TestReadinessClientAwareAndCooldowns(t *testing.T) {
 				RequestsPerDay:       1,
 				MaxConcurrent:        2,
 			},
+			"denied": {Key: "empty", AllowedModels: &[]string{}},
+			"pinned": {Key: "pinned", ProviderPins: map[string]string{"gpt-*": "claude/"}},
+			"small":  {Key: "small", TokensPerDay: 100},
 			"personal": {
 				Key:         "pers-key",
 				Interactive: true,
@@ -210,6 +213,45 @@ func TestReadinessClientAwareAndCooldowns(t *testing.T) {
 		t.Fatalf("expected pool_unavailable for exhausted gpt-5.4, got ready=%v code=%s", ready, code)
 	}
 
+	if ready, code := check("client=denied&provider=codex"); ready || code != "provider_unavailable" {
+		t.Fatalf("provider ignored empty allowlist %v %s", ready, code)
+	}
+	small, _ := polMgr.Authenticate("small")
+	hold, refusal := polMgr.Admit(small, small.TokenReserve(0))
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	used := int64(80)
+	hold.Settle(&used, true)
+	if ready, code := check("client=small"); ready || code != "tokens_budget" {
+		t.Fatalf("readiness ignored minimum hold %v %s", ready, code)
+	}
+
+	fc.Upstreams = map[string]config.UpstreamConfig{
+		"pool":  {Kind: "cliproxyapi", Embedded: true},
+		"local": {Kind: "openai", URL: "http://127.0.0.1:1"},
+	}
+	fc.Routes = []config.RouteRule{{Match: []string{"gpt-5.4"}, Upstream: "local"}, {Match: []string{"*"}, Upstream: "pool"}}
+	rt, err := router.New(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opsSrv.router = rt
+	if ready, code := check("client=personal&model=gpt-5.4"); !ready || code != "ready" {
+		t.Fatalf("local route used exhausted pool %v %s", ready, code)
+	}
+	if ready, code := check("client=pinned&model=gpt-6-luna"); ready || code != "model_not_found" {
+		t.Fatalf("ignored embedded provider pin %v %s", ready, code)
+	}
+	if ready, code := check("client=pinned&provider=codex"); ready || code != "provider_unavailable" {
+		t.Fatalf("ignored provider pin %v %s", ready, code)
+	}
+	opsSrv.pool = pool.NewController(mgmt, pool.DefaultPolicySettings(), "", false, nil, func() time.Time { return now })
+	if ready, code := check("model=gpt-6-luna"); ready || code != "model_not_found" {
+		t.Fatalf("empty pool ready %v %s", ready, code)
+	}
+	opsSrv.pool = ctrl
+
 	// Exhaust app's 1 request/day budget
 	appClient, ok := polMgr.Authenticate("app-key")
 	if !ok || appClient == nil {
@@ -230,6 +272,9 @@ func TestReadinessClientAwareAndCooldowns(t *testing.T) {
 		t.Fatalf("expected cooldown, got ready=%v code=%s", ready, code)
 	}
 
+	if ready, code := check("client=personal&provider=codex"); ready || code != "provider_unavailable" {
+		t.Fatalf("provider ignored cooldown %v %s", ready, code)
+	}
 	// Maintenance drain overrides everything
 	polMgr.SetDraining(true)
 	if ready, code := check("client=personal&model=gpt-6-luna"); ready || code != "maintenance" {

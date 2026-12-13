@@ -188,7 +188,7 @@ conduit dashboard
 conduit models [--json]
 conduit burn [--json]
 conduit explain <model> [--json]
-conduit preflight <model> [--client <name>] [--provider <p>] [--snapshot <file>] [--json]
+conduit preflight <model> [--client <name> | --snapshot <file>] [--provider <p>] [--json]
 conduit traffic [--client <c>] [--status <s>] [--model <m>] [--limit 50] [--json]
 
 conduit pin <account> [--credits] [--for 2h | --until-reset]
