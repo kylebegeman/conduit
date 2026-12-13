@@ -54,6 +54,8 @@ Conduit groups accounts by provider. For each request, it checks the client’s 
 
 One Go binary includes the gateway, dashboard and [CLIProxyAPI SDK](https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.23). The SDK handles sign-in, token refresh, API translation and provider requests.
 
+[Ask your agent](#ask-your-agent) to walk through a request and help you decide whether Conduit fits your setup.
+
 ## Try the demo
 
 To build from `main` on macOS or Linux, install Git, [Go 1.26.12+](./go.mod) and [Node.js 24](https://nodejs.org/en/download) with npm.
@@ -212,6 +214,28 @@ console.log(choices[0].message.content)
 </details>
 
 ## Agent prompts
+
+### Ask your agent
+
+Paste this into an agent that can browse GitHub.
+
+```text
+Explore https://github.com/kylebegeman/conduit. Read the README and
+check the docs and source code as needed. Link to the files you use.
+
+Explain Conduit in plain English. Walk me through one request from
+a coding tool to an AI provider. How does Conduit choose an account?
+What happens if that account hits a limit?
+
+Then ask which tools and providers I use and wait for my answer.
+Help me decide whether to use Conduit, run CLIProxyAPI alone or keep
+my current setup. Flag any relevant costs, privacy risks and provider
+restrictions.
+
+Keep replies short. Don’t ask for credentials or make any changes.
+```
+
+### Build with Conduit
 
 Give your agent an approved model ID and the [operations guide](./docs/operations.md). Keep credentials, account files and callback URLs out of chat.
 
