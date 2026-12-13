@@ -328,3 +328,25 @@ func TestInsightsKeepClientThreadsSeparate(t *testing.T) {
 		t.Fatalf("unexpected thread attribution: %+v", got.Threads)
 	}
 }
+
+func TestInsightsRepeatedThreadLabelsAcrossClients(t *testing.T) {
+	var records []RequestRecord
+	want := map[[2]string]int{}
+	for i := range MaxTrafficRecords {
+		client := []string{"", "build", "editor"}[i%3]
+		key := []string{"task", "other"}[i%2]
+		records = append(records, RequestRecord{Client: client, ThreadKey: key, Status: "success", LatencyMs: 42})
+		want[[2]string{client, key}]++
+	}
+	got := ComputeInsights(records)
+	if got.LatencyP95Ms == nil || *got.LatencyP95Ms != 42 || len(got.Threads) != len(want) {
+		t.Fatal("incomplete traffic summary")
+	}
+	for _, th := range got.Threads {
+		key := [2]string{th.Client, th.ThreadKey}
+		if th.Requests != want[key] {
+			t.Fatalf("unexpected request count for %v: %d", key, th.Requests)
+		}
+		delete(want, key)
+	}
+}

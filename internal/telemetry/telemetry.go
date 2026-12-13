@@ -428,9 +428,13 @@ func ComputeInsights(records []RequestRecord) TrafficInsights {
 	if len(records) == 0 {
 		return ins
 	}
-	latencies := make([]int64, 0, len(records))
+	var samples [MaxTrafficRecords]int64
+	latencies := samples[:0]
+	// A label usually belongs to just one client. Check that owner on
+	// every hit and index other clients separately only on a collision.
 	type threadID struct{ client, key string }
-	var threadIdx map[threadID]int
+	var first map[string]int
+	var shared map[threadID]int
 	var cacheDenom int64
 
 	for i := range records {
@@ -480,14 +484,25 @@ func ComputeInsights(records []RequestRecord) TrafficInsights {
 		}
 
 		if r.ThreadKey != "" {
-			if threadIdx == nil {
-				threadIdx = make(map[threadID]int, 32)
+			if first == nil {
+				first = make(map[string]int, min(len(records), 32))
+				ins.Threads = make([]ThreadSummary, 0, min(len(records), 25))
 			}
-			id := threadID{r.Client, r.ThreadKey}
-			idx, ok := threadIdx[id]
+			idx, ok := first[r.ThreadKey]
+			other := ok && ins.Threads[idx].Client != r.Client
+			if other {
+				idx, ok = shared[threadID{r.Client, r.ThreadKey}]
+			}
 			if !ok {
 				idx = len(ins.Threads)
-				threadIdx[id] = idx
+				if other {
+					if shared == nil {
+						shared = make(map[threadID]int)
+					}
+					shared[threadID{r.Client, r.ThreadKey}] = idx
+				} else {
+					first[r.ThreadKey] = idx
+				}
 				ins.Threads = append(ins.Threads, ThreadSummary{
 					ThreadKey:  r.ThreadKey,
 					Client:     r.Client,
