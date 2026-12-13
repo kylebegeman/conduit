@@ -25,7 +25,16 @@ const (
 	maxBackoff       = 24 * time.Hour
 )
 
+// Bound to the in-memory observation only. The workspace/project must never
+// become part of persisted controller state or public usage history.
+type quotaScope struct {
+	provider                      Provider
+	authIndex, project, workspace string
+}
+
 type accountRuntimeState struct {
+	scope         quotaScope
+	ResetCredits  *ResetCreditsInfo
 	LastUsage     *Usage
 	LastUsageAt   *time.Time
 	FailureCount  int
@@ -150,9 +159,8 @@ func (c *Controller) availabilityLocked(now time.Time) []ModelAvailability {
 	return ComputeAvailability(c.snapshot.Accounts, now)
 }
 
-// CreditPreserveBlocked reports whether modelKey is currently in the "restricted"
-// (credit-only) availability state, returning retryAfterSec until the earliest reset.
-// Lock-free and allocation-free on the hot inference path.
+// CreditPreserveBlocked protects clients from credit-only or unconfirmed
+// Codex routes, returning retryAfterSec until the earliest known reset.
 func (c *Controller) CreditPreserveBlocked(modelKey string, now time.Time) (blocked bool, retryAfterSec int) {
 	idx := c.availIdx.Load()
 	if idx == nil {
@@ -304,7 +312,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 
 	inputs := make([]AccountInput, 0, len(creds))
 	metaByName := make(map[string]Credential, len(creds))
-	freshFlags := make(map[string]bool, len(creds))
+	resetCredits := make(map[string]*ResetCreditsInfo, len(creds))
 	reusedFlags := make(map[string]bool, len(creds))
 	staleFlags := make(map[string]bool, len(creds))
 	rateLimFlags := make(map[string]bool, len(creds))
@@ -318,6 +326,12 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		models, mErr := c.mgmt.Models(ctx, cred.Name)
 		c.mu.Lock()
 		rt := c.ensureRuntimeLocked(cred.Name)
+		scope := quotaScope{cred.Provider, cred.AuthIndex, cred.ProjectID, cred.ChatGPTAccountID}
+		if rt.scope != scope {
+			// A saved reading cannot prove the current workspace or project.
+			rt.LastUsage, rt.LastUsageAt, rt.ResetCredits = nil, nil, nil
+			rt.scope = scope
+		}
 		if embedded {
 			// Embedded exclusions are enforced in the scheduler. Only the
 			// current catalog can grant a model after a plan change.
@@ -327,7 +341,10 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		}
 		effectiveModels := append([]string(nil), rt.KnownModels...)
 		paused := rt.PausedUntil != nil && rt.PausedUntil.After(now)
-		canReuse := !bypassReuse && !rt.LoginRejected && rt.LastUsage != nil && rt.LastUsageAt != nil && now.Sub(*rt.LastUsageAt) < ReuseSampleMaxAge
+		canReuse := !bypassReuse && !paused && !rt.LoginRejected && rt.LastError == "" &&
+			freshReading(rt.LastUsageAt, now) && now.Sub(*rt.LastUsageAt) < ReuseSampleMaxAge && !expiredUsage(rt.LastUsage, now.UnixMilli())
+		previousCredits := rt.ResetCredits
+		previousPolicy := rt.Applied
 		lastUsage := rt.LastUsage
 		lastUsageAt := rt.LastUsageAt
 		prevLoginRejected := rt.LoginRejected
@@ -345,6 +362,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			usage = lastUsage
 			usageAt = lastUsageAt
 			reusedFlags[cred.Name] = true
+			resetCredits[cred.Name] = previousCredits
 		case paused:
 			if prevLoginRejected {
 				loginRejected = true
@@ -352,7 +370,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				if errText == "" {
 					errText = "login rejected; re-login required"
 				}
-			} else if lastUsage != nil && lastUsageAt != nil && now.Sub(*lastUsageAt) <= StaleUsageMaxAge {
+			} else if lastUsage != nil && freshReading(lastUsageAt, now) {
 				usage = lastUsage
 				usageAt = lastUsageAt
 				reusedFlags[cred.Name] = true
@@ -368,6 +386,15 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			}
 		default:
 			u, uErr := c.mgmt.Usage(ctx, cred)
+			if uErr == nil && expiredUsage(u, now.UnixMilli()) {
+				uErr = errors.New("usage window has already reset")
+			}
+			if uErr == nil && cred.Provider == ProviderCodex {
+				if lastUsage == nil || lastUsage.BankedResets != u.BankedResets {
+					previousCredits = nil
+				}
+				resetCredits[cred.Name] = c.mgmt.collectResetCredits(ctx, cred, now, u.BankedResets, previousCredits)
+			}
 			c.mu.Lock()
 			rt := c.ensureRuntimeLocked(cred.Name)
 			if uErr == nil && u != nil {
@@ -381,7 +408,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				rt.PausedUntil = nil
 				usage = u
 				usageAt = &t
-				freshFlags[cred.Name] = true
+				rt.ResetCredits = resetCredits[cred.Name]
 				c.appendHistoryLocked(cred.Name, cred.Provider, u, now)
 			} else {
 				rt.FailureCount++
@@ -417,7 +444,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				errText = uErr.Error()
 				rt.LastError = errText
 				// Carry forward recent reading up to 30m for transient failures.
-				if !loginRejected && rt.LastUsage != nil && rt.LastUsageAt != nil && now.Sub(*rt.LastUsageAt) <= StaleUsageMaxAge {
+				if !loginRejected && rt.LastUsage != nil && freshReading(rt.LastUsageAt, now) {
 					usage = rt.LastUsage
 					usageAt = rt.LastUsageAt
 					reusedFlags[cred.Name] = true
@@ -431,6 +458,8 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		mErrStr := ""
 		if mErr != nil {
 			mErrStr = mErr.Error()
+		} else if len(models) == 0 && len(effectiveModels) > 0 {
+			mErrStr = "current model catalog is empty"
 		}
 		inputs = append(inputs, AccountInput{
 			Name:          cred.Name,
@@ -438,6 +467,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			Email:         cred.Email,
 			Models:        effectiveModels,
 			ModelsError:   mErrStr,
+			Applied:       previousPolicy,
 			Usage:         usage,
 			UsageAt:       usageAt,
 			Error:         errText,
@@ -542,6 +572,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			Applied:          applied,
 			ApplyError:       applyErr,
 			Manual:           dec.Manual,
+			ResetCredits:     resetCredits[in.Name],
 		})
 	}
 
@@ -610,12 +641,28 @@ func (c *Controller) Snapshot() PoolSnapshot {
 	cp := c.snapshot
 	cp.Settings = clonePolicySettings(c.snapshot.Settings)
 	cp.Accounts = append([]AccountStatus(nil), c.snapshot.Accounts...)
+	now := c.nowFn()
+	for i := range cp.Accounts {
+		a := &cp.Accounts[i]
+		if a.Usage != nil {
+			var at time.Time
+			if a.UsageAt != nil {
+				at, _ = time.Parse(time.RFC3339, *a.UsageAt)
+			}
+			a.Stale = a.Stale || !freshReading(&at, now) || expiredUsage(a.Usage, now.UnixMilli())
+		}
+		if a.Stale || a.Error != "" || a.Usage == nil {
+			a.ResetCredits = nil
+		} else if info := a.ResetCredits; info != nil && a.Usage.BankedResets > 0 && !currentResetCredits(info, now) {
+			a.ResetCredits = &ResetCreditsInfo{CheckedAt: info.CheckedAt, Error: "Reset credit metadata stale"}
+		}
+	}
 	if !c.snapshotAt.IsZero() {
-		if c.nowFn().Sub(c.snapshotAt) > StaleUsageMaxAge {
+		if now.Sub(c.snapshotAt) > StaleUsageMaxAge {
 			cp.Health.Stale = true
 		}
 	} else if cp.UpdatedAt != "" {
-		if t, err := time.Parse(time.RFC3339, cp.UpdatedAt); err == nil && c.nowFn().Sub(t) > StaleUsageMaxAge {
+		if t, err := time.Parse(time.RFC3339, cp.UpdatedAt); err == nil && now.Sub(t) > StaleUsageMaxAge {
 			cp.Health.Stale = true
 		}
 	}
@@ -726,27 +773,9 @@ func (c *Controller) History(account string, hours int) []HistoryPoint {
 func (c *Controller) PreviewPolicy(candidate PolicySettings) PolicyPreview {
 	snap := c.Snapshot()
 	now := c.nowFn()
-	inputs := make([]AccountInput, 0, len(snap.Accounts))
+	inputs := inputsOf(snap.Accounts)
 	beforeByName := make(map[string]Decision, len(snap.Accounts))
 	for _, a := range snap.Accounts {
-		var uAt *time.Time
-		if a.UsageAt != nil {
-			if t, err := time.Parse(time.RFC3339, *a.UsageAt); err == nil {
-				uAt = &t
-			}
-		}
-		inputs = append(inputs, AccountInput{
-			Name:          a.Name,
-			DisplayName:   a.DisplayName,
-			Provider:      a.Provider,
-			Email:         a.Email,
-			Models:        a.Models,
-			ModelsError:   a.ModelsError,
-			Usage:         a.Usage,
-			UsageAt:       uAt,
-			Error:         a.Error,
-			LoginRejected: a.LoginRejected,
-		})
 		beforeByName[a.Name] = Decision{
 			Name:           a.Name,
 			Provider:       a.Provider,
@@ -815,6 +844,10 @@ func (c *Controller) recordPassFailure(now time.Time, err error) {
 	c.snapshot.Health.LastCompletedAt = now.UTC().Format(time.RFC3339)
 	c.snapshot.Health.Error = err.Error()
 	c.snapshot.Health.Stale = true
+	for i := range c.snapshot.Accounts {
+		c.snapshot.Accounts[i].Stale = true
+	}
+	c.rebuildAvailIndexLocked()
 	c.log.Warn("pool_controller_pass_failed", "err", err, "consecutive", c.snapshot.Health.ConsecutiveFailures)
 	c.persistStateLocked()
 }
@@ -859,27 +892,29 @@ func (c *Controller) appendHistoryLocked(name string, prov Provider, u *Usage, n
 		Provider: prov,
 		At:       atMs,
 		Scoped:   u.Scoped,
-		Windows:  u.Windows,
 	}
-	if u.Session != nil || u.Weekly != nil || (u.Credits != nil && u.Credits.Balance != nil) {
-		var vals struct {
-			session float64
-			weekly  float64
-			credit  float64
-		}
-		if u.Session != nil {
-			vals.session = u.Session.UsedPercent
-			pt.SessionUsed = &vals.session
-			pt.SessionRst = u.Session.ResetsAt
-		}
-		if u.Weekly != nil {
-			vals.weekly = u.Weekly.UsedPercent
-			pt.WeeklyUsed = &vals.weekly
-			pt.WeeklyRst = u.Weekly.ResetsAt
-		}
-		if u.Credits != nil && u.Credits.Balance != nil {
-			vals.credit = *u.Credits.Balance
-			pt.CreditBal = &vals.credit
+	if session := sharedWindow(u, "session"); session != nil {
+		pt.SessionUsed = new(session.UsedPercent)
+		pt.SessionRst = session.ResetsAt
+	}
+	if weekly := sharedWindow(u, "weekly"); weekly != nil {
+		pt.WeeklyUsed = new(weekly.UsedPercent)
+		pt.WeeklyRst = weekly.ResetsAt
+	}
+	if u.Credits != nil && u.Credits.Balance != nil {
+		pt.CreditBal = new(*u.Credits.Balance)
+	}
+	if len(u.Windows) > 0 && u.Windows[0].Kind != "model" {
+		pt.Windows = u.Windows
+		if prov == ProviderAntigravity {
+			// Shared windows already record usage. Only keep model-specific
+			// constraints here, without copying every model on every sample.
+			pt.Scoped = nil
+			for _, sc := range u.Scoped {
+				if sc.UsedPercent >= FullPercent {
+					pt.Scoped = append(pt.Scoped, sc)
+				}
+			}
 		}
 	}
 	c.historyDirty = true
@@ -1110,7 +1145,7 @@ func inputsOf(accounts []AccountStatus) []AccountInput {
 			}
 		}
 		usage := a.Usage
-		if a.Stale {
+		if a.Stale || usageAt == nil {
 			usage = nil
 		}
 		inputs = append(inputs, AccountInput{
@@ -1120,6 +1155,7 @@ func inputsOf(accounts []AccountStatus) []AccountInput {
 			Email:         a.Email,
 			Models:        a.Models,
 			ModelsError:   a.ModelsError,
+			Applied:       a.Applied,
 			Usage:         usage,
 			UsageAt:       usageAt,
 			Error:         a.Error,

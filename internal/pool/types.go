@@ -51,6 +51,7 @@ type SubscriptionWindow struct {
 	ID          string  `json:"id"`
 	Label       string  `json:"label"`
 	Kind        string  `json:"kind"` // session | weekly | monthly | model
+	StartsAt    *int64  `json:"startsAt,omitempty"`
 	UsedPercent float64 `json:"usedPercent"`
 	ResetsAt    *int64  `json:"resetsAt"`
 }
@@ -197,7 +198,6 @@ type PoolSnapshot struct {
 
 // HistoryPoint records one fresh successful usage observation for 7-day timeline/capacity views.
 type HistoryPoint struct {
-	Windows     []SubscriptionWindow `json:"windows,omitempty"`
 	Account     string               `json:"account"`
 	Provider    Provider             `json:"provider"`
 	At          int64                `json:"at"` // epoch ms
@@ -207,6 +207,7 @@ type HistoryPoint struct {
 	WeeklyRst   *int64               `json:"weeklyResetsAt,omitempty"`
 	CreditBal   *float64             `json:"creditBalance,omitempty"`
 	Scoped      []ScopedLimit        `json:"scoped,omitempty"`
+	Windows     []SubscriptionWindow `json:"windows,omitempty"`
 }
 
 // ModelAccountDecision explains one account's eligibility for a specific model.
@@ -244,7 +245,7 @@ type ResetWindowNotice struct {
 	Account          string   `json:"account"`
 	DisplayName      string   `json:"displayName,omitempty"`
 	Provider         Provider `json:"provider"`
-	Window           string   `json:"window"` // session | weekly | scoped
+	Window           string   `json:"window"` // session | weekly | monthly | scoped
 	Label            string   `json:"label"`
 	RemainingPercent float64  `json:"remainingPercent"`
 	UsedPercent      float64  `json:"usedPercent"`

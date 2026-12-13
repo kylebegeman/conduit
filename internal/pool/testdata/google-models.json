@@ -1,0 +1,11 @@
+{
+  "models": {
+    "gemini-argon-flash": {"quotaInfo": {"remainingFraction": 0.75, "resetTime": "2030-04-01T13:00:00Z"}},
+    "gemini-carbon-pro": {"quotaInfo": {"remainingFraction": "0.333333", "resetTime": "2030-04-01T13:30:00Z"}},
+    "gemini-flash-high": {"quotaInfo": {"resetTime": "2030-04-01T12:45:00Z"}},
+    "gemini-preview-disabled": {"quotaInfo": {"remainingFraction": 1}},
+    "gemini-inactive": {"disabled": true, "quotaInfo": {"remainingFraction": 1}},
+    "gemini-preview": {},
+    "other-model": {"quotaInfo": {"remainingFraction": 1}}
+  }
+}

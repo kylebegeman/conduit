@@ -86,7 +86,7 @@ func (idx *availabilityIndex) appendAvailabilityJSON(dst []byte, now time.Time) 
 						primaryAccount = p.acct.Name
 					}
 				}
-			} else if dec.ReasonCode == "usage-reading-stale" || dec.ReasonCode == "usage-read-failed" || dec.ReasonCode == "route-unknown" {
+			} else if dec.unconfirmed() {
 				unknownCount++
 			}
 			if dec.ResetsAt != nil && *dec.ResetsAt > nowMs {

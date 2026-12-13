@@ -138,12 +138,10 @@ func ApplyOverrides(decisions []Decision, overrides []Override, now time.Time) [
 				d.Priority = priorityPinned
 				// Credits: the pin lifts the credit allowlist for this account only. The
 				// provider guards (Claude extra usage, Google model quotas) still apply.
-				if pin.AllowCredits && d.Provider == ProviderCodex && (d.State == StateCredits || d.State == StateUnknown) {
+				if pin.AllowCredits && d.Provider == ProviderCodex && d.State == StateCredits {
 					d.ExcludedModels = []string{}
-					if d.State == StateCredits {
-						d.Reason = "pinned; on credits with every model allowed"
-						continue
-					}
+					d.Reason = "pinned; on credits with every model allowed"
+					continue
 				}
 				d.Reason = "pinned; " + d.Reason
 				continue

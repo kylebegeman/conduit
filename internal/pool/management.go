@@ -7,10 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -181,11 +179,19 @@ func (m *ManagementClient) Credentials(ctx context.Context) ([]Credential, error
 	if err != nil {
 		return nil, err
 	}
+	if files == nil {
+		return nil, errors.New("malformed credential list")
+	}
 	out := make([]Credential, 0, len(files))
+	names := make(map[string]bool, len(files))
 	for _, f := range files {
-		if !IsValidProvider(f.Provider) || f.Name == "" || f.AuthIndex == "" {
+		if !IsValidProvider(f.Provider) {
 			continue
 		}
+		if strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.AuthIndex) == "" || names[f.Name] {
+			return nil, errors.New("missing or ambiguous credential identity")
+		}
+		names[f.Name] = true
 		var cds []ProxyCooldown
 		for _, c := range f.Cooldowns {
 			t, err := time.Parse(time.RFC3339, c.RetryAt)
@@ -237,14 +243,15 @@ func (m *ManagementClient) Models(ctx context.Context, name string) ([]string, e
 			ID string `json:"id"`
 		} `json:"models"`
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	if err := json.Unmarshal(raw, &payload); err != nil || payload.Models == nil {
 		return nil, errors.New("malformed model catalog")
 	}
 	ids := make([]string, 0, len(payload.Models))
 	for _, item := range payload.Models {
-		if item.ID != "" {
-			ids = append(ids, item.ID)
+		if strings.TrimSpace(item.ID) == "" {
+			return nil, errors.New("malformed model catalog")
 		}
+		ids = append(ids, item.ID)
 	}
 	return ids, nil
 }
@@ -278,15 +285,7 @@ func (m *ManagementClient) Usage(ctx context.Context, cred Credential) (*Usage, 
 		}
 		return ParseClaudeUsage(body)
 	case ProviderCodex:
-		hdrs := map[string]string{
-			"Authorization": "Bearer $TOKEN$",
-			"OpenAI-Beta":   "codex-1",
-			"Originator":    "Codex Desktop",
-		}
-		if cred.ChatGPTAccountID != "" {
-			hdrs["Chatgpt-Account-Id"] = cred.ChatGPTAccountID
-		}
-		body, err := m.apiCall(ctx, cred, http.MethodGet, codexUsageURL, hdrs, "")
+		body, err := m.apiCall(ctx, cred, http.MethodGet, codexUsageURL, codexHeaders(cred), "")
 		if err != nil {
 			return nil, err
 		}
@@ -307,22 +306,52 @@ func (m *ManagementClient) Usage(ctx context.Context, cred Credential) (*Usage, 
 		}
 		var lastErr error
 		for _, host := range []string{"daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com"} {
-			modelsBody, err := m.apiCall(ctx, cred, http.MethodPost, "https://"+host+"/v1internal:fetchAvailableModels", hdrs, "{}")
+			base := "https://" + host + "/v1internal:"
+			models, err := m.apiCall(ctx, cred, http.MethodPost, base+"fetchAvailableModels", hdrs, "{}")
+			var usage *Usage
+			if err == nil {
+				usage, err = ParseAntigravityUsage(models)
+			}
 			if err != nil {
 				var rl *RateLimitedError
 				var lr *LoginRejectedError
-				if errors.As(err, &rl) || errors.As(err, &lr) {
+				if errors.As(err, &rl) || errors.As(err, &lr) || ctx.Err() != nil {
 					return nil, err
 				}
 				lastErr = err
 				continue
 			}
-			return ParseAntigravityUsage(modelsBody)
+			// The summary is optional. Only query the project on this credential
+			// and the host that supplied its per-model evidence.
+			if project := strings.TrimSpace(cred.ProjectID); project != "" {
+				data, _ := json.Marshal(map[string]string{"project": project})
+				summary, err := m.apiCall(ctx, cred, http.MethodPost, base+"retrieveUserQuotaSummary", hdrs, string(data))
+				var rl *RateLimitedError
+				if err != nil && (errors.As(err, &rl) || ctx.Err() != nil) {
+					return nil, err
+				}
+				if shared := parseAntigravityAllowances(summary); len(shared) > 0 {
+					usage.Windows = shared
+				}
+			}
+			return usage, nil
 		}
 		return nil, lastErr
 	default:
 		return nil, fmt.Errorf("unsupported provider %q", cred.Provider)
 	}
+}
+
+func codexHeaders(cred Credential) map[string]string {
+	headers := map[string]string{
+		"Authorization": "Bearer $TOKEN$",
+		"OpenAI-Beta":   "codex-1",
+		"Originator":    "Codex Desktop",
+	}
+	if cred.ChatGPTAccountID != "" {
+		headers["Chatgpt-Account-Id"] = cred.ChatGPTAccountID
+	}
+	return headers
 }
 
 func (m *ManagementClient) apiCall(ctx context.Context, cred Credential, method, targetURL string, headers map[string]string, data string) ([]byte, error) {
@@ -389,265 +418,4 @@ func extractRetryAfter(headers map[string]any) time.Duration {
 		}
 	}
 	return 0
-}
-
-// ParseClaudeUsage parses Anthropic's OAuth usage JSON response.
-func ParseClaudeUsage(raw []byte) (*Usage, error) {
-	var body struct {
-		FiveHour *struct {
-			Utilization *float64 `json:"utilization"`
-			ResetsAt    *string  `json:"resets_at"`
-		} `json:"five_hour"`
-		SevenDay *struct {
-			Utilization *float64 `json:"utilization"`
-			ResetsAt    *string  `json:"resets_at"`
-		} `json:"seven_day"`
-		ExtraUsage *struct {
-			IsEnabled *bool `json:"is_enabled"`
-		} `json:"extra_usage"`
-		Limits []struct {
-			Kind     string   `json:"kind"`
-			Percent  *float64 `json:"percent"`
-			ResetsAt *string  `json:"resets_at"`
-			Scope    *struct {
-				Model *struct {
-					DisplayName string `json:"display_name"`
-				} `json:"model"`
-			} `json:"scope"`
-		} `json:"limits"`
-	}
-	if err := json.Unmarshal(raw, &body); err != nil {
-		return nil, errors.New("malformed Claude usage response")
-	}
-	u := &Usage{Provider: ProviderClaude}
-	if body.ExtraUsage != nil && body.ExtraUsage.IsEnabled != nil {
-		v := *body.ExtraUsage.IsEnabled
-		u.ExtraUsageEnabled = &v
-	}
-	if body.FiveHour != nil && body.FiveHour.Utilization != nil {
-		u.Session = &UsageWindow{
-			UsedPercent: clampPct(*body.FiveHour.Utilization),
-			ResetsAt:    parseISO(body.FiveHour.ResetsAt),
-		}
-	}
-	if body.SevenDay != nil && body.SevenDay.Utilization != nil {
-		u.Weekly = &UsageWindow{
-			UsedPercent: clampPct(*body.SevenDay.Utilization),
-			ResetsAt:    parseISO(body.SevenDay.ResetsAt),
-		}
-	}
-	for _, lim := range body.Limits {
-		if lim.Kind != "weekly_scoped" || lim.Percent == nil || lim.Scope == nil || lim.Scope.Model == nil || lim.Scope.Model.DisplayName == "" {
-			continue
-		}
-		u.Scoped = append(u.Scoped, ScopedLimit{
-			Model:       lim.Scope.Model.DisplayName,
-			UsedPercent: clampPct(*lim.Percent),
-			ResetsAt:    parseISO(lim.ResetsAt),
-		})
-	}
-	return u, nil
-}
-
-// ParseCodexUsage parses ChatGPT/Codex's wham/usage JSON response.
-func ParseCodexUsage(raw []byte) (*Usage, error) {
-	type winShape struct {
-		UsedPercent        *float64 `json:"used_percent"`
-		ResetAt            *int64   `json:"reset_at"`
-		LimitWindowSeconds *int64   `json:"limit_window_seconds"`
-	}
-	var body struct {
-		PlanType  string `json:"plan_type"`
-		RateLimit *struct {
-			Allowed         *bool     `json:"allowed"`
-			LimitReached    *bool     `json:"limit_reached"`
-			PrimaryWindow   *winShape `json:"primary_window"`
-			SecondaryWindow *winShape `json:"secondary_window"`
-		} `json:"rate_limit"`
-		Credits *struct {
-			HasCredits          bool `json:"has_credits"`
-			Unlimited           bool `json:"unlimited"`
-			Balance             any  `json:"balance"`
-			OverageLimitReached bool `json:"overage_limit_reached"`
-		} `json:"credits"`
-		RateLimitResetCredits *struct {
-			AvailableCount int `json:"available_count"`
-		} `json:"rate_limit_reset_credits"`
-	}
-	if err := json.Unmarshal(raw, &body); err != nil || body.RateLimit == nil {
-		return nil, errors.New("malformed Codex usage response")
-	}
-	u := &Usage{
-		Provider: ProviderCodex,
-		Plan:     body.PlanType,
-	}
-	if body.RateLimit.LimitReached != nil && *body.RateLimit.LimitReached {
-		u.LimitReached = true
-	} else if body.RateLimit.Allowed != nil && !*body.RateLimit.Allowed {
-		u.LimitReached = true
-	}
-	for _, w := range []*winShape{body.RateLimit.PrimaryWindow, body.RateLimit.SecondaryWindow} {
-		if w == nil || w.UsedPercent == nil || w.LimitWindowSeconds == nil || *w.LimitWindowSeconds <= 0 {
-			continue
-		}
-		uw := &UsageWindow{UsedPercent: clampPct(*w.UsedPercent)}
-		if w.ResetAt != nil && *w.ResetAt > 0 {
-			ms := *w.ResetAt
-			if ms < 1_000_000_000_000 {
-				ms *= 1000
-			}
-			uw.ResetsAt = &ms
-		}
-		if *w.LimitWindowSeconds < daySeconds {
-			u.Session = uw
-		} else {
-			u.Weekly = uw
-		}
-	}
-	if body.Credits != nil {
-		ci := &CreditInfo{
-			HasCredits:          body.Credits.HasCredits,
-			Unlimited:           body.Credits.Unlimited,
-			OverageLimitReached: body.Credits.OverageLimitReached,
-		}
-		switch b := body.Credits.Balance.(type) {
-		case float64:
-			ci.Balance = &b
-		case string:
-			if v, err := strconv.ParseFloat(strings.TrimSpace(b), 64); err == nil {
-				ci.Balance = &v
-			}
-		}
-		u.Credits = ci
-	}
-	if body.RateLimitResetCredits != nil {
-		u.BankedResets = body.RateLimitResetCredits.AvailableCount
-	}
-	return u, nil
-}
-
-// ParseAntigravityUsage parses Google Antigravity's fetchAvailableModels quota payload.
-func ParseAntigravityUsage(raw []byte) (*Usage, error) {
-	var body struct {
-		Models map[string]struct {
-			QuotaInfo *struct {
-				RemainingFraction *float64 `json:"remainingFraction"`
-				ResetTime         *string  `json:"resetTime"`
-			} `json:"quotaInfo"`
-		} `json:"models"`
-	}
-	if err := json.Unmarshal(raw, &body); err != nil {
-		return nil, errors.New("malformed Antigravity usage response")
-	}
-	u := &Usage{Provider: ProviderAntigravity}
-	for id, info := range body.Models {
-		if id == "" {
-			continue
-		}
-		u.SupportedModels = append(u.SupportedModels, id)
-		if info.QuotaInfo != nil && info.QuotaInfo.RemainingFraction != nil {
-			used := clampPct((1.0 - *info.QuotaInfo.RemainingFraction) * 100.0)
-			u.Scoped = append(u.Scoped, ScopedLimit{
-				Model:       id,
-				UsedPercent: used,
-				ResetsAt:    parseISO(info.QuotaInfo.ResetTime),
-			})
-		}
-	}
-	sort.Strings(u.SupportedModels)
-	sort.Slice(u.Scoped, func(i, j int) bool { return u.Scoped[i].Model < u.Scoped[j].Model })
-	// Synthesize a summary Weekly window from the tightest usable scoped model quota
-	// (or the earliest-resetting exhausted quota when all are at 100%) so dashboard
-	// allowance views show Google accounts consistently with other providers.
-	if len(u.Scoped) > 0 {
-		var best *ScopedLimit
-		for i := range u.Scoped {
-			sc := &u.Scoped[i]
-			if sc.UsedPercent >= FullPercent {
-				continue
-			}
-			if best == nil || sc.UsedPercent > best.UsedPercent ||
-				(sc.UsedPercent == best.UsedPercent && resetBefore(sc.ResetsAt, best.ResetsAt)) {
-				best = sc
-			}
-		}
-		if best == nil {
-			for i := range u.Scoped {
-				sc := &u.Scoped[i]
-				if best == nil || resetBefore(sc.ResetsAt, best.ResetsAt) {
-					best = sc
-				}
-			}
-		}
-		if best != nil {
-			u.Weekly = &UsageWindow{
-				UsedPercent: best.UsedPercent,
-				ResetsAt:    best.ResetsAt,
-			}
-		}
-	}
-	return u, nil
-}
-
-func resetBefore(a, b *int64) bool {
-	if a == nil {
-		return false
-	}
-	if b == nil {
-		return true
-	}
-	return *a < *b
-}
-
-// ParseXAIUsage parses xAI Grok billing/credit period payload.
-func ParseXAIUsage(raw []byte) (*Usage, error) {
-	var body struct {
-		UsedPercent *float64 `json:"used_percent"`
-		ResetsAt    *string  `json:"resets_at"`
-		Period      string   `json:"period"`
-	}
-	if err := json.Unmarshal(raw, &body); err != nil {
-		return nil, errors.New("malformed xAI usage response")
-	}
-	u := &Usage{Provider: ProviderXAI}
-	if body.UsedPercent != nil {
-		kind := "weekly"
-		label := "Weekly"
-		if strings.EqualFold(body.Period, "monthly") {
-			kind = "monthly"
-			label = "Monthly"
-		}
-		w := SubscriptionWindow{
-			ID:          kind,
-			Label:       label,
-			Kind:        kind,
-			UsedPercent: clampPct(*body.UsedPercent),
-			ResetsAt:    parseISO(body.ResetsAt),
-		}
-		u.Windows = append(u.Windows, w)
-		u.Weekly = &UsageWindow{UsedPercent: w.UsedPercent, ResetsAt: w.ResetsAt}
-	}
-	return u, nil
-}
-
-func clampPct(v float64) float64 {
-	if math.IsNaN(v) || v < 0 {
-		return 0
-	}
-	if v > 100 {
-		return 100
-	}
-	return v
-}
-
-func parseISO(raw *string) *int64 {
-	if raw == nil || strings.TrimSpace(*raw) == "" {
-		return nil
-	}
-	t, err := time.Parse(time.RFC3339, strings.TrimSpace(*raw))
-	if err != nil {
-		return nil
-	}
-	ms := t.UnixMilli()
-	return &ms
 }

@@ -1,0 +1,331 @@
+package pool
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// RunPass and Dispatch use the normal private management exchange. All HTTP
+// traffic is terminated in memory, including optional provider reads.
+type quotaTransport func(*http.Request) string
+
+func (f quotaTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(f(r)))}, nil
+}
+
+type quotaRequest struct {
+	AuthIndex string `json:"auth_index"`
+	Method    string
+	URL       string
+	Header    map[string]string
+	Data      string
+}
+
+func quotaController(t *testing.T, now *time.Time, credential *string, models []string, call func(quotaRequest) string) *Controller {
+	t.Helper()
+	transport := quotaTransport(func(r *http.Request) string {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v8/management/credentials":
+			return `{"files":[` + *credential + `]}`
+		case "GET /v8/management/credentials/models":
+			var rows []string
+			for _, m := range models {
+				rows = append(rows, fmt.Sprintf(`{"id":%q}`, m))
+			}
+			return `{"models":[` + strings.Join(rows, ",") + `]}`
+		case "POST /v8/management/requests/api-call":
+			var req quotaRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.AuthIndex != "test-index" || req.Header["Authorization"] != "Bearer $TOKEN$" {
+				t.Fatalf("invalid proxy call: %+v, %v", req, err)
+			}
+			return call(req)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+			return ""
+		}
+	})
+	mgmt := NewManagementClient("http://engine.invalid", "fixture", &http.Client{Transport: transport})
+	c := NewController(mgmt, DefaultPolicySettings(), "", false, nil, func() time.Time { return *now })
+	c.EnableEmbeddedDispatch()
+	return c
+}
+
+func quotaPass(t *testing.T, c *Controller, force bool) AccountStatus {
+	t.Helper()
+	if err := c.RunPass(t.Context(), force); err != nil {
+		t.Fatal(err)
+	}
+	accounts := c.Snapshot().Accounts
+	if len(accounts) != 1 {
+		t.Fatalf("got %d accounts", len(accounts))
+	}
+	return accounts[0]
+}
+
+func TestQuotaGoogleProjectAndRouting(t *testing.T) {
+	now := quotaNow
+	credential := `{"name":"google","provider":"antigravity","auth_index":"test-index","project_id":"fixture-project"}`
+	models := []string{"gemini-argon-flash", "gemini-carbon-pro", "gemini-flash-high", "gemini-preview", "other-model"}
+	var summaries []string
+	status := 200
+	c := quotaController(t, &now, &credential, models, func(r quotaRequest) string {
+		const base = "https://cloudcode-pa.googleapis.com/v1internal:"
+		if r.Method != "POST" || r.Header["Content-Type"] != "application/json" {
+			t.Fatalf("Google request = %+v", r)
+		}
+		switch r.URL {
+		case "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels":
+			return `{"status_code":403}`
+		case base + "fetchAvailableModels":
+			if r.Data != "{}" {
+				t.Fatal("project leaked to account model request")
+			}
+			return fmt.Sprintf(`{"status_code":200,"body":%q}`, quotaFixture(t, "google-models"))
+		case base + "retrieveUserQuotaSummary":
+			summaries = append(summaries, r.Data)
+			return fmt.Sprintf(`{"status_code":%d,"body":%s}`, status, quotaFixture(t, "google-summary"))
+		default:
+			t.Fatalf("unexpected Google URL %s", r.URL)
+			return ""
+		}
+	})
+	a := quotaPass(t, c, true)
+	u := a.Usage
+	if a.State != StateReady || u == nil || u.Session != nil || u.Weekly != nil || len(u.Windows) != 4 ||
+		!slices.Equal(u.SupportedModels, models[:3]) || u.Scoped[1].UsedPercent != 66.6667 || u.Scoped[2].UsedPercent != 100 ||
+		!slices.Equal(summaries, []string{`{"project":"fixture-project"}`}) || !strings.Contains(a.Reason, "5-hour window 100% used") {
+		t.Fatalf("Google status = %+v, usage = %+v, projects = %v", a, u, summaries)
+	}
+	if u.Windows[0].Kind != "session" || u.Windows[0].UsedPercent != 100 || u.Windows[2].Kind != "weekly" || u.Windows[2].Label != "Gemini Argon · Weekly" {
+		t.Fatalf("shared windows = %+v", u.Windows)
+	}
+	availability := c.Availability(now)
+	if len(availability) != 4 || !slices.Contains(a.ExcludedModels, "other-model") {
+		t.Fatalf("third-party catalog IDs must stay excluded: %+v", availability)
+	}
+	for _, m := range availability {
+		_, _, ok := c.Dispatch("google", "test-index", "antigravity", m.ID, false, now)
+		if ok != (m.ID == "gemini-carbon-pro") || ok != (m.EligibleCount == 1) {
+			t.Fatalf("Google route mismatch: %+v, dispatch=%v", m, ok)
+		}
+		if minutes := map[string]int{"gemini-argon-flash": 20, "gemini-carbon-pro": 30, "gemini-flash-high": 45}[m.ID]; minutes > 0 && (m.NextResetAt == nil || *m.NextResetAt != now.Add(time.Duration(minutes)*time.Minute).UnixMilli()) {
+			t.Fatalf("model reset = %+v", m)
+		}
+	}
+	p := c.History("google", 1)[0]
+	if p.SessionUsed == nil || *p.SessionUsed != 100 || *p.SessionRst != now.Add(20*time.Minute).UnixMilli() || p.WeeklyUsed == nil || *p.WeeklyUsed != 70 || len(p.Scoped) != 1 || len(p.Windows) != 4 {
+		t.Fatalf("Google history = %+v", p)
+	}
+	notices := ComputeResetWindows([]AccountStatus{a}, DefaultPolicySettings(), now)
+	if len(notices) != 1 || notices[0].Label != "Gemini Carbon · 5-hour" || notices[0].MinutesUntil != 30 {
+		t.Fatalf("Google shared notices = %+v", notices)
+	}
+	// A project change invalidates the 60-second reuse cache. Summary errors
+	// other than throttling degrade to per-model evidence on that same host.
+	status = 500
+	credential = strings.Replace(credential, "fixture-project", "other-project", 1)
+	now = now.Add(time.Second)
+	a = quotaPass(t, c, false)
+	if len(summaries) != 2 || summaries[1] != `{"project":"other-project"}` || a.Reused || len(a.Usage.Windows) != 3 || a.Usage.Windows[0].Kind != "model" || slices.Contains(a.ExcludedModels, models[0]) {
+		t.Fatalf("project change = %+v, summaries=%v", a, summaries)
+	}
+	p = c.History("google", 1)[1]
+	if p.WeeklyUsed != nil || p.SessionUsed != nil || len(p.Scoped) != 3 {
+		t.Fatalf("per-model history = %+v", p)
+	}
+	credential = strings.Replace(credential, "other-project", "", 1)
+	quotaPass(t, c, false)
+	if len(summaries) != 2 {
+		t.Fatal("projectless summary request")
+	}
+	status = 429
+	credential = strings.Replace(credential, `"project_id":""`, `"project_id":"new-project"`, 1)
+	a = quotaPass(t, c, false)
+	if !a.RateLimited || a.State != StateUnknown || !slices.Equal(a.ExcludedModels, []string{"*"}) || len(summaries) != 3 {
+		t.Fatalf("summary throttling = %+v", a)
+	}
+}
+
+func TestQuotaCodexBankedResetMetadata(t *testing.T) {
+	now := quotaNow
+	credential := `{"name":"codex","provider":"codex","auth_index":"test-index","id_token":{"chatgpt_account_id":"workspace-a"}}`
+	usage := string(quotaFixture(t, "codex-usage"))
+	details := string(quotaFixture(t, "codex-resets"))
+	var reads []string
+	c := quotaController(t, &now, &credential, []string{"gpt-6-luna", "other"}, func(r quotaRequest) string {
+		workspace := r.Header["Chatgpt-Account-Id"]
+		if r.Method != "GET" || r.Header["OpenAI-Beta"] != "codex-1" || r.Header["Originator"] != "Codex Desktop" || !strings.Contains(credential, workspace) || workspace == "" || r.Data != "" {
+			t.Fatalf("invalid Codex request: %+v", r)
+		}
+		switch r.URL {
+		case codexUsageURL:
+			return `{"status_code":200,"body":` + usage + `}`
+		case codexCreditsURL:
+			reads = append(reads, workspace)
+			return fmt.Sprintf(`{"status_code":200,"body":%q}`, details)
+		default:
+			t.Fatalf("unexpected Codex request: %s", r.URL)
+			return ""
+		}
+	})
+	a := quotaPass(t, c, true)
+	info := a.ResetCredits
+	if a.State != StateCredits || info == nil || info.AvailableCount != 2 || info.NextCreditID != "earlier" || info.NextExpiresAt != "2030-04-01T12:05:00Z" || info.Error != "" || len(reads) != 1 {
+		t.Fatalf("reset info = %+v, account = %+v", info, a)
+	}
+	now = now.Add(10 * time.Second)
+	if a = quotaPass(t, c, false); !a.Reused || a.ResetCredits == nil || len(reads) != 1 || len(c.History("", 1)) != 1 {
+		t.Fatalf("reuse = %+v", a)
+	}
+	now = now.Add(2 * time.Minute)
+	if a = quotaPass(t, c, true); len(reads) != 1 || a.ResetCredits.CheckedAt != info.CheckedAt {
+		t.Fatalf("details fetched too often: %+v", a.ResetCredits)
+	}
+	now = quotaNow.Add(5 * time.Minute)
+	if stale := c.Snapshot().Accounts[0].ResetCredits; stale == nil || stale.Error == "" || stale.NextExpiresAt != "" || stale.NextCreditID != "" {
+		t.Fatalf("stale deadline still advertised = %+v", stale)
+	}
+	a = quotaPass(t, c, true)
+	if len(reads) != 2 || a.ResetCredits.AvailableCount != 1 || a.ResetCredits.NextCreditID != "later" {
+		t.Fatalf("deadline refresh = %+v", a.ResetCredits)
+	}
+	credential = strings.Replace(credential, "workspace-a", "workspace-b", 1)
+	details = `{"private-marker":`
+	a = quotaPass(t, c, false)
+	if len(reads) != 3 || reads[2] != "workspace-b" || a.State != StateCredits || a.Error != "" || a.ResetCredits == nil || a.ResetCredits.Error == "" ||
+		strings.Contains(a.ResetCredits.Error, "private-marker") || a.ResetCredits.NextExpiresAt != "" || a.ResetCredits.NextCreditID != "" {
+		t.Fatalf("workspace change with failed metadata = %+v, %+v", a, a.ResetCredits)
+	}
+	usage = strings.Replace(usage, `"applicable_available_count": 2`, `"applicable_available_count": 0`, 1)
+	a = quotaPass(t, c, true)
+	if a.Usage.BankedResets != 0 || a.ResetCredits == nil || a.ResetCredits.AvailableCount != 0 || a.ResetCredits.Error != "" || len(reads) != 3 {
+		t.Fatalf("zero applicable count = %+v", a.ResetCredits)
+	}
+	if _, err := c.mgmt.ResetCredits(t.Context(), Credential{Provider: ProviderClaude, AuthIndex: "test-index"}, now); err == nil {
+		t.Fatal("non-Codex credit request permitted")
+	}
+}
+
+func TestQuotaFailureCannotBeReusedAsSuccess(t *testing.T) {
+	for _, p := range []Provider{ProviderClaude, ProviderCodex, ProviderXAI} {
+		t.Run(string(p), func(t *testing.T) {
+			now := quotaNow
+			credential := fmt.Sprintf(`{"name":"test","auth_index":"test-index","provider":%q}`, p)
+			model := "fixture"
+			reads := 0
+			c := quotaController(t, &now, &credential, []string{model}, func(r quotaRequest) string {
+				reads++
+				if reads > 1 {
+					return `{"status_code":200,"body":{}}`
+				}
+				switch r.URL {
+				case claudeUsageURL:
+					return `{"status_code":200,"body":` + string(quotaFixture(t, "claude-usage")) + `}`
+				case codexUsageURL:
+					return `{"status_code":200,"body":{"rate_limit":{"allowed":true}}}`
+				case xaiBillingURL:
+					return `{"status_code":200,"body":` + string(quotaFixture(t, "xai-monthly")) + `}`
+				default:
+					t.Fatalf("unexpected endpoint %s", r.URL)
+					return ""
+				}
+			})
+			a := quotaPass(t, c, true)
+			if _, _, ok := c.Dispatch("test", "test-index", string(p), model, false, now); !ok {
+				t.Fatalf("fresh account not eligible: %+v", a)
+			}
+			if _, _, ok := c.Dispatch("test", "test-index", string(p), model, false, now.Add(StaleUsageMaxAge+time.Second)); ok {
+				t.Fatal("stale dispatch")
+			}
+			for _, force := range []bool{true, false} {
+				now = now.Add(time.Second)
+				a = quotaPass(t, c, force)
+				_, _, ok := c.Dispatch("test", "test-index", string(p), model, false, now)
+				if blocked, _ := c.CreditPreserveBlocked(model, now); blocked != (p == ProviderCodex) {
+					t.Fatalf("unconfirmed %s credit protection = %t", p, blocked)
+				}
+				if a.Error == "" || a.State != StateUnknown || ok || !a.Reused || a.Usage == nil || a.ResetCredits != nil || reads != 2 ||
+					len(c.History("", 1)) != 1 || c.Availability(now)[0].State != "unknown" || len(ComputeResetWindows([]AccountStatus{a}, DefaultPolicySettings(), now)) != 0 {
+					t.Fatalf("failed poll or pause granted a route: %+v", a)
+				}
+			}
+		})
+	}
+}
+
+func TestQuotaUnknownPolicyAndFreshness(t *testing.T) {
+	now := quotaNow
+	u, err := ParseCodexUsage(quotaFixture(t, "codex-usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []time.Time{now.Add(-StaleUsageMaxAge - time.Second), now.Add(time.Second)} {
+		in := AccountInput{Name: "test", Provider: ProviderCodex, Models: []string{"gpt-6-luna", "other"}, Usage: u, UsageAt: &at, Applied: &AppliedPolicy{ExcludedModels: []string{"gpt-6-luna"}}}
+		d := Decide([]AccountInput{in}, DefaultPolicySettings(), now)
+		pin := Override{Kind: OverridePin, Account: "test", Provider: ProviderCodex, AllowCredits: true}
+		got := ApplyOverrides(d, []Override{pin}, now)[0]
+		if got.State != StateUnknown || !slices.Equal(got.ExcludedModels, in.Models) {
+			t.Fatalf("unknown allowance relaxed policy: %+v", got)
+		}
+		in.ModelsError = "catalog unavailable"
+		if got := Decide([]AccountInput{in}, DefaultPolicySettings(), now)[0]; !slices.Equal(got.ExcludedModels, []string{"*"}) {
+			t.Fatalf("unconfirmed catalog = %+v", got)
+		}
+	}
+}
+
+func TestQuotaStaleCredentialListAndBillingPeriod(t *testing.T) {
+	now := quotaNow
+	credential := `{"name":"xai","provider":"xai","auth_index":"test-index"}`
+	c := quotaController(t, &now, &credential, []string{"grok"}, func(r quotaRequest) string {
+		return `{"status_code":200,"body":` + string(quotaFixture(t, "xai-monthly")) + `}`
+	})
+	ready := quotaPass(t, c, true)
+	if ready.State != StateReady {
+		t.Fatalf("monthly account = %+v", ready)
+	}
+	validCredential := credential
+	credential += "," + credential
+	if err := c.RunPass(t.Context(), true); err == nil {
+		t.Fatal("accepted duplicate credential")
+	}
+	if _, _, ok := c.Dispatch("xai", "test-index", "xai", "grok", false, now); ok || !c.Snapshot().Accounts[0].Stale {
+		t.Fatal("failed catalog refresh left a live route")
+	}
+	credential = validCredential
+	for _, at := range []time.Time{quotaNow.Add(-32 * 24 * time.Hour), quotaNow.Add(time.Hour)} {
+		now = at
+		if a := quotaPass(t, c, true); a.State != StateUnknown || a.Error == "" || !slices.Equal(a.ExcludedModels, []string{"*"}) {
+			t.Fatalf("inactive billing period was eligible: %+v", a)
+		}
+	}
+}
+
+func TestQuotaGoogleRanksSharedHeadroomAndNeverGrantsFromSummary(t *testing.T) {
+	now := quotaNow
+	var inputs []AccountInput
+	for _, name := range []string{"busy", "roomy", "spent"} {
+		u, err := ParseAntigravityUsage(quotaFixture(t, "google-models"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.Windows = parseAntigravityAllowances([]byte(`{"buckets":[{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.05,"resetTime":"2030-04-01T13:00:00Z"}]}`))
+		if name != "busy" {
+			u.Windows[0].UsedPercent = 25
+		}
+		if name == "spent" {
+			u.Scoped = u.Scoped[2:]
+		}
+		inputs = append(inputs, AccountInput{Name: name, Provider: ProviderAntigravity, Models: u.SupportedModels, Usage: u, UsageAt: &now})
+	}
+	d := Decide(inputs, DefaultPolicySettings(), now)
+	if d[0].Name != "roomy" || d[1].Name != "busy" || !strings.Contains(d[1].Reason, "95% used") || d[2].State != StateExhausted || len(d[2].ExcludedModels) != 3 {
+		t.Fatalf("shared window overrode per-model evidence: %+v", d)
+	}
+}

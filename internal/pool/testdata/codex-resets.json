@@ -1,0 +1,13 @@
+{
+  "credits": [
+    {"status":"available","reset_type":"codex_rate_limits","id":"later","expires_at":"2030-04-05T10:00:00Z"},
+    {"status":"available","reset_type":"codex_rate_limits","id":"earlier","expires_at":"2030-04-01T14:05:00+02:00"},
+    {"status":"available","reset_type":"codex_rate_limits","id":"earlier","expires_at":"2030-04-01T12:05:00Z"},
+    {"status":"available","reset_type":"codex_rate_limits","id":"expired","expires_at":"2030-04-01T12:00:00Z"},
+    {"status":"redeemed","reset_type":"codex_rate_limits","id":"spent","expires_at":"2030-04-01T12:01:00Z"},
+    {"status":"available","reset_type":"other","id":"irrelevant","expires_at":"2030-04-01T12:02:00Z"},
+    {"status":"available","reset_type":"codex_rate_limits","id":"","expires_at":"2030-04-01T12:03:00Z"},
+    {"status":"available","reset_type":"codex_rate_limits","id":"bad-date","expires_at":"invalid"},
+    null
+  ]
+}
