@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+var validDeviceNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 var validClientNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 // Duration wraps time.Duration with YAML string decoding (e.g. "30s", "15m").
@@ -50,25 +51,31 @@ func (d Duration) MarshalYAML() (any, error) {
 
 // FileConfig is the full declarative YAML configuration for Conduit.
 type FileConfig struct {
-	Version   int                       `yaml:"version" json:"version"`
-	StateDir  string                    `yaml:"state_dir,omitempty" json:"stateDir,omitempty"`
-	Listeners ListenersConfig           `yaml:"listeners" json:"listeners"`
-	Timeouts  TimeoutsConfig            `yaml:"timeouts" json:"timeouts"`
-	Cooldowns CooldownsConfig           `yaml:"cooldowns" json:"cooldowns"`
-	Upstreams map[string]UpstreamConfig `yaml:"upstreams" json:"upstreams"`
-	Routes    []RouteRule               `yaml:"routes,omitempty" json:"routes,omitempty"`
-	Resources ResourcesConfig           `yaml:"resources,omitempty" json:"resources,omitempty"`
-	Clients   map[string]ClientConfig   `yaml:"clients,omitempty" json:"clients,omitempty"`
-	Compat    CompatConfig              `yaml:"compat,omitempty" json:"compat,omitempty"`
+	Version       int                       `yaml:"version" json:"version"`
+	StateDir      string                    `yaml:"state_dir,omitempty" json:"stateDir,omitempty"`
+	Listeners     ListenersConfig           `yaml:"listeners" json:"listeners"`
+	Timeouts      TimeoutsConfig            `yaml:"timeouts" json:"timeouts"`
+	Cooldowns     CooldownsConfig           `yaml:"cooldowns" json:"cooldowns"`
+	Upstreams     map[string]UpstreamConfig `yaml:"upstreams" json:"upstreams"`
+	Routes        []RouteRule               `yaml:"routes,omitempty" json:"routes,omitempty"`
+	Resources     ResourcesConfig           `yaml:"resources,omitempty" json:"resources,omitempty"`
+	Clients       map[string]ClientConfig   `yaml:"clients,omitempty" json:"clients,omitempty"`
+	Notifications NotificationsConfig       `yaml:"notifications,omitempty" json:"notifications,omitempty"`
+	Compat        CompatConfig              `yaml:"compat,omitempty" json:"compat,omitempty"`
 
 	// Runtime-only metadata (never serialized).
 	ConfigPath string `yaml:"-" json:"-"`
 }
 
+type NotificationsConfig struct {
+	Desktop bool `yaml:"desktop,omitempty" json:"desktop,omitempty"`
+}
+
 type ListenersConfig struct {
-	Local      LocalListenerConfig        `yaml:"local" json:"local"`
-	Control    ControlListenerConfig      `yaml:"control" json:"control"`
-	Restricted []RestrictedListenerConfig `yaml:"restricted,omitempty" json:"restricted,omitempty"`
+	AdditionalControls []ControlListenerConfig    `yaml:"additional_controls,omitempty" json:"additionalControls,omitempty"`
+	Local              LocalListenerConfig        `yaml:"local" json:"local"`
+	Control            ControlListenerConfig      `yaml:"control" json:"control"`
+	Restricted         []RestrictedListenerConfig `yaml:"restricted,omitempty" json:"restricted,omitempty"`
 }
 
 type CORSFileConfig struct {
@@ -97,6 +104,8 @@ type CloudflareAccessFileConfig struct {
 }
 
 type ControlListenerConfig struct {
+	BasicAuthKey     string                      `yaml:"basic_auth_key,omitempty" json:"-"`
+	ReadOnly         bool                        `yaml:"read_only,omitempty" json:"readOnly,omitempty"`
 	Addr             string                      `yaml:"addr,omitempty" json:"addr,omitempty"`
 	Dashboard        *bool                       `yaml:"dashboard,omitempty" json:"dashboard,omitempty"`
 	UIOverridesDir   string                      `yaml:"ui_overrides_dir,omitempty" json:"uiOverridesDir,omitempty"`
@@ -192,6 +201,7 @@ type ResourcesConfig struct {
 }
 
 type ClientConfig struct {
+	DeviceKeys           map[string]string `yaml:"device_keys,omitempty" json:"-"`
 	Key                  string            `yaml:"key,omitempty" json:"-"`
 	UpstreamKey          string            `yaml:"upstream_key,omitempty" json:"-"`
 	Interactive          bool              `yaml:"interactive,omitempty" json:"interactive,omitempty"`
@@ -214,7 +224,8 @@ type ClientConfig struct {
 }
 
 type CompatConfig struct {
-	SwitchboardAPI bool `yaml:"switchboard_api,omitempty" json:"switchboardApi,omitempty"`
+	SwitchboardKeyFallback bool `yaml:"switchboard_key_fallback,omitempty" json:"switchboardKeyFallback,omitempty"`
+	SwitchboardAPI         bool `yaml:"switchboard_api,omitempty" json:"switchboardApi,omitempty"`
 }
 
 // DefaultStateDir returns the external live state directory (~/.config/conduit or CONDUIT_STATE_DIR).
@@ -367,15 +378,17 @@ func (fc *FileConfig) ApplyDefaults() {
 			fc.Listeners.Restricted[i].MaxBodyBytes = fc.Listeners.Local.MaxBodyBytes
 		}
 	}
-	if fc.Listeners.Control.UIOverridesDir != "" {
-		fc.Listeners.Control.UIOverridesDir = ExpandPath(fc.Listeners.Control.UIOverridesDir)
-	} else if fc.StateDir != "" {
-		fc.Listeners.Control.UIOverridesDir = filepath.Join(fc.StateDir, "ui")
-	}
-	if fc.Listeners.Control.TLS != nil {
-		fc.Listeners.Control.TLS.CertFile = ExpandPath(fc.Listeners.Control.TLS.CertFile)
-		fc.Listeners.Control.TLS.KeyFile = ExpandPath(fc.Listeners.Control.TLS.KeyFile)
-		fc.Listeners.Control.TLS.TLSJSONFile = ExpandPath(fc.Listeners.Control.TLS.TLSJSONFile)
+	for _, ctrl := range fc.Listeners.Controls() {
+		if ctrl.UIOverridesDir != "" {
+			ctrl.UIOverridesDir = ExpandPath(ctrl.UIOverridesDir)
+		} else if fc.StateDir != "" {
+			ctrl.UIOverridesDir = filepath.Join(fc.StateDir, "ui")
+		}
+		if ctrl.TLS != nil {
+			ctrl.TLS.CertFile = ExpandPath(ctrl.TLS.CertFile)
+			ctrl.TLS.KeyFile = ExpandPath(ctrl.TLS.KeyFile)
+			ctrl.TLS.TLSJSONFile = ExpandPath(ctrl.TLS.TLSJSONFile)
+		}
 	}
 	if fc.Timeouts.ResponseHeader.Duration <= 0 {
 		fc.Timeouts.ResponseHeader.Duration = 60 * time.Second
@@ -480,10 +493,6 @@ func (fc *FileConfig) Validate() error {
 		if !local.RequireAuth && !localOnly(local.Addr) {
 			return errors.New("embedded gateway requires authentication outside loopback")
 		}
-		control := fc.Listeners.Control
-		if control.Addr != "" && control.CloudflareAccess == nil && !localOnly(control.Addr) {
-			return errors.New("embedded control listener requires access protection outside loopback")
-		}
 		for _, listener := range fc.Listeners.Restricted {
 			if listener.RequireAuth != nil && !*listener.RequireAuth && !localOnly(listener.Addr) {
 				return errors.New("embedded restricted listeners require authentication outside loopback")
@@ -505,11 +514,43 @@ func (fc *FileConfig) Validate() error {
 		return errors.New("resources.interactive_reserved requires resources.max_concurrent >= interactive_reserved")
 	}
 	seenAddrs := map[string]string{fc.Listeners.Local.Addr: "local"}
-	if fc.Listeners.Control.Addr != "" {
-		if prev, dup := seenAddrs[fc.Listeners.Control.Addr]; dup {
-			return fmt.Errorf("control listener addr %q conflicts with %s", fc.Listeners.Control.Addr, prev)
+	for i, ctrl := range fc.Listeners.Controls() {
+		if ctrl.Addr == "" {
+			if i == 0 {
+				continue
+			}
+			return errors.New("additional control listener requires addr")
 		}
-		seenAddrs[fc.Listeners.Control.Addr] = "control"
+		if _, _, err := net.SplitHostPort(ctrl.Addr); err != nil {
+			return errors.New("control listener requires host:port")
+		}
+		if prev, dup := seenAddrs[ctrl.Addr]; dup {
+			return fmt.Errorf("control listener addr %q conflicts with %s", ctrl.Addr, prev)
+		}
+		seenAddrs[ctrl.Addr] = "control"
+		if !localOnly(ctrl.Addr) && ctrl.CloudflareAccess == nil && (ctrl.TLS == nil || ctrl.BasicAuthKey == "") {
+			return errors.New("control listener requires access protection outside loopback (Cloudflare Access or TLS with basic_auth_key)")
+		}
+		if ctrl.BasicAuthKey != "" {
+			if ctrl.CloudflareAccess != nil {
+				return errors.New("choose either basic_auth_key or cloudflare_access per control listener")
+			}
+			scheme, ref, ok := strings.Cut(ctrl.BasicAuthKey, ":")
+			if !ok || strings.TrimSpace(ref) == "" {
+				return errors.New("basic_auth_key requires a secret reference")
+			}
+			switch scheme {
+			case "env", "file", "store", "keychain", "secret-service", "cred-dir":
+			default:
+				return errors.New("basic_auth_key requires a secret reference")
+			}
+		}
+		if i > 0 && ctrl.CloudflareAccess == nil && ctrl.BasicAuthKey == "" {
+			return errors.New("additional control listener requires authentication")
+		}
+		if err := ctrl.validate(); err != nil {
+			return err
+		}
 	}
 	seenRestrictedNames := make(map[string]struct{}, len(fc.Listeners.Restricted))
 	for i, rl := range fc.Listeners.Restricted {
@@ -521,6 +562,9 @@ func (fc *FileConfig) Validate() error {
 			return fmt.Errorf("duplicate restricted listener name %q", name)
 		}
 		seenRestrictedNames[name] = struct{}{}
+		if rl.RequireAuth != nil && !*rl.RequireAuth {
+			return errors.New("restricted listeners require authentication")
+		}
 		if rl.MaxBodyBytes < 0 {
 			return fmt.Errorf("restricted listener %q max_body_bytes cannot be negative", name)
 		}
@@ -532,6 +576,21 @@ func (fc *FileConfig) Validate() error {
 	for name, cl := range fc.Clients {
 		if !validClientNameRe.MatchString(name) {
 			return fmt.Errorf("invalid client name %q (must match ^[a-z][a-z0-9-]{0,31}$)", name)
+		}
+		if cl.NativeIdentity != "" {
+			if !validDeviceNameRe.MatchString(cl.NativeIdentity) || cl.UpstreamKey == "" || len(fc.Upstreams) != 1 {
+				return fmt.Errorf("client %q native_identity requires a slug, upstream_key and one external CLIProxyAPI upstream", name)
+			}
+			for _, up := range fc.Upstreams {
+				if up.Embedded || up.Kind != "cliproxyapi" {
+					return errors.New("native_identity requires an external CLIProxyAPI upstream")
+				}
+			}
+		}
+		for device, ref := range cl.DeviceKeys {
+			if !validDeviceNameRe.MatchString(device) || strings.TrimSpace(ref) == "" {
+				return fmt.Errorf("client %q device_keys requires lowercase device slugs and nonempty keys", name)
+			}
 		}
 		if cl.Credits != "inherit" && cl.Credits != "preserve" {
 			return fmt.Errorf("client %q credits must be inherit or preserve", name)
@@ -550,16 +609,29 @@ func (fc *FileConfig) Validate() error {
 			return fmt.Errorf("listeners.local.default_client %q is not defined in clients", fc.Listeners.Local.DefaultClient)
 		}
 	}
-	if fc.Listeners.Control.TLS != nil {
-		t := fc.Listeners.Control.TLS
+	return nil
+}
+
+// Controls lists the primary control listener first and then each protected ingress.
+func (l *ListenersConfig) Controls() []*ControlListenerConfig {
+	out := []*ControlListenerConfig{&l.Control}
+	for i := range l.AdditionalControls {
+		out = append(out, &l.AdditionalControls[i])
+	}
+	return out
+}
+
+func (ctrl *ControlListenerConfig) validate() error {
+	if ctrl.TLS != nil {
+		t := ctrl.TLS
 		hasPair := t.CertFile != "" && t.KeyFile != ""
 		hasJSON := t.TLSJSONFile != ""
-		if !hasPair && !hasJSON {
+		if hasPair == hasJSON || (hasJSON && (t.CertFile != "" || t.KeyFile != "")) {
 			return errors.New("listeners.control.tls requires either cert_file+key_file or tls_json_file")
 		}
 	}
-	if fc.Listeners.Control.CloudflareAccess != nil {
-		ca := fc.Listeners.Control.CloudflareAccess
+	if ctrl.CloudflareAccess != nil {
+		ca := ctrl.CloudflareAccess
 		if !strings.HasPrefix(strings.TrimSpace(ca.TeamOrigin), "https://") {
 			return errors.New("listeners.control.cloudflare_access.team_origin must be an https:// origin")
 		}
@@ -583,3 +655,5 @@ func localOnly(addr string) bool {
 	host, _, err := net.SplitHostPort(addr)
 	return err == nil && (host == "localhost" || net.ParseIP(host).IsLoopback())
 }
+
+func (c ControlListenerConfig) IsLoopback() bool { return localOnly(c.Addr) }

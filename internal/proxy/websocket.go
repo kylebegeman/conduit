@@ -1,11 +1,10 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+
 	"errors"
-	"fmt"
+
 	"net/http"
 	"strings"
 	"sync"
@@ -67,28 +66,8 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *policy.Client, up *router.Upstream, downConn *websocket.Conn, first []byte) {
 	start := time.Now()
 	clientName, device, threadKey := clientLabel(client), extractDevice(r, client), extractThreadKey(r, client)
-	var lease *policy.Lease
-	if s.policies != nil {
-		var rErr *policy.RefusalError
-		lease, rErr = s.policies.Admit(client, 0)
-		if rErr != nil {
-			s.recordRefusal(start, r, clientName, device, threadKey, "websocket", "", rErr.HTTPStatus, rErr.Reason)
-			if downConn != nil {
-				_ = downConn.Close(websocket.StatusPolicyViolation, "Request denied")
-				return
-			}
-			writeJSON(w, rErr.HTTPStatus, map[string]any{
-				"error": map[string]any{"message": rErr.Message, "type": rErr.Type},
-			})
-			return
-		}
-		defer func() {
-			if lease != nil {
-				lease.Settle(nil, true)
-			}
-		}()
-	}
-
+	turns := &socketPolicy{gateway: s, client: client, upstream: up}
+	defer turns.finish(nil, false)
 	wsURL := up.WebSocketURL("/responses")
 	upHdr := make(http.Header)
 	for _, h := range []string{"OpenAI-Beta", "Originator", "X-Conduit-Session", "Session_id", "Conversation_id", "User-Agent"} {
@@ -106,6 +85,7 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 		}
 	}
 
+	signedIdentity(upHdr, r, up, client)
 	dialCtx, dialCancel := context.WithTimeout(r.Context(), 15*time.Second)
 	upConn, upResp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
 		HTTPHeader: upHdr,
@@ -116,10 +96,6 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 		status := http.StatusBadGateway
 		if upResp != nil && upResp.StatusCode >= 400 {
 			status = upResp.StatusCode
-		}
-		if lease != nil {
-			lease.Settle(nil, false)
-			lease = nil
 		}
 		s.recordTelemetry(telemetry.RequestRecord{
 			StartedAt:   start.UTC().Format(time.RFC3339),
@@ -226,38 +202,9 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 	// Downstream -> Upstream (enforce client model policy + extract model & requested service_tier metadata)
 	go func() {
 		errCh <- pumpWS(ctx, downConn, upConn, first, touchIdle, func(msg []byte) ([]byte, error) {
-			if first == nil && !bytes.Contains(msg, []byte(`"model"`)) && !bytes.Contains(msg, []byte(`"service_tier"`)) {
-				return msg, nil
-			}
-			var env struct {
-				Model       string `json:"model"`
-				ServiceTier string `json:"service_tier"`
-				Response    struct {
-					Model string `json:"model"`
-				} `json:"response"`
-			}
-			if err := json.Unmarshal(msg, &env); err != nil {
-				if first != nil {
-					return nil, errWSPolicyViolation
-				}
-				return msg, nil
-			}
-			model := strings.TrimSpace(env.Model)
-			if model == "" {
-				model = strings.TrimSpace(env.Response.Model)
-			}
-			if first != nil && model != "" {
-				if resolved, err := s.router.Resolve(model); err != nil || resolved != up {
-					return nil, errWSPolicyViolation
-				}
-			}
-			if model != "" && client != nil {
-				if _, rErr := client.ValidateModel(model); rErr != nil {
-					return nil, fmt.Errorf("%w: %s", errWSPolicyViolation, rErr.Message)
-				}
-				if blocked, _ := s.creditPreserveBlocked(client, model); blocked {
-					return nil, fmt.Errorf("%w: model requires credits, which client policy preserves", errWSPolicyViolation)
-				}
+			msg, model, err := turns.prepare(msg)
+			if err != nil {
+				return nil, err
 			}
 			reqTier := telemetry.ExtractServiceTier(msg)
 			var prevModel, prevReq, prevObs string
@@ -286,6 +233,7 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 		errCh <- pumpWS(ctx, upConn, downConn, nil, touchIdle, func(msg []byte) ([]byte, error) {
 			var frameUsage telemetry.TokenUsage
 			obsTier := telemetry.ExtractUsageAndServiceTier(msg, &frameUsage, true)
+			turns.observe(msg, frameUsage)
 			var flushModel, flushReq, flushObs string
 			usageMu.Lock()
 			usage.Add(frameUsage)
@@ -316,23 +264,23 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 
 	status := "success"
 	reason := "none"
-	succeeded := true
+
 	if errors.Is(pumpErr, errWSPolicyViolation) {
 		status = "refused"
 		reason = "policy"
-		succeeded = false
+
 	} else if timedOut {
 		status = "aborted"
 		reason = "timeout"
-		succeeded = false
+
 	} else if pumpErr != nil && !isNormalWSClose(pumpErr) {
 		status = "aborted"
 		reason = "aborted"
-		succeeded = false
+
 	}
 
 	usageMu.Lock()
-	tot := usage.Total()
+
 	uCopy := usage
 	lastModel := wsModel
 	unflushedModel, unflushedReq, unflushedObs := "", "", ""
@@ -343,11 +291,6 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 
 	if unflushedModel != "" {
 		recordWSTier(unflushedModel, unflushedReq, unflushedObs)
-	}
-
-	if lease != nil {
-		lease.Settle(tot, succeeded)
-		lease = nil
 	}
 
 	s.recordTelemetry(telemetry.RequestRecord{
@@ -387,7 +330,11 @@ func pumpWS(ctx context.Context, src, dst *websocket.Conn, first []byte, onActiv
 		if onActivity != nil {
 			onActivity()
 		}
-		if inspect != nil && typ == websocket.MessageText {
+		if typ != websocket.MessageText {
+			_ = src.Close(websocket.StatusPolicyViolation, "Text frames required")
+			return errWSPolicyViolation
+		}
+		if inspect != nil {
 			out, iErr := inspect(data)
 			if iErr != nil {
 				_ = src.Close(websocket.StatusPolicyViolation, iErr.Error())

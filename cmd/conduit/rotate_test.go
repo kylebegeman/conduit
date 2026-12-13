@@ -1,0 +1,47 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/kylebegeman/conduit/internal/config"
+)
+
+func TestRotateDevicePrivateFile(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "api.key")
+	before := []byte("synthetic-old")
+	if err := os.WriteFile(key, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := config.ClientConfig{DeviceKeys: map[string]string{"tablet": "file:" + key}}
+	fc := &config.FileConfig{Clients: map[string]config.ClientConfig{"app": c}}
+	rotate := func(apply bool) error { return rotateKey(t.Context(), fc, "app", "tablet", apply) }
+	if err := rotate(false); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(key); !bytes.Equal(b, before) {
+		t.Fatal("dry run changed key")
+	}
+	if err := rotate(true); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(key); len(bytes.TrimSpace(b)) != 64 {
+		t.Fatal("missing new key")
+	}
+	if st, _ := os.Stat(key); st.Mode().Perm() != 0600 {
+		t.Fatal("incorrect file permissions")
+	}
+	c.DeviceKeys["desktop"] = "file:" + key
+	if rotate(true) == nil {
+		t.Fatal("rotated shared key")
+	}
+	delete(c.DeviceKeys, "desktop")
+	if err := os.Chmod(key, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if rotate(true) == nil {
+		t.Fatal("rotated public file")
+	}
+}

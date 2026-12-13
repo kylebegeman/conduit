@@ -16,6 +16,7 @@ type Lease struct {
 type leaseState struct {
 	mgr             *Manager
 	clientName      string
+	identity        *Client
 	anonymous       bool
 	interactive     bool
 	day             string
@@ -135,10 +136,11 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 	}}
 	if client != nil {
 		l.clientName = client.Name
+		l.identity = client
 		l.maxOutputTokens = client.MaxOutputTokens
 		l.preserve = client.Credits == "preserve"
 		client = m.clients[l.clientName]
-		if client == nil {
+		if !sameIdentity(l.identity, client) {
 			return nil, clientUnavailable()
 		}
 		l.interactive = client.Interactive
@@ -198,7 +200,7 @@ func (l *Lease) Revalidate(model string) *RefusalError {
 	var client *Client
 	if !l.anonymous {
 		client = m.clients[l.clientName]
-		if client == nil {
+		if !sameIdentity(l.identity, client) {
 			return clientUnavailable()
 		}
 		if _, refusal := client.ValidateModel(model); refusal != nil {

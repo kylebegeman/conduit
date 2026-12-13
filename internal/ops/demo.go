@@ -362,31 +362,57 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 		}
 		accounts = append(accounts, acct)
 
-		// Synthesize 24h smooth history for the recorded-reading scrubber.
-		if in.Usage != nil {
-			// A week of hourly readings that end on the account's current figures: the
-			// weekly allowance climbs steadily and the 5-hour window refills every five hours.
-			const historyHours = 7 * 24
-			pts := make([]pool.HistoryPoint, 0, historyHours)
-			baseSess := 0.0
-			if in.Usage.Session != nil {
-				baseSess = in.Usage.Session.UsedPercent
-			}
-			baseWeek := 0.0
-			if in.Usage.Weekly != nil {
-				baseWeek = in.Usage.Weekly.UsedPercent
-			}
-			for back := historyHours - 1; back >= 0; back-- {
-				at := now.Add(-time.Duration(back) * time.Hour).UnixMilli()
-				weekFrac := 1 - float64(back)/float64(historyHours)
-				windowFrac := 1 - float64(back%5)/5
-				wk := math.Round(baseWeek*(0.08+0.92*weekFrac)*10) / 10
-				ss := math.Round(baseSess*windowFrac*10) / 10
-				point := pool.HistoryPoint{Account: in.Name, Provider: in.Provider, At: at, WeeklyUsed: ptrF64(wk)}
-				if in.Usage.Session != nil {
-					point.SessionUsed = ptrF64(ss)
+		// Hourly history, with 15-minute observations for the last six hours.
+		// Keep the terminal observation identical to the dashboard reading.
+		if u := in.Usage; u != nil {
+			pts := make([]pool.HistoryPoint, 0, 190)
+			for minutes := 167 * 60; minutes >= 0; {
+				at := usageAt.Add(-time.Duration(minutes) * time.Minute)
+				point := pool.HistoryPoint{Account: in.Name, Provider: in.Provider, At: at.UnixMilli()}
+				reading := func(current float64, reset *int64, period int) (float64, *int64) {
+					if minutes == 0 {
+						return current, reset
+					}
+					elapsed := period
+					if reset != nil {
+						elapsed = max(1, period-int((*reset-usageAt.UnixMilli())/60000))
+					}
+					if minutes < elapsed {
+						return math.Round(current*float64(elapsed-minutes)/float64(elapsed)*100) / 100, reset
+					}
+					prior := minutes - elapsed
+					value := math.Round(80*(1-float64(prior%period)/float64(period))*100) / 100
+					return value, ptrI64(usageAt.Add(-time.Duration(elapsed+period*(prior/period)) * time.Minute).UnixMilli())
+				}
+				if u.Session != nil {
+					val, rst := reading(u.Session.UsedPercent, u.Session.ResetsAt, 300)
+					point.SessionUsed, point.SessionRst = &val, rst
+				}
+				if u.Weekly != nil {
+					val, rst := reading(u.Weekly.UsedPercent, u.Weekly.ResetsAt, 7*1440)
+					point.WeeklyUsed, point.WeeklyRst = &val, rst
+				}
+				for _, sc := range u.Scoped {
+					sc.UsedPercent, sc.ResetsAt = reading(sc.UsedPercent, sc.ResetsAt, 7*1440)
+					point.Scoped = append(point.Scoped, sc)
+				}
+				for _, window := range u.Windows {
+					period := 7 * 1440
+					switch window.Kind {
+					case "monthly":
+						period = 30 * 1440
+					case "session":
+						period = 300
+					}
+					window.UsedPercent, window.ResetsAt = reading(window.UsedPercent, window.ResetsAt, period)
+					point.Windows = append(point.Windows, window)
 				}
 				pts = append(pts, point)
+				if minutes > 6*60 {
+					minutes -= 60
+				} else {
+					minutes -= 15
+				}
 			}
 			historyByAcct[in.Name] = pts
 		}

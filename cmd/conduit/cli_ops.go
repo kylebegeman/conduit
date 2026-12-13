@@ -229,7 +229,7 @@ func runClients(args []string) {
 			fatalf("read policy file: %v", err)
 		}
 		var candidate policy.MutablePoliciesFile
-		if err := json.Unmarshal(fileBytes, &candidate); err != nil {
+		if err := policy.DecodePolicies(fileBytes, &candidate); err != nil {
 			fatalf("parse policy JSON: %v", err)
 		}
 

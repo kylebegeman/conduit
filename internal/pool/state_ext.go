@@ -237,7 +237,7 @@ func (c *Controller) loadDurableExtensionsLocked() {
 
 	// 1. Load saved dashboard PolicySettings (survives restarts over static config defaults).
 	if raw, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
-		var saved PolicySettings
+		saved := clonePolicySettings(c.settings)
 		if err := json.Unmarshal(raw, &saved); err == nil && saved.IntervalSeconds >= 30 {
 			if saved.ResetWindowMinutes < 1 {
 				saved.ResetWindowMinutes = 120
@@ -310,14 +310,19 @@ func (c *Controller) loadDurableExtensionsLocked() {
 	}
 }
 
-func (c *Controller) persistSettingsLocked() {
+func (c *Controller) persistSettingsLocked(settings PolicySettings) error {
+	if c.stateDir == "" {
+		return nil
+	}
 	dir, ok := c.ensureStateDirLocked()
 	if !ok {
-		return
+		return fmt.Errorf("settings directory unavailable")
 	}
-	if b, err := json.MarshalIndent(c.settings, "", "  "); err == nil {
-		_ = writePoolAtomic(filepath.Join(dir, "settings.json"), b)
+	b, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
 	}
+	return writePoolAtomic(filepath.Join(dir, "settings.json"), b)
 }
 
 func (c *Controller) persistMetadataLocked() {

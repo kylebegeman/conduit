@@ -1,0 +1,138 @@
+package proxy
+
+import (
+	"encoding/json"
+	"strings"
+	"sync"
+
+	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/router"
+	"github.com/kylebegeman/conduit/internal/telemetry"
+)
+
+// External Responses sockets have one outstanding turn. Charge creates and
+// appends independently and release capacity on a terminal event, even if the
+// caller keeps the connection open. Only the downstream reader writes model.
+type socketPolicy struct {
+	gateway  *Server
+	client   *policy.Client
+	upstream *router.Upstream
+	model    string
+	mu       sync.Mutex
+	lease    *policy.Lease
+}
+
+func (p *socketPolicy) prepare(frame []byte) ([]byte, string, error) {
+	s := p.gateway
+	c := p.client
+	if c != nil && s.policies != nil {
+		current, ok := s.policies.RefreshClient(c)
+		if !ok || !current.AllowWebSockets || !current.AllowsRoute("responses") {
+			return nil, "", errWSPolicyViolation
+		}
+		c = current
+	}
+	if c != nil && c.MaxBodyBytes > 0 && int64(len(frame)) > c.MaxBodyBytes {
+		return nil, "", errWSPolicyViolation
+	}
+	var envelope struct {
+		Type     string          `json:"type"`
+		Model    string          `json:"model"`
+		Response json.RawMessage `json:"response"`
+	}
+	if json.Unmarshal(frame, &envelope) != nil {
+		return nil, "", errWSPolicyViolation
+	}
+	switch envelope.Type {
+	case "response.cancel", "ping":
+		if c != nil {
+			// Emit just the control event. A duplicate type or embedded body must
+			// never be able to turn a free control message into inference.
+			frame, _ = json.Marshal(map[string]string{"type": envelope.Type})
+		}
+		return frame, "", nil
+	case "response.create", "response.append":
+	default:
+		if c != nil {
+			return nil, "", errWSPolicyViolation
+		}
+		return frame, envelope.Model, nil
+	}
+	if len(envelope.Response) != 0 && c != nil {
+		return nil, "", errWSPolicyViolation
+	}
+	model := strings.TrimSpace(envelope.Model)
+	if model == "" {
+		model = p.model
+	}
+	if model == "" {
+		return nil, "", errWSPolicyViolation
+	}
+	if up, err := s.router.Resolve(model); err != nil || up != p.upstream {
+		return nil, "", errWSPolicyViolation
+	}
+	if c != nil {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(frame, &obj) != nil {
+			return nil, "", errWSPolicyViolation
+		}
+		obj["model"], _ = json.Marshal(model)
+		obj["type"], _ = json.Marshal(envelope.Type)
+		for key := range obj {
+			if (key != "model" && strings.EqualFold(key, "model")) || (key != "type" && strings.EqualFold(key, "type")) {
+				return nil, "", errWSPolicyViolation
+			}
+		}
+		frame, _ = json.Marshal(obj)
+		body, _, refusal := c.ProcessJSONBody(frame, "responses")
+		if refusal != nil {
+			return nil, "", errWSPolicyViolation
+		}
+		frame = body
+		if blocked, _ := s.creditPreserveBlocked(c, model); blocked {
+			return nil, "", errWSPolicyViolation
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.lease != nil {
+		return nil, "", errWSPolicyViolation
+	}
+	if s.policies != nil {
+		l, refusal := s.policies.Admit(c, estimateTokenReserve(c, len(frame)))
+		if refusal != nil {
+			return nil, "", errWSPolicyViolation
+		}
+		if l.Revalidate(model) != nil {
+			l.Settle(nil, false)
+			return nil, "", errWSPolicyViolation
+		}
+		p.lease = l
+	}
+	p.model = model
+	return frame, model, nil
+}
+
+func (p *socketPolicy) observe(msg []byte, usage telemetry.TokenUsage) {
+	var event struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(msg, &event) != nil {
+		return
+	}
+	switch event.Type {
+	case "response.completed", "response.done":
+		p.finish(completeUsage(usage), true)
+	case "response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error":
+		p.finish(completeUsage(usage), false)
+	}
+}
+
+func (p *socketPolicy) finish(total *int64, success bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.lease != nil {
+		p.lease.Settle(total, success)
+		p.lease = nil
+	}
+}

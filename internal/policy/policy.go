@@ -43,6 +43,9 @@ type providerPin struct {
 
 // Client is a resolved, runtime-authenticated client profile.
 type Client struct {
+	Device               string
+	deviceKeys           map[string][32]byte
+	generation           *profileVersion
 	Name                 string
 	KeyDigest            [32]byte
 	HasKey               bool
@@ -864,6 +867,7 @@ type Manager struct {
 	ledgerErr           error
 	ledgerFlushCond     *sync.Cond
 	policiesPath        string
+	configured          MutablePoliciesFile
 	revision            string
 	nowFn               func() time.Time
 	draining            atomic.Bool
@@ -914,6 +918,7 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 		}
 		cl := &Client{
 			Name:                 name,
+			generation:           &profileVersion{},
 			UpstreamKey:          upKey,
 			Interactive:          cc.Interactive,
 			AllowWebSockets:      cc.AllowWebSockets,
@@ -942,11 +947,27 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 			cl.KeyDigest = digest
 			cl.HasKey = true
 		}
+		if len(cc.DeviceKeys) > 0 {
+			cl.deviceKeys = make(map[string][32]byte, len(cc.DeviceKeys))
+		}
+		for device, ref := range cc.DeviceKeys {
+			key, err := secrets.Resolve(ctx, ref)
+			if err != nil || key == "" || device == "" || SanitizeDevice(device) != device {
+				return nil, fmt.Errorf("invalid device credential for client %q", name)
+			}
+			digest := secrets.HashKey(key)
+			if prev, dup := seenDigests[digest]; dup {
+				return nil, fmt.Errorf("client %q shares an identical API key with client %q", name, prev)
+			}
+			seenDigests[digest] = name
+			cl.deviceKeys[device] = digest
+		}
 		cl.compile()
 		m.clients[name] = cl
 		m.ledger.Clients[name] = ClientCounter{}
 	}
 
+	m.configured = m.currentMutableLocked()
 	if fc.StateDir != "" {
 		stateSubdir := filepath.Join(fc.StateDir, "state")
 		if err := os.MkdirAll(stateSubdir, 0o700); err != nil {
@@ -979,8 +1000,17 @@ func (m *Manager) publishClientSnapshotLocked() {
 	sort.Strings(names)
 	auth := make([]*Client, 0, len(names))
 	for _, name := range names {
-		if c := m.clients[name]; c != nil && c.HasKey {
+		c := m.clients[name]
+		if c == nil {
+			continue
+		}
+		if c.HasKey {
 			auth = append(auth, c)
+		}
+		for device, digest := range c.deviceKeys {
+			bound := *c
+			bound.Device, bound.KeyDigest, bound.HasKey = device, digest, true
+			auth = append(auth, &bound)
 		}
 	}
 	var def *Client
@@ -1032,6 +1062,11 @@ func (m *Manager) Authenticate(rawToken string) (*Client, bool) {
 	if snap == nil || len(snap.authClients) == 0 {
 		return nil, false
 	}
+	matched := snap.match(rawToken)
+	return matched, matched != nil
+}
+
+func (snap *clientSnapshot) match(rawToken string) *Client {
 	digest := secrets.HashKey(rawToken)
 	var matched *Client
 	for _, c := range snap.authClients {
@@ -1039,10 +1074,7 @@ func (m *Manager) Authenticate(rawToken string) (*Client, bool) {
 			matched = c
 		}
 	}
-	if matched == nil {
-		return nil, false
-	}
-	return matched, true
+	return matched
 }
 
 func cloneClient(cl *Client) *Client {
@@ -1128,16 +1160,9 @@ func (m *Manager) ApplyMutablePolicies(candidate MutablePoliciesFile, expectedRe
 	// Build the resulting full snapshot and persist atomically before committing
 	// in-memory changes so a failed disk write never leaves memory diverged.
 	nextFile := m.mergeMutableLocked(candidate)
-	if m.policiesPath != "" {
-		data, err := json.MarshalIndent(nextFile, "", "  ")
-		if err != nil {
-			return "", err
-		}
-		if err := atomicWriteFile(m.policiesPath, data, 0o600); err != nil {
-			return "", err
-		}
+	if err := m.savePoliciesLocked(nextFile); err != nil {
+		return "", err
 	}
-
 	m.commitMutableLocked(nextFile)
 	m.revision = m.computeRevisionLocked()
 	return m.revision, nil
@@ -1266,7 +1291,7 @@ func (m *Manager) ClientSummaries() []ClientSummary {
 			RequestsPerDay:  c.RequestsPerDay,
 			TokensPerDay:    c.TokensPerDay,
 			MaxOutputTokens: c.MaxOutputTokens,
-			HasKey:          c.HasKey,
+			HasKey:          c.HasKey || len(c.deviceKeys) > 0,
 		})
 	}
 	return out
@@ -1334,32 +1359,17 @@ func (m *Manager) loadMutablePoliciesLocked() error {
 		return err
 	}
 	var saved MutablePoliciesFile
-	if err := json.Unmarshal(raw, &saved); err != nil {
+	if err := DecodePolicies(raw, &saved); err != nil {
 		return err
 	}
-	if saved.Version != 1 || saved.Clients == nil {
-		return errors.New("invalid saved client policies")
+	var meta struct {
+		Configured *MutablePoliciesFile `json:"configured"`
 	}
-	// Saved policies are complete snapshots. A missing or null numeric
-	// limit would otherwise decode as unlimited.
-	var limits struct {
-		MaxConcurrent       *int
-		InteractiveReserved *int
-		Clients             map[string]struct {
-			MaxConcurrent   *int
-			RequestsPerDay  *int
-			TokensPerDay    *int64
-			MaxOutputTokens *int
-			AllowedModels   json.RawMessage
-		}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return err
 	}
-	if err := json.Unmarshal(raw, &limits); err != nil || limits.MaxConcurrent == nil || limits.InteractiveReserved == nil {
-		return errors.New("missing saved gateway limits")
-	}
-	for _, cl := range limits.Clients {
-		if cl.MaxConcurrent == nil || cl.RequestsPerDay == nil || cl.TokensPerDay == nil || cl.MaxOutputTokens == nil || cl.AllowedModels == nil {
-			return errors.New("incomplete saved client policy")
-		}
+	if meta.Configured != nil {
+		mergeDeclared(&saved, *meta.Configured, m.configured)
 	}
 	if err := m.validateMutableLocked(saved, true); err != nil {
 		return err
@@ -1426,4 +1436,39 @@ func atomicWriteFile(target string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return syncDirectory(dir)
+}
+
+// DecodePolicies rejects ambiguous partial limits before decoding them into
+// the zero values that represent unlimited resource access.
+func DecodePolicies(raw []byte, saved *MutablePoliciesFile) error {
+
+	if err := json.Unmarshal(raw, saved); err != nil {
+		return err
+	}
+	if saved.Version != 1 || saved.Clients == nil {
+		return errors.New("invalid client policies")
+	}
+	// Saved policies are complete snapshots. A missing or null numeric
+	// limit would otherwise decode as unlimited.
+	var limits struct {
+		MaxConcurrent       *int
+		InteractiveReserved *int
+		Clients             map[string]struct {
+			MaxConcurrent   *int
+			RequestsPerDay  *int
+			TokensPerDay    *int64
+			MaxOutputTokens *int
+			AllowedModels   json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(raw, &limits); err != nil || limits.MaxConcurrent == nil || limits.InteractiveReserved == nil {
+		return errors.New("missing gateway limits")
+	}
+	for _, cl := range limits.Clients {
+		if cl.MaxConcurrent == nil || cl.RequestsPerDay == nil || cl.TokensPerDay == nil || cl.MaxOutputTokens == nil || cl.AllowedModels == nil {
+			return errors.New("incomplete client policy")
+		}
+	}
+
+	return nil
 }

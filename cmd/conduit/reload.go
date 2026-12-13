@@ -1,0 +1,64 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"reflect"
+	"strings"
+	"sync"
+
+	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/router"
+)
+
+func configReloader(original config.FileConfig, mgr *policy.Manager, routes *router.Router, logger *slog.Logger) func(context.Context) error {
+	var mu sync.Mutex
+	return func(ctx context.Context) error {
+		mu.Lock()
+		defer mu.Unlock()
+		fc, err := config.LoadFile(original.ConfigPath)
+		if err != nil {
+			logger.Warn("reload rejected: invalid configuration")
+			return err
+		}
+		immutable := *fc
+		immutable.Clients, immutable.Resources, immutable.Routes = original.Clients, original.Resources, original.Routes
+		if !reflect.DeepEqual(immutable, original) {
+			logger.Warn("reload rejected: settings outside clients, resources and routes require restart")
+			return errors.New("restart required")
+		}
+		if err := mgr.ReloadClients(ctx, fc); err != nil {
+			logger.Warn("reload rejected: client credentials or saved policies are invalid")
+			return err
+		}
+		routes.ReplaceRoutes(fc.Routes)
+		logger.Info("reloaded client profiles and routes", "clients", len(fc.Clients))
+		return nil
+	}
+}
+
+func requestReload(origin string) error {
+	body, status, err := doControlMutation(http.MethodPost, strings.TrimRight(origin, "/"), "/api/v1/reload", nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("HTTP %d: %s", status, extractAPIError(body))
+	}
+	return nil
+}
+
+func runReload(args []string) {
+	fs := flag.NewFlagSet("reload", flag.ExitOnError)
+	url := fs.String("url", defaultControlURL(), "Primary loopback control origin")
+	_ = fs.Parse(args)
+	if err := requestReload(*url); err != nil {
+		fatalf("reload: %v", err)
+	}
+	fmt.Println("Reloaded client profiles, credentials, resource limits and routes.")
+}

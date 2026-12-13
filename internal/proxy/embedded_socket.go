@@ -133,7 +133,7 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 		return c.fail(ctx, 400, "invalid_request_error")
 	}
 	if c.client != nil {
-		fresh, ok := s.policies.CurrentClient(c.client.Name)
+		fresh, ok := s.policies.RefreshClient(c.client)
 		if !ok || !fresh.AllowWebSockets || !fresh.AllowsRoute("responses") {
 			return c.fail(ctx, 403, "policy_denied")
 		}

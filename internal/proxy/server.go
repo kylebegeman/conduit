@@ -189,7 +189,7 @@ func (s *Server) withAuth(route string, next authedHandler) http.HandlerFunc {
 			}
 		}
 
-		needAuth := s.requireAuthFlag || (s.policies != nil && s.policies.HasAuthClients() && s.policies.DefaultClient() == nil)
+		needAuth := s.requireAuthFlag || s.restricted
 		token, conflict := extractClientToken(r, isGemini)
 		if conflict {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
@@ -199,34 +199,14 @@ func (s *Server) withAuth(route string, next authedHandler) http.HandlerFunc {
 		}
 
 		var cl *policy.Client
-		if s.policies != nil && token != "" {
-			if matched, ok := s.policies.Authenticate(token); ok {
-				cl = matched
-			} else if needAuth {
-				s.recordRefusal(time.Now(), r, "unknown", "", "", "http", "", http.StatusUnauthorized, "authentication")
-				writeJSON(w, http.StatusUnauthorized, map[string]any{
-					"error": map[string]any{
-						"message": "Invalid or missing proxy API key.",
-						"type":    "authentication_error",
-					},
-				})
-				return
-			}
-		} else if needAuth {
-			s.recordRefusal(time.Now(), r, "unknown", "", "", "http", "", http.StatusUnauthorized, "authentication")
-			writeJSON(w, http.StatusUnauthorized, map[string]any{
-				"error": map[string]any{
-					"message": "Invalid or missing proxy API key.",
-					"type":    "authentication_error",
-				},
-			})
-			return
+		ok := !needAuth
+		if s.policies != nil {
+			cl, ok = s.policies.ResolveRequest(token, needAuth)
 		}
-		// When auth is not required (loopback default_client mode), always bind the
-		// configured default_client even if the caller supplied an unrecognized SDK
-		// placeholder bearer token so client policies and budgets cannot be bypassed.
-		if cl == nil && s.policies != nil {
-			cl = s.policies.DefaultClient()
+		if !ok {
+			s.recordRefusal(time.Now(), r, "unknown", "", "", "http", "", http.StatusUnauthorized, "authentication")
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]any{"message": "Invalid or missing proxy API key.", "type": "authentication_error"}})
+			return
 		}
 
 		if cl != nil && !cl.AllowsRoute(route) {
@@ -384,7 +364,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	if s.policies != nil {
 		activeReqs = s.policies.ActiveRequests()
 		draining = s.policies.IsDraining()
-		if s.policies.HasAuthClients() && s.policies.DefaultClient() == nil {
+		if s.policies.RequiresCredential() || s.restricted {
 			authRequired = true
 		}
 	}
@@ -721,6 +701,13 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		})
 		return
 	}
+	if lease != nil {
+		if refusal := lease.Revalidate(modelKey); refusal != nil {
+			s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, refusal.HTTPStatus, refusal.Reason)
+			writeJSON(w, refusal.HTTPStatus, map[string]any{"error": map[string]any{"type": refusal.Type, "message": refusal.Message}})
+			return
+		}
+	}
 	s.applyUpstreamHeaders(upReq, r, up, client, true, rootRelative)
 
 	resp, err := up.Client.Do(upReq)
@@ -853,7 +840,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	succeeded := !aborted && resp.StatusCode >= 200 && resp.StatusCode < 300
 	if lease != nil {
 		total := usage.Total()
-		if turn != nil {
+		if turn != nil || (client != nil && client.TokensPerDay > 0) {
 			total = completeUsage(usage)
 		}
 		lease.Settle(total, succeeded)
@@ -988,6 +975,7 @@ func (s *Server) applyUpstreamHeaders(upReq, incoming *http.Request, up *router.
 		outKey = up.APIKey
 	}
 
+	signedIdentity(upReq.Header, incoming, up, client)
 	if outKey != "" {
 		upReq.Header.Set("Authorization", "Bearer "+outKey)
 		if isGemini {
@@ -1283,14 +1271,22 @@ func clientLabel(c *policy.Client) string {
 }
 
 func extractDevice(r *http.Request, c *policy.Client) string {
+	if c != nil && c.Device != "" {
+		return c.Device
+	}
 	if c != nil && !c.AllowDeviceHeader {
 		return ""
 	}
-	raw := r.Header.Get("X-Conduit-Device")
-	if raw == "" {
-		raw = r.Header.Get("X-Switchboard-Device")
+	// Loom strips inbound legacy headers before setting its own attribution.
+	for _, name := range []string{"X-Switchboard-Device", "X-Conduit-Device"} {
+		if values := r.Header.Values(name); len(values) > 0 {
+			if len(values) != 1 {
+				return ""
+			}
+			return policy.SanitizeDevice(values[0])
+		}
 	}
-	return policy.SanitizeDevice(raw)
+	return ""
 }
 
 func extractThreadKey(r *http.Request, c *policy.Client) string {

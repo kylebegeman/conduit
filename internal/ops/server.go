@@ -3,6 +3,7 @@ package ops
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -35,6 +36,7 @@ const (
 
 // ServerOptions configures the control-plane HTTP API and embedded minimalist dashboard.
 type ServerOptions struct {
+	Reload    func(context.Context) error
 	Config    *config.FileConfig
 	Router    *router.Router
 	Policies  *policy.Manager
@@ -63,9 +65,11 @@ type Server struct {
 	allowedHosts map[string]struct{}
 	handler      http.Handler
 
-	demoMu       sync.Mutex
-	demoSettings *pool.PolicySettings
-	demoClients  *policy.MutablePoliciesFile
+	demoMu                               sync.Mutex
+	demoAnchor                           time.Time
+	demoPolicyVersion, demoClientVersion int
+	demoSettings                         *pool.PolicySettings
+	demoClients                          *policy.MutablePoliciesFile
 	// demoOverrides holds the manual routing rules set while running with --demo.
 	demoOverrides    []pool.Override
 	demoWatches      []pool.ModelWatch
@@ -104,18 +108,22 @@ func NewServer(opts ServerOptions) *Server {
 	}
 
 	s := &Server{
-		fc:           opts.Config,
-		router:       opts.Router,
-		policies:     opts.Policies,
-		cooldowns:    opts.Cooldowns,
-		telemetry:    opts.Telemetry,
-		pool:         opts.Pool,
-		ui:           opts.UI,
-		demo:         opts.Demo,
+		fc:                opts.Config,
+		router:            opts.Router,
+		policies:          opts.Policies,
+		cooldowns:         opts.Cooldowns,
+		telemetry:         opts.Telemetry,
+		pool:              opts.Pool,
+		ui:                opts.UI,
+		demo:              opts.Demo,
+		demoPolicyVersion: 1, demoClientVersion: 1,
 		nowFn:        nowFn,
 		csrfToken:    hex.EncodeToString(tokBytes),
 		serviceName:  svc,
 		allowedHosts: allowedHosts,
+	}
+	if s.demo {
+		s.demoAnchor = nowFn().Truncate(time.Second)
 	}
 	if s.pool != nil && s.telemetry != nil {
 		// A manual routing rule that ends by itself is written to the activity log.
@@ -140,6 +148,27 @@ func NewServer(opts ServerOptions) *Server {
 	mux := http.NewServeMux()
 	// Loom / T3 Code compatible operational API
 	mux.HandleFunc("GET /status", s.handleStatus)
+	if opts.Reload != nil {
+		mux.HandleFunc("POST /api/v1/reload", s.requireMutation(func(w http.ResponseWriter, r *http.Request) {
+			host, _, err := net.SplitHostPort(r.RemoteAddr)
+			forwarded := false
+			for h := range r.Header {
+				key := strings.ToLower(h)
+				if key == "forwarded" || strings.HasPrefix(key, "x-forwarded-") || key == "cf-connecting-ip" || key == "x-real-ip" {
+					forwarded = true
+				}
+			}
+			if err != nil || !net.ParseIP(host).IsLoopback() || forwarded {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "direct loopback access required"})
+				return
+			}
+			if err := opts.Reload(r.Context()); err != nil {
+				writeJSON(w, http.StatusConflict, map[string]any{"error": "reload refused. Check configuration and service logs. Listener, upstream and runtime changes require a restart."})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"reloaded": true})
+		}))
+	}
 	mux.HandleFunc("GET /api/v1/health", s.handleV1Health)
 	mux.HandleFunc("GET /api/v1/availability", s.handleV1Availability)
 	mux.HandleFunc("GET /api/v1/usage", s.handleV1Usage)
@@ -280,9 +309,11 @@ func (s *Server) requireMutation(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) demoFor(r *http.Request) DemoData {
 	now := s.nowFn()
 	scenario := strings.TrimSpace(r.URL.Query().Get("scenario"))
-	data := BuildDemoData(scenario, now)
+	data := BuildDemoData(scenario, s.demoAnchor)
 	s.demoMu.Lock()
 	defer s.demoMu.Unlock()
+	data.Pool.SettingsRevision = fmt.Sprintf("demo-policy-v%d", s.demoPolicyVersion)
+	data.ClientRev = fmt.Sprintf("demo-clients-v%d", s.demoClientVersion)
 	settingsChanged := false
 	if s.demoSettings != nil {
 		data.Pool.Settings = *s.demoSettings
@@ -290,6 +321,12 @@ func (s *Server) demoFor(r *http.Request) DemoData {
 	}
 	if s.demoClients != nil {
 		data.ClientPols = *s.demoClients
+		for i := range data.ClientSum {
+			c := &data.ClientSum[i]
+			if pol, ok := data.ClientPols.Clients[c.Name]; ok {
+				c.AllowedModels, c.Credits, c.MaxConcurrent, c.RequestsPerDay, c.TokensPerDay, c.MaxOutputTokens = pol.AllowedModels, pol.Credits, pol.MaxConcurrent, pol.RequestsPerDay, pol.TokensPerDay, pol.MaxOutputTokens
+			}
+		}
 	}
 	if len(s.demoDisplayNames) > 0 {
 		for i := range data.Pool.Accounts {
@@ -422,6 +459,10 @@ func (s *Server) handleV1Health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleV1Availability(w http.ResponseWriter, r *http.Request) {
+	if s.serviceName == "switchboard" {
+		s.compatPool(w, r, true)
+		return
+	}
 	now := s.nowFn()
 	if s.demo {
 		d := s.demoFor(r)
@@ -466,6 +507,10 @@ func (s *Server) handleV1Availability(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleV1Usage(w http.ResponseWriter, r *http.Request) {
+	if s.serviceName == "switchboard" {
+		s.compatPool(w, r, false)
+		return
+	}
 	now := s.nowFn()
 	if s.demo {
 		d := s.demoFor(r)
@@ -790,13 +835,19 @@ func (s *Server) handleLimitsHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.demo {
 		d := s.demoFor(r)
-		cutoff := s.nowFn().Add(-time.Duration(hours) * time.Hour).UnixMilli()
+		cutoff := s.demoAnchor.Add(-time.Duration(hours) * time.Hour).UnixMilli()
 		pts := []pool.HistoryPoint{}
-		for _, point := range d.HistoryByAcct[account] {
-			if point.At >= cutoff {
-				pts = append(pts, point)
+		for _, a := range d.Pool.Accounts {
+			if account != "" && a.Name != account {
+				continue
+			}
+			for _, point := range d.HistoryByAcct[a.Name] {
+				if point.At >= cutoff {
+					pts = append(pts, point)
+				}
 			}
 		}
+		sort.SliceStable(pts, func(i, j int) bool { return pts[i].At < pts[j].At })
 		writeJSONCompressed(w, r, http.StatusOK, map[string]any{"account": account, "hours": hours, "points": pts})
 		return
 	}
@@ -916,16 +967,28 @@ func (s *Server) handlePolicySave(w http.ResponseWriter, r *http.Request) {
 		Settings pool.PolicySettings `json:"settings"`
 		Revision string              `json:"revision"`
 	}
+	body.Settings = pool.DefaultPolicySettings()
+	body.Settings.CodexCreditModels = []string{}
 	if err := readJSONBody(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	if body.Revision == "" {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "a current revision is required"})
+		return
+	}
 	if s.demo {
 		s.demoMu.Lock()
-		cp := body.Settings
-		s.demoSettings = &cp
+		if body.Revision != fmt.Sprintf("demo-policy-v%d", s.demoPolicyVersion) {
+			s.demoMu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "revision conflict"})
+			return
+		}
+		s.demoPolicyVersion++
+		revision := fmt.Sprintf("demo-policy-v%d", s.demoPolicyVersion)
+		s.demoSettings = &body.Settings
 		s.demoMu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"settings": body.Settings, "revision": "demo-policy-updated"})
+		writeJSON(w, http.StatusOK, map[string]any{"settings": body.Settings, "revision": revision})
 		return
 	}
 	if s.pool == nil {
@@ -975,26 +1038,41 @@ func (s *Server) handleClientsGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleClientsSave(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Policies policy.MutablePoliciesFile `json:"policies"`
-		Revision string                     `json:"revision"`
+		Policies json.RawMessage `json:"policies"`
+		Revision string          `json:"revision"`
 	}
 	if err := readJSONBody(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	var candidate policy.MutablePoliciesFile
+	if err := policy.DecodePolicies(body.Policies, &candidate); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "complete client limits are required"})
+		return
+	}
+	if body.Revision == "" {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "a current revision is required"})
+		return
+	}
 	if s.demo {
 		s.demoMu.Lock()
-		cp := body.Policies
-		s.demoClients = &cp
+		if body.Revision != fmt.Sprintf("demo-clients-v%d", s.demoClientVersion) {
+			s.demoMu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "revision conflict"})
+			return
+		}
+		s.demoClientVersion++
+		revision := fmt.Sprintf("demo-clients-v%d", s.demoClientVersion)
+		s.demoClients = &candidate
 		s.demoMu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"policies": body.Policies, "revision": "demo-clients-updated"})
+		writeJSON(w, http.StatusOK, map[string]any{"policies": body.Policies, "revision": revision})
 		return
 	}
 	if s.policies == nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "client policy manager unavailable"})
 		return
 	}
-	newRev, err := s.policies.ApplyMutablePolicies(body.Policies, body.Revision)
+	newRev, err := s.policies.ApplyMutablePolicies(candidate, body.Revision)
 	if err != nil {
 		status := http.StatusBadRequest
 		if strings.Contains(err.Error(), "conflict") {

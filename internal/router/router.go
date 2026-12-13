@@ -10,6 +10,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
@@ -35,8 +36,7 @@ type Upstream struct {
 type Router struct {
 	upstreams   map[string]*Upstream
 	orderedName []string
-	routes      []config.RouteRule
-	defaultName string
+	table       atomic.Pointer[routeTable]
 }
 
 // New builds a Router from a FileConfig, resolving upstream secrets.
@@ -48,7 +48,6 @@ func New(ctx context.Context, fc *config.FileConfig, customClient *http.Client) 
 	}
 	r := &Router{
 		upstreams: make(map[string]*Upstream, len(fc.Upstreams)),
-		routes:    append([]config.RouteRule(nil), fc.Routes...),
 	}
 	names := make([]string, 0, len(fc.Upstreams))
 	for name := range fc.Upstreams {
@@ -95,14 +94,7 @@ func New(ctx context.Context, fc *config.FileConfig, customClient *http.Client) 
 		}
 	}
 
-	if _, ok := r.upstreams["default"]; ok {
-		r.defaultName = "default"
-	} else if len(r.routes) > 0 {
-		r.defaultName = r.routes[len(r.routes)-1].Upstream
-	} else if len(names) > 0 {
-		r.defaultName = names[0]
-	}
-
+	r.ReplaceRoutes(fc.Routes)
 	return r, nil
 }
 
@@ -174,9 +166,30 @@ func buildUpstreamClient(upstream *url.URL, timeouts config.TimeoutsConfig, cust
 	return &base
 }
 
+type routeTable struct {
+	rules    []config.RouteRule
+	fallback *Upstream
+}
+
+// ReplaceRoutes publishes validated rules for the existing immutable upstream set.
+func (r *Router) ReplaceRoutes(rules []config.RouteRule) {
+	t := &routeTable{rules: append([]config.RouteRule(nil), rules...), fallback: r.upstreams["default"]}
+	for i, rule := range rules {
+		t.rules[i].Match = append([]string(nil), rule.Match...)
+	}
+	if t.fallback == nil {
+		if len(rules) > 0 {
+			t.fallback = r.upstreams[rules[len(rules)-1].Upstream]
+		} else if len(r.orderedName) > 0 {
+			t.fallback = r.upstreams[r.orderedName[0]]
+		}
+	}
+	r.table.Store(t)
+}
+
 // Default returns the primary/default upstream.
 func (r *Router) Default() *Upstream {
-	return r.upstreams[r.defaultName]
+	return r.table.Load().fallback
 }
 
 // All returns all configured upstreams in deterministic name order.
@@ -198,7 +211,8 @@ func (r *Router) Get(name string) (*Upstream, bool) {
 // routing rules.
 func (r *Router) Resolve(model string) (*Upstream, error) {
 	trimmed := strings.TrimSpace(model)
-	for _, rule := range r.routes {
+	table := r.table.Load()
+	for _, rule := range table.rules {
 		for _, pattern := range rule.Match {
 			if MatchGlob(pattern, trimmed) {
 				if up, ok := r.upstreams[rule.Upstream]; ok {
@@ -207,7 +221,7 @@ func (r *Router) Resolve(model string) (*Upstream, error) {
 			}
 		}
 	}
-	if up := r.Default(); up != nil {
+	if up := table.fallback; up != nil {
 		return up, nil
 	}
 	return nil, fmt.Errorf("no upstream matches model %q", model)

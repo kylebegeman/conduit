@@ -790,11 +790,13 @@ func (c *Controller) UpdateSettings(candidate PolicySettings, expectedRevision s
 		return "", fmt.Errorf("settings revision conflict: expected %s, current %s", expectedRevision, c.settingsRev)
 	}
 	cloned := clonePolicySettings(candidate)
+	if err := c.persistSettingsLocked(cloned); err != nil {
+		return "", errors.New("unable to save pool settings")
+	}
 	c.settings = cloned
 	c.settingsRev = hashSettings(cloned)
 	c.snapshot.Settings = clonePolicySettings(cloned)
 	c.snapshot.SettingsRevision = c.settingsRev
-	c.persistSettingsLocked()
 	if c.embedded {
 		c.recomputeLocked(c.nowFn())
 	}
@@ -857,6 +859,7 @@ func (c *Controller) appendHistoryLocked(name string, prov Provider, u *Usage, n
 		Provider: prov,
 		At:       atMs,
 		Scoped:   u.Scoped,
+		Windows:  u.Windows,
 	}
 	if u.Session != nil || u.Weekly != nil || (u.Credits != nil && u.Credits.Balance != nil) {
 		var vals struct {
@@ -1185,11 +1188,11 @@ func (c *Controller) persistStateLocked() {
 }
 
 func writePoolAtomic(target string, data []byte) error {
-	tmpPath := target + ".tmp"
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(target), ".conduit-state-*")
 	if err != nil {
 		return err
 	}
+	tmpPath := f.Name()
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)

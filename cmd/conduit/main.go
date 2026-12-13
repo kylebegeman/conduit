@@ -72,6 +72,10 @@ func main() {
 		runAccounts(args[1:])
 	case "login":
 		runLogin(args[1:])
+	case "reload":
+		runReload(args[1:])
+	case "rotate-key":
+		runRotateKey(args[1:])
 	case "key":
 		runKey(args[1:])
 	case "snapshot":
@@ -103,7 +107,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Print(`Conduit — multi-subscription AI pool router, burn-order controller, gateway & dashboard.
+	fmt.Print(`Conduit, a multi-subscription AI pool router, burn-order controller, gateway & dashboard.
 
 Usage:
   conduit [serve] [flags]         Start the gateway, pool controller, and minimalist dashboard
@@ -131,6 +135,9 @@ Usage:
                                   List, label, or remove connected subscription accounts
   conduit login <claude|codex|antigravity|xai> [--name label]
                                   Start OAuth sign-in via CLIProxyAPI
+  conduit reload                 Reload client keys, permissions, budgets and model routes
+  conduit rotate-key <client> [--device name] [--apply]
+                                  Preview or rotate a client credential and reload
   conduit key <account> [--service conduit] [--copy]
                                   Read or copy a stored secret key (never passed on argv)
   conduit snapshot --output <file> Export an anonymized 0600 snapshot (refuses overwrite)
@@ -179,6 +186,9 @@ func runServe(args []string) {
 		if addr == "" {
 			addr = "127.0.0.1:8318"
 		}
+		if !(config.ControlListenerConfig{Addr: addr}).IsLoopback() {
+			fatalf("demo control address must be loopback")
+		}
 		overridesDir := filepath.Join(config.DefaultStateDir(), "ui")
 		uiMgr := ui.NewManager(overridesDir)
 		opsSrv := ops.NewServer(ops.ServerOptions{UI: uiMgr, Demo: true})
@@ -214,6 +224,7 @@ func runServe(args []string) {
 		}
 	}
 
+	var original config.FileConfig
 	var fc *config.FileConfig
 	if resolvedConfigPath != "" {
 		loaded, err := config.LoadFile(resolvedConfigPath)
@@ -222,6 +233,7 @@ func runServe(args []string) {
 			os.Exit(1)
 		}
 		fc = loaded
+		original = *loaded
 		if flagVisited(fs, "addr") {
 			fc.Listeners.Local.Addr = strings.TrimSpace(*addrFlag)
 		}
@@ -248,6 +260,9 @@ func runServe(args []string) {
 		fc = config.FromSimpleConfig(envCfg)
 		if strings.TrimSpace(*controlAddr) != "" {
 			fc.Listeners.Control.Addr = strings.TrimSpace(*controlAddr)
+			if !fc.Listeners.Control.IsLoopback() {
+				fatalf("use a protected control listener in YAML for remote access")
+			}
 			dash := true
 			fc.Listeners.Control.Dashboard = &dash
 		}
@@ -317,6 +332,7 @@ func runServe(args []string) {
 				continue
 			}
 			ps := pool.DefaultPolicySettings()
+			ps.CodexCreditModels = []string{}
 			if uc.PoolController.Interval.Duration >= 30*time.Second {
 				ps.IntervalSeconds = int(uc.PoolController.Interval.Duration.Seconds())
 			}
@@ -443,13 +459,35 @@ func runServe(args []string) {
 	}
 
 	// 3. Control plane API + minimalist embedded dashboard
-	if fc.Listeners.Control.Addr != "" {
+	var reload func(context.Context) error
+	if original.ConfigPath != "" {
+		reload = configReloader(original, polMgr, rtr, logger)
+		listenReload(ctx, reload)
+	}
+	uiByDir := make(map[string]*ui.Manager)
+	for i, c := range fc.Listeners.Controls() {
+		if c.Addr == "" {
+			continue
+		}
+		control := *c
+		localConfig := *fc
+		localConfig.Listeners.Control = control
+		var localReload func(context.Context) error
+		if i == 0 && control.IsLoopback() && control.CloudflareAccess == nil && !control.ReadOnly {
+			localReload = reload
+		}
+
 		var uiMgr *ui.Manager
-		if fc.Listeners.Control.DashboardEnabled() {
-			uiMgr = ui.NewManager(fc.Listeners.Control.UIOverridesDir)
+		if control.DashboardEnabled() {
+			uiMgr = uiByDir[control.UIOverridesDir]
+			if uiMgr == nil {
+				uiMgr = ui.NewManager(control.UIOverridesDir)
+				uiByDir[control.UIOverridesDir] = uiMgr
+			}
 		}
 		opsSrv := ops.NewServer(ops.ServerOptions{
-			Config:    fc,
+			Config:    &localConfig,
+			Reload:    localReload,
 			Router:    rtr,
 			Policies:  polMgr,
 			Cooldowns: cdTracker,
@@ -457,21 +495,13 @@ func runServe(args []string) {
 			Pool:      poolCtrl,
 			UI:        uiMgr,
 		})
-		var ctrlHandler http.Handler = opsSrv
-		if cf := fc.Listeners.Control.CloudflareAccess; cf != nil {
-			cfMiddleware, err := ingress.NewCloudflareAccess(ingress.CloudflareAccessConfig{
-				TeamOrigin:      cf.TeamOrigin,
-				Audience:        cf.Audience,
-				AllowedSubjects: cf.AllowedSubjects,
-			})
-			if err != nil {
-				logger.Error("cloudflare access init failed", "err", err)
-				os.Exit(1)
-			}
-			ctrlHandler = cfMiddleware.Wrap(ctrlHandler)
+		ctrlHandler, err := ingress.ProtectControl(ctx, control, opsSrv)
+		if err != nil {
+			logger.Error("control access initialization failed", "err", err)
+			os.Exit(1)
 		}
 		var tlsReloader *ingress.CertReloader
-		if tlsCfg := fc.Listeners.Control.TLS; tlsCfg != nil {
+		if tlsCfg := control.TLS; tlsCfg != nil {
 			reloader, err := ingress.NewCertReloader(tlsCfg.CertFile, tlsCfg.KeyFile, tlsCfg.TLSJSONFile, nil)
 			if err != nil {
 				logger.Error("control TLS init failed", "err", err)
@@ -479,7 +509,7 @@ func runServe(args []string) {
 			}
 			tlsReloader = reloader
 		}
-		ctrlHTTP := &http.Server{Addr: fc.Listeners.Control.Addr, Handler: ctrlHandler, ReadHeaderTimeout: 15 * time.Second}
+		ctrlHTTP := &http.Server{Addr: control.Addr, Handler: ctrlHandler, ReadHeaderTimeout: 15 * time.Second}
 		if tlsReloader != nil {
 			ctrlHTTP.TLSConfig = tlsReloader.TLSConfig()
 		}
@@ -490,10 +520,10 @@ func runServe(args []string) {
 				scheme = "https"
 			}
 			logger.Info("conduit dashboard & control API listening",
-				"url", scheme+"://"+fc.Listeners.Control.Addr,
-				"dashboard", fc.Listeners.Control.DashboardEnabled(),
+				"url", scheme+"://"+control.Addr,
+				"dashboard", control.DashboardEnabled(),
 				"tls", tlsReloader != nil,
-				"cloudflare_access", fc.Listeners.Control.CloudflareAccess != nil,
+				"cloudflare_access", control.CloudflareAccess != nil,
 			)
 			var err error
 			if tlsReloader != nil {
@@ -630,7 +660,7 @@ state_dir: %q
 listeners:
   local:
     addr: "127.0.0.1:8317"
-    default_client: "personal"
+    require_auth: true
     max_body_bytes: 33554432
     cors:
       allowed_origins:
@@ -653,7 +683,7 @@ upstreams:
     pool_controller:
       enabled: true
       interval: 180s
-      credit_models: ["gpt-6-luna"]
+      credit_models: []
       claude_require_extra_usage_disabled: true
       reset_window_alerts: true
       reset_window_lead_minutes: 120
@@ -794,6 +824,14 @@ func runDoctor(args []string) {
 					add("secret:client:"+name, "error", fmt.Sprintf("Could not resolve client %q key", name), "Provision key in OS secret store")
 				} else {
 					add("secret:client:"+name, "ok", fmt.Sprintf("Resolved client %q key", name), "")
+				}
+			}
+			for device, ref := range cl.DeviceKeys {
+				label := "secret:device:" + name + ":" + device
+				if secret, err := secrets.Resolve(ctx, ref); err != nil || secret == "" {
+					add(label, "error", "Device key unavailable", "Provision the device key")
+				} else {
+					add(label, "ok", "Resolved device key", "")
 				}
 			}
 			if cl.UpstreamKey != "" {
@@ -1010,10 +1048,36 @@ func resolveCLIGatewayToken() string {
 		return env
 	}
 	ctx := context.Background()
-	if token, err := secrets.Resolve(ctx, "store:conduit/client-api-key"); err == nil && token != "" {
+	fc, err := config.LoadFile(config.DefaultConfigPath())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	ref := "store:conduit/client-api-key"
+	if fc != nil {
+		name := os.Getenv("CONDUIT_CLIENT")
+		if name == "" {
+			name = fc.Listeners.Local.DefaultClient
+		}
+		if name == "" {
+			name = "personal"
+		}
+		c, ok := fc.Clients[name]
+		if !ok {
+			return ""
+		}
+		ref = c.Key
+		if device := os.Getenv("CONDUIT_DEVICE"); device != "" {
+			ref = c.DeviceKeys[device]
+			if ref == "" {
+				return ""
+			}
+		}
+	}
+	if token, err := secrets.Resolve(ctx, ref); err == nil && token != "" {
 		return token
 	}
-	if token, err := secrets.Resolve(ctx, "store:switchboard/client-api-key"); err == nil && token != "" {
+	if fc != nil && fc.Compat.SwitchboardKeyFallback && ref == "store:conduit/client-api-key" {
+		token, _ := secrets.Resolve(ctx, "store:switchboard/client-api-key")
 		return token
 	}
 	return ""
@@ -1050,12 +1114,7 @@ func runRoutedCLI(args []string) {
 		baseURL = strings.TrimRight(env, "/")
 	}
 
-	ctx := context.Background()
-	token, _ := secrets.Resolve(ctx, "store:conduit/client-api-key")
-	if token == "" {
-		token, _ = secrets.Resolve(ctx, "store:switchboard/client-api-key")
-	}
-
+	token := resolveCLIGatewayToken()
 	switch target {
 	case "claude":
 		bin, err := exec.LookPath("claude")

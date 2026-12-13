@@ -32,7 +32,7 @@ func (s *Server) handleV1ServiceTier(w http.ResponseWriter, r *http.Request) {
 
 	if s.demo {
 		var dec *telemetry.ServiceTierDecision
-		if session == "demo" {
+		if session == "demo" && s.serviceName != "switchboard" {
 			obs := "priority"
 			dec = &telemetry.ServiceTierDecision{
 				Model:          "gpt-5.4",
@@ -54,7 +54,11 @@ func (s *Server) handleV1ServiceTier(w http.ResponseWriter, r *http.Request) {
 
 	var dec *telemetry.ServiceTierDecision
 	if s.telemetry != nil && session != "" {
-		dec = s.telemetry.LookupServiceTier(session, sinceMs)
+		if s.serviceName == "switchboard" {
+			dec = s.telemetry.LookupLoomTier(session, sinceMs)
+		} else {
+			dec = s.telemetry.LookupServiceTier(session, sinceMs)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":     1,

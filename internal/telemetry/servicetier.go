@@ -86,6 +86,15 @@ func (s *Store) RecordServiceTier(sessionID string, dec ServiceTierDecision) {
 // LookupServiceTier returns the most recent service_tier decision for sessionID
 // recorded at or after sinceMs (epoch ms), or nil if none exists.
 func (s *Store) LookupServiceTier(sessionID string, sinceMs int64) *ServiceTierDecision {
+	return s.lookupTier(sessionID, sinceMs, false)
+}
+
+// LookupLoomTier reports only decisions understood by the legacy hub.
+func (s *Store) LookupLoomTier(sessionID string, sinceMs int64) *ServiceTierDecision {
+	return s.lookupTier(sessionID, sinceMs, true)
+}
+
+func (s *Store) lookupTier(sessionID string, sinceMs int64, compat bool) *ServiceTierDecision {
 	hash := HashSessionID(sessionID)
 	if hash == "" {
 		return nil
@@ -101,6 +110,19 @@ func (s *Store) LookupServiceTier(sessionID string, sinceMs int64) *ServiceTierD
 		d := s.serviceTiers[idx]
 		if d.SessionHash == hash && d.At >= sinceMs {
 			cp := d
+			if compat {
+				if d.Requested != "ultrafast" || (d.Effective != "ultrafast" && d.Effective != "priority") {
+					continue
+				}
+				if cp.Observed != nil {
+					switch *cp.Observed {
+					case "default", "priority", "ultrafast", "flex", "scale":
+					default:
+						cp.Observed = nil
+						cp.MetadataStatus = "unobserved"
+					}
+				}
+			}
 			return &cp
 		}
 	}

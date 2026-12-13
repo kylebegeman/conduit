@@ -197,15 +197,16 @@ type PoolSnapshot struct {
 
 // HistoryPoint records one fresh successful usage observation for 7-day timeline/capacity views.
 type HistoryPoint struct {
-	Account     string        `json:"account"`
-	Provider    Provider      `json:"provider"`
-	At          int64         `json:"at"` // epoch ms
-	SessionUsed *float64      `json:"sessionUsed,omitempty"`
-	SessionRst  *int64        `json:"sessionResetsAt,omitempty"`
-	WeeklyUsed  *float64      `json:"weeklyUsed,omitempty"`
-	WeeklyRst   *int64        `json:"weeklyResetsAt,omitempty"`
-	CreditBal   *float64      `json:"creditBalance,omitempty"`
-	Scoped      []ScopedLimit `json:"scoped,omitempty"`
+	Windows     []SubscriptionWindow `json:"windows,omitempty"`
+	Account     string               `json:"account"`
+	Provider    Provider             `json:"provider"`
+	At          int64                `json:"at"` // epoch ms
+	SessionUsed *float64             `json:"sessionUsed,omitempty"`
+	SessionRst  *int64               `json:"sessionResetsAt,omitempty"`
+	WeeklyUsed  *float64             `json:"weeklyUsed,omitempty"`
+	WeeklyRst   *int64               `json:"weeklyResetsAt,omitempty"`
+	CreditBal   *float64             `json:"creditBalance,omitempty"`
+	Scoped      []ScopedLimit        `json:"scoped,omitempty"`
 }
 
 // ModelAccountDecision explains one account's eligibility for a specific model.
