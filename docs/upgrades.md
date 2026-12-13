@@ -1,0 +1,64 @@
+# Local upgrades and rollback
+
+Use this procedure for a user-owned Conduit installation on macOS or Linux. Both commands replace one existing executable. You control when traffic stops and when the process restarts. No release lookup, download, service changes, or provider requests are part of the replacement.
+
+## Prepare
+
+1. Keep a trusted copy of a Conduit CLI with the `upgrade`, `rollback`, and `service stop` commands. Keep it separate from the target so you can recover even if the new build fails to start.
+2. Check release notes for configuration and state compatibility. Securely back up your configuration, state, credentials, and any separate account directory while Conduit is stopped. Binary rollback leaves those files alone.
+3. Get the build for the same OS and architecture as your CLI. Obtain its **binary SHA-256** from a trusted source. A digest computed from an unverified download gives no assurance about its origin.
+4. Use absolute paths without symlinks or `..` components. Both files must be regular, owner-executable, single-link Conduit binaries with no special mode bits or group or other write access. You must own the target and its directory. The directory must also disallow group and other writes. Use a trusted local filesystem with directory locking and atomic exchange support. For package-managed installations, use the package manager.
+
+The release workflow publishes `checksums.txt` for **archives**. Authenticate the checksum list or obtain the expected archive digest independently. Compare it with `shasum -a 256 /path/to/archive.tar.gz` on macOS or `sha256sum /path/to/archive.tar.gz` on Linux. Only after the archive matches, extract it into a new private directory. Use the same hash command on the extracted `conduit` file and supply its 64 hex digits to `--sha256`. Keep the trusted digest separate from the binary.
+
+## Stop and upgrade
+
+Set the paths below to your actual files. For a login service, check the definition shown by `service status` and confirm its executable path matches the target. Stop sending requests and wait for `gateway.activeRequests` in `status --json` to reach zero.
+
+```sh
+tool="$HOME/recovery/conduit"
+target="$HOME/bin/conduit"
+candidate="$HOME/releases/new/conduit"
+"$tool" service status
+"$tool" service stop
+"$tool" service status
+```
+
+Expect `installed=true running=false`. Stop unloads the LaunchAgent on macOS or stops the systemd user unit on Linux. The definition remains enabled for login. For a foreground process, use Ctrl+C and wait for it to exit instead of using the service commands. A running process can continue using the old executable after a file swap.
+
+With `NEW_SHA256` set to the trusted binary digest, run
+
+```sh
+"$tool" upgrade --from "$candidate" --target "$target" --sha256 "$NEW_SHA256"
+```
+
+You can also pass `--current-sha256 "$OLD_SHA256"` to require a specific installed build. Save the reported backup path, backup SHA-256, and installed SHA-256 securely. Compare the backup digest with the known-good installation digest before relying on it for recovery.
+
+Conduit verifies the input and staged bytes, checks Go package and platform metadata, then runs only the staged `version` command with a temporary home, empty state, and a ten-second timeout. This executes code with your privileges. The temporary environment is **not a sandbox**. The command checks for changes before swapping files and verifies both files afterward. The old executable becomes a uniquely named `conduit.backup-*` sibling. Keep other installers and writers out of the directory during this operation.
+
+## Restart and verify
+
+For a login service, run the following commands. For a foreground installation, start the target with its original arguments, environment, and configuration in place of the two service commands.
+
+```sh
+"$target" version
+"$tool" service restart
+"$tool" service status
+curl --fail --silent --show-error --max-time 5 http://127.0.0.1:8317/healthz
+"$tool" status --json --control http://127.0.0.1:8318
+```
+
+Use your configured addresses if they differ. Check for `running=true`, gateway `ok=true`, the expected version on both endpoints, `gateway.draining=false` and the expected pool health. The status command reads `/api/v1/health` on the control API. A successful HTTP response alone does not establish readiness. Keep traffic paused if checks fail. Review `"$tool" service logs 100` or the foreground logs.
+
+## Restore the previous binary
+
+Drain and stop the new process as above. Use the saved backup path and both recorded digests. `--current-sha256` is required to guard against rolling back a different installation.
+
+```sh
+"$tool" rollback --backup "$BACKUP" --target "$target" \
+  --sha256 "$BACKUP_SHA256" --current-sha256 "$NEW_SHA256"
+```
+
+Rollback applies the same verification and smoke check. It keeps the supplied backup intact and saves the displaced build under a fresh name. Confirm the restored version, repeat the restart and health checks, then resume traffic.
+
+If an exchange fails verification, or if the process was interrupted, keep the service stopped. Compare the actual target and sibling digests against trusted records before proceeding. A partially staged file may have a backup-style name. Do not infer its contents from the filename or bypass a checksum failure.
