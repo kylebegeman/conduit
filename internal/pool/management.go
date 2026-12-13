@@ -197,7 +197,7 @@ func (m *ManagementClient) Credentials(ctx context.Context) ([]Credential, error
 		if !IsValidProvider(f.Provider) {
 			continue
 		}
-		if strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.AuthIndex) == "" || names[f.Name] || indexes[f.AuthIndex] {
+		if !validCredentialName(f.Name) || strings.TrimSpace(f.AuthIndex) == "" || names[f.Name] || indexes[f.AuthIndex] {
 			return nil, errors.New("missing or ambiguous credential identity")
 		}
 		names[f.Name], indexes[f.AuthIndex] = true, true
@@ -243,6 +243,9 @@ func (m *ManagementClient) Credentials(ctx context.Context) ([]Credential, error
 
 // Models fetches the model IDs currently exposed by one credential.
 func (m *ManagementClient) Models(ctx context.Context, name string) ([]string, error) {
+	if !validCredentialName(name) {
+		return nil, errors.New("invalid credential name")
+	}
 	raw, err := m.doJSON(ctx, http.MethodGet, "/credentials/models?name="+url.QueryEscape(name), nil)
 	if err != nil {
 		return nil, err
@@ -267,6 +270,9 @@ func (m *ManagementClient) Models(ctx context.Context, name string) ([]string, e
 
 // Patch updates priority, excluded_models, or websockets on a credential.
 func (m *ManagementClient) Patch(ctx context.Context, patch CredentialPatch) error {
+	if !validCredentialName(patch.Name) {
+		return errors.New("invalid credential name")
+	}
 	_, err := m.doJSON(ctx, http.MethodPatch, "/credentials/fields", patch)
 	return err
 }

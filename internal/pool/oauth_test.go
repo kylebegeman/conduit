@@ -357,3 +357,23 @@ func TestOAuthAuthIDCannotChangeDuringAdoption(t *testing.T) {
 		t.Fatal("switched identities during a sign-in")
 	}
 }
+
+func TestManagementRequiresConsistentCredentialNames(t *testing.T) {
+	for _, name := range []string{" group.json", "subdir/profile.json", "profile\u0085.json"} {
+		m := oauthClient(t, func(r *http.Request) string {
+			if r.URL.Path != "/credentials" {
+				t.Error("sent invalid account identity to management")
+			}
+			return fmt.Sprintf(`{"files":[{"name":%q,"auth_index":"1","provider":"claude"}]}`, name)
+		})
+		if _, err := m.Credentials(t.Context()); err == nil {
+			t.Error("accepted unusable credential name")
+		}
+		if _, err := m.Models(t.Context(), name); err == nil {
+			t.Error("accepted invalid catalog identity")
+		}
+		if err := m.Patch(t.Context(), CredentialPatch{Name: name}); err == nil {
+			t.Error("accepted invalid patch identity")
+		}
+	}
+}
