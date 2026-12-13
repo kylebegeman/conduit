@@ -34,6 +34,7 @@ func writeHTTPFailure(w http.ResponseWriter, status int, headers http.Header, ro
 // Only these machine-readable causes have public wording. Do not classify
 // errors by searching provider messages, tool arguments or model output.
 const missingPrevious = "previous_response_not_found"
+const poolStarting = "pool_starting"
 
 func specificFailure(status int, code string) string {
 	switch status {
@@ -140,7 +141,9 @@ func publicErrorFor(status, retry int, route, code string) map[string]any {
 			c.kind = "invalid_request_error"
 		}
 	}
-	if retry > 0 {
+	if status == http.StatusServiceUnavailable && code == poolStarting {
+		c.code, c.message = poolStarting, "The gateway is waiting for its initial account check. Try again shortly."
+	} else if retry > 0 {
 		c.message = fmt.Sprintf("The model is temporarily unavailable. Retry after %ds.", retry)
 		if claudeRoute(route) {
 			// Older clients parse seconds, newer clients parse a Go duration.

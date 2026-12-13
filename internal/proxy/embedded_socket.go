@@ -121,8 +121,27 @@ func (c *conversation) closeNative() {
 }
 
 func (c *conversation) fail(ctx context.Context, status int, code string) bool {
-	data, _ := json.Marshal(map[string]any{"type": "error", "status": status, "error": map[string]string{"type": code, "message": http.StatusText(status) + ". Start a new turn with a complete conversation."}})
+	detail := map[string]any{"type": code, "message": http.StatusText(status) + ". Start a new turn with a complete conversation."}
+	if code == poolStarting {
+		detail = publicErrorFor(status, 1, "responses", code)
+	}
+	data, _ := json.Marshal(map[string]any{"type": "error", "status": status, "error": detail})
 	_ = c.local.Write(ctx, websocket.MessageText, data)
+	return false
+}
+
+type responseInterrupt struct {
+	Type string `json:"type"`
+	ID   string `json:"response_id,omitempty"`
+}
+
+func (i *responseInterrupt) valid(frame []byte, activeID string) bool {
+	return json.Unmarshal(frame, i) == nil && i.Type == "response.interrupt" && (i.ID == "" || i.ID == activeID)
+}
+
+func (c *conversation) interrupted(activeID string) bool {
+	_ = c.local.Write(c.request.Context(), websocket.MessageText, []byte(fmt.Sprintf(`{"type":"response.interrupt.accepted","response_id":%q}`, activeID)))
+	_ = c.local.Write(c.request.Context(), websocket.MessageText, []byte(fmt.Sprintf(`{"type":"response.incomplete","response":{"id":%q,"status":"incomplete","incomplete_details":{"reason":"interrupted"},"output":[]}}`, activeID)))
 	return false
 }
 
@@ -200,6 +219,29 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	}
 	if up, err := s.router.Resolve(model); err != nil || up != c.up {
 		return refuse(403, "route_changed", "policy")
+	}
+	ready := s.pool.WaitForInitialCheck(ctx)
+	if ctx.Err() != nil {
+		return false
+	}
+	// An interrupt may have arrived while the first collection was running.
+	// Honor it before reserving a turn or sending anything to the provider.
+	select {
+	case next := <-c.incoming:
+		var interrupt responseInterrupt
+		if !interrupt.valid(next, "") {
+			return refuse(409, "turn_in_progress", "policy")
+		}
+		rec.Device, rec.ThreadKey = extractDevice(c.request, c.client), extractThreadKey(c.request, c.client)
+		rec.Model, rec.Status, rec.Reason, rec.ErrorCode = model, "aborted", "aborted", "interrupted"
+		rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
+		s.recordTelemetry(rec)
+		return c.interrupted("")
+	default:
+	}
+	if !ready {
+		rec.ErrorCode = poolStarting
+		return refuse(503, poolStarting, "maintenance")
 	}
 	if blocked, _ := s.creditPreserveBlocked(c.client, model, c.up); blocked {
 		return refuse(429, "credits_preserve", "policy")
@@ -304,11 +346,8 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			return false
 		case next := <-c.incoming:
 			canRecover = false
-			var interrupt struct {
-				Type string `json:"type"`
-				ID   string `json:"response_id,omitempty"`
-			}
-			if json.Unmarshal(next, &interrupt) != nil || interrupt.Type != "response.interrupt" || (interrupt.ID != "" && interrupt.ID != activeID) {
+			var interrupt responseInterrupt
+			if !interrupt.valid(next, activeID) {
 				return c.fail(ctx, 409, "turn_in_progress")
 			}
 			if !useHTTP {
@@ -321,9 +360,7 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 				continue
 			}
 			cancel()
-			_ = c.local.Write(c.request.Context(), websocket.MessageText, []byte(fmt.Sprintf(`{"type":"response.interrupt.accepted","response_id":%q}`, activeID)))
-			_ = c.local.Write(c.request.Context(), websocket.MessageText, []byte(fmt.Sprintf(`{"type":"response.incomplete","response":{"id":%q,"status":"incomplete","incomplete_details":{"reason":"interrupted"},"output":[]}}`, activeID)))
-			return false
+			return c.interrupted(activeID)
 		case frame, ok := <-events:
 			if !ok {
 				return c.lost(ctx, &rec, !useHTTP)

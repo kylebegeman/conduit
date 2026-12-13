@@ -2,10 +2,83 @@ package pool
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestEmbeddedInitialCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := quotaNow
+		cred := `{"name":"test","provider":"codex","auth_index":"test-index"}`
+		c := quotaController(t, &now, &cred, []string{"gpt-test"}, func(quotaRequest) string {
+			now = now.Add(2 * time.Second)
+			return `{"status_code":200,"body":{"rate_limit":{"allowed":true,"primary_window":{"used_percent":10,"limit_window_seconds":18000}}}}`
+		})
+		eligible := func() bool {
+			_, _, ok := c.Dispatch("test", "test-index", "codex", "gpt-test", true, now)
+			return ok
+		}
+		start := time.Now()
+		if c.WaitForInitialCheck(t.Context()) || time.Since(start) != 5*time.Second || eligible() {
+			t.Fatal("initial wait must be bounded and cannot authorize dispatch")
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wait := func(ctx context.Context) <-chan bool {
+			done := make(chan bool, 1)
+			go func() { done <- c.WaitForInitialCheck(ctx) }()
+			return done
+		}
+		left, staying := wait(ctx), wait(t.Context())
+		synctest.Wait()
+		cancel()
+		if <-left || len(staying) != 0 || eligible() {
+			t.Fatal("cancellation must only release its own waiter")
+		}
+		quotaPass(t, c, true)
+		if !<-staying || !eligible() || c.WaitForInitialCheck(ctx) {
+			t.Fatal("only live requests should proceed after publication")
+		}
+		h := c.Snapshot().Health
+		if h.LastAttemptAt != quotaNow.Format(time.RFC3339) || h.LastCompletedAt != now.Format(time.RFC3339) || h.LastSuccessAt != h.LastCompletedAt {
+			t.Fatalf("incorrect collection times: %+v", h)
+		}
+		quotaPass(t, c, true)
+		if !c.WaitForInitialCheck(t.Context()) || time.Since(start) != 5*time.Second {
+			t.Fatal("later collections should not repeat the initial wait")
+		}
+	})
+}
+
+func TestEmbeddedInitialCheckFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := quotaNow
+		const cred = `{"name":"test","provider":"codex","auth_index":"test-index"}`
+		credentials := cred + "," + cred
+		c := quotaController(t, &now, &credentials, []string{"gpt-test"}, func(quotaRequest) string {
+			return `{"status_code":429}`
+		})
+		start := time.Now()
+		done := make(chan bool, 1)
+		go func() { done <- c.WaitForInitialCheck(t.Context()) }()
+		synctest.Wait()
+		if err := c.RunPass(t.Context(), true); err == nil || <-done || c.WaitForInitialCheck(t.Context()) || !time.Now().Equal(start) {
+			t.Fatal("failed collection must release callers immediately without admission")
+		}
+		credentials = cred
+		quotaPass(t, c, true)
+		if !c.WaitForInitialCheck(t.Context()) {
+			t.Fatal("a later successful collection should end startup")
+		}
+		if _, _, ok := c.Dispatch("test", "test-index", "codex", "gpt-test", false, now); ok {
+			t.Fatal("startup must not override an account backoff")
+		}
+	})
+}
 
 func TestDispatchRequiresCurrentReading(t *testing.T) {
 	now := time.Now()

@@ -672,6 +672,18 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 			return
 		}
 		requestedTier = turn.Tier
+		if !s.pool.WaitForInitialCheck(r.Context()) {
+			if r.Context().Err() == nil {
+				s.recordTelemetry(telemetry.RequestRecord{
+					StartedAt: start.UTC().Format(time.RFC3339), CompletedAt: time.Now().UTC().Format(time.RFC3339),
+					LatencyMs: time.Since(start).Milliseconds(), Client: clientName, Device: device, ThreadKey: threadKey,
+					Method: r.Method, Route: registeredRouteLabel(r), Transport: "http", Model: modelKey,
+					Status: "refused", HTTPStatus: 503, Reason: "maintenance", ErrorCode: poolStarting,
+				})
+				writeHTTPFailure(w, 503, http.Header{"Retry-After": {"1"}}, routeName, poolStarting)
+			}
+			return
+		}
 	}
 
 	// Enforce active cooldown immediately without hammering upstream or falling

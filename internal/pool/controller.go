@@ -73,6 +73,9 @@ type Controller struct {
 	lastRefreshReq time.Time
 	inFlight       bool
 	embedded       bool
+	initialCheck   chan struct{} // Set before serving. Closed after the first embedded collection attempt.
+	initialOnce    sync.Once
+	initialReady   atomic.Bool     // Only a published snapshot ends startup, even if the first attempt failed.
 	invalidated    map[string]bool // true for removal, false for replacement
 	forceRefresh   bool
 	wakeCh         chan struct{}
@@ -331,6 +334,9 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		c.mu.Lock()
 		c.inFlight = false
 		c.snapshot.Health.InFlight = false
+		if c.initialCheck != nil {
+			c.initialOnce.Do(func() { close(c.initialCheck) })
+		}
 		c.mu.Unlock()
 	}()
 
@@ -340,7 +346,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		return ctx.Err()
 	}
 	if err != nil {
-		c.recordPassFailure(now, err)
+		c.recordPassFailure(c.nowFn(), err)
 		return err
 	}
 
@@ -641,7 +647,9 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			delete(c.runtime, name)
 		}
 	}
+	completedAt := c.nowFn()
 	nowISO := now.UTC().Format(time.RFC3339)
+	completedISO := completedAt.UTC().Format(time.RFC3339)
 	settingsChangedMidPass := c.settingsRev != settingsRev
 	c.snapshot = PoolSnapshot{
 		Version:          1,
@@ -653,8 +661,8 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			Enabled:             true,
 			InFlight:            false,
 			LastAttemptAt:       nowISO,
-			LastCompletedAt:     nowISO,
-			LastSuccessAt:       nowISO,
+			LastCompletedAt:     completedISO,
+			LastSuccessAt:       completedISO,
 			ConsecutiveFailures: 0,
 			Stale:               false,
 		},
@@ -675,8 +683,10 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	for i := range statuses {
 		statuses[i].DisplayName = c.metadata.DisplayNames[statuses[i].Name]
 	}
-	completedAt := c.nowFn()
 	c.recomputeLocked(completedAt)
+	if embedded {
+		c.initialReady.Store(true)
+	}
 	statuses = c.snapshot.Accounts
 	c.persistStateLocked()
 	c.persistRuntimeLocked()

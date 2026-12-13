@@ -15,10 +15,114 @@ import (
 	"github.com/coder/websocket"
 	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/replay"
 	"github.com/kylebegeman/conduit/internal/router"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
+
+func TestEmbeddedStartupUnavailableBeforeAdmission(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v8/management/credentials" {
+			t.Errorf("unexpected dispatch during startup: %s", r.URL.Path)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer up.Close()
+	ctrl := pool.NewController(pool.NewManagementClient(up.URL, "fixture", up.Client()), pool.DefaultPolicySettings(), "", false, nil, nil)
+	ctrl.EnableEmbeddedDispatch()
+	if err := ctrl.RunPass(t.Context(), true); err == nil {
+		t.Fatal("expected a failed initial account check")
+	}
+	fc := &config.FileConfig{
+		StateDir:  t.TempDir(),
+		Upstreams: map[string]config.UpstreamConfig{"pool": {Kind: "cliproxyapi", URL: up.URL}},
+		Clients:   map[string]config.ClientConfig{"app": {Key: "synthetic", AllowWebSockets: true, TokensPerDay: 100_000}},
+	}
+	fc.ApplyDefaults()
+	rt, err := router.New(t.Context(), fc, up.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Default().Embedded = true
+	pm, err := policy.NewManager(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	traffic := telemetry.NewStore("")
+	gw, err := NewGateway(GatewayOptions{Config: fc, Router: rt, Policies: pm, Pool: ctrl, Telemetry: traffic, RequireAuth: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	const body = `{"model":"test","type":"response.create","input":[]}`
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer synthetic")
+	w := httptest.NewRecorder()
+	gw.ServeHTTP(w, req)
+	if w.Code != 503 || w.Header().Get("Retry-After") != "1" || !strings.Contains(w.Body.String(), `"code":"pool_starting"`) {
+		t.Fatalf("unexpected startup response: %d %s", w.Code, w.Body.String())
+	}
+	front := httptest.NewServer(gw)
+	defer front.Close()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(front.URL, "http")+"/v1/responses", &websocket.DialOptions{HTTPHeader: req.Header.Clone()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	if err := ws.Write(ctx, websocket.MessageText, []byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err := ws.Read(ctx)
+	if err != nil || !bytes.Contains(data, []byte(`"status":503`)) || !bytes.Contains(data, []byte(`"code":"pool_starting"`)) || bytes.Contains(data, []byte("complete conversation")) {
+		t.Fatalf("unexpected startup event: %s %v", data, err)
+	}
+	_, _, ledger := pm.Snapshot()
+	if c := ledger.Clients["app"]; c.Requests != 0 || c.Active != 0 || c.Tokens != 0 || c.ReservedTokens != 0 {
+		t.Fatalf("startup charged a client: %+v", c)
+	}
+	records := traffic.Records()
+	if len(records) != 2 {
+		t.Fatalf("got %d records, want two", len(records))
+	}
+	for _, r := range records {
+		if r.Status != "refused" || r.HTTPStatus != 503 || r.ErrorCode != poolStarting || r.Attempts != 0 {
+			t.Fatalf("unexpected startup record: %+v", r)
+		}
+	}
+
+	// Supply the control frame directly to avoid racing the socket reader.
+	// An interrupt already waiting at admission takes priority over a retry.
+	interrupt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		client, _ := pm.Authenticate("synthetic")
+		c := conversation{gateway: gw, request: r, client: client, up: rt.Default(), local: conn, incoming: make(chan []byte, 1)}
+		c.incoming <- []byte(`{"type":"response.interrupt"}`)
+		c.process(r.Context(), []byte(body), nil)
+	}))
+	defer interrupt.Close()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(interrupt.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	for _, want := range []string{"response.interrupt.accepted", "response.incomplete"} {
+		_, msg, err := conn.Read(ctx)
+		if err != nil || !bytes.Contains(msg, []byte(want)) {
+			t.Fatalf("expected %s: %s %v", want, msg, err)
+		}
+	}
+	_, _, ledger = pm.Snapshot()
+	if r := traffic.Records()[0]; r.Status != "aborted" || r.Attempts != 0 || ledger.Clients["app"].Requests != 0 {
+		t.Fatalf("pending interrupt reached admission: %+v", r)
+	}
+}
 
 func TestEmbeddedBillingAndProvider(t *testing.T) {
 	client := &policy.Client{ProviderPins: map[string]string{"*": "codex/"}, Credits: "preserve"}

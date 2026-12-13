@@ -1,6 +1,33 @@
 package pool
 
-import "time"
+import (
+	"context"
+	"time"
+)
+
+// WaitForInitialCheck holds admission briefly while the embedded pool starts.
+// A failed first attempt releases waiters without charging them. Once a pass
+// publishes, Dispatch enforces fresh evidence without waiting for refreshes.
+func (c *Controller) WaitForInitialCheck(ctx context.Context) bool {
+	if c == nil || c.initialCheck == nil {
+		return true
+	}
+	select {
+	case <-c.initialCheck:
+		return c.initialReady.Load() && ctx.Err() == nil
+	default:
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-c.initialCheck:
+		return c.initialReady.Load() && ctx.Err() == nil
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return false
+	}
+}
 
 // Dispatch checks the runtime credential against the last published pool
 // decision. SDK indexes identify file locations, not token generations.
@@ -35,6 +62,9 @@ func (c *Controller) EnableEmbeddedDispatch() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.embedded = true
+	if c.mgmt != nil && c.initialCheck == nil {
+		c.initialCheck = make(chan struct{})
+	}
 	// Startup revokes cached authorization, not a provider's backoff or
 	// the operator's recheck deadline. Only a new login resets those.
 	for _, rt := range c.runtime {
