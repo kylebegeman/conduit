@@ -168,6 +168,8 @@ func TestOAuthDoesNotTrustCandidateOrAmbiguousCredentials(t *testing.T) {
 		{"no persistence evidence", ok, strings.Replace(valid, `"source":"file",`, "", 1), "target", ""},
 		{"duplicate id", ok, valid + "," + strings.Replace(valid, "file.json", "two.json", 1), "target", ""},
 		{"duplicate name", ok, valid + "," + strings.Replace(valid, "target", "second", 1), "target", ""},
+		{"blank index", ok, strings.Replace(valid, `"1"`, `" "`, 1), "target", ""},
+		{"duplicate index", ok, valid + `,{"id":"second","name":"two.json","provider":"claude","auth_index":"1"}`, "target", ""},
 		{"filename alias", ok, valid, "file.json", ""},
 		{"untrusted filename", ok, strings.Replace(valid, "file.json", "../file.json", 1), "target", ""},
 	} {

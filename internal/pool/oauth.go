@@ -241,16 +241,17 @@ func confirmedAccount(files []credentialFile, login oauthSession, resp oauthStat
 		}
 		match = f
 	}
-	if match == nil || match.Provider != string(login.provider) || match.AuthIndex == "" ||
+	if match == nil || match.Provider != string(login.provider) || strings.TrimSpace(match.AuthIndex) == "" ||
 		match.RuntimeOnly || (match.Source != "" && match.Source != "file") ||
 		(match.Source == "" && resp.Saved == nil && resp.Account == "") ||
 		(match.Adopted != nil && !*match.Adopted) || (resp.Account != "" && resp.Account != match.Name) ||
 		!validCredentialName(match.Name) {
 		return ""
 	}
-	// Metadata is keyed by filename, so that key must be unique too.
+	// Labels use the filename and quota requests use the index. Both must
+	// identify the same single record before confirming this login.
 	for i := range files {
-		if &files[i] != match && files[i].Name == match.Name {
+		if &files[i] != match && (files[i].Name == match.Name || files[i].AuthIndex == match.AuthIndex) {
 			return ""
 		}
 	}
