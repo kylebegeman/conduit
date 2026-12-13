@@ -1,7 +1,9 @@
 package pool
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -327,5 +329,27 @@ func TestQuotaGoogleRanksSharedHeadroomAndNeverGrantsFromSummary(t *testing.T) {
 	d := Decide(inputs, DefaultPolicySettings(), now)
 	if d[0].Name != "roomy" || d[1].Name != "busy" || !strings.Contains(d[1].Reason, "95% used") || d[2].State != StateExhausted || len(d[2].ExcludedModels) != 3 {
 		t.Fatalf("shared window overrode per-model evidence: %+v", d)
+	}
+}
+
+func TestCancelledPassDoesNotBackOffAccounts(t *testing.T) {
+	now := quotaNow
+	cred := `{"name":"test","provider":"codex","auth_index":"test-index"}`
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reads := 0
+	ctrl := quotaController(t, &now, &cred, []string{"gpt-test"}, func(quotaRequest) string {
+		reads++
+		if reads == 1 {
+			cancel()
+			return `{"status_code":503}`
+		}
+		return `{"status_code":200,"body":{"rate_limit":{"allowed":true,"primary_window":{"used_percent":10,"limit_window_seconds":18000}}}}`
+	})
+	if err := ctrl.RunPass(ctx, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled pass: %v", err)
+	}
+	if got := quotaPass(t, ctrl, true); reads != 2 || got.PausedUntil != nil || got.Usage == nil {
+		t.Fatalf("artificial pause after cancellation: %+v", got)
 	}
 }

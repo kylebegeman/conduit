@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/kylebegeman/conduit/internal/config"
 )
 
 // Run the real command dispatcher in a child with a private HOME. CI repeats
@@ -194,7 +197,12 @@ clients:
 		return string(data)
 	}
 	request(monitor, "/api/dashboard", "", "", 401)
-	request(monitor, "/api/dashboard", "monitor", "", 200)
+	if body := request(monitor, "/api/dashboard", "monitor", "", 200); !strings.Contains(body, `"readOnly":true`) {
+		t.Error("monitor dashboard missing read-only access")
+	}
+	if body := request(local, "/api/dashboard", "", "", 200); !strings.Contains(body, `"readOnly":false`) {
+		t.Error("wrong access on primary dashboard")
+	}
 	request(monitor, "/api/v1/reload", "monitor", "{}", 403)
 	request(restricted, "/v8/management/credentials", "fixture-personal", "", 404)
 	request(restricted, "/v1/models", "unknown", "", 401)
@@ -252,4 +260,32 @@ clients:
 	if personal := snapshot.Ledger.Clients["personal"]; personal.Requests != 1 || personal.Active != 0 {
 		t.Fatalf("reservation not settled: %+v", personal)
 	}
+}
+
+func TestOccupiedControlPortReleasesGatewayBeforeStartingProviders(t *testing.T) {
+	control, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	local, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := local.Addr().String()
+	local.Close()
+	cfg := config.FileConfig{StateDir: t.TempDir(), Upstreams: map[string]config.UpstreamConfig{"fixture": {Kind: "openai", URL: "http://127.0.0.1:1", Managed: true, Binary: filepath.Join(t.TempDir(), "missing")}}}
+	cfg.Listeners.Local.Addr = addr
+	cfg.Listeners.Control.Addr = control.Addr().String()
+	cfg.ApplyDefaults()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err = serveGateway(ctx, &cfg, config.FileConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil || !strings.Contains(err.Error(), control.Addr().String()) {
+		t.Fatalf("expected occupied control port before managed startup: %v", err)
+	}
+	retry, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry.Close()
 }

@@ -24,25 +24,28 @@ type Duration struct {
 
 func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 	var raw string
-	if err := value.Decode(&raw); err == nil {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			d.Duration = 0
-			return nil
+	if value.Tag == "!!int" {
+		var seconds int64
+		if err := value.Decode(&seconds); err != nil {
+			return err
 		}
-		parsed, err := time.ParseDuration(raw)
-		if err != nil {
-			return fmt.Errorf("invalid duration %q: %w", raw, err)
-		}
-		d.Duration = parsed
+		// Let the duration parser enforce the nanosecond range before
+		// converting integer seconds, including very large YAML values.
+		raw = fmt.Sprintf("%ds", seconds)
+	} else if err := value.Decode(&raw); err != nil {
+		return errors.New("duration must be a Go duration string or integer seconds")
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		d.Duration = 0
 		return nil
 	}
-	var secs int64
-	if err := value.Decode(&secs); err == nil {
-		d.Duration = time.Duration(secs) * time.Second
-		return nil
+	parsed, err := time.ParseDuration(raw)
+	if err != nil {
+		return fmt.Errorf("invalid duration %q: %w", raw, err)
 	}
-	return fmt.Errorf("duration must be a Go duration string (e.g. 30s) or integer seconds")
+	d.Duration = parsed
+	return nil
 }
 
 func (d Duration) MarshalYAML() (any, error) {
@@ -366,7 +369,7 @@ func (fc *FileConfig) ApplyDefaults() {
 	if strings.TrimSpace(fc.Listeners.Local.Addr) == "" {
 		fc.Listeners.Local.Addr = "127.0.0.1:8317"
 	}
-	if fc.Listeners.Local.MaxBodyBytes <= 0 {
+	if fc.Listeners.Local.MaxBodyBytes == 0 {
 		fc.Listeners.Local.MaxBodyBytes = 16 << 20
 	}
 	if len(fc.Listeners.Local.CORS.AllowedOrigins) == 0 {
@@ -428,7 +431,7 @@ func (fc *FileConfig) ApplyDefaults() {
 		if len(cl.Routes) == 0 {
 			cl.Routes = AllRoutes()
 		}
-		if cl.MaxBodyBytes <= 0 {
+		if cl.MaxBodyBytes == 0 {
 			cl.MaxBodyBytes = fc.Listeners.Local.MaxBodyBytes
 		}
 		fc.Clients[name] = cl
@@ -448,6 +451,9 @@ func (fc *FileConfig) Validate() error {
 	}
 	if strings.TrimSpace(fc.Listeners.Local.Addr) == "" {
 		return errors.New("listeners.local.addr is required")
+	}
+	if fc.Listeners.Local.MaxBodyBytes < 0 {
+		return errors.New("listeners.local.max_body_bytes cannot be negative")
 	}
 	if len(fc.Upstreams) == 0 {
 		return errors.New("at least one upstream must be configured")
@@ -600,7 +606,7 @@ func (fc *FileConfig) Validate() error {
 		if cl.Credits != "inherit" && cl.Credits != "preserve" {
 			return fmt.Errorf("client %q credits must be inherit or preserve", name)
 		}
-		if cl.MaxConcurrent < 0 || cl.RequestsPerDay < 0 || cl.TokensPerDay < 0 || cl.MaxOutputTokens < 0 {
+		if cl.MaxBodyBytes < 0 || cl.MaxConcurrent < 0 || cl.RequestsPerDay < 0 || cl.TokensPerDay < 0 || cl.MaxOutputTokens < 0 {
 			return fmt.Errorf("client %q numeric limits cannot be negative", name)
 		}
 		for _, r := range cl.Routes {

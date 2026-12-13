@@ -45,30 +45,50 @@ func Install(ctx context.Context, binPath, configPath, stateDir string) (string,
 
 // Uninstall stops and removes the user login service.
 func Uninstall(ctx context.Context) error {
+	return uninstall(ctx, runtime.GOOS, commandOutput)
+}
+
+func uninstall(ctx context.Context, platform string, run commandRunner) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	switch runtime.GOOS {
+	var path string
+	switch platform {
 	case "darwin":
-		plist := filepath.Join(home, "Library", "LaunchAgents", DarwinLabel+".plist")
-		domain := fmt.Sprintf("gui/%d", os.Getuid())
-		_ = exec.CommandContext(ctx, "launchctl", "bootout", domain+"/"+DarwinLabel).Run()
-		if err := os.Remove(plist); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
+		path = filepath.Join(home, "Library", "LaunchAgents", DarwinLabel+".plist")
 	case "linux":
-		unit := filepath.Join(home, ".config", "systemd", "user", LinuxUnit)
-		_ = exec.CommandContext(ctx, "systemctl", "--user", "disable", "--now", LinuxUnit).Run()
-		if err := os.Remove(unit); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		_ = exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").Run()
-		return nil
+		path = filepath.Join(home, ".config", "systemd", "user", LinuxUnit)
 	default:
-		return fmt.Errorf("service uninstall is not supported on %s", runtime.GOOS)
+		return fmt.Errorf("service uninstall is not supported on %s", platform)
 	}
+	if _, err := os.Lstat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if platform == "darwin" {
+		target := fmt.Sprintf("gui/%d/%s", os.Getuid(), DarwinLabel)
+		if out, err := run(ctx, "launchctl", "print", target); err == nil {
+			if err := stop(ctx, platform, run); err != nil {
+				return err
+			}
+		} else if !strings.Contains(string(out), "Could not find service") {
+			return fmt.Errorf("check launch agent before uninstall: %w", err)
+		}
+	} else if out, err := run(ctx, "systemctl", "--user", "disable", "--now", LinuxUnit); err != nil {
+		return fmt.Errorf("systemctl disable failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if platform == "linux" {
+		if _, err := run(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
+			return fmt.Errorf("service definition removed but systemctl daemon-reload failed: %w", err)
+		}
+	}
+	return nil
 }
 
 // Status reports whether the start-on-login user service is installed and loaded.
@@ -303,7 +323,7 @@ func installLaunchAgent(ctx context.Context, binPath, configPath, stateDir strin
 </plist>
 `, xmlEscape(DarwinLabel), xmlEscape(binPath), xmlEscape(configPath), xmlEscape(stateDir), xmlEscape(logFile), xmlEscape(logFile))
 
-	if err := os.WriteFile(plistPath, []byte(plist), 0o644); err != nil {
+	if err := writeDefinition(plistPath, plist); err != nil {
 		return "", err
 	}
 
@@ -344,16 +364,46 @@ RestartSec=3
 
 [Install]
 WantedBy=default.target
-`, systemdEscape(stateDir), systemdEscape(binPath), systemdEscape(configPath))
+`, systemdEscape(stateDir), systemdArgument(binPath), systemdArgument(configPath))
 
-	if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil {
+	if err := writeDefinition(unitPath, unit); err != nil {
 		return "", err
 	}
-	_ = exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").Run()
+	if err := exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").Run(); err != nil {
+		return unitPath, fmt.Errorf("systemctl daemon-reload failed: %w", err)
+	}
 	if out, err := exec.CommandContext(ctx, "systemctl", "--user", "enable", "--now", LinuxUnit).CombinedOutput(); err != nil {
 		return unitPath, fmt.Errorf("systemctl enable failed: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return unitPath, nil
+}
+
+// Publish a complete definition in one rename. Do not truncate a previous
+// installation or follow a redirected service file on a failed update.
+func writeDefinition(path, definition string) error {
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return errors.New("service definition must be a regular file")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".conduit-service-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.WriteString(definition); err == nil {
+		err = f.Chmod(0644)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 func xmlEscape(s string) string {
@@ -362,8 +412,14 @@ func xmlEscape(s string) string {
 }
 
 func systemdEscape(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`)
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, "\n", `\n`, "\r", `\r`, "\t", `\t`)
 	return r.Replace(s)
+}
+
+// ExecStart expands dollars even inside quoted arguments. Environment
+// assignments have no such expansion.
+func systemdArgument(s string) string {
+	return strings.ReplaceAll(systemdEscape(s), "$", "$$")
 }
 
 // ManagedUpstream represents a local upstream binary (such as cliproxyapi)
@@ -373,11 +429,15 @@ type ManagedUpstream struct {
 	Binary string
 	Args   []string
 	Log    *slog.Logger
+	done   chan struct{}
 }
 
 // Start launches the managed upstream and restarts it on unexpected exits until
 // ctx is canceled, then sends SIGTERM cleanly.
 func (m *ManagedUpstream) Start(ctx context.Context) error {
+	if m.done != nil {
+		return errors.New("upstream supervisor already started")
+	}
 	if m.Binary == "" {
 		return fmt.Errorf("managed upstream %q requires a binary path", m.Name)
 	}
@@ -390,7 +450,9 @@ func (m *ManagedUpstream) Start(ctx context.Context) error {
 		log = slog.Default()
 	}
 
+	m.done = make(chan struct{})
 	go func() {
+		defer close(m.done)
 		for {
 			if ctx.Err() != nil {
 				return
@@ -430,4 +492,11 @@ func (m *ManagedUpstream) Start(ctx context.Context) error {
 		}
 	}()
 	return nil
+}
+
+// Wait returns after cancellation has stopped the supervisor and reaped its child.
+func (m *ManagedUpstream) Wait() {
+	if m.done != nil {
+		<-m.done
+	}
 }

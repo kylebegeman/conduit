@@ -47,3 +47,25 @@ func TestSystemdEscape(t *testing.T) {
 		t.Fatalf("systemdEscape = %q, want %q", got, want)
 	}
 }
+
+func TestDefinitionReplacementAndSystemdPaths(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "service")
+	if err := writeDefinition(path, "first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeDefinition(path, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path, path+".link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeDefinition(path+".link", "changed"); err == nil {
+		t.Fatal("followed a redirected service file")
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "second" {
+		t.Fatalf("unexpected definition %q %v", b, err)
+	}
+	if got := systemdArgument("/path/$HOME/%i\nunit"); got != `/path/$$HOME/%%i\nunit` {
+		t.Fatalf("systemd argument %q", got)
+	}
+}

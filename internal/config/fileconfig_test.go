@@ -191,3 +191,22 @@ func TestRejectIgnoredPoolControllers(t *testing.T) {
 		t.Fatal("controller on unsupported upstream would be silently ignored")
 	}
 }
+
+func TestIntegerTimeoutsAndBodyLimitValidation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	load := func(extra string) (*FileConfig, error) {
+		text := "upstreams: {fixture: {kind: openai, url: 'http://127.0.0.1:1'}}\n" + extra + "\n"
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return LoadFile(path)
+	}
+	if cfg, err := load("timeouts: {stream_idle: 45}"); err != nil || cfg.Timeouts.StreamIdle.Duration != 45*time.Second {
+		t.Errorf("integer duration: %v", err)
+	}
+	for _, bad := range []string{"timeouts: {stream_idle: 9223372036854775807}", "listeners: {local: {max_body_bytes: -1}}", "clients: {app: {max_body_bytes: -1}}"} {
+		if _, err := load(bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}

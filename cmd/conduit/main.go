@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -233,7 +234,9 @@ func runServe(args []string) {
 	resolvedConfigPath := strings.TrimSpace(*configPath)
 	if resolvedConfigPath == "" && !explicitSimple {
 		cand := config.DefaultConfigPath()
-		if _, err := os.Stat(cand); err == nil {
+		if _, err := os.Stat(cand); !errors.Is(err, os.ErrNotExist) || strings.TrimSpace(os.Getenv("CONDUIT_CONFIG")) != "" {
+			// A missing explicit config or unreadable default must not start
+			// an unrelated simple gateway with different access rules.
 			resolvedConfigPath = cand
 		}
 	}
@@ -282,49 +285,46 @@ func runServe(args []string) {
 		}
 	}
 
-	if *drainSec >= 0 && *drainSec <= 300 {
+	if flagVisited(fs, "drain-seconds") && (*drainSec < 0 || *drainSec > 300) {
+		fatalf("--drain-seconds must be between 0 and 300")
+	}
+	if *drainSec >= 0 {
 		fc.Timeouts.DrainShutdown.Duration = time.Duration(*drainSec) * time.Second
 	}
 
-	// Start any managed local upstream binaries (e.g. CLIProxyAPI). Keep them alive
-	// through active-stream draining and stop them only after HTTP servers shut down.
+	if err := serveGateway(ctx, fc, original, logger); err != nil {
+		logger.Error("gateway stopped", "err", err)
+		os.Exit(1)
+	}
+	logger.Info("conduit stopped")
+}
+
+func serveGateway(parent context.Context, fc *config.FileConfig, original config.FileConfig, logger *slog.Logger) error {
+	ctx, stop := context.WithCancel(parent)
+	defer stop()
+	// Keep managed providers alive through draining. Startup failures must
+	// also cancel and reap every child before returning to the command.
 	managedCtx, managedCancel := context.WithCancel(context.Background())
-	defer managedCancel()
+	var managed []*service.ManagedUpstream
+	defer func() {
+		managedCancel()
+		for _, sup := range managed {
+			sup.Wait()
+		}
+	}()
 	upstreamNames := make([]string, 0, len(fc.Upstreams))
 	for name := range fc.Upstreams {
 		upstreamNames = append(upstreamNames, name)
 	}
 	sort.Strings(upstreamNames)
-	hasManaged := false
-	for _, name := range upstreamNames {
-		uc := fc.Upstreams[name]
-		if uc.Managed {
-			supArgs := append([]string(nil), uc.Args...)
-			if uc.Config != "" && len(supArgs) == 0 {
-				supArgs = []string{"--config", uc.Config}
-			}
-			bin := uc.Binary
-			if bin == "" && uc.Kind == "cliproxyapi" {
-				bin = "cliproxyapi"
-			}
-			sup := &service.ManagedUpstream{Name: name, Binary: bin, Args: supArgs, Log: logger}
-			if err := sup.Start(managedCtx); err != nil {
-				logger.Error("could not start managed upstream", "upstream", name, "err", err)
-				os.Exit(1)
-			}
-			hasManaged = true
-		}
-	}
 
 	rtr, err := router.New(ctx, fc, nil)
 	if err != nil {
-		logger.Error("upstream router initialization failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("upstream router initialization failed: %w", err)
 	}
 	polMgr, err := policy.NewManager(ctx, fc, nil)
 	if err != nil {
-		logger.Error("client policy initialization failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("client policy initialization failed: %w", err)
 	}
 	telStore := telemetry.NewStore(fc.StateDir)
 	var cdTracker *proxy.CooldownTracker
@@ -337,6 +337,7 @@ func runServe(args []string) {
 	// Start optional CLIProxyAPI pool burn-order controller if configured.
 	var poolCtrl *pool.Controller
 	var embedded *engine.Engine
+	var engineDone <-chan struct{}
 	for _, name := range upstreamNames {
 		uc := fc.Upstreams[name]
 		if uc.Kind == "cliproxyapi" && uc.PoolController != nil && uc.PoolController.Enabled {
@@ -368,25 +369,19 @@ func runServe(args []string) {
 				// for the lifetime of this command before starting any handlers.
 				discard, openErr := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 				if openErr != nil {
-					logger.Error("could not suppress provider output")
-					os.Exit(1)
+					return errors.New("could not suppress provider output")
 				}
 				os.Stdout = discard
 				embedded, err = engine.Start(managedCtx, uc.AuthDir, fc.Timeouts.ResponseHeader.Duration)
 				if err != nil {
-					logger.Error("embedded engine startup failed", "err", err)
-					os.Exit(1)
+					return fmt.Errorf("embedded engine startup failed: %w", err)
 				}
 				up.Client = embedded.Client()
 				mgmt = embedded.Management
-				go func() {
-					select {
-					case <-embedded.Done():
-						if ctx.Err() == nil {
-							logger.Error("embedded engine stopped unexpectedly")
-							stop()
-						}
-					case <-ctx.Done():
+				engineDone = embedded.Done()
+				defer func() {
+					if err := embedded.Close(); err != nil {
+						logger.Error("embedded shutdown failed", "err", err)
 					}
 				}()
 			} else {
@@ -399,15 +394,11 @@ func runServe(args []string) {
 			if fc.Notifications.Desktop {
 				poolCtrl.EnableDesktopAlerts()
 			}
-			go poolCtrl.Run(ctx)
-			logger.Info("pool burn-order controller started", "upstream", name, "interval_sec", ps.IntervalSeconds)
+			logger.Info("pool burn-order controller configured", "upstream", name, "interval_sec", ps.IntervalSeconds)
 			break
 		}
 	}
 
-	if fc.Notifications.Desktop && poolCtrl != nil {
-		go notify.Run(ctx, poolCtrl, fc.StateDir, logger)
-	}
 	var servers []*http.Server
 
 	// 1. Primary local inference gateway
@@ -425,23 +416,10 @@ func runServe(args []string) {
 		MaxBodyBytes:        fc.Listeners.Local.MaxBodyBytes,
 	})
 	if err != nil {
-		logger.Error("gateway init failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("gateway init failed: %w", err)
 	}
 	localHTTP := &http.Server{Addr: fc.Listeners.Local.Addr, Handler: localGW, ReadHeaderTimeout: 15 * time.Second}
 	servers = append(servers, localHTTP)
-	go func() {
-		logger.Info("conduit gateway listening",
-			"addr", fc.Listeners.Local.Addr,
-			"upstreams", len(fc.Upstreams),
-			"clients", len(fc.Clients),
-			"version", proxy.Version,
-		)
-		if err := localHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("gateway error", "err", err)
-			os.Exit(1)
-		}
-	}()
 
 	// 2. Optional restricted listeners (for Tailscale / remote app clients)
 	for _, rl := range fc.Listeners.Restricted {
@@ -464,25 +442,17 @@ func runServe(args []string) {
 			MaxBodyBytes:        rl.MaxBodyBytes,
 		})
 		if err != nil {
-			logger.Error("restricted listener init failed", "name", rl.Name, "err", err)
-			os.Exit(1)
+			return fmt.Errorf("restricted listener %q: %w", rl.Name, err)
 		}
 		rHTTP := &http.Server{Addr: rl.Addr, Handler: rgw, ReadHeaderTimeout: 15 * time.Second}
 		servers = append(servers, rHTTP)
-		go func(name, addr string, srv *http.Server) {
-			logger.Info("conduit restricted listener active", "name", name, "addr", addr)
-			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				logger.Error("restricted listener error", "name", name, "err", err)
-				os.Exit(1)
-			}
-		}(rl.Name, rl.Addr, rHTTP)
+
 	}
 
 	// 3. Control plane API + minimalist embedded dashboard
 	var reload func(context.Context) error
 	if original.ConfigPath != "" {
 		reload = configReloader(original, polMgr, rtr, logger)
-		listenReload(ctx, reload)
 	}
 	uiByDir := make(map[string]*ui.Manager)
 	for i, c := range fc.Listeners.Controls() {
@@ -517,15 +487,13 @@ func runServe(args []string) {
 		})
 		ctrlHandler, err := ingress.ProtectControl(ctx, control, opsSrv)
 		if err != nil {
-			logger.Error("control access initialization failed", "err", err)
-			os.Exit(1)
+			return fmt.Errorf("control access initialization failed: %w", err)
 		}
 		var tlsReloader *ingress.CertReloader
 		if tlsCfg := control.TLS; tlsCfg != nil {
 			reloader, err := ingress.NewCertReloader(tlsCfg.CertFile, tlsCfg.KeyFile, tlsCfg.TLSJSONFile, nil)
 			if err != nil {
-				logger.Error("control TLS init failed", "err", err)
-				os.Exit(1)
+				return fmt.Errorf("control TLS init failed: %w", err)
 			}
 			tlsReloader = reloader
 		}
@@ -534,26 +502,69 @@ func runServe(args []string) {
 			ctrlHTTP.TLSConfig = tlsReloader.TLSConfig()
 		}
 		servers = append(servers, ctrlHTTP)
-		go func() {
-			scheme := "http"
-			if tlsReloader != nil {
-				scheme = "https"
+	}
+
+	// Bind the complete listener set before serving traffic or launching
+	// managed processes. A busy control port must not leave a partial gateway.
+	listeners := make([]net.Listener, 0, len(servers))
+	for _, srv := range servers {
+		listener, err := net.Listen("tcp", srv.Addr)
+		if err != nil {
+			return fmt.Errorf("listen on %s: %w", srv.Addr, err)
+		}
+		defer listener.Close()
+		listeners = append(listeners, listener)
+	}
+	for _, name := range upstreamNames {
+		uc := fc.Upstreams[name]
+		if uc.Managed {
+			supArgs := append([]string(nil), uc.Args...)
+			if uc.Config != "" && len(supArgs) == 0 {
+				supArgs = []string{"--config", uc.Config}
 			}
-			logger.Info("conduit dashboard & control API listening",
-				"url", scheme+"://"+control.Addr,
-				"dashboard", control.DashboardEnabled(),
-				"tls", tlsReloader != nil,
-				"cloudflare_access", control.CloudflareAccess != nil,
-			)
+			bin := uc.Binary
+			if bin == "" && uc.Kind == "cliproxyapi" {
+				bin = "cliproxyapi"
+			}
+			sup := &service.ManagedUpstream{Name: name, Binary: bin, Args: supArgs, Log: logger}
+			if err := sup.Start(managedCtx); err != nil {
+				return fmt.Errorf("start managed upstream %q: %w", name, err)
+			}
+			managed = append(managed, sup)
+		}
+	}
+
+	if reload != nil {
+		listenReload(ctx, reload)
+	}
+	var background sync.WaitGroup
+	if poolCtrl != nil {
+		background.Add(1)
+		go func() { defer background.Done(); poolCtrl.Run(ctx) }()
+		if fc.Notifications.Desktop {
+			background.Add(1)
+			go func() { defer background.Done(); notify.Run(ctx, poolCtrl, fc.StateDir, logger) }()
+		}
+	}
+	failures := make(chan error, len(servers))
+	for i, srv := range servers {
+		listener := listeners[i]
+		role := "control"
+		if i == 0 {
+			role = "gateway"
+		} else if i <= len(fc.Listeners.Restricted) {
+			role = "restricted:" + fc.Listeners.Restricted[i-1].Name
+		}
+		logger.Info("conduit listener active", "role", role, "addr", listener.Addr().String(), "tls", srv.TLSConfig != nil)
+		go func() {
 			var err error
-			if tlsReloader != nil {
-				err = ctrlHTTP.ListenAndServeTLS("", "")
+			if srv.TLSConfig != nil {
+				err = srv.ServeTLS(listener, "", "")
 			} else {
-				err = ctrlHTTP.ListenAndServe()
+				err = srv.Serve(listener)
 			}
 			if err != nil && !errors.Is(err, http.ErrServerClosed) {
-				logger.Error("control server error", "err", err)
-				os.Exit(1)
+				failures <- fmt.Errorf("listener %s: %w", srv.Addr, err)
 			}
 		}()
 	}
@@ -565,7 +576,14 @@ func runServe(args []string) {
 		Detail:   fmt.Sprintf("Gateway %s · %d upstream(s)", fc.Listeners.Local.Addr, len(fc.Upstreams)),
 	})
 
-	<-ctx.Done()
+	var failure error
+	select {
+	case <-ctx.Done():
+	case <-engineDone:
+		failure = errors.New("embedded engine stopped unexpectedly")
+	case failure = <-failures:
+	}
+	stop()
 
 	// Graceful bounded stream draining: stop admitting new requests, wait for active streams.
 	drainTimeout := fc.Timeouts.DrainShutdown.Duration
@@ -595,18 +613,16 @@ func runServe(args []string) {
 		}(srv)
 	}
 	wg.Wait()
-	if embedded != nil {
-		if err := embedded.Close(); err != nil {
-			logger.Error("embedded shutdown failed", "err", err)
-		}
+	stopped := make(chan struct{})
+	go func() { background.Wait(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-shutdownCtx.Done():
+		logger.Warn("background shutdown deadline reached")
 	}
 	polMgr.Flush()
 	telStore.Flush()
-	if hasManaged {
-		managedCancel()
-		time.Sleep(250 * time.Millisecond)
-	}
-	logger.Info("conduit stopped")
+	return failure
 }
 
 func runInit(args []string) {

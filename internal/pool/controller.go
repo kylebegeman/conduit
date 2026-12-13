@@ -336,6 +336,9 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 
 	c.liveOverrides(now)
 	creds, err := c.mgmt.Credentials(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil {
 		c.recordPassFailure(now, err)
 		return err
@@ -355,6 +358,9 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		metaByName[cred.Name] = cred
 
 		models, mErr := c.mgmt.Models(ctx, cred.Name)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		c.mu.Lock()
 		rt := c.ensureRuntimeLocked(cred.Name)
 		scope := quotaScope{cred.Provider, cred.AuthIndex, cred.ProjectID, cred.ChatGPTAccountID}
@@ -417,6 +423,14 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			}
 		default:
 			u, uErr := c.mgmt.Usage(ctx, cred)
+			// A local shutdown is not a provider failure. Do not persist a
+			// synthetic retry pause for this account or any remaining ones.
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if uErr == nil && u == nil {
+				uErr = errors.New("empty usage response")
+			}
 			if uErr == nil && expiredUsage(u, now.UnixMilli()) {
 				uErr = errors.New("usage window has already reset")
 			}
@@ -527,6 +541,9 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 
 	statuses := make([]AccountStatus, 0, len(inputs))
 	for _, in := range inputs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		cred := metaByName[in.Name]
 
 		c.mu.Lock()
@@ -610,6 +627,9 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		})
 	}
 
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	c.mu.Lock()
 	// Prune runtime entries for credentials removed from CLIProxyAPI.
 	seenCreds := make(map[string]struct{}, len(creds))

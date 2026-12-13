@@ -83,3 +83,33 @@ func TestStopErrors(t *testing.T) {
 		t.Fatalf("stop: %v, want canceled", err)
 	}
 }
+
+func TestUninstallKeepsDefinitionOnStopFailure(t *testing.T) {
+	for _, platform := range []string{"darwin", "linux"} {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		path := filepath.Join(home, ".config", "systemd", "user", LinuxUnit)
+		if platform == "darwin" {
+			path = filepath.Join(home, "Library", "LaunchAgents", DarwinLabel+".plist")
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeDefinition(path, "installed"); err != nil {
+			t.Fatal(err)
+		}
+		failed := errors.New("stop failed")
+		run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[0] == "print" {
+				return nil, nil
+			}
+			return nil, failed
+		}
+		if err := uninstall(t.Context(), platform, run); !errors.Is(err, failed) {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != "installed" {
+			t.Fatal("lost installed service after failure")
+		}
+	}
+}
