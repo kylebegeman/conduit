@@ -16,7 +16,7 @@ var errEmbeddedPolicy = errors.New("invalid embedded routing parameters")
 
 // Strip the external proxy's model prefix and enforce it as an exact provider
 // constraint. Resolve the public model once, before any SDK alias handling.
-func embeddedRequest(body []byte, model, route string, client *policy.Client) ([]byte, *engine.Turn, error) {
+func embeddedRequest(body []byte, model, route string, client *policy.Client, socket bool) ([]byte, *engine.Turn, error) {
 	if model == "" || len(model) > 256 || strings.ContainsAny(model, "\r\n\x00") {
 		return nil, nil, errEmbeddedPolicy
 	}
@@ -189,21 +189,34 @@ func embeddedRequest(body []byte, model, route string, client *policy.Client) ([
 		}
 	}
 
-	if nReps == 0 {
+	if nReps != 0 {
+		if nReps == 2 && reps[1].start < reps[0].start {
+			reps[0], reps[1] = reps[1], reps[0]
+		}
+		out := make([]byte, 0, len(body)+32)
+		cursor := 0
+		for i := 0; i < nReps; i++ {
+			out = append(out, body[cursor:reps[i].start]...)
+			out = append(out, reps[i].val...)
+			cursor = reps[i].end
+		}
+		out = append(out, body[cursor:]...)
+		body = out
+	}
+
+	// Token holds and the WebSocket replay threshold use the compact,
+	// HTML-escaped size that the original map encoder produced. Avoid a second
+	// pass where size is irrelevant or ProcessJSONBody already normalized it.
+	metered := client != nil && client.TokensPerDay > 0
+	canonical := client != nil && client.CanonicalizeJSON && route != "gemini"
+	if canonical || (!socket && !metered) {
 		return body, t, nil
 	}
-	if nReps == 2 && reps[1].start < reps[0].start {
-		reps[0], reps[1] = reps[1], reps[0]
+	data, err := json.Marshal(json.RawMessage(body))
+	if err != nil {
+		return nil, nil, errEmbeddedPolicy
 	}
-	out := make([]byte, 0, len(body)+32)
-	cursor := 0
-	for i := 0; i < nReps; i++ {
-		out = append(out, body[cursor:reps[i].start]...)
-		out = append(out, reps[i].val...)
-		cursor = reps[i].end
-	}
-	out = append(out, body[cursor:]...)
-	return out, t, nil
+	return data, t, nil
 }
 
 type embeddedKeyKind uint8

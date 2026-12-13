@@ -661,7 +661,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 
 	var turn *engine.Turn
 	if up.Embedded {
-		forwardBody, turn, err = embeddedRequest(forwardBody, modelKey, routeName, client)
+		forwardBody, turn, err = embeddedRequest(forwardBody, modelKey, routeName, client, false)
 		if err != nil {
 			s.recordRefusal(start, r, clientName, device, threadKey, "http", "", 400, "policy")
 			writeJSON(w, 400, map[string]any{"error": map[string]any{"type": "invalid_request_error", "message": "Invalid model, provider or billing tier."}})

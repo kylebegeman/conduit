@@ -157,7 +157,7 @@ func BenchmarkEmbeddedRequest64KB(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		out, turn, err := embeddedRequest(raw, "gpt-6.2-sol", "responses", cl)
+		out, turn, err := embeddedRequest(raw, "gpt-6.2-sol", "responses", cl, false)
 		if err != nil || turn == nil || turn.Model != "gpt-6.2-sol" || turn.Tier != "priority" || len(out) == 0 {
 			b.Fatalf("embeddedRequest failed: err=%v turn=%+v len=%d", err, turn, len(out))
 		}

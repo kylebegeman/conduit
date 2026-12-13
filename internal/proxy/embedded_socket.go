@@ -164,7 +164,7 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	if refusal != nil {
 		return refuse(refusal.HTTPStatus, refusal.Type, refusal.Reason)
 	}
-	body, turn, err := embeddedRequest(body, model, "responses", c.client)
+	body, turn, err := embeddedRequest(body, model, "responses", c.client, true)
 	if err != nil {
 		return refuse(400, "invalid_request_error", "policy")
 	}

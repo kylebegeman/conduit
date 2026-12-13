@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/replay"
 	"github.com/kylebegeman/conduit/internal/router"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
@@ -36,7 +37,7 @@ func TestEmbeddedBillingAndProvider(t *testing.T) {
 		{`"service_tier":"premium"`, "", true},
 		{`"model":"other"`, "", true},
 	} {
-		_, turn, err := embeddedRequest([]byte(`{"model":"codex/test",`+tc.fields+`}`), "test", "messages", client)
+		_, turn, err := embeddedRequest([]byte(`{"model":"codex/test",`+tc.fields+`}`), "test", "messages", client, false)
 		if tc.deny {
 			if err == nil {
 				t.Errorf("allowed %s", tc.fields)
@@ -62,7 +63,7 @@ func TestEmbeddedBillingAndProvider(t *testing.T) {
 		{"gemini valid no model", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, "gemini-4-neon", "gemini", nil, false, "", ""},
 		{"non-ascii key fallback", `{"model":"codex/test","max_to` + "\u212a" + `ens":10}`, "test", "responses", client, true, "", ""},
 	} {
-		out, turn, err := embeddedRequest([]byte(tc.body), tc.model, tc.route, tc.client)
+		out, turn, err := embeddedRequest([]byte(tc.body), tc.model, tc.route, tc.client, false)
 		if tc.wantErr {
 			if err == nil {
 				t.Errorf("%s: expected error", tc.name)
@@ -203,5 +204,49 @@ func TestEmbeddedTerminalAccounting(t *testing.T) {
 		if r.Status != "failed" || r.Reason != "rate-limit" || !active || spent <= 3 || bytes.Contains(data, []byte("private-")) || !bytes.Contains(data, []byte("response.failed")) {
 			t.Fatalf("wrong terminal outcome: %+v, charged %d, cooldown %v, body %s", r, spent, active, data)
 		}
+	}
+}
+
+func TestEmbeddedRequestSizeParity(t *testing.T) {
+	for _, socket := range []bool{false, true} {
+		var client *policy.Client
+		if !socket {
+			client = &policy.Client{TokensPerDay: 100000}
+		}
+		for _, raw := range []string{
+			`{"model":"test","input":"<div> & <p>"}`,
+			` { "model" : "test", "type": "response.create", "input": [ { "text": "a > b" } ], "service_tier": "fast" } `,
+		} {
+			body, turn, err := embeddedRequest([]byte(raw), "test", "responses", client, socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+				t.Fatal(err)
+			}
+			if fields["service_tier"] != nil {
+				fields["service_tier"] = json.RawMessage(`"priority"`)
+				if turn.Tier != "priority" || !bytes.Contains(body, []byte(`"service_tier":"priority"`)) {
+					t.Fatal("normalized tier absent from turn or request")
+				}
+			}
+			want, err := json.Marshal(fields)
+			if err != nil || len(body) != len(want) || client.TokenReserve(len(body)) != client.TokenReserve(len(want)) {
+				t.Fatalf("socket=%t, normalized bytes=%d want %d", socket, len(body), len(want))
+			}
+		}
+	}
+}
+
+func TestSocketReplayThresholdUsesEncodedSize(t *testing.T) {
+	const prefix = `{"type":"response.create","model":"test","input":"<`
+	const suffix = `"}`
+	// Escaping the literal less-than sign takes the frame exactly to the
+	// replay threshold, even though the incoming frame is five bytes smaller.
+	raw := []byte(prefix + strings.Repeat("x", replay.Threshold-len(prefix)-len(suffix)-5) + suffix)
+	body, _, err := embeddedRequest(raw, "test", "responses", nil, true)
+	if err != nil || len(body) != replay.Threshold {
+		t.Fatalf("normalized size=%d err=%v", len(body), err)
 	}
 }
