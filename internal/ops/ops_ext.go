@@ -364,7 +364,9 @@ func (s *Server) handleV1WatchesPost(w http.ResponseWriter, r *http.Request) {
 	watch, err := s.pool.AddWatch(model, body.AllowCredits, body.Note)
 	if err != nil {
 		status := http.StatusBadRequest
-		if strings.Contains(err.Error(), "already") {
+		if err == pool.ErrSaveMetadata {
+			status = http.StatusInternalServerError
+		} else if strings.Contains(err.Error(), "already") {
 			status = http.StatusConflict
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error()})
@@ -423,7 +425,11 @@ func (s *Server) handleV1WatchesDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pool controller is not enabled"})
 		return
 	}
-	removed := s.pool.RemoveWatch(model)
+	removed, err := s.pool.RemoveWatch(model)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"accepted": true,
 		"removed":  removed,
@@ -488,7 +494,9 @@ func (s *Server) handleAccountName(w http.ResponseWriter, r *http.Request) {
 	resolved, err := s.pool.SetDisplayName(body.Account, clean)
 	if err != nil {
 		status := http.StatusBadRequest
-		if strings.Contains(err.Error(), "no account matches") {
+		if err == pool.ErrSaveMetadata {
+			status = http.StatusInternalServerError
+		} else if strings.Contains(err.Error(), "no account matches") {
 			status = http.StatusNotFound
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error()})
@@ -609,11 +617,12 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "account is required"})
 			return
 		}
-		if accts := s.currentAccounts(r); len(accts) > 0 {
-			if found, err := findAccount(accts, target); err == nil {
-				target = found.Name
-			}
+		found, err := findAccount(s.currentAccounts(r), target)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
 		}
+		target = found.Name
 		if err := mgmt.RemoveCredential(r.Context(), target); err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "credential could not be removed"})
 			return

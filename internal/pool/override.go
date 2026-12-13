@@ -114,7 +114,7 @@ func ApplyOverrides(decisions []Decision, overrides []Override, now time.Time) [
 	paused := map[string]Override{}
 	for _, o := range active {
 		prov, known := provider[o.Account]
-		if !known {
+		if !known || o.Provider != "" && o.Provider != prov {
 			continue
 		}
 		switch o.Kind {

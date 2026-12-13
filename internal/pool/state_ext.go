@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -151,12 +152,9 @@ func Replay(snap ReplaySnapshot, candidate *PolicySettings, evalTime *time.Time)
 		}
 		usage := a.Usage
 		errText := a.Error
-		// Readings older than StaleUsageMaxAge or in the future become unknown at evalTime.
-		if !a.LoginRejected && usage != nil && uAt != nil {
-			if now.Sub(*uAt) > StaleUsageMaxAge || uAt.Sub(now) > FutureClockSkewMax {
-				usage = nil
-				errText = "usage reading stale at replay time"
-			}
+		if !a.LoginRejected && usage != nil && (a.Stale || !freshReading(uAt, now)) {
+			usage = nil
+			errText = "usage reading stale at replay time"
 		}
 		inputs = append(inputs, AccountInput{
 			Name:          name,
@@ -165,6 +163,7 @@ func Replay(snap ReplaySnapshot, candidate *PolicySettings, evalTime *time.Time)
 			Email:         a.Email,
 			Models:        a.Models,
 			ModelsError:   a.ModelsError,
+			Applied:       a.Applied,
 			Usage:         usage,
 			UsageAt:       uAt,
 			Error:         errText,
@@ -326,14 +325,18 @@ func (c *Controller) persistSettingsLocked(settings PolicySettings) error {
 	return writePoolAtomic(filepath.Join(dir, "settings.json"), b)
 }
 
-func (c *Controller) persistMetadataLocked() {
+var ErrSaveMetadata = errors.New("unable to save account labels and watches")
+
+func (c *Controller) persistMetadataLocked() error {
+	if c.stateDir == "" {
+		return nil
+	}
 	dir, ok := c.ensureStateDirLocked()
-	if !ok {
-		return
+	b, err := json.MarshalIndent(c.metadata, "", "  ")
+	if !ok || err != nil || writePoolAtomic(filepath.Join(dir, "account-metadata.json"), b) != nil {
+		return ErrSaveMetadata
 	}
-	if b, err := json.MarshalIndent(c.metadata, "", "  "); err == nil {
-		_ = writePoolAtomic(filepath.Join(dir, "account-metadata.json"), b)
-	}
+	return nil
 }
 
 func (c *Controller) persistRuntimeLocked() {
@@ -391,10 +394,19 @@ func (c *Controller) SetDisplayName(accountQuery, displayName string) (string, e
 	if c.metadata.DisplayNames == nil {
 		c.metadata.DisplayNames = map[string]string{}
 	}
+	old, existed := c.metadata.DisplayNames[targetName]
 	if clean == "" {
 		delete(c.metadata.DisplayNames, targetName)
 	} else {
 		c.metadata.DisplayNames[targetName] = clean
+	}
+	if err := c.persistMetadataLocked(); err != nil {
+		if existed {
+			c.metadata.DisplayNames[targetName] = old
+		} else {
+			delete(c.metadata.DisplayNames, targetName)
+		}
+		return "", err
 	}
 	for i := range c.snapshot.Accounts {
 		if c.snapshot.Accounts[i].Name == targetName {
@@ -402,7 +414,6 @@ func (c *Controller) SetDisplayName(accountQuery, displayName string) (string, e
 		}
 	}
 	c.rebuildAvailIndexLocked()
-	c.persistMetadataLocked()
 	c.persistStateLocked()
 	return targetName, nil
 }
@@ -480,14 +491,18 @@ func (c *Controller) AddWatch(model string, allowCredits bool, note string) (Mod
 		Note:         strings.TrimSpace(note),
 		AllowCredits: allowCredits,
 	}
+	old := c.metadata
 	c.pruneRecoveriesLocked(now, w.Model)
 	c.metadata.Watches = append(c.metadata.Watches, w)
-	c.persistMetadataLocked()
+	if err := c.persistMetadataLocked(); err != nil {
+		c.metadata = old
+		return ModelWatch{}, err
+	}
 	return w, nil
 }
 
 // RemoveWatch cancels an active model recovery watch.
-func (c *Controller) RemoveWatch(model string) bool {
+func (c *Controller) RemoveWatch(model string) (bool, error) {
 	trimmed := strings.TrimSpace(model)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -501,10 +516,14 @@ func (c *Controller) RemoveWatch(model string) bool {
 		kept = append(kept, w)
 	}
 	if removed {
+		old := c.metadata.Watches
 		c.metadata.Watches = kept
-		c.persistMetadataLocked()
+		if err := c.persistMetadataLocked(); err != nil {
+			c.metadata.Watches = old
+			return false, err
+		}
 	}
-	return removed
+	return removed, nil
 }
 
 // evaluateWatchesLocked checks active watches against freshly updated accounts
@@ -519,6 +538,7 @@ func (c *Controller) evaluateWatchesLocked(accounts []AccountStatus, now time.Ti
 		byModel[m.ID] = m
 	}
 
+	old := c.metadata
 	var completed []WatchCompletion
 	kept := make([]ModelWatch, 0, len(c.metadata.Watches))
 	for _, w := range c.metadata.Watches {
@@ -547,7 +567,11 @@ func (c *Controller) evaluateWatchesLocked(accounts []AccountStatus, now time.Ti
 	}
 	if len(completed) > 0 {
 		c.metadata.Watches = kept
-		c.persistMetadataLocked()
+		if err := c.persistMetadataLocked(); err != nil {
+			c.metadata = old
+			c.log.Warn("watch completion could not be saved, retrying next pass")
+			return nil
+		}
 	}
 	return completed
 }
@@ -562,16 +586,31 @@ func (c *Controller) Management() *ManagementClient {
 func (c *Controller) RemoveAccount(name string) {
 	c.mu.Lock()
 	delete(c.metadata.DisplayNames, name)
-	delete(c.runtime, name)
+	if c.inFlight {
+		if c.invalidated == nil {
+			c.invalidated = make(map[string]bool)
+		}
+		c.invalidated[name] = true
+	}
+	c.forgetAccountLocked(name)
 	kept, dropped := DropOverrides(c.overrides, func(o Override) bool { return o.Account == name })
 	if len(dropped) > 0 {
 		c.overrides = kept
 		c.persistOverridesLocked()
 	}
+	c.recomputeLocked(c.nowFn())
 	c.persistMetadataLocked()
 	c.persistRuntimeLocked()
+	c.persistStateLocked()
 	c.mu.Unlock()
 	c.TriggerSync()
+}
+
+func (c *Controller) forgetAccountLocked(name string) {
+	delete(c.runtime, name)
+	c.snapshot.Accounts = slices.DeleteFunc(c.snapshot.Accounts, func(a AccountStatus) bool {
+		return a.Name == name
+	})
 }
 
 // RecoveryNotice holds only the information needed to recheck a confirmed
@@ -597,7 +636,8 @@ func (c *Controller) rememberRecoveryLocked(w ModelWatch, now time.Time) {
 }
 
 func (c *Controller) pruneRecoveriesLocked(now time.Time, replace string) {
-	keep := c.metadata.Recoveries[:0]
+	// Preserve the prior slice for rollback if a watch mutation cannot be saved.
+	keep := make([]RecoveryNotice, 0, len(c.metadata.Recoveries))
 	for _, v := range c.metadata.Recoveries {
 		if v.Model != "" && v.Model != replace && v.At <= now.UnixMilli() && v.At > now.Add(-StaleUsageMaxAge).UnixMilli() {
 			keep = append(keep, v)

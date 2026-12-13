@@ -3,6 +3,7 @@ package ops
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,14 +55,17 @@ func (s *Server) currentOverrides() []pool.Override {
 	return []pool.Override{}
 }
 
-func (s *Server) storeOverrides(next []pool.Override) {
+func (s *Server) storeOverrides(previous, next []pool.Override) error {
 	if s.demo {
 		s.demoMu.Lock()
+		defer s.demoMu.Unlock()
+		if !slices.Equal(previous, pool.ActiveOverrides(s.demoOverrides, s.nowFn())) {
+			return pool.ErrOverridesChanged
+		}
 		s.demoOverrides = next
-		s.demoMu.Unlock()
-		return
+		return nil
 	}
-	s.pool.SetOverrides(next)
+	return s.pool.CompareAndSetOverrides(previous, next)
 }
 
 // findAccount resolves what a person or an agent would type: the account's id, its
@@ -172,7 +176,8 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 
 	var next []pool.Override
 	var title, detail string
-	switch strings.ToLower(strings.TrimSpace(req.Op)) {
+	req.Op = strings.ToLower(strings.TrimSpace(req.Op))
+	switch req.Op {
 	case "pin", "pause":
 		account, err := findAccount(accounts, req.Account)
 		if err != nil {
@@ -195,7 +200,7 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 		if until != "" {
 			ends = "until " + until
 		}
-		if strings.EqualFold(req.Op, "pin") {
+		if req.Op == "pin" {
 			rule.Kind = pool.OverridePin
 			rule.AllowCredits = req.AllowCredits
 			title = fmt.Sprintf("%s is the only %s account in use", accountLabel(account), providerName(account.Provider))
@@ -240,7 +245,7 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 			}
 			provider = account.Provider
 		}
-		pinsOnly := strings.EqualFold(req.Op, "unpin")
+		pinsOnly := req.Op == "unpin"
 		var dropped []pool.Override
 		next, dropped = pool.DropOverrides(current, func(o pool.Override) bool {
 			if provider != "" && o.Provider != provider {
@@ -263,7 +268,14 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.storeOverrides(next)
+	if err := s.storeOverrides(current, next); err != nil {
+		status := http.StatusInternalServerError
+		if err == pool.ErrOverridesChanged {
+			status = http.StatusConflict
+		}
+		fail(status, err)
+		return
+	}
 	if s.telemetry != nil && !s.demo {
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{Severity: "info", Category: "policy", Title: title, Detail: detail})
 	}

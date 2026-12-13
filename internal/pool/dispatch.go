@@ -8,7 +8,7 @@ func (c *Controller) Dispatch(name, index, provider, model string, preserve bool
 	if c == nil || index == "" {
 		return
 	}
-	idx := c.availIdx.Load()
+	idx := c.indexAt(now)
 	if idx == nil {
 		return
 	}
@@ -37,8 +37,13 @@ func (c *Controller) EnableEmbeddedDispatch() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.embedded = true
-	for _, a := range c.snapshot.Accounts {
-		c.invalidateLocked(a.Name)
+	// Startup revokes cached authorization, not a provider's backoff or
+	// the operator's recheck deadline. Only a new login resets those.
+	for _, rt := range c.runtime {
+		rt.LastUsage, rt.LastUsageAt, rt.ResetCredits, rt.KnownModels = nil, nil, nil, nil
+	}
+	for i := range c.snapshot.Accounts {
+		clearReading(&c.snapshot.Accounts[i])
 	}
 	c.rebuildAvailIndexLocked()
 }
@@ -57,7 +62,7 @@ func (c *Controller) invalidateLocked(name string) {
 		if c.invalidated == nil {
 			c.invalidated = make(map[string]bool)
 		}
-		c.invalidated[name] = true
+		c.invalidated[name] = false
 	}
 	if rt := c.runtime[name]; rt != nil {
 		*rt = accountRuntimeState{}
@@ -65,9 +70,13 @@ func (c *Controller) invalidateLocked(name string) {
 	for i := range c.snapshot.Accounts {
 		a := &c.snapshot.Accounts[i]
 		if a.Name == name {
-			a.Stale = true
-			a.Usage, a.UsageAt, a.Applied = nil, nil, nil
-			a.Models = nil
+			clearReading(a)
 		}
 	}
+}
+
+func clearReading(a *AccountStatus) {
+	a.Stale = true
+	a.Usage, a.UsageAt, a.Applied, a.ResetCredits = nil, nil, nil, nil
+	a.Models = nil
 }

@@ -188,7 +188,14 @@ func TestStageRestartAndRollback(t *testing.T) {
 		s.Settings.ResetWindowAlerts || !s.Settings.ClaudeRequireExtraUsageDisabled || len(s.Settings.CodexCreditModels) != 0 {
 		t.Fatal("controller settings lost")
 	}
-	ctrl = pool.NewController(nil, pool.DefaultPolicySettings(), fc.StateDir, false, nil, now)
+	// After the first pass a status file also exists. Reopening the embedded
+	// engine must still honor the migrated pause without a usage request.
+	ctrl = pool.NewController(mgmt, pool.DefaultPolicySettings(), fc.StateDir, false, nil, now)
+	ctrl.EnableEmbeddedDispatch()
+	check(t, ctrl.RunPass(t.Context(), true))
+	if got := ctrl.Snapshot().Accounts[0]; !got.LoginRejected || got.PausedUntil == nil {
+		t.Fatal("second startup lost the migrated pause")
+	}
 	if w, o := ctrl.Watches(), ctrl.Overrides(); len(w) != 1 || w[0].Model != "gpt-test" || len(o) != 1 || o[0].Kind != pool.OverridePause {
 		t.Fatal("manual rules or watches lost")
 	}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -72,7 +73,7 @@ type Controller struct {
 	lastRefreshReq time.Time
 	inFlight       bool
 	embedded       bool
-	invalidated    map[string]bool
+	invalidated    map[string]bool // true for removal, false for replacement
 	forceRefresh   bool
 	wakeCh         chan struct{}
 	// overrides are the manual routing rules, kept in their own state file so they
@@ -108,6 +109,7 @@ func NewController(mgmt *ManagementClient, settings PolicySettings, stateDir str
 		settings.ResetMinRemainingPercent = 20
 	}
 
+	settings = clonePolicySettings(settings)
 	c := &Controller{
 		mgmt:        mgmt,
 		serviceName: svc,
@@ -143,10 +145,32 @@ func (c *Controller) rebuildAvailIndexLocked() {
 	c.availIdx.Store(buildAvailabilityIndex(c.snapshot.Accounts))
 }
 
-// Availability derives pool-wide model eligibility at now using the controller's
-// pre-indexed account snapshot (zero lock contention, zero redundant parsing/sorting).
+// A slow provider read must not extend a credit exception. The first reader
+// at the deadline republishes decisions from the cached readings. The collector
+// still owns persistence and the one-shot expiry notification.
+func (idx *availabilityIndex) needsRefresh(now time.Time) bool {
+	return idx != nil && !idx.overrideEnd.IsZero() && !now.Before(idx.overrideEnd)
+}
+
+func (c *Controller) indexAt(now time.Time) *availabilityIndex {
+	if idx := c.availIdx.Load(); !idx.needsRefresh(now) {
+		return idx
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refreshOverridesLocked(now)
+	return c.availIdx.Load()
+}
+
+func (c *Controller) refreshOverridesLocked(now time.Time) {
+	if c.availIdx.Load().needsRefresh(now) {
+		c.recomputeLocked(now)
+	}
+}
+
+// Availability derives model eligibility from the indexed account snapshot.
 func (c *Controller) Availability(now time.Time) []ModelAvailability {
-	idx := c.availIdx.Load()
+	idx := c.indexAt(now)
 	if idx == nil {
 		return []ModelAvailability{}
 	}
@@ -154,6 +178,7 @@ func (c *Controller) Availability(now time.Time) []ModelAvailability {
 }
 
 func (c *Controller) availabilityLocked(now time.Time) []ModelAvailability {
+	c.refreshOverridesLocked(now)
 	if idx := c.availIdx.Load(); idx != nil {
 		return idx.computeAll(now)
 	}
@@ -163,7 +188,7 @@ func (c *Controller) availabilityLocked(now time.Time) []ModelAvailability {
 // CreditPreserveBlocked protects clients from credit-only or unconfirmed
 // Codex routes, returning retryAfterSec until the earliest known reset.
 func (c *Controller) CreditPreserveBlocked(modelKey string, now time.Time) (blocked bool, retryAfterSec int) {
-	idx := c.availIdx.Load()
+	idx := c.indexAt(now)
 	if idx == nil {
 		return false, 0
 	}
@@ -250,8 +275,12 @@ func (c *Controller) RecheckAccount(name string) (status int, nextAllowed time.T
 	defer c.mu.Unlock()
 	now := c.nowFn()
 	var found *AccountStatus
+	target, resolveErr := c.resolveAccountNameLocked(name)
+	if resolveErr != nil {
+		return 404, time.Time{}, resolveErr
+	}
 	for i := range c.snapshot.Accounts {
-		if c.snapshot.Accounts[i].Name == name || c.snapshot.Accounts[i].DisplayName == name {
+		if c.snapshot.Accounts[i].Name == target {
 			found = &c.snapshot.Accounts[i]
 			break
 		}
@@ -305,6 +334,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		c.mu.Unlock()
 	}()
 
+	c.liveOverrides(now)
 	creds, err := c.mgmt.Credentials(ctx)
 	if err != nil {
 		c.recordPassFailure(now, err)
@@ -400,6 +430,11 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			rt := c.ensureRuntimeLocked(cred.Name)
 			if uErr == nil && u != nil {
 				t := now
+				if embedded {
+					// Imported external policy is historical. A confirmed reading
+					// gives the embedded scheduler its own decision.
+					rt.Applied = nil
+				}
 				rt.LastUsage = u
 				rt.LastUsageAt = &t
 				rt.FailureCount = 0
@@ -410,7 +445,9 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				usage = u
 				usageAt = &t
 				rt.ResetCredits = resetCredits[cred.Name]
-				c.appendHistoryLocked(cred.Name, cred.Provider, u, now)
+				if _, replaced := c.invalidated[cred.Name]; !replaced {
+					c.appendHistoryLocked(cred.Name, cred.Provider, u, now)
+				}
 			} else {
 				rt.FailureCount++
 				var rlErr *RateLimitedError
@@ -476,16 +513,21 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		})
 	}
 
-	decisions := ApplyOverrides(Decide(inputs, settings, now), c.liveOverrides(now), now)
-	decByName := make(map[string]Decision, len(decisions))
-	for _, d := range decisions {
-		decByName[d.Name] = d
+	decisionAt := c.nowFn()
+	rules := c.liveOverrides(decisionAt)
+	// Embedded mode only needs the final decision at publication. External
+	// controllers also need a decision before patching the provider.
+	var decByName map[string]Decision
+	if !embedded && !settings.DryRun {
+		decByName = make(map[string]Decision, len(inputs))
+		for _, d := range ApplyOverrides(Decide(inputs, settings, decisionAt), rules, decisionAt) {
+			decByName[d.Name] = d
+		}
 	}
 
 	statuses := make([]AccountStatus, 0, len(inputs))
 	for _, in := range inputs {
 		cred := metaByName[in.Name]
-		dec := decByName[in.Name]
 
 		c.mu.Lock()
 		rt := c.ensureRuntimeLocked(in.Name)
@@ -496,6 +538,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		var applyErr string
 		applied := prevApplied
 		if !settings.DryRun && !embedded {
+			dec := decByName[in.Name]
 			needPatch := prevApplied == nil || prevApplied.Priority != dec.Priority || !reflect.DeepEqual(prevApplied.ExcludedModels, dec.ExcludedModels)
 			if needPatch {
 				prio := dec.Priority
@@ -542,21 +585,12 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			pausedStr = &s
 		}
 
-		c.mu.Lock()
-		displayName := c.metadata.DisplayNames[cred.Name]
-		c.mu.Unlock()
-
 		statuses = append(statuses, AccountStatus{
 			ID:               cred.Name,
 			Name:             cred.Name,
-			DisplayName:      displayName,
 			AuthIndex:        cred.AuthIndex,
 			Provider:         cred.Provider,
 			Email:            cred.Email,
-			State:            dec.State,
-			Priority:         dec.Priority,
-			ExcludedModels:   dec.ExcludedModels,
-			Reason:           dec.Reason,
 			Models:           in.Models,
 			ModelsError:      in.ModelsError,
 			Usage:            in.Usage,
@@ -572,7 +606,6 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			Cooldowns:        cred.Cooldowns,
 			Applied:          applied,
 			ApplyError:       applyErr,
-			Manual:           dec.Manual,
 			ResetCredits:     resetCredits[in.Name],
 		})
 	}
@@ -609,19 +642,25 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	}
 	c.snapshotAt = now
 	// An account may have been replaced while a usage request was in flight.
-	for name := range c.invalidated {
-		c.invalidateLocked(name)
+	for name, removed := range c.invalidated {
+		if removed {
+			c.forgetAccountLocked(name)
+		} else {
+			c.invalidateLocked(name)
+		}
 	}
-	if embedded {
-		// A manual rule or spending setting may have changed during collection.
-		c.recomputeLocked(c.nowFn())
-		statuses = c.snapshot.Accounts
-	} else {
-		c.rebuildAvailIndexLocked()
+	statuses = c.snapshot.Accounts
+	// Manual rules and labels may have changed while collecting. External
+	// routes still require agreement with the last confirmed patch.
+	for i := range statuses {
+		statuses[i].DisplayName = c.metadata.DisplayNames[statuses[i].Name]
 	}
+	completedAt := c.nowFn()
+	c.recomputeLocked(completedAt)
+	statuses = c.snapshot.Accounts
 	c.persistStateLocked()
 	c.persistRuntimeLocked()
-	completedWatches := c.evaluateWatchesLocked(statuses, now)
+	completedWatches := c.evaluateWatchesLocked(statuses, completedAt)
 	watchCb := c.watchCompleted
 	c.mu.Unlock()
 	if settingsChangedMidPass {
@@ -639,10 +678,11 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 func (c *Controller) Snapshot() PoolSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.nowFn()
+	c.refreshOverridesLocked(now)
 	cp := c.snapshot
 	cp.Settings = clonePolicySettings(c.snapshot.Settings)
 	cp.Accounts = append([]AccountStatus(nil), c.snapshot.Accounts...)
-	now := c.nowFn()
 	for i := range cp.Accounts {
 		a := &cp.Accounts[i]
 		if a.Usage != nil {
@@ -1094,14 +1134,16 @@ func (c *Controller) ensureStateDirLocked() (string, bool) {
 	return dir, true
 }
 
-func (c *Controller) persistOverridesLocked() {
+func (c *Controller) persistOverridesLocked() error {
+	if c.stateDir == "" {
+		return nil
+	}
 	dir, ok := c.ensureStateDirLocked()
-	if !ok {
-		return
+	b, err := json.MarshalIndent(c.overrides, "", "  ")
+	if !ok || err != nil || writePoolAtomic(filepath.Join(dir, "overrides.json"), b) != nil {
+		return errors.New("unable to save manual routing rules")
 	}
-	if b, err := json.MarshalIndent(c.overrides, "", "  "); err == nil {
-		_ = writePoolAtomic(filepath.Join(dir, "overrides.json"), b)
-	}
+	return nil
 }
 
 // Overrides returns the manual routing rules still in force.
@@ -1121,18 +1163,35 @@ func (c *Controller) OnOverrideEnded(fn func(Override)) {
 // SetOverrides replaces the manual routing rules and saves them. The decisions are redone
 // over the last readings straight away, so every reader sees the change at once; the
 // collector is then woken to apply it upstream.
-func (c *Controller) SetOverrides(next []Override) {
+func (c *Controller) SetOverrides(next []Override) error {
+	return c.replaceOverrides(nil, next, false)
+}
+
+var ErrOverridesChanged = errors.New("routing rules changed, refresh and try again")
+
+// CompareAndSetOverrides prevents simultaneous control listeners from silently
+// restoring a pin or dropping a pause added during a read-modify-write.
+func (c *Controller) CompareAndSetOverrides(previous, next []Override) error {
+	return c.replaceOverrides(previous, next, true)
+}
+
+func (c *Controller) replaceOverrides(previous, next []Override, compare bool) error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	now := c.nowFn()
+	if compare && !slices.Equal(previous, ActiveOverrides(c.overrides, now)) {
+		return ErrOverridesChanged
+	}
+	old := c.overrides
 	c.overrides = ActiveOverrides(next, now)
-	c.persistOverridesLocked()
+	if err := c.persistOverridesLocked(); err != nil {
+		c.overrides = old
+		return err
+	}
 	c.recomputeLocked(now)
 	c.persistStateLocked()
-	c.mu.Unlock()
-	select {
-	case c.wakeCh <- struct{}{}:
-	default:
-	}
+	c.TriggerSync()
+	return nil
 }
 
 // inputsOf rebuilds the decision inputs from the accounts of a snapshot.
@@ -1279,11 +1338,7 @@ func mergeModelLists(existing, fresh []string) []string {
 
 func clonePolicySettings(s PolicySettings) PolicySettings {
 	cp := s
-	if s.CodexCreditModels != nil {
-		cp.CodexCreditModels = append([]string(nil), s.CodexCreditModels...)
-	} else {
-		cp.CodexCreditModels = []string{}
-	}
+	cp.CodexCreditModels = append([]string{}, s.CodexCreditModels...)
 	return cp
 }
 

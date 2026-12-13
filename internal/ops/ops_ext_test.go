@@ -351,7 +351,14 @@ func TestWatchesNamingAndAccountConnectEndpoints(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"status":"completed"`) {
 		t.Fatalf("connect status = %d %s", rec.Code, rec.Body.String())
 	}
+	rec = doMut(http.MethodPost, "/api/accounts/connect", `{"action":"remove","account":"unknown.json"}`)
+	if rec.Code != http.StatusBadRequest || removedName.Load() != nil {
+		t.Fatal("unknown account reached management deletion")
+	}
 	rec = doMut(http.MethodPost, "/api/accounts/connect", `{"action":"remove","account":"Claude Primary"}`)
+	if len(ctrl.Snapshot().Accounts) != 0 || len(ctrl.Availability(now)) != 0 {
+		t.Fatal("removed account remained eligible")
+	}
 	if rec.Code != 200 {
 		t.Fatalf("connect remove = %d %s", rec.Code, rec.Body.String())
 	}

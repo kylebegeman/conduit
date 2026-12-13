@@ -494,10 +494,11 @@ func (p *preparedAccount) isExcludedApplied(modelID string) bool {
 }
 
 type availabilityIndex struct {
-	accounts   []preparedAccount
-	modelProv  map[string]Provider
-	modelIDs   []string
-	byProvider map[Provider][]*preparedAccount
+	overrideEnd time.Time
+	accounts    []preparedAccount
+	modelProv   map[string]Provider
+	modelIDs    []string
+	byProvider  map[Provider][]*preparedAccount
 }
 
 func buildAvailabilityIndex(accounts []AccountStatus) *availabilityIndex {
@@ -522,6 +523,11 @@ func buildAvailabilityIndex(accounts []AccountStatus) *availabilityIndex {
 		p := &idx.accounts[i]
 		p.idx = i
 		p.acct = a
+		if a.Manual != nil && a.Manual.Until != "" {
+			if end, err := time.Parse(time.RFC3339, a.Manual.Until); err == nil && (idx.overrideEnd.IsZero() || end.Before(idx.overrideEnd)) {
+				idx.overrideEnd = end
+			}
+		}
 		if a.UsageAt != nil {
 			s := *a.UsageAt
 			if s == lastUsageAtStr && lastUsageAtOK {

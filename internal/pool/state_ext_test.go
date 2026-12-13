@@ -484,3 +484,79 @@ func TestSettingsPersistenceFailureLeavesPreviousPolicy(t *testing.T) {
 		t.Fatal("policy changed on failed save")
 	}
 }
+
+func TestDurableMutationsRejectFailedWritesAndStaleEdits(t *testing.T) {
+	dir := t.TempDir()
+	c := NewController(nil, DefaultPolicySettings(), dir, false, nil, nil)
+	c.snapshot.Accounts = []AccountStatus{{Name: "test.json", Provider: ProviderCodex}}
+	rule := Override{Account: "test.json", Kind: OverridePause, Provider: ProviderCodex}
+	if err := c.CompareAndSetOverrides(nil, []Override{rule}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CompareAndSetOverrides(nil, nil); err != ErrOverridesChanged {
+		t.Fatalf("stale edit: %v", err)
+	}
+	if _, err := c.AddWatch("existing", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "state"), filepath.Join(dir, "unavailable")); err != nil {
+		t.Fatal(err)
+	}
+	if c.SetOverrides(nil) == nil || len(c.Overrides()) != 1 {
+		t.Fatal("forgot unsaved pause")
+	}
+	if _, err := c.SetDisplayName("test.json", "unsaved"); err == nil || c.Snapshot().Accounts[0].DisplayName != "" {
+		t.Fatal("accepted unsaved label")
+	}
+	if _, err := c.AddWatch("unsaved", false, ""); err == nil {
+		t.Fatal("accepted unsaved watch")
+	}
+	if removed, err := c.RemoveWatch("existing"); err == nil || removed {
+		t.Fatal("forgot unsaved watch")
+	}
+	if list := c.Watches(); len(list) != 1 || list[0].Model != "existing" {
+		t.Fatalf("watches changed: %v", list)
+	}
+}
+
+func TestReplayRequiresUsableTimestampsAndHonorsStaleFlag(t *testing.T) {
+	at := time.Now().UTC().Format(time.RFC3339)
+	for _, stamp := range []*string{nil, new("bad"), &at} {
+		a := AccountStatus{Name: "test", Provider: ProviderCodex, Usage: &Usage{Provider: ProviderCodex}, UsageAt: stamp, Stale: stamp == &at, Applied: &AppliedPolicy{ExcludedModels: []string{"*"}}}
+		got, err := Replay(ReplaySnapshot{At: at, Accounts: []AccountStatus{a}}, nil, nil)
+		if err != nil || got.Decisions[0].State != StateUnknown || len(got.Decisions[0].ExcludedModels) != 1 || got.Decisions[0].ExcludedModels[0] != "*" {
+			t.Fatalf("stale snapshot granted routing: %+v %v", got, err)
+		}
+	}
+}
+
+func TestManagementDoesNotReplayPrivateRequestsAtRedirects(t *testing.T) {
+	var reached atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/other" {
+			reached.Store(true)
+			return
+		}
+		http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	m := NewManagementClient(srv.URL, "fixture", srv.Client())
+	if err := m.RemoveCredential(t.Context(), "synthetic.json"); err == nil || reached.Load() || strings.Contains(err.Error(), "synthetic") {
+		t.Fatalf("redirected private request: %v", err)
+	}
+	if srv.Client().CheckRedirect != nil {
+		t.Fatal("mutated shared client")
+	}
+}
+
+func TestDuplicateQuotaIdentityAndLongRetry(t *testing.T) {
+	m := NewManagementClient("http://engine.invalid", "fixture", &http.Client{Transport: quotaTransport(func(*http.Request) string {
+		return `{"files":[{"provider":"codex","name":"one","auth_index":"shared"},{"provider":"claude","name":"two","auth_index":"shared"}]}`
+	})})
+	if _, err := m.Credentials(t.Context()); err == nil {
+		t.Fatal("ambiguous quota identity")
+	}
+	if got := extractRetryAfter(map[string]any{"retry-after": "9223372036854775807"}); got != maxBackoff {
+		t.Fatalf("overflow: %v", got)
+	}
+}

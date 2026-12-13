@@ -81,12 +81,16 @@ func NewManagementClient(rootURL, managementKey string, httpClient *http.Client)
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: mgmtTimeout}
 	}
+	// Management requests can contain callback URLs and private credential
+	// identifiers. No SDK operation needs to replay them at a redirect target.
+	client := *httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	base := strings.TrimRight(rootURL, "/")
 	base = strings.TrimSuffix(base, "/v1")
 	return &ManagementClient{
 		base:   base + "/v8/management",
 		key:    managementKey,
-		client: httpClient,
+		client: &client,
 	}
 }
 
@@ -116,7 +120,11 @@ func (m *ManagementClient) doJSONWithLoginID(ctx context.Context, method, path s
 	}
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		// url.Error would include the full private management URL and query.
+		return nil, errors.New("management request failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxMgmtRespBytes+1))
@@ -184,14 +192,15 @@ func (m *ManagementClient) Credentials(ctx context.Context) ([]Credential, error
 	}
 	out := make([]Credential, 0, len(files))
 	names := make(map[string]bool, len(files))
+	indexes := make(map[string]bool, len(files))
 	for _, f := range files {
 		if !IsValidProvider(f.Provider) {
 			continue
 		}
-		if strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.AuthIndex) == "" || names[f.Name] {
+		if strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.AuthIndex) == "" || names[f.Name] || indexes[f.AuthIndex] {
 			return nil, errors.New("missing or ambiguous credential identity")
 		}
-		names[f.Name] = true
+		names[f.Name], indexes[f.AuthIndex] = true, true
 		var cds []ProxyCooldown
 		for _, c := range f.Cooldowns {
 			t, err := time.Parse(time.RFC3339, c.RetryAt)
@@ -409,7 +418,7 @@ func extractRetryAfter(headers map[string]any) time.Duration {
 		}
 		raw = strings.TrimSpace(raw)
 		if secs, err := strconv.ParseInt(raw, 10, 64); err == nil && secs > 0 {
-			return time.Duration(secs) * time.Second
+			return time.Duration(min(secs, int64(maxBackoff/time.Second))) * time.Second
 		}
 		if when, err := http.ParseTime(raw); err == nil {
 			if d := time.Until(when); d > 0 {

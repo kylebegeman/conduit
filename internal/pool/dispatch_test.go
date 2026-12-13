@@ -47,3 +47,64 @@ func TestDispatchRequiresCurrentReading(t *testing.T) {
 	c.InvalidateCredential(a.Name)
 	check(false, false, now)
 }
+
+func TestEmbeddedRestartRetainsBackoffButRetiresExternalExclusions(t *testing.T) {
+	now := quotaNow
+	cred := `{"name":"test","provider":"codex","auth_index":"test-index"}`
+	reads := 0
+	fixture := quotaController(t, &now, &cred, []string{"gpt-test"}, func(quotaRequest) string {
+		reads++
+		if reads == 1 {
+			return `{"status_code":429}`
+		}
+		return `{"status_code":200,"body":{"rate_limit":{"allowed":true,"primary_window":{"used_percent":10,"limit_window_seconds":18000}}}}`
+	})
+	dir := t.TempDir()
+	restart := func() *Controller {
+		c := NewController(fixture.mgmt, DefaultPolicySettings(), dir, false, nil, fixture.nowFn)
+		c.EnableEmbeddedDispatch()
+		return c
+	}
+	c := restart()
+	c.ensureRuntimeLocked("test").Applied = &AppliedPolicy{ExcludedModels: []string{"*"}}
+	first := quotaPass(t, c, true)
+	if !first.RateLimited || first.PausedUntil == nil {
+		t.Fatal("missing backoff")
+	}
+	now = now.Add(time.Minute)
+	c = restart()
+	if got := quotaPass(t, c, true); !got.RateLimited || reads != 1 || got.PausedUntil == nil {
+		t.Fatalf("restart bypassed provider backoff: reads %d status %+v", reads, got)
+	}
+	now = now.Add(10 * time.Minute)
+	quotaPass(t, c, true)
+	if _, _, ok := c.Dispatch("test", "test-index", "codex", "gpt-test", false, now); !ok || reads != 2 {
+		t.Fatalf("historical exclusions still active: %+v", c.Availability(now))
+	}
+}
+
+func TestEmbeddedPinExpiresWithoutCollection(t *testing.T) {
+	now := quotaNow
+	c := NewController(nil, DefaultPolicySettings(), "", false, nil, func() time.Time { return now })
+	c.EnableEmbeddedDispatch()
+	stamp := now.Format(time.RFC3339)
+	for _, a := range overrideInputs(now) {
+		c.snapshot.Accounts = append(c.snapshot.Accounts, AccountStatus{Name: a.Name, Provider: a.Provider, Models: a.Models, AuthIndex: "idx", Usage: a.Usage, UsageAt: &stamp})
+	}
+	until := now.Add(time.Minute)
+	c.SetOverrides([]Override{{Kind: OverridePin, Account: "codex-spent.json", Provider: ProviderCodex, AllowCredits: true, Until: until.Format(time.RFC3339)}})
+	check := func(name string, want bool) {
+		t.Helper()
+		if _, _, ok := c.Dispatch(name, "idx", "codex", "gpt-6-astra", false, now); ok != want {
+			t.Fatalf("dispatch %s at %s = %v", name, now, ok)
+		}
+	}
+	check("codex-spent.json", true)
+	check("codex-a.json", false)
+	now = until
+	check("codex-spent.json", false)
+	check("codex-a.json", true)
+	if c.Snapshot().Accounts[0].Manual != nil || len(c.Overrides()) != 0 {
+		t.Fatal("expired pin visible")
+	}
+}
