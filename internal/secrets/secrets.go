@@ -164,15 +164,24 @@ func Store(ctx context.Context, service, account, value string) error {
 // EnsureKey checks whether service/account exists in the OS secret store and
 // generates + stores a 64-hex key if missing.
 func EnsureKey(ctx context.Context, service, account string) (created bool, err error) {
+	return ensureKey(ctx, service, account, Store)
+}
+
+func ensureKey(ctx context.Context, service, account string, store func(context.Context, string, string, string) error) (created bool, err error) {
 	existing, err := Resolve(ctx, fmt.Sprintf("store:%s/%s", service, account))
 	if err == nil && existing != "" {
 		return false, nil
+	}
+	// A managed directory is authoritative for store: reads. Writing a
+	// native entry would modify a different key and still leave this one missing.
+	if os.Getenv("CREDENTIALS_DIRECTORY") != "" {
+		return false, err
 	}
 	key, err := GenerateHexKey()
 	if err != nil {
 		return false, err
 	}
-	if err := Store(ctx, service, account, key); err != nil {
+	if err := store(ctx, service, account, key); err != nil {
 		return false, err
 	}
 	return true, nil

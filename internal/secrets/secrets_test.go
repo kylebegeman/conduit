@@ -128,3 +128,21 @@ func TestFileReferenceRequiresPrivateRegularFile(t *testing.T) {
 		t.Fatal("accepted oversized file")
 	}
 }
+
+func TestManagedCredentialLookupNeverWritesToNativeStore(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", dir)
+	store := func(context.Context, string, string, string) error {
+		t.Error("attempted native write despite managed directory")
+		return nil
+	}
+	if created, err := ensureKey(t.Context(), "fixture", "missing", store); err == nil || created {
+		t.Error("failed managed lookup must be reported to the caller")
+	}
+}
