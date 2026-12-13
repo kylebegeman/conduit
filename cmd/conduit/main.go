@@ -151,6 +151,7 @@ Usage:
   conduit reload                 Reload client keys, permissions, budgets and model routes
   conduit rotate-key <client> [--device name] [--apply]
                                   Preview or rotate a client credential and reload
+  conduit key --client NAME [--device NAME] [--copy]
   conduit key <account> [--service conduit] [--copy]
                                   Read or copy a stored secret key (never passed on argv)
   conduit snapshot --output <file> Export an anonymized 0600 snapshot (refuses overwrite)
@@ -741,6 +742,7 @@ clients:
 	fmt.Printf("Wrote starter config: %s\n", cfgPath)
 	if *preset != "local" {
 		fmt.Println("Using the embedded subscription engine. Run conduit login <provider> after starting Conduit.")
+		fmt.Println("To copy the gateway key, use conduit key --client personal --copy with this configuration.")
 	}
 	fmt.Println("\nNext steps:")
 	fmt.Println("  1. Start Conduit:            conduit serve")
@@ -1079,6 +1081,9 @@ func resolveCLIGatewayToken() string {
 		return ""
 	}
 	ref := "store:conduit/client-api-key"
+	if fc == nil && (os.Getenv("CONDUIT_CLIENT") != "" || os.Getenv("CONDUIT_DEVICE") != "") {
+		return ""
+	}
 	if fc != nil {
 		name := os.Getenv("CONDUIT_CLIENT")
 		if name == "" {
@@ -1100,10 +1105,6 @@ func resolveCLIGatewayToken() string {
 		}
 	}
 	if token, err := secrets.Resolve(ctx, ref); err == nil && token != "" {
-		return token
-	}
-	if fc != nil && fc.Compat.SwitchboardKeyFallback && ref == "store:conduit/client-api-key" {
-		token, _ := secrets.Resolve(ctx, "store:switchboard/client-api-key")
 		return token
 	}
 	return ""

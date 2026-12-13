@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -49,6 +50,12 @@ func requestReload(origin string) error {
 	}
 	if status != http.StatusOK {
 		return fmt.Errorf("HTTP %d: %s", status, extractAPIError(body))
+	}
+	var result struct {
+		Reloaded bool `json:"reloaded"`
+	}
+	if json.Unmarshal(body, &result) != nil || !result.Reloaded {
+		return errors.New("unconfirmed control response")
 	}
 	return nil
 }

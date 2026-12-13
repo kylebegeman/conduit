@@ -24,6 +24,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/secrets"
@@ -942,23 +943,43 @@ func runKey(args []string) {
 	fs := flag.NewFlagSet("key", flag.ExitOnError)
 	svc := fs.String("service", "conduit", "Secret store service namespace (e.g. conduit or switchboard)")
 	copyClip := fs.Bool("copy", false, "Copy secret to OS clipboard via stdin instead of printing")
-	flags, rest := splitOverrideArgs(args, map[string]bool{"service": true})
+	client := fs.String("client", "", "Gateway client name in config.yaml")
+	device := fs.String("device", "", "Device bound to the client")
+	path := fs.String("config", config.DefaultConfigPath(), "Configuration file path")
+	flags, rest := splitOverrideArgs(args, map[string]bool{"service": true, "client": true, "device": true, "config": true})
 	_ = fs.Parse(flags)
-
-	if len(rest) != 1 || strings.TrimSpace(rest[0]) == "" {
-		fatalf("usage: conduit key <account> [--service conduit] [--copy]")
+	var spec string
+	switch {
+	case *client != "" && len(rest) == 0 && !flagVisited(fs, "service"):
+		fc, err := config.LoadFile(*path)
+		if err != nil {
+			fatalf("could not load gateway configuration")
+		}
+		c, ok := fc.Clients[*client]
+		if !ok {
+			fatalf("unknown client")
+		}
+		spec = c.Key
+		if *device != "" {
+			spec = c.DeviceKeys[*device]
+		}
+		if spec == "" {
+			fatalf("no key configured for this client or device")
+		}
+	case *client == "" && *device == "" && len(rest) == 1 && strings.TrimSpace(rest[0]) != "" && !flagVisited(fs, "config"):
+		spec = "store:" + strings.TrimSpace(*svc) + "/" + strings.TrimSpace(rest[0])
+	default:
+		fatalf("usage: conduit key <account> [--service conduit] [--copy] or conduit key --client NAME [--device NAME] [--config PATH] [--copy]")
 	}
-	account := strings.TrimSpace(rest[0])
-	spec := "store:" + strings.TrimSpace(*svc) + "/" + account
 	val, err := secrets.Resolve(context.Background(), spec)
-	if err != nil {
-		fatalf("resolve secret %s/%s: %v", *svc, account, err)
+	if err != nil || val == "" {
+		fatalf("could not resolve key")
 	}
 	if *copyClip {
 		if err := copyToClipboard(val); err != nil {
 			fatalf("copy to clipboard: %v", err)
 		}
-		fmt.Printf("Copied key %s/%s to clipboard.\n", *svc, account)
+		fmt.Println("Copied key to clipboard.")
 		return
 	}
 	_, _ = fmt.Fprintln(os.Stdout, val)

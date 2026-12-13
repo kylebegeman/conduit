@@ -224,16 +224,15 @@ export function Tabs<T extends string>({
           ? { x: active.offsetLeft, y: active.offsetTop, width: active.offsetWidth, height: active.offsetHeight }
           : null;
       setThumb((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next));
+      // A strip too narrow for its tabs scrolls itself, never the page, to keep the selection in view.
+      if (active && !vertical && element.scrollWidth > element.clientWidth) {
+        const pad = 12;
+        const end = active.offsetLeft + active.offsetWidth + pad - element.clientWidth;
+        if (active.offsetLeft - pad < element.scrollLeft) element.scrollLeft = active.offsetLeft - pad;
+        else if (end > element.scrollLeft) element.scrollLeft = end;
+      }
     };
     measure();
-    // A strip too narrow for its tabs scrolls itself, never the page, to keep the selection in view.
-    const active = element.querySelector<HTMLElement>(':scope > [role="tab"][aria-selected="true"]');
-    if (active && !vertical && element.scrollWidth > element.clientWidth) {
-      const pad = 12;
-      const end = active.offsetLeft + active.offsetWidth + pad - element.clientWidth;
-      if (active.offsetLeft - pad < element.scrollLeft) element.scrollLeft = active.offsetLeft - pad;
-      else if (end > element.scrollLeft) element.scrollLeft = end;
-    }
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(element);

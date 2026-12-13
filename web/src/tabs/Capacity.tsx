@@ -9,6 +9,13 @@ import { isParked } from "../model";
 import { useConduit } from "../store";
 import type { HistoryPoint } from "../types";
 
+function sampleSpan(minutes: number) {
+  const total = Math.round(minutes);
+  if (total < 60) return total + "m";
+  const rest = total % 60;
+  return Math.floor(total / 60) + "h" + (rest ? " " + rest + "m" : "");
+}
+
 /** One history read per pool update, shared by the workload table and reset advice. */
 export function useCapacity() {
   const { data, pools, now, offline, scope, scenario } = useConduit();
@@ -90,7 +97,7 @@ export function CapacityTable({ plan }: { plan: Capacity }) {
       render: ({ pace }) => pace ? (
         <span className="cd-cellstack cd-num">
           <span>{pace.perHour > 0 && pace.perHour < .1 ? "<0.1" : Number(pace.perHour.toFixed(1))} pts/h</span>
-          <span className="cd-subtle">{pace.readings} readings in {Math.round(pace.minutes)}m</span>
+          <span className="cd-subtle">{pace.readings} readings in {sampleSpan(pace.minutes)}</span>
         </span>
       ) : "Unknown",
     },

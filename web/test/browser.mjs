@@ -1,0 +1,191 @@
+// Run the compiled dashboard against an ephemeral, synthetic Conduit process.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { chromium } from "playwright";
+
+const binary = resolve(process.env.CONDUIT_TEST_BINARY || "../bin/conduit");
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const screenshotDir = process.env.CONDUIT_SCREENSHOTS;
+async function capture(page, name) {
+  if (screenshotDir) {
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({ path: join(screenshotDir, name + ".png"), animations: "disabled" });
+  }
+}
+
+test("embedded dashboard", { timeout: 90_000 }, async (t) => {
+  const state = await mkdtemp(join(tmpdir(), "conduit-browser-"));
+  const ui = join(state, "ui");
+  await mkdir(ui);
+  const socket = createServer().listen(0, "127.0.0.1");
+  await once(socket, "listening");
+  const addr = "127.0.0.1:" + socket.address().port;
+  const origin = "http://" + addr;
+  socket.close();
+  await once(socket, "close");
+  const server = spawn(binary, ["serve", "--demo", "--control-addr", addr], {
+    cwd: state, env: { HOME: state, CONDUIT_STATE_DIR: state }, stdio: "ignore",
+  });
+  const stopped = once(server, "exit");
+  t.after(async () => {
+    if (server.exitCode === null && !server.signalCode) server.kill("SIGINT");
+    await stopped;
+    await rm(state, { recursive: true, force: true });
+  });
+  for (let i = 0; ; i++) {
+    if ((await fetch(origin + "/api/v1/health").catch(() => null))?.ok) break;
+    assert.ok(i < 150 && server.exitCode === null, "Demo failed to start");
+    await delay(75);
+  }
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const open = async (query, mobile = false) => {
+    const page = await browser.newPage({
+      viewport: mobile ? { width: 390, height: 844 } : { width: 1366, height: 900 },
+      colorScheme: mobile ? "dark" : "light",
+      reducedMotion: "reduce",
+    });
+    page.setDefaultTimeout(5_000);
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.route("**/*", (route) => {
+      if (new URL(route.request().url()).origin === origin) return route.continue();
+      errors.push("Unexpected external request");
+      return route.abort();
+    });
+    await page.goto(origin + "/?" + query);
+    await page.getByRole("heading", { level: 1 }).first().waitFor({state:"attached"});
+    return page;
+  };
+  const fits = async (page) => {
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "page overflows viewport");
+  };
+
+  for (const mobile of [false, true]) {
+    await t.test(mobile ? "phone forecast in dark mode" : "desktop forecast in light mode", async () => {
+      const page = await open("tab=resets", mobile);
+      await button(page, "Capacity forecast").click();
+      await page.getByText(/projected windows/).first().waitFor();
+      await button(page, "24h").click();
+      await button(page, "2×").click();
+      await page.getByText(/may run out within 24 hours/).first().waitFor();
+      await page.getByRole("heading", { name: "Banked resets" }).waitFor();
+      await fits(page);
+      await page.getByRole("group", { name: "Reset view" }).evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 90));
+      await capture(page, mobile ? "capacity-phone" : "capacity-desktop");
+      await page.close();
+    });
+  }
+
+  await t.test("stale data, failed history and retry", async () => {
+    const page = await open("scenario=stale&tab=resets");
+    await button(page, "Capacity forecast").click();
+    await page.getByText(/Forecast paused/).waitFor();
+    await page.route("**/api/limits/history*", (route) => route.fulfill({ status: 503, body: "{}" }));
+    await page.goto(origin + "/?tab=resets");
+    await button(page, "Capacity forecast").click();
+    await page.getByText(/Could not read usage history/).waitFor();
+    await page.unroute("**/api/limits/history*");
+    await button(page, "Try again").click();
+    await page.getByText(/projected windows/).first().waitFor();
+    await page.close();
+  });
+
+  await t.test("empty pool to Connect and cached health checks", async () => {
+    const page = await open("scenario=empty", true);
+    await button(page, "Open Connect").click();
+    await button(page, "Check connection").click();
+    await page.getByText("Demo API connected").first().waitFor();
+    await page.getByRole("combobox", { name: "Client to connect" }).selectOption({ label: "Browser / CORS" });
+    await page.getByText(/allowed_origins/).first().waitFor();
+    await fits(page);
+    const active = page.getByRole("tab", { name: "Connect" });
+    assert.ok(await active.evaluate((tab) => {
+      const box = tab.getBoundingClientRect();
+      const list = tab.parentElement.getBoundingClientRect();
+      return box.x >= list.x && box.right <= list.right;
+    }), "active settings item clipped");
+    await page.getByText("Connection checks", { exact: true }).evaluate((el) => el.scrollIntoView({ block: "start" }));
+    await capture(page, "connect-phone");
+    await page.close();
+  });
+
+  await t.test("client preview, concurrent writers and unsaved drafts", async () => {
+    const first = await open("settings=clients");
+    const other = await open("settings=clients", true);
+    const limit = (page) => page.getByRole("spinbutton", {name:"Requests at once"});
+    await limit(first).fill("17");
+    await limit(other).fill("19");
+    await button(first, "Preview").click();
+    const preview = first.getByRole("dialog", {name:"Client policy preview"});
+    await preview.getByText("17", {exact:true}).first().waitFor();
+    await capture(first, "client-preview");
+    await button(first, "Close preview").click();
+    const saved = first.waitForResponse((r) => r.url().endsWith("/api/clients") && r.request().method() === "POST");
+    await button(first, "Save").click();
+    assert.equal((await saved).status(), 200);
+    if (await button(other,"Save").isEnabled()) await button(other,"Save").click();
+    await other.getByText(/Client rules changed elsewhere/).first().waitFor();
+    assert.equal(await limit(other).inputValue(), "19");
+    assert.equal(await button(other,"Save").isDisabled(), true);
+    const dialog = other.waitForEvent("dialog");
+    const escape = other.keyboard.press("Escape");
+    await (await dialog).dismiss();
+    await escape;
+    assert.equal(await limit(other).inputValue(), "19");
+    await fits(other);
+    await first.close();
+    await other.close();
+  });
+
+  await t.test("routing preview and stale draft protection", async () => {
+    const page = await open("settings=routing");
+    const interval = page.getByRole("spinbutton", { name: "Seconds between usage checks" });
+    await interval.fill("240");
+    await button(page, "Preview").click();
+    await page.getByText(/would leave the burn order|would change/).first().waitFor();
+    const { pool, csrfToken } = await (await fetch(origin + "/api/dashboard")).json();
+    assert.equal(pool.settings.intervalSeconds, 180);
+    const response = await fetch(origin + "/api/policy", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Conduit-CSRF": csrfToken },
+      body: JSON.stringify({ settings: { ...pool.settings, intervalSeconds: 300 }, revision: pool.settingsRevision }),
+    });
+    assert.equal(response.status, 200);
+    if (await button(page, "Save").isEnabled()) await button(page, "Save").click();
+    await page.getByText(/Routing changed elsewhere/).first().waitFor();
+    assert.equal(await interval.inputValue(), "240");
+    await button(page, "Discard").click();
+    assert.equal(await interval.inputValue(), "300");
+    await page.close();
+  });
+
+  await t.test("traffic shows the original attempt and the successful retry", async () => {
+    const page = await open("tab=traffic", true);
+    await page.getByRole("listitem").filter({ hasText: "1 failover" }).getByRole("button").first().click();
+    const attempts = page.getByRole("region", { name:"Route attempts" });
+    await attempts.waitFor();
+    assert.equal(await attempts.getByRole("listitem").count(), 2);
+    await fits(page);
+    await capture(page, "attempts-phone");
+    await page.close();
+  });
+
+  await t.test("layout and theme overrides", async () => {
+    await writeFile(join(ui, "layout.json"), JSON.stringify({ appearance:"dark" }));
+    await writeFile(join(ui, "theme.css"), ":root { --conduit-fixture: ok; }");
+    const page = await open("tab=traffic");
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "dark" &&
+      getComputedStyle(document.documentElement).getPropertyValue("--conduit-fixture").trim() === "ok");
+    await fits(page);
+    await page.close();
+  });
+  assert.deepEqual(errors, []);
+});

@@ -224,8 +224,7 @@ type ClientConfig struct {
 }
 
 type CompatConfig struct {
-	SwitchboardKeyFallback bool `yaml:"switchboard_key_fallback,omitempty" json:"switchboardKeyFallback,omitempty"`
-	SwitchboardAPI         bool `yaml:"switchboard_api,omitempty" json:"switchboardApi,omitempty"`
+	SwitchboardAPI bool `yaml:"switchboard_api,omitempty" json:"switchboardApi,omitempty"`
 }
 
 // DefaultStateDir returns the external live state directory (~/.config/conduit or CONDUIT_STATE_DIR).

@@ -70,7 +70,7 @@ export function ConnectSettings() {
 
   const recipes: Record<Client, { intro: string; blocks: [string, string][] }> = {
     t3: {
-      intro: "In T3 Code, set the hub URL to the gateway and the controller API to the control address. Use your gateway client key when prompted. The starter key can be copied from the OS secret store with conduit key client-api-key --copy.",
+      intro: "In T3 Code, set the hub URL to the gateway and the controller API to the control address. Use your gateway client key when prompted. Copy the configured starter key on the Conduit host with conduit key --client personal --copy.",
       blocks: [
         ["T3 Code addresses", `Hub URL:        ${gateway}\nController API: ${control}\nUsage:          ${control}/api/v1/usage\nAvailability:   ${control}/api/v1/availability`],
       ],

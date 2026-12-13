@@ -23,6 +23,7 @@ jobs:
       - name: Build minimalist dashboard
         run: |
           npm --prefix web ci
+          npm --prefix web test
           npm --prefix web run build
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -33,3 +34,11 @@ jobs:
         run: go test -race -count=1 ./...
       - name: Build static binary
         run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/conduit ./cmd/conduit
+
+      - name: Test compiled CLI and dashboard
+        env:
+          CONDUIT_TEST_BINARY: /tmp/conduit
+        run: |
+          go test -count=1 -run '^TestGatewayRuntime$' ./cmd/conduit
+          ./web/node_modules/.bin/playwright install --with-deps chromium
+          npm --prefix web run test:browser

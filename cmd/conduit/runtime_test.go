@@ -219,6 +219,10 @@ clients:
 	if len(bytes.TrimSpace(rotated)) != 64 {
 		t.Fatal("key was not replaced")
 	}
+	resolved, err := cmd("key", "--client", "personal", "--device", "laptop").Output()
+	if err != nil || !bytes.Equal(bytes.TrimSpace(rotated), bytes.TrimSpace(resolved)) {
+		t.Fatal("configured device key helper mismatch")
+	}
 	request(gw, "/v1/models", "fixture-device", "", 401)
 	request(gw, "/v1/models", strings.TrimSpace(string(rotated)), "", 200)
 	writeConfig(strings.Replace(configText, "fixture-ci", "fixture-personal", 1))
