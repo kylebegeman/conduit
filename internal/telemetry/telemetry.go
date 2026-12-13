@@ -31,6 +31,7 @@ type RouteAttempt struct {
 	Status           string `json:"status"` // success | failed
 	Transport        string `json:"transport"`
 	Reason           string `json:"reason"` // none | authentication | rate-limit | upstream | aborted
+	ErrorCode        string `json:"errorCode,omitempty"`
 	HTTPStatus       int    `json:"httpStatus,omitempty"`
 	LatencyMs        int64  `json:"latencyMs"`
 	InputTokens      *int64 `json:"inputTokens"`
@@ -68,7 +69,10 @@ type RequestRecord struct {
 	Model            string         `json:"model,omitempty"`
 	Status           string         `json:"status"` // success | failed | refused | aborted
 	HTTPStatus       int            `json:"httpStatus"`
-	Reason           string         `json:"reason"` // none | policy | concurrency | requests | tokens | cooldown | maintenance | authentication | rate-limit | upstream | aborted
+	Reason           string         `json:"reason"`              // none | policy | concurrency | requests | tokens | cooldown | maintenance | authentication | rate-limit | upstream | aborted
+	ErrorCode        string         `json:"errorCode,omitempty"` // Fixed code only, never an upstream message.
+	Continuation     bool           `json:"continuation,omitempty"`
+	Recovery         string         `json:"recovery,omitempty"` // Full-context resubmission: requested | succeeded | failed
 	Attempts         int            `json:"attempts"`
 	Failovers        int            `json:"failovers"`
 	InputTokens      *int64         `json:"inputTokens"`
@@ -1046,6 +1050,17 @@ func AppendRequestRecordJSON(dst []byte, r *RequestRecord) []byte {
 	dst = strconv.AppendInt(dst, int64(r.HTTPStatus), 10)
 	dst = append(dst, `,"reason":`...)
 	dst = appendJSONString(dst, r.Reason)
+	if r.ErrorCode != "" {
+		dst = append(dst, `,"errorCode":`...)
+		dst = appendJSONString(dst, r.ErrorCode)
+	}
+	if r.Continuation {
+		dst = append(dst, `,"continuation":true`...)
+	}
+	if r.Recovery != "" {
+		dst = append(dst, `,"recovery":`...)
+		dst = appendJSONString(dst, r.Recovery)
+	}
 	dst = append(dst, `,"attempts":`...)
 	dst = strconv.AppendInt(dst, int64(r.Attempts), 10)
 	dst = append(dst, `,"failovers":`...)
@@ -1073,6 +1088,10 @@ func AppendRequestRecordJSON(dst []byte, r *RequestRecord) []byte {
 			dst = appendJSONString(dst, a.Transport)
 			dst = append(dst, `,"reason":`...)
 			dst = appendJSONString(dst, a.Reason)
+			if a.ErrorCode != "" {
+				dst = append(dst, `,"errorCode":`...)
+				dst = appendJSONString(dst, a.ErrorCode)
+			}
 			if a.HTTPStatus != 0 {
 				dst = append(dst, `,"httpStatus":`...)
 				dst = strconv.AppendInt(dst, int64(a.HTTPStatus), 10)

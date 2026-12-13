@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { computeScopedInsights } from "../src/model.ts";
+import { computeScopedInsights, requestMatches } from "../src/model.ts";
+
+test("traffic filters include continuation, recovery and attempt error codes when present", () => {
+  const record = {
+    errorCode: "previous_response_not_found", continuation: true, recovery: "requested",
+    routeAttempts: [{ errorCode: "upstream_websocket_lost" }],
+  };
+  for (const query of ["previous_response", "continuation", "recovery", "requested", "websocket_lost"]) {
+    assert.ok(requestMatches(record, query), query);
+    assert.equal(requestMatches({}, query), false, query);
+  }
+  assert.ok(requestMatches({ status: "success", recovery: "succeeded" }, "recovery succeeded"));
+});
 
 test("provider-filtered traffic keeps matching thread labels separate by client", () => {
   const record = {

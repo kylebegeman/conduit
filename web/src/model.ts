@@ -506,10 +506,14 @@ export function inferProviderFromModel(model: string | undefined, known: Readonl
 export function requestMatches(record: RequestRecord, needle: string): boolean {
   if (!needle) return true;
   const matches = (field?: string) => field?.toLowerCase().includes(needle);
-  const fields = [record.model, record.client, record.status, record.route, record.reason, record.upstream];
+  const fields = [
+    record.model, record.client, record.status, record.route, record.reason, record.upstream, record.errorCode,
+    record.continuation ? "continuation" : undefined,
+    record.recovery && `recovery ${record.recovery}`,
+  ];
   if (fields.some(matches) || (record.failovers && matches("failover"))) return true;
   return record.routeAttempts?.some((attempt) =>
-    [attempt.upstream, attempt.reason, attempt.status, String(attempt.httpStatus ?? "")].some(matches),
+    [attempt.upstream, attempt.reason, attempt.errorCode, attempt.status, String(attempt.httpStatus ?? "")].some(matches),
   ) ?? false;
 }
 

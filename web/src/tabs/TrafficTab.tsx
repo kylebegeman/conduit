@@ -316,12 +316,30 @@ function RequestDetail({ record }: { record: RequestRecord }) {
       <DescriptionList>
         <dt>Result</dt>
         <dd>
-          <StatusLabel word={state.word} tone={state.tone} reason={`HTTP ${record.httpStatus}`} />
+          <StatusLabel word={state.word} tone={state.tone} reason={record.httpStatus ? `HTTP ${record.httpStatus}` : undefined} />
         </dd>
         {record.reason && record.reason !== "none" ? (
           <>
             <dt>Reason</dt>
             <dd>{record.reason}</dd>
+          </>
+        ) : null}
+        {record.errorCode ? (
+          <>
+            <dt>Error code</dt>
+            <dd className="cd-code">{record.errorCode}</dd>
+          </>
+        ) : null}
+        {record.continuation ? (
+          <>
+            <dt>Request type</dt>
+            <dd>Continuation</dd>
+          </>
+        ) : null}
+        {record.recovery ? (
+          <>
+            <dt>Recovery</dt>
+            <dd>Full-context retry {record.recovery}</dd>
           </>
         ) : null}
         <dt>Model</dt>
@@ -362,6 +380,7 @@ function RequestDetail({ record }: { record: RequestRecord }) {
                   {attempt.status}
                   {attempt.httpStatus ? `, HTTP ${attempt.httpStatus}` : ""}, {formatLatency(attempt.latencyMs)}
                   {attempt.reason && attempt.reason !== "none" ? `, ${attempt.reason}` : ""}
+                  {attempt.errorCode ? <>, <span className="cd-code">{attempt.errorCode}</span></> : null}
                 </span>
               </li>
             ))}

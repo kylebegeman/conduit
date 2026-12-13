@@ -400,12 +400,16 @@ func runTraffic(args []string) {
 	}
 	fmt.Printf("Showing %d of %d requests · success=%d failed=%d refused=%d · p50=%s p95=%s\n",
 		len(filtered), len(payload.Records), ins.Succeeded, ins.Failed, ins.Refused, p50, p95)
-	if len(filtered) == 0 {
+	writeTrafficTable(os.Stdout, filtered)
+}
+
+func writeTrafficTable(w io.Writer, records []telemetry.RequestRecord) {
+	if len(records) == 0 {
 		return
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "TIME\tCLIENT\tMODEL\tSTATUS\tHTTP\tLATENCY\tTOKENS\tREASON")
-	for _, r := range filtered {
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "TIME\tCLIENT\tMODEL\tSTATUS\tHTTP\tLATENCY\tTOKENS\tDETAILS")
+	for _, r := range records {
 		ts := r.CompletedAt
 		if t, err := time.Parse(time.RFC3339, r.CompletedAt); err == nil {
 			ts = t.Local().Format("15:04:05")
@@ -425,10 +429,39 @@ func runTraffic(args []string) {
 		if m == "" {
 			m = r.Route
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%dms\t%s\t%s\n",
-			ts, r.Client, m, r.Status, r.HTTPStatus, r.LatencyMs, toks, r.Reason)
+		httpStatus := "Unknown"
+		if r.HTTPStatus > 0 {
+			httpStatus = fmt.Sprint(r.HTTPStatus)
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%dms\t%s\t%s\n",
+			ts, r.Client, m, r.Status, httpStatus, r.LatencyMs, toks, trafficDetails(r))
 	}
 	_ = tw.Flush()
+}
+
+func trafficDetails(r telemetry.RequestRecord) string {
+	var details []string
+	if r.Reason != "" && r.Reason != "none" {
+		details = append(details, r.Reason)
+	}
+	if r.ErrorCode != "" {
+		details = append(details, r.ErrorCode)
+	}
+	for i, attempt := range r.RouteAttempts {
+		if attempt.ErrorCode != "" && attempt.ErrorCode != r.ErrorCode {
+			details = append(details, fmt.Sprintf("attempt %d (%s)", i+1, attempt.ErrorCode))
+		}
+	}
+	if r.Continuation {
+		details = append(details, "continuation")
+	}
+	if r.Recovery != "" {
+		details = append(details, "full-context retry "+r.Recovery)
+	}
+	if len(details) == 0 {
+		return r.Reason
+	}
+	return strings.Join(details, " · ")
 }
 
 // --- conduit preflight ---

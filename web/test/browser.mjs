@@ -300,8 +300,35 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
     const attempts = page.getByRole("region", { name:"Route attempts" });
     await attempts.waitFor();
     assert.equal(await attempts.getByRole("listitem").count(), 2);
+    assert.match(await attempts.textContent(), /HTTP 429.*HTTP 200/);
+    assert.doesNotMatch(await page.getByRole("dialog").textContent(), /Error code|Continuation|Recovery/);
     await fits(page);
     await capture(page, "attempts-phone");
+    await page.close();
+  });
+
+  await t.test("WebSocket diagnostics show recovery and omit absent HTTP statuses", async () => {
+    const page = await open("tab=accounts", true);
+    await page.route("**/api/traffic*", async (route) => {
+      const data = await (await route.fetch()).json();
+      const request = data.records.find((row) => row.transport === "websocket");
+      const attempt = { upstream: "pool", transport: "websocket", status: "failed", reason: "upstream", latencyMs: 40 };
+      data.records = [{
+        ...request, status: "failed", httpStatus: 0, reason: "upstream", errorCode: "previous_response_not_found",
+        continuation: true, recovery: "requested", attempts: 1,
+        routeAttempts: [{ ...attempt, errorCode: "upstream_websocket_lost" }],
+      }];
+      await route.fulfill({ json: data });
+    });
+    await page.goto(origin + "/?tab=traffic");
+    await page.getByRole("list", { name: "Recent requests" }).getByRole("button").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByText("previous_response_not_found").waitFor();
+    await dialog.getByText("Continuation").waitFor();
+    await dialog.getByText("Full-context retry requested").waitFor();
+    await dialog.getByRole("region", { name: "Route attempts" }).getByText("upstream_websocket_lost").waitFor();
+    assert.doesNotMatch(await dialog.textContent(), /HTTP/);
+    await fits(page);
     await page.close();
   });
 

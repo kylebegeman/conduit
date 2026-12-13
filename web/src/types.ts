@@ -320,6 +320,7 @@ export interface RouteAttempt {
   status: string;
   transport: string;
   reason: string;
+  errorCode?: string;
   httpStatus?: number;
   latencyMs: number;
   inputTokens: number | null;
@@ -344,6 +345,9 @@ export interface RequestRecord {
   status: "success" | "failed" | "refused" | "aborted";
   httpStatus: number;
   reason: string;
+  errorCode?: string;
+  continuation?: boolean;
+  recovery?: "requested" | "succeeded" | "failed";
   attempts: number;
   failovers: number;
   inputTokens: number | null;

@@ -281,6 +281,21 @@ func TestAppendRequestRecordJSONParity(t *testing.T) {
 				{Upstream: "u2", Status: "success", Transport: "http", Reason: "none", LatencyMs: 300, InputTokens: &inTok, OutputTokens: &outTok},
 			},
 		},
+		{
+			ID: "r3", Transport: "websocket", Status: "failed", Reason: "upstream",
+			ErrorCode: "previous_response_not_found", Continuation: true, Recovery: "requested",
+			RouteAttempts: []RouteAttempt{
+				{Status: "failed", Transport: "websocket", Reason: "upstream", ErrorCode: "previous_response_not_found"},
+			},
+		},
+		{
+			ID: "r4", Status: "success", HTTPStatus: 200, Recovery: "succeeded",
+			RouteAttempts: []RouteAttempt{
+				{Status: "failed", ErrorCode: "invalid_value", HTTPStatus: 400},
+				{Status: "success", HTTPStatus: 200},
+			},
+		},
+		{ErrorCode: "a<&", Recovery: "b\n", RouteAttempts: []RouteAttempt{{ErrorCode: "c\""}}},
 	}
 	want, err := json.Marshal(cases)
 	if err != nil {

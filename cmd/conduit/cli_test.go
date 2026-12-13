@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,6 +64,36 @@ func TestFilterTrafficRecords(t *testing.T) {
 	got = filterTrafficRecords(recs, "", "refused", "", 1)
 	if len(got) != 1 || got[0].Client != "app" {
 		t.Fatalf("unexpected filtered record: %+v", got)
+	}
+}
+
+func TestTrafficTableDiagnostics(t *testing.T) {
+	var out strings.Builder
+	writeTrafficTable(&out, []telemetry.RequestRecord{
+		{
+			Transport: "websocket", Status: "failed", LatencyMs: 42, Reason: "upstream",
+			ErrorCode: "previous_response_not_found", Continuation: true, Recovery: "requested",
+			RouteAttempts: []telemetry.RouteAttempt{{ErrorCode: "previous_response_not_found"}},
+		},
+		{
+			Status: "success", HTTPStatus: 200, LatencyMs: 90, Reason: "none", Recovery: "succeeded",
+			RouteAttempts: []telemetry.RouteAttempt{{ErrorCode: "invalid_encrypted_content"}, {Status: "success"}},
+		},
+		{Status: "refused", HTTPStatus: 403, LatencyMs: 1, Reason: "policy"},
+	})
+	rows := strings.Split(strings.TrimSpace(out.String()), "\n")
+	want := []string{
+		"failed Unknown 42ms Unknown upstream · previous_response_not_found · continuation · full-context retry requested",
+		"success 200 90ms Unknown attempt 1 (invalid_encrypted_content) · full-context retry succeeded",
+		"refused 403 1ms Unknown policy",
+	}
+	if len(rows) != len(want)+1 {
+		t.Fatalf("unexpected traffic table:\n%s", out.String())
+	}
+	for i, expected := range want {
+		if got := strings.Join(strings.Fields(rows[i+1]), " "); got != expected {
+			t.Errorf("traffic row %d = %q, want %q", i, got, expected)
+		}
 	}
 }
 
