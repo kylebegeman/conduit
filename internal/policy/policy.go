@@ -244,15 +244,6 @@ func (c *Client) ProcessJSONBody(raw []byte, route string) (outBody []byte, publ
 }
 
 func (c *Client) processJSONBodyCanonical(raw []byte, route string) (outBody []byte, publicModel string, err *RefusalError) {
-	if !json.Valid(raw) {
-		return nil, "", &RefusalError{
-			HTTPStatus: http.StatusBadRequest,
-			Reason:     "policy",
-			Type:       "invalid_request_error",
-			Message:    "A valid JSON object request body is required.",
-		}
-	}
-
 	checkOverrides := c.StrictRoutingFields || c.AllowedModels != nil
 	var stackTop [16]jsonMember
 	members := stackTop[:0]
@@ -272,13 +263,30 @@ func (c *Client) processJSONBodyCanonical(raw []byte, route string) (outBody []b
 		}
 	}
 	i = skipWS(raw, i+1)
-	if i < len(raw) && raw[i] != '}' {
+	if i >= len(raw) {
+		return nil, "", &RefusalError{
+			HTTPStatus: http.StatusBadRequest,
+			Reason:     "policy",
+			Type:       "invalid_request_error",
+			Message:    "A valid JSON object request body is required.",
+		}
+	}
+	if raw[i] == '}' {
+		if skipWS(raw, i+1) != len(raw) {
+			return nil, "", &RefusalError{
+				HTTPStatus: http.StatusBadRequest,
+				Reason:     "policy",
+				Type:       "invalid_request_error",
+				Message:    "A valid JSON object request body is required.",
+			}
+		}
+	} else {
 		order := 0
 		for {
 			if i >= len(raw) || raw[i] != '"' {
 				return c.processJSONBodyCanonicalFallback(raw, route)
 			}
-			kEnd, kOk := scanString(raw, i)
+			kEnd, kOk := scanValidString(raw, i)
 			if !kOk {
 				return c.processJSONBodyCanonicalFallback(raw, route)
 			}
@@ -290,9 +298,17 @@ func (c *Client) processJSONBodyCanonical(raw []byte, route string) (outBody []b
 			if j >= len(raw) || raw[j] != ':' {
 				return c.processJSONBodyCanonicalFallback(raw, route)
 			}
-			vStart, vEnd, vOk := scanValue(raw, j+1)
-			if !vOk {
+			vStart, vEnd, vOk, vDeep := scanValidValue(raw, j+1, 1)
+			if vDeep {
 				return c.processJSONBodyCanonicalFallback(raw, route)
+			}
+			if !vOk {
+				return nil, "", &RefusalError{
+					HTTPStatus: http.StatusBadRequest,
+					Reason:     "policy",
+					Type:       "invalid_request_error",
+					Message:    "A valid JSON object request body is required.",
+				}
 			}
 			idx := len(members)
 			members = append(members, jsonMember{
@@ -319,16 +335,34 @@ func (c *Client) processJSONBodyCanonical(raw []byte, route string) (outBody []b
 			}
 			i = skipWS(raw, vEnd)
 			if i >= len(raw) {
-				return c.processJSONBodyCanonicalFallback(raw, route)
+				return nil, "", &RefusalError{
+					HTTPStatus: http.StatusBadRequest,
+					Reason:     "policy",
+					Type:       "invalid_request_error",
+					Message:    "A valid JSON object request body is required.",
+				}
 			}
 			if raw[i] == ',' {
 				i = skipWS(raw, i+1)
 				continue
 			}
 			if raw[i] == '}' {
+				if skipWS(raw, i+1) != len(raw) {
+					return nil, "", &RefusalError{
+						HTTPStatus: http.StatusBadRequest,
+						Reason:     "policy",
+						Type:       "invalid_request_error",
+						Message:    "A valid JSON object request body is required.",
+					}
+				}
 				break
 			}
-			return c.processJSONBodyCanonicalFallback(raw, route)
+			return nil, "", &RefusalError{
+				HTTPStatus: http.StatusBadRequest,
+				Reason:     "policy",
+				Type:       "invalid_request_error",
+				Message:    "A valid JSON object request body is required.",
+			}
 		}
 	}
 
@@ -409,6 +443,14 @@ func (c *Client) processJSONBodyCanonical(raw []byte, route string) (outBody []b
 }
 
 func (c *Client) processJSONBodyCanonicalFallback(raw []byte, route string) (outBody []byte, publicModel string, err *RefusalError) {
+	if !json.Valid(raw) {
+		return nil, "", &RefusalError{
+			HTTPStatus: http.StatusBadRequest,
+			Reason:     "policy",
+			Type:       "invalid_request_error",
+			Message:    "A valid JSON object request body is required.",
+		}
+	}
 	var obj map[string]any
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -487,15 +529,6 @@ func (c *Client) processJSONBodyCanonicalFallback(raw []byte, route string) (out
 }
 
 func (c *Client) processJSONBodyShallow(raw []byte, route string) (outBody []byte, publicModel string, err *RefusalError) {
-	if !json.Valid(raw) {
-		return nil, "", &RefusalError{
-			HTTPStatus: http.StatusBadRequest,
-			Reason:     "policy",
-			Type:       "invalid_request_error",
-			Message:    "A valid JSON object request body is required.",
-		}
-	}
-
 	checkOverrides := c.StrictRoutingFields || c.AllowedModels != nil
 	var (
 		hasOverride                        bool
@@ -505,7 +538,7 @@ func (c *Client) processJSONBodyShallow(raw []byte, route string) (outBody []byt
 		maxTokCnt, maxOutCnt, maxCmpCnt    int
 		closeBraceIdx                      int
 	)
-	ok, fb, closing := walkTopLevelObjectSpans(raw, func(key []byte, valStart, valEnd int) {
+	ok, fb, closing := walkValidTopLevelObjectSpans(raw, func(key []byte, valStart, valEnd int) {
 		switch string(key) {
 		case "model":
 			modelSpan = [2]int{valStart, valEnd}
