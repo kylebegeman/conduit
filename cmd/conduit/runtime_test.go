@@ -1,0 +1,251 @@
+//go:build unix
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Run the real command dispatcher in a child with a private HOME. CI repeats
+// this test with the release-shaped executable instead of the Go test binary.
+func TestCommandProcess(t *testing.T) {
+	if os.Getenv("CONDUIT_TEST_CHILD") != "1" {
+		return
+	}
+	for i, arg := range os.Args {
+		if arg == "--" {
+			os.Args = append([]string{"conduit"}, os.Args[i+1:]...)
+			main()
+			os.Exit(0)
+		}
+	}
+	t.Fatal("missing command")
+}
+
+func TestGatewayRuntime(t *testing.T) {
+	root := t.TempDir()
+	var release sync.Once
+	started, finish := make(chan struct{}), make(chan struct{})
+	unblock := func() { release.Do(func() { close(finish) }) }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture-upstream" {
+			t.Error("gateway secret crossed boundary")
+		}
+		switch r.URL.Path {
+		case "/v1/responses":
+			close(started)
+			select {
+			case <-finish:
+			case <-r.Context().Done():
+				return
+			}
+			io.WriteString(w, `{"usage":{"input_tokens":10,"output_tokens":12},"completed":true}`)
+		case "/v1/messages":
+			io.WriteString(w, `{"usage":{"input_tokens":5,"output_tokens":4}}`)
+		case "/v1/models":
+			io.WriteString(w, `{"data":[{"id":"gpt-test"},{"id":"claude-test"}]}`)
+		default:
+			t.Errorf("unexpected upstream path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	defer unblock()
+	var listeners []net.Listener
+	for range 4 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		listeners = append(listeners, l)
+	}
+	gw, restricted, local, monitor := listeners[0].Addr().String(), listeners[1].Addr().String(), listeners[2].Addr().String(), listeners[3].Addr().String()
+	keyFile := filepath.Join(root, "laptop.key")
+	if err := os.WriteFile(keyFile, []byte("fixture-device"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(root, "config.yaml")
+	configText := fmt.Sprintf(`version: 1
+state_dir: %q
+listeners:
+  local: {addr: %q, require_auth: true}
+  restricted: [{name: hub, addr: %q}]
+  control: {addr: %q}
+  additional_controls:
+    - {addr: %q, basic_auth_key: "env:FIXTURE_PASSWORD", read_only: true}
+upstreams:
+  fixture: {kind: openai, url: %q, api_key: "fixture-upstream"}
+clients:
+  personal:
+    key: fixture-personal
+    device_keys: {laptop: %q}
+    allow_websockets: true
+    requests_per_day: 3
+  app:
+    key: fixture-app
+    routes: [models, responses]
+    allowed_models: ["gpt-test"]
+    credits: preserve
+  ci:
+    key: fixture-ci
+    routes: [messages]
+    allowed_models: ["claude-test"]
+    credits: preserve
+    requests_per_day: 1
+`, root, gw, restricted, local, monitor, server.URL+"/v1", "file:"+keyFile)
+	writeConfig := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(configPath, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConfig(configText)
+	cmd := func(args ...string) *exec.Cmd {
+		binary := os.Getenv("CONDUIT_TEST_BINARY")
+		if binary == "" {
+			binary = os.Args[0]
+			args = append([]string{"-test.run=^TestCommandProcess$", "--"}, args...)
+		}
+		c := exec.Command(binary, args...)
+		c.Dir = root
+		c.Env = []string{"HOME=" + root, "PATH=/usr/bin:/bin", "CONDUIT_TEST_CHILD=1", "CONDUIT_STATE_DIR=" + root, "CONDUIT_CONTROL_URL=http://" + local, "FIXTURE_PASSWORD=synthetic-monitor-key", "GORACE=atexit_sleep_ms=0"}
+		return c
+	}
+	for _, l := range listeners {
+		l.Close()
+	}
+	running := cmd("serve", "--config", configPath, "--drain-seconds", "2")
+	var logs bytes.Buffer
+	running.Stdout = &logs
+	running.Stderr = &logs
+	if err := running.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- running.Wait() }()
+	defer func() {
+		unblock()
+		_ = running.Process.Signal(os.Interrupt)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("service exited: %v %.500s", err, logs.String())
+			}
+		case <-time.After(12 * time.Second):
+			_ = running.Process.Kill()
+			<-done
+			t.Error("service did not drain")
+		}
+		if strings.Contains(logs.String(), "fixture-device") || strings.Contains(logs.String(), "synthetic-monitor-key") {
+			t.Error("credential leaked to logs")
+		}
+	}()
+	client := &http.Client{Timeout: 12 * time.Second}
+	deadline := time.Now().Add(12 * time.Second)
+	for {
+		res, err := client.Get("http://" + local + "/api/v1/health")
+		if err == nil {
+			res.Body.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("service never became ready")
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	request := func(host, path, key, body string, want int) string {
+		method := "GET"
+		if body != "" {
+			method = "POST"
+		}
+		req, _ := http.NewRequestWithContext(context.Background(), method, "http://"+host+path, strings.NewReader(body))
+		if key == "monitor" {
+			req.SetBasicAuth("conduit", "synthetic-monitor-key")
+		} else if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Error(err)
+			return ""
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != want {
+			t.Errorf("%s: %d, want %d, %.180s", path, resp.StatusCode, want, data)
+		}
+		return string(data)
+	}
+	request(monitor, "/api/dashboard", "", "", 401)
+	request(monitor, "/api/dashboard", "monitor", "", 200)
+	request(monitor, "/api/v1/reload", "monitor", "{}", 403)
+	request(restricted, "/v8/management/credentials", "fixture-personal", "", 404)
+	request(restricted, "/v1/models", "unknown", "", 401)
+	if strings.Contains(request(restricted, "/v1/models", "fixture-app", "", 200), "claude") {
+		t.Error("app received hidden model")
+	}
+	request(restricted, "/v1/responses", "fixture-app", `{"model":"claude-test"}`, 403)
+	request(restricted, "/v1/messages", "fixture-ci", `{"model":"gpt-test"}`, 403)
+	request(restricted, "/v1/messages", "fixture-ci", `{"model":"claude-test"}`, 200)
+	request(restricted, "/v1/messages", "fixture-ci", `{"model":"claude-test"}`, 429)
+	result := make(chan string, 1)
+	go func() { result <- request(gw, "/v1/responses", "fixture-device", `{"model":"gpt-test"}`, 200) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("request never dispatched")
+	}
+	if raw, err := cmd("rotate-key", "personal", "--device", "laptop", "--apply").CombinedOutput(); err != nil {
+		t.Fatalf("rotate-key: %v %.180s", err, raw)
+	}
+	rotated, _ := os.ReadFile(keyFile)
+	if len(bytes.TrimSpace(rotated)) != 64 {
+		t.Fatal("key was not replaced")
+	}
+	request(gw, "/v1/models", "fixture-device", "", 401)
+	request(gw, "/v1/models", strings.TrimSpace(string(rotated)), "", 200)
+	writeConfig(strings.Replace(configText, "fixture-ci", "fixture-personal", 1))
+	if err := cmd("reload").Run(); err == nil {
+		t.Fatal("duplicate secrets accepted")
+	}
+	request(restricted, "/v1/messages", "fixture-ci", `{"model":"claude-test"}`, 429)
+	writeConfig(strings.Replace(configText, "gpt-test", "gpt-next", 1))
+	if raw, err := cmd("reload").CombinedOutput(); err != nil {
+		t.Fatalf("reload: %v %.180s", err, raw)
+	}
+	if !strings.Contains(request(gw, "/v1/models", "fixture-app", "", 200), "gpt-next") {
+		t.Error("new allowlist missing")
+	}
+	unblock()
+	if !strings.Contains(<-result, "completed") {
+		t.Error("rotation interrupted active request")
+	}
+	var snapshot struct {
+		Ledger struct {
+			Clients map[string]struct{ Requests, Active int }
+		}
+	}
+	if err := json.Unmarshal([]byte(request(local, "/api/clients", "", "", 200)), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if personal := snapshot.Ledger.Clients["personal"]; personal.Requests != 1 || personal.Active != 0 {
+		t.Fatalf("reservation not settled: %+v", personal)
+	}
+}
