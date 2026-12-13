@@ -496,3 +496,15 @@ func TestStreamBodyWithUsageLongSSELineExceedingBuffer(t *testing.T) {
 		t.Fatalf("unexpected usage=%+v tier=%q", usage, tier)
 	}
 }
+
+func TestOriginPolicyRequiresSingleOrigin(t *testing.T) {
+	const origin = "http://localhost:3000"
+	req := httptest.NewRequest(http.MethodOptions, "/v1/responses", nil)
+	req.Header.Add("Origin", origin)
+	req.Header.Add("Origin", "http://localhost:3001")
+	rec := httptest.NewRecorder()
+	NewCORSConfig([]string{origin}).Wrap(http.NotFoundHandler()).ServeHTTP(rec, req)
+	if rec.Code != 403 || rec.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatal("accepted ambiguous browser origin")
+	}
+}

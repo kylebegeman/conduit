@@ -62,11 +62,11 @@ func (c CORSConfig) Wrap(next http.Handler) http.Handler {
 		h := w.Header()
 		h["Vary"] = append(h["Vary"], "Origin", "Access-Control-Request-Method", "Access-Control-Request-Headers", "Access-Control-Request-Private-Network")
 
+		if len(r.Header.Values("Origin")) > 1 || !c.IsAllowed(origin) {
+			http.Error(w, "origin not allowed", http.StatusForbidden)
+			return
+		}
 		if origin != "" {
-			if !c.IsAllowed(origin) {
-				http.Error(w, "origin not allowed", http.StatusForbidden)
-				return
-			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Expose-Headers", corsExposeHeader)
 			if c.allowPNA && strings.EqualFold(r.Header.Get("Access-Control-Request-Private-Network"), "true") {
