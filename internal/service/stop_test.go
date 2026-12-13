@@ -31,7 +31,7 @@ func TestStopAndRestart(t *testing.T) {
 			run := func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
 				calls = append(calls, cmd+" "+strings.Join(args, " "))
 				if args[0] == "print" || args[0] == "kickstart" {
-					return nil, errors.New("unloaded")
+					return []byte("Could not find service " + DarwinLabel), errors.New("unloaded")
 				}
 				return nil, nil
 			}
@@ -59,6 +59,81 @@ func TestStopAndRestart(t *testing.T) {
 				t.Fatalf("calls = %q, want %q", calls, want)
 			}
 		})
+	}
+}
+
+func TestUninstallRequiresConfirmedLaunchAgentRemoval(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "Library", "LaunchAgents", DarwinLabel+".plist")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeDefinition(path, "installed"); err != nil {
+		t.Fatal(err)
+	}
+	bootedOut := false
+	failed := errors.New("permission denied")
+	run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "bootout":
+			bootedOut = true
+		case "print":
+			if bootedOut {
+				return nil, failed
+			}
+		default:
+			t.Fatalf("unexpected launchctl arguments %v", args)
+		}
+		return nil, nil
+	}
+	if err := uninstall(t.Context(), "darwin", run); !errors.Is(err, failed) {
+		t.Fatalf("unverified unload returned %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "installed" {
+		t.Fatal("lost service after status check failed")
+	}
+	// A retry can safely remove the definition once the service is known absent.
+	if err := uninstall(t.Context(), "darwin", func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[0] != "print" {
+			t.Fatalf("unexpected launchctl arguments %v", args)
+		}
+		return []byte("Could not find service " + DarwinLabel), errors.New("unloaded")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("definition still present after uninstall: %v", err)
+	}
+}
+
+func TestLaunchAgentInstallChecksLabelBeforeBootstrap(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	var calls []string
+	var loaded bool
+	run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		calls = append(calls, args[0])
+		switch args[0] {
+		case "print":
+			if !loaded {
+				return []byte("Could not find service " + DarwinLabel), errors.New("unloaded")
+			}
+		case "bootout":
+			loaded = false
+		case "bootstrap":
+			loaded = true
+		}
+		return nil, nil
+	}
+	for _, want := range [][]string{{"print", "bootstrap"}, {"print", "bootout", "print", "bootstrap"}} {
+		calls = nil
+		if _, err := installLaunchAgent(t.Context(), "/test/conduit", "/test/config", home, run); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(calls, want) {
+			t.Fatalf("got %q, want %q", calls, want)
+		}
 	}
 }
 

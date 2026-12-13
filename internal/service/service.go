@@ -35,7 +35,7 @@ func Install(ctx context.Context, binPath, configPath, stateDir string) (string,
 
 	switch runtime.GOOS {
 	case "darwin":
-		return installLaunchAgent(ctx, absBin, absCfg, stateDir)
+		return installLaunchAgent(ctx, absBin, absCfg, stateDir, commandOutput)
 	case "linux":
 		return installSystemdUser(ctx, absBin, absCfg, stateDir)
 	default:
@@ -69,13 +69,14 @@ func uninstall(ctx context.Context, platform string, run commandRunner) error {
 		return err
 	}
 	if platform == "darwin" {
-		target := fmt.Sprintf("gui/%d/%s", os.Getuid(), DarwinLabel)
-		if out, err := run(ctx, "launchctl", "print", target); err == nil {
+		loaded, err := launchAgentLoaded(ctx, run)
+		if err != nil {
+			return err
+		}
+		if loaded {
 			if err := stop(ctx, platform, run); err != nil {
 				return err
 			}
-		} else if !strings.Contains(string(out), "Could not find service") {
-			return fmt.Errorf("check launch agent before uninstall: %w", err)
 		}
 	} else if out, err := run(ctx, "systemctl", "--user", "disable", "--now", LinuxUnit); err != nil {
 		return fmt.Errorf("systemctl disable failed: %w (%s)", err, strings.TrimSpace(string(out)))
@@ -125,6 +126,22 @@ func commandOutput(ctx context.Context, command string, args ...string) ([]byte,
 	return exec.CommandContext(ctx, command, args...).CombinedOutput()
 }
 
+// A failed status check is not enough to confirm that the label is free.
+func launchAgentLoaded(ctx context.Context, run commandRunner) (bool, error) {
+	target := fmt.Sprintf("gui/%d/%s", os.Getuid(), DarwinLabel)
+	out, err := run(ctx, "launchctl", "print", target)
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if err == nil {
+		return true, nil
+	}
+	if strings.Contains(string(out), "Could not find service") {
+		return false, nil
+	}
+	return false, fmt.Errorf("check launch agent %s: %w", target, err)
+}
+
 // Stop stops the current login service without disabling it or deleting its
 // definition. Restart can load it again without another Install.
 func Stop(ctx context.Context) error {
@@ -143,8 +160,8 @@ func stop(ctx context.Context, platform string, run commandRunner) error {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		for {
-			if _, err := run(ctx, "launchctl", "print", target); err != nil {
-				return ctx.Err()
+			if loaded, err := launchAgentLoaded(ctx, run); err != nil || !loaded {
+				return err
 			}
 			select {
 			case <-ctx.Done():
@@ -275,7 +292,7 @@ func tailFile(path string, maxLines int) (string, error) {
 	return sb.String(), nil
 }
 
-func installLaunchAgent(ctx context.Context, binPath, configPath, stateDir string) (string, error) {
+func installLaunchAgent(ctx context.Context, binPath, configPath, stateDir string, run commandRunner) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -323,19 +340,21 @@ func installLaunchAgent(ctx context.Context, binPath, configPath, stateDir strin
 </plist>
 `, xmlEscape(DarwinLabel), xmlEscape(binPath), xmlEscape(configPath), xmlEscape(stateDir), xmlEscape(logFile), xmlEscape(logFile))
 
+	loaded, err := launchAgentLoaded(ctx, run)
+	if err != nil {
+		return "", err
+	}
 	if err := writeDefinition(plistPath, plist); err != nil {
 		return "", err
 	}
 
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
-	_ = exec.CommandContext(ctx, "launchctl", "bootout", domain+"/"+DarwinLabel).Run()
-	for i := 0; i < 20; i++ {
-		if err := exec.CommandContext(ctx, "launchctl", "print", domain+"/"+DarwinLabel).Run(); err != nil {
-			break
+	if loaded {
+		if err := stop(ctx, "darwin", run); err != nil {
+			return plistPath, err
 		}
-		time.Sleep(150 * time.Millisecond)
 	}
-	if out, err := exec.CommandContext(ctx, "launchctl", "bootstrap", domain, plistPath).CombinedOutput(); err != nil {
+	if out, err := run(ctx, "launchctl", "bootstrap", domain, plistPath); err != nil {
 		return plistPath, fmt.Errorf("launchctl bootstrap failed: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return plistPath, nil
