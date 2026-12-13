@@ -17,5 +17,6 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X github.com/ky
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /out/conduit /conduit
+COPY LICENSE LICENSE-CLIProxyAPI /licenses/
 EXPOSE 8317 8318
 ENTRYPOINT ["/conduit"]

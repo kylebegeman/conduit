@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/engine"
 	"github.com/kylebegeman/conduit/internal/ingress"
 	"github.com/kylebegeman/conduit/internal/ops"
 	"github.com/kylebegeman/conduit/internal/policy"
@@ -227,6 +228,10 @@ func runServe(args []string) {
 		if flagVisited(fs, "control-addr") {
 			fc.Listeners.Control.Addr = strings.TrimSpace(*controlAddr)
 		}
+		if err := fc.Validate(); err != nil {
+			logger.Error("invalid listener overrides", "err", err)
+			os.Exit(1)
+		}
 	} else {
 		envCfg.ListenAddr = strings.TrimSpace(*addrFlag)
 		envCfg.UpstreamURL = strings.TrimRight(strings.TrimSpace(*upstreamFlag), "/")
@@ -302,11 +307,12 @@ func runServe(args []string) {
 
 	// Start optional CLIProxyAPI pool burn-order controller if configured.
 	var poolCtrl *pool.Controller
+	var embedded *engine.Engine
 	for _, name := range upstreamNames {
 		uc := fc.Upstreams[name]
 		if uc.Kind == "cliproxyapi" && uc.PoolController != nil && uc.PoolController.Enabled {
 			up, ok := rtr.Get(name)
-			if !ok || up.ManagementKey == "" {
+			if !ok || (!uc.Embedded && up.ManagementKey == "") {
 				logger.Warn("pool controller enabled without management_key; skipping", "upstream", name)
 				continue
 			}
@@ -325,8 +331,41 @@ func runServe(args []string) {
 			if uc.PoolController.ResetWindowMinRemainingPercent > 0 {
 				ps.ResetMinRemainingPercent = uc.PoolController.ResetWindowMinRemainingPercent
 			}
-			mgmt := pool.NewManagementClient(up.RootURL(""), up.ManagementKey, nil)
+			var mgmt *pool.ManagementClient
+			if uc.Embedded {
+				// Some SDK OAuth handlers print credential paths directly. Serve
+				// uses stderr for all operator diagnostics, so silence SDK stdout
+				// for the lifetime of this command before starting any handlers.
+				discard, openErr := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+				if openErr != nil {
+					logger.Error("could not suppress provider output")
+					os.Exit(1)
+				}
+				os.Stdout = discard
+				embedded, err = engine.Start(managedCtx, uc.AuthDir, fc.Timeouts.ResponseHeader.Duration)
+				if err != nil {
+					logger.Error("embedded engine startup failed", "err", err)
+					os.Exit(1)
+				}
+				up.Client = embedded.Client()
+				mgmt = embedded.Management
+				go func() {
+					select {
+					case <-embedded.Done():
+						if ctx.Err() == nil {
+							logger.Error("embedded engine stopped unexpectedly")
+							stop()
+						}
+					case <-ctx.Done():
+					}
+				}()
+			} else {
+				mgmt = pool.NewManagementClient(up.RootURL(""), up.ManagementKey, nil)
+			}
 			poolCtrl = pool.NewController(mgmt, ps, fc.StateDir, fc.Compat.SwitchboardAPI, logger, nil)
+			if embedded != nil {
+				embedded.BindPool(poolCtrl)
+			}
 			go poolCtrl.Run(ctx)
 			logger.Info("pool burn-order controller started", "upstream", name, "interval_sec", ps.IntervalSeconds)
 			break
@@ -506,6 +545,11 @@ func runServe(args []string) {
 		}(srv)
 	}
 	wg.Wait()
+	if embedded != nil {
+		if err := embedded.Close(); err != nil {
+			logger.Error("embedded shutdown failed", "err", err)
+		}
+	}
 	polMgr.Flush()
 	telStore.Flush()
 	if hasManaged {
@@ -539,7 +583,6 @@ func runInit(args []string) {
 
 	ctx := context.Background()
 	keyRef := "store:conduit/client-api-key"
-	mgmtRef := "store:conduit/management-key"
 	if created, err := secrets.EnsureKey(ctx, "conduit", "client-api-key"); err == nil {
 		if created {
 			fmt.Println("Created OS secret store key: conduit/client-api-key")
@@ -554,18 +597,6 @@ func runInit(args []string) {
 		keyRef = "file:" + keyFile
 		fmt.Printf("OS secret store unavailable; saved key to %s (mode 0600)\n", keyFile)
 	}
-
-	if _, err := secrets.EnsureKey(ctx, "conduit", "management-key"); err != nil {
-		mgmtFile := filepath.Join(dir, "management.key")
-		if _, statErr := os.Stat(mgmtFile); statErr != nil {
-			k, _ := secrets.GenerateHexKey()
-			_ = os.WriteFile(mgmtFile, []byte(k+"\n"), 0o600)
-		}
-		mgmtRef = "file:" + mgmtFile
-	}
-
-	cliProxyBin, _ := exec.LookPath("cliproxyapi")
-	hasCLIProxy := cliProxyBin != ""
 
 	var yamlText string
 	if *preset == "local" {
@@ -600,6 +631,7 @@ listeners:
   local:
     addr: "127.0.0.1:8317"
     default_client: "personal"
+    max_body_bytes: 33554432
     cors:
       allowed_origins:
         - "http://localhost:3000"
@@ -617,10 +649,7 @@ timeouts:
 upstreams:
   cliproxy:
     kind: cliproxyapi
-    url: "http://127.0.0.1:8316"
-    api_key: %q
-    management_key: %q
-    managed: false # Set true + binary/config to let Conduit supervise CLIProxyAPI directly
+    embedded: true
     pool_controller:
       enabled: true
       interval: 180s
@@ -646,7 +675,7 @@ clients:
     allow_device_header: true
     allow_thread_header: true
     credits: inherit
-`, dir, uiDir, keyRef, mgmtRef, keyRef)
+`, dir, uiDir, keyRef)
 	}
 
 	if err := os.WriteFile(cfgPath, []byte(yamlText), 0o600); err != nil {
@@ -654,10 +683,8 @@ clients:
 	}
 
 	fmt.Printf("Wrote starter config: %s\n", cfgPath)
-	if hasCLIProxy {
-		fmt.Printf("Detected CLIProxyAPI binary: %s\n", cliProxyBin)
-	} else {
-		fmt.Println("Note: CLIProxyAPI not found on PATH. Install it (e.g. brew install cliproxyapi) to pool subscriptions.")
+	if *preset != "local" {
+		fmt.Println("Using the embedded subscription engine. Run conduit login <provider> after starting Conduit.")
 	}
 	fmt.Println("\nNext steps:")
 	fmt.Println("  1. Start Conduit:            conduit serve")
@@ -705,6 +732,16 @@ func runDoctor(args []string) {
 		sort.Strings(upNames)
 		for _, name := range upNames {
 			up := fc.Upstreams[name]
+			if up.Embedded {
+				add("upstream:"+name, "ok", "Embedded CLIProxyAPI configured", "")
+				if err := engine.CheckEnvironment(); err != nil {
+					add("engine:environment", "error", err.Error(), "Remove the override from the service environment")
+				}
+				if info, err := os.Lstat(up.AuthDir); (err != nil && !os.IsNotExist(err)) || (err == nil && !info.IsDir()) {
+					add("engine:accounts", "error", "Invalid account directory", "Check auth_dir")
+				}
+				continue
+			}
 			var resolvedKey string
 			if up.APIKey != "" {
 				if val, err := secrets.Resolve(ctx, up.APIKey); err != nil {
@@ -767,12 +804,6 @@ func runDoctor(args []string) {
 				}
 			}
 		}
-	}
-
-	if _, err := exec.LookPath("cliproxyapi"); err == nil {
-		add("cliproxyapi", "ok", "cliproxyapi found on PATH", "")
-	} else {
-		add("cliproxyapi", "warn", "cliproxyapi not found on PATH", "Install CLIProxyAPI to pool multi-provider OAuth subscriptions")
 	}
 
 	gwAddr := "127.0.0.1:8317"

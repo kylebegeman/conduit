@@ -1,0 +1,216 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+)
+
+// Session has one active turn at a time. A caller cannot forge a turn with
+// request headers. HTTP creates a fresh session, sockets replace the turn.
+type Session struct{ active atomic.Pointer[Turn] }
+
+func (s *Session) Set(t *Turn) { s.active.Store(t) }
+
+type Turn struct {
+	Model, Provider, Tier, Pinned string
+	Preserve                      bool
+	Check                         func() bool
+	mu                            sync.Mutex
+	account, effective            string
+	attempts                      int
+}
+
+func (t *Turn) Result() (string, string, int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.account, t.effective, t.attempts
+}
+
+func currentTurn(ctx context.Context) *Turn {
+	// The SDK creates new execution contexts and attaches the originating Gin
+	// request. Resolve only the private typed value, never client metadata.
+	if c, ok := ctx.Value("gin").(*gin.Context); ok && c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	a, _ := ctx.Value(contextKey{}).(access)
+	if a.session == nil {
+		return nil
+	}
+	return a.session.active.Load()
+}
+
+type denied struct{}
+
+func (denied) Error() string         { return "dispatch no longer permitted" }
+func (denied) StatusCode() int       { return http.StatusForbidden }
+func (denied) IsRequestScoped() bool { return true }
+
+func (e *Engine) eligible(t *Turn, a *auth.Auth) (int, bool, bool) {
+	if t == nil || t.Model == "" || a == nil || a.ID == "" || a.Disabled || a.Status == auth.StatusDisabled ||
+		(t.Provider != "" && t.Provider != a.Provider) || (t.Pinned != "" && t.Pinned != a.ID) {
+		return 0, false, false
+	}
+	if t.Check == nil || !t.Check() {
+		return 0, false, false
+	}
+	var rank int
+	var plan string
+	// Config keys exist only in the loopback fixtures. File credentials always
+	// require a successful controller decision, including after token refresh.
+	if a.AuthSourceKind() != auth.AuthSourceConfig {
+		name := a.FileName
+		if name == "" {
+			name = a.ID
+		}
+		var ok bool
+		rank, plan, ok = e.accounts.Load().Dispatch(name, a.Index, a.Provider, t.Model, t.Preserve, time.Now())
+		if !ok {
+			return 0, false, false
+		}
+	} else if !e.allowFixtureKeys || t.Preserve {
+		return 0, false, false
+	}
+	fast := a.Provider == "codex" && (t.Model == "gpt-6-astra" || t.Model == "gpt-6.1-sol") &&
+		(strings.EqualFold(plan, "promax") || a.AuthKind() == auth.AuthKindAPIKey)
+	return rank, fast, true
+}
+
+func (*Engine) SchedulerWantsAcrossPriorities() bool { return true }
+func (e *Engine) PickAuth(ctx context.Context, r pluginapi.SchedulerPickRequest) (pluginapi.SchedulerPickResponse, bool, error) {
+	t := currentTurn(ctx)
+	best := ""
+	var priority int
+	var preferred bool
+	for _, c := range r.Candidates {
+		a, ok := e.manager.GetByID(c.ID)
+		if !ok || a.Provider != c.Provider {
+			continue
+		}
+		rank, fast, ok := e.eligible(t, a)
+		if !ok {
+			continue
+		}
+		if a.AuthSourceKind() == auth.AuthSourceConfig {
+			rank = c.Priority
+		}
+		// Never promote a credit-only account over included allowance.
+		fast = fast && rank >= 0 && t.Tier == "ultrafast"
+		if best == "" || fast && !preferred || fast == preferred && (rank > priority || rank == priority && c.ID < best) {
+			best, priority, preferred = c.ID, rank, fast
+		}
+	}
+	if best == "" {
+		return pluginapi.SchedulerPickResponse{Handled: true, Reject: true, RejectHTTPStatus: 403, RejectCode: "policy_denied", RejectReason: "No eligible account for this request"}, true, nil
+	}
+	return pluginapi.SchedulerPickResponse{Handled: true, AuthID: best}, true, nil
+}
+
+// Tier normalizes exactly the billing options accepted at the gateway.
+func Tier(tier string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case "fast", "priority":
+		return "priority", nil
+	case "", "auto", "default", "flex", "scale", "ultrafast", "standard_only":
+		return strings.ToLower(strings.TrimSpace(tier)), nil
+	}
+	return "", errors.New("unsupported service tier")
+}
+
+// Verify both copies on every execution, including SDK refresh retries.
+// Translators can omit the default tier. They must never introduce priority.
+func matchesBilling(body []byte, admitted string) bool {
+	if len(body) == 0 {
+		return true
+	}
+	var fields struct {
+		Tier  string `json:"service_tier"`
+		Speed string `json:"speed"`
+	}
+	if json.Unmarshal(body, &fields) != nil {
+		return false
+	}
+	tier, err := Tier(fields.Tier)
+	if err != nil {
+		return false
+	}
+	if fields.Speed == "fast" {
+		if tier != "" && tier != "priority" {
+			return false
+		}
+		tier = "priority"
+	}
+	return tier == admitted || tier == "" && (admitted == "default" || admitted == "auto")
+}
+
+func rewriteTier(body []byte, tier string) ([]byte, error) {
+	if len(body) == 0 {
+		return body, nil
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(body, &obj) != nil || obj == nil {
+		return nil, denied{}
+	}
+	obj["service_tier"], _ = json.Marshal(tier)
+	return json.Marshal(obj)
+}
+
+func (e *Engine) authorize(ctx context.Context, a *auth.Auth, r *executor.Request, o *executor.Options) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	t := currentTurn(ctx)
+	_, fast, ok := e.eligible(t, a)
+	if !ok || r.Model != t.Model {
+		return denied{}
+	}
+	if id, _ := o.Metadata[executor.SelectedAuthMetadataKey].(string); id != a.ID {
+		return denied{}
+	}
+	latest, exists := e.manager.GetByID(a.ID)
+	if !exists || latest.Disabled || latest.Status == auth.StatusDisabled || latest.Provider != a.Provider || latest.Index != a.Index ||
+		latest.CredentialVersion != a.CredentialVersion || latest.RegistrationEpoch != a.RegistrationEpoch {
+		return denied{}
+	}
+	tier := t.Tier
+	if !matchesBilling(r.Payload, tier) || !matchesBilling(o.OriginalRequest, tier) {
+		return denied{}
+	}
+	if a.Provider == "codex" && (tier == "flex" || tier == "scale" || tier == "standard_only") {
+		return denied{}
+	}
+	if tier == "ultrafast" && a.Provider != "codex" {
+		return denied{}
+	}
+	if tier == "ultrafast" && !fast {
+		tier = "priority"
+	}
+	var err error
+	if tier != t.Tier {
+		r.Payload, err = rewriteTier(r.Payload, tier)
+		if err != nil {
+			return err
+		}
+		o.OriginalRequest, err = rewriteTier(o.OriginalRequest, tier)
+		if err != nil {
+			return err
+		}
+	}
+	o.Headers = o.Headers.Clone()
+	o.Headers.Del("X-Codex-Routing-Hint")
+	t.mu.Lock()
+	t.account, t.effective = a.ID, tier
+	t.attempts++
+	t.mu.Unlock()
+	return nil
+}

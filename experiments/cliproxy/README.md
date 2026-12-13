@@ -1,13 +1,15 @@
-# Can Conduit embed CLIProxyAPI?
+# Embedding CLIProxyAPI in Conduit
 
-**Yes for development. Production replacement is still blocked.** The unmodified
-Go SDK ran in the same process as Conduit. We can keep one public repository and
-test a pinned upstream release before deciding whether any fork is necessary.
+Conduit embeds the unmodified [CLIProxyAPI v8.1.23 SDK](https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.23)
+(`60c4f9a7395c20c140d244740a766158137efbae`). The [gateway integration](../../internal/engine)
+is part of the root Go module. New subscription presets use this path.
+This [separate test module](go.mod) preserves the original comparison with a
+patched v8.0.10 installation and reproduces upstream behavior before Conduit
+applies its safeguards. Use it to evaluate upgrades.
 
-This experiment compares ten behaviors from a patched v8.0.10 installation with
-[CLIProxyAPI v8.1.23](https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.23)
-(`60c4f9a7395c20c140d244740a766158137efbae`). The SDK has its own [test module](go.mod).
-The shipped gateway and its dependency graph are unchanged.
+All provider traffic in the integration tests uses synthetic accounts and
+local fixtures. Real OAuth, provider behavior and a live migration require
+separate verification on an authorized installation.
 
 ## Ownership
 
@@ -20,7 +22,7 @@ The shipped gateway and its dependency graph are unchanged.
   client rules, budgets and runtime state. Keep those values outside the
   repository. Publish the policy implementation and synthetic examples.
 
-## What ran
+## What the original experiment established
 
 [The gateway test](embed_test.go) runs Conduit's HTTP gateway, the SDK service
 and local provider fixtures. It checks separate caller, engine, management and
@@ -52,20 +54,27 @@ Three results matter for production safety.
    without the socket ID. The tests characterize two fixed modes. Automatic
    switching on one credential remains unimplemented.
 
-## Disposition of the ten behaviors
+## Current implementation
 
-| Behavior | Decision | Evidence and remaining work |
-| --- | --- | --- |
-| Astra model catalog | Use upstream data | The embedded catalog contains `gpt-6.3-astra` once each for Team, Plus and Pro, absent for Free. The client minimum is `0.177.0`. Recheck membership and version filtering on upgrades. |
-| Codex interruption | Use upstream support | Focused upstream interruption tests passed. Verify early and mismatched response IDs against clients. Wrappers must forward interrupt, disconnect, session cleanup and API-key scoping methods. |
-| Claude cooldown recovery | Adapt the consumer | Upstream tests cover trusted retry timing and committed streams. Prefer trusted structured timing. Older clients expecting `reset after 61s` must also understand `retry after 1m1s`. |
-| Strict provider selection | Enforce in Conduit | Pass one approved provider to the manager or use `ForcedProvider`. Check the resolved account and model for buffered, count and stream paths. Disable alternate dispatch through Home or plugins on restricted routes. |
-| Client quotas and reservations | Block replacement | Credential veto and retry checks work in isolation. Prove durable per-turn reservations and settlement across cancellation, internal resends, concurrent requests, restarts and missing usage. |
-| Priority service tiers | Implement in Conduit | The cross-priority scheduler accepts Conduit decisions. Verify plan freshness, affinity, tier downgrade and scheduler reinstallation on reload. Record requested, effective and reported tiers separately. |
-| Private request logging | Block replacement | Upstream tests show that disabling request logging alone can retain error bodies. Disable capture with `CommercialMode`, suppress unsafe diagnostics and test logs, files and traces with synthetic markers on success and failure. |
-| Account identification after sign-in | Adapt in Conduit | OAuth status can include `auth_id` when present. Correlate each login with the confirmed saved record. Test simultaneous sign-ins, failed saves and recovery. No live OAuth flow was exercised. |
-| User-facing route errors | Adapt in Conduit | Raw upstream errors can contain provider detail. Map reasons and trusted retry headers for HTTP, committed SSE and WebSocket errors. Verify that explanations are specific to the authenticated caller. |
-| Large Codex histories | Block replacement | Decide transport before transcript normalization. Preserve account affinity and handle a full reset, prewarm and subsequent deltas. Never replay a connection-scoped ID alone over HTTP. |
+| Behavior | Implementation and checks |
+| --- | --- |
+| Astra catalog | Restore the saved Codex plan at startup. The fixture verifies Free excludes Astra. Recheck membership and the minimum client version on upgrades. |
+| Interruption | Forward native interrupt and session capabilities. Cancel the replay request on an HTTP interrupt and require a new complete turn after interruption. |
+| Claude cooldown recovery | Bound trusted retry timing and include both retry message formats for Claude. |
+| Strict provider selection | Match the configured provider, model, account and current registration in the scheduler and executor. No client-supplied fallback list. |
+| Client budgets | [Leases and journal](../../internal/policy) reserve once per admission, revalidate without charging again and retain holds for unknown usage. |
+| Service tier | Normalize the requested tier and Claude speed before dispatch. Check both request copies on executor entry, reject SDK payload rules, and track requested, effective and observed tiers. |
+| Private request logging | Disable SDK capture, suppress SDK diagnostics, and check temporary state for synthetic prompt, answer and error markers. |
+| Sign-in identity | Bind a private login ID to a candidate credential, then require successful completion and a matching saved record before applying a label. |
+| Route errors | Replace provider failures on HTTP, SSE, and WebSocket paths with route-specific errors and bounded timing. |
+| Large Codex histories | [Replay](../../internal/replay) keeps complete input and output in memory on the same connection. A [gateway fixture](../../internal/engine/history_test.go) verifies a small native turn, a 17 MiB reset and a follow-up over HTTP. |
+
+The SDK requires an ephemeral loopback listener. Its HTTP router requires a
+private Go context value, and management has a separate allowlist and random
+per-process key. The SDK also multiplexes a password-protected non-HTTP
+protocol on the listener. Keep this service on a trusted computer.
+Conduit starts one engine per process, disables external SDK configuration
+reload and applies current account policy directly at selection and dispatch.
 
 ## Upstream strategy
 
@@ -74,7 +83,7 @@ and review changes to the selected upstream tests. Keep the previous known-good
 version available for rollback. Retire a local change only when a regression
 test covers its behavior on the selected version.
 
-Two small upstream changes are worth exploring before maintaining a fork.
+Two upstream additions could simplify the adapter.
 
 - A [transport choice before normalization][normalize] for complete WebSocket
   turns, with a safe replay requirement for connection-bound deltas. A Conduit
@@ -89,18 +98,21 @@ be achieved through the SDK and a fix is pending, carry only that change on a
 pinned temporary fork with a regression test, an upstream reference and a
 removal condition. No release should depend on an unreviewed update.
 
-Before switching traffic, also prove there is no bypass around client policy.
-The [service lifecycle][lifecycle] starts a server with more than the inference
-routes. Restrict management, discovery, background updates, environment
-overrides and non-HTTP access. Test startup, reload, shutdown and rollback.
-Keep the existing service running until those checks and the behaviors above
-pass together.
+For each upgrade review the [service lifecycle][lifecycle], management routes,
+environment overrides, non-HTTP access, background requests and internal retries.
+Verify startup, shutdown and rollback before changing a working installation.
 
 ## Reproduce
 
 From the repository root with Go 1.26.11 and a working race detector, run
 
 ```sh
+npm --prefix web ci
+npm --prefix web run build
+go vet ./...
+go test -race -count=1 ./...
+CGO_ENABLED=0 go build -trimpath -o bin/conduit ./cmd/conduit
+
 cd experiments/cliproxy
 go mod tidy -diff
 go mod verify

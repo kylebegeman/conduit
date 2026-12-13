@@ -62,6 +62,8 @@ type Controller struct {
 	stateDirReady  bool
 	lastRefreshReq time.Time
 	inFlight       bool
+	embedded       bool
+	invalidated    map[string]bool
 	forceRefresh   bool
 	wakeCh         chan struct{}
 	// overrides are the manual routing rules, kept in their own state file so they
@@ -278,6 +280,8 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		return nil
 	}
 	c.inFlight = true
+	c.invalidated = nil
+	embedded := c.embedded
 	now := c.nowFn()
 	c.snapshot.Health.InFlight = true
 	c.snapshot.Health.LastAttemptAt = now.UTC().Format(time.RFC3339)
@@ -314,7 +318,11 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		models, mErr := c.mgmt.Models(ctx, cred.Name)
 		c.mu.Lock()
 		rt := c.ensureRuntimeLocked(cred.Name)
-		if mErr == nil && len(models) > 0 {
+		if embedded {
+			// Embedded exclusions are enforced in the scheduler. Only the
+			// current catalog can grant a model after a plan change.
+			rt.KnownModels = append([]string(nil), models...)
+		} else if mErr == nil && len(models) > 0 {
 			rt.KnownModels = mergeModelLists(rt.KnownModels, models)
 		}
 		effectiveModels := append([]string(nil), rt.KnownModels...)
@@ -456,7 +464,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 
 		var applyErr string
 		applied := prevApplied
-		if !settings.DryRun {
+		if !settings.DryRun && !embedded {
 			needPatch := prevApplied == nil || prevApplied.Priority != dec.Priority || !reflect.DeepEqual(prevApplied.ExcludedModels, dec.ExcludedModels)
 			if needPatch {
 				prio := dec.Priority
@@ -568,7 +576,17 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		Accounts: statuses,
 	}
 	c.snapshotAt = now
-	c.rebuildAvailIndexLocked()
+	// An account may have been replaced while a usage request was in flight.
+	for name := range c.invalidated {
+		c.invalidateLocked(name)
+	}
+	if embedded {
+		// A manual rule or spending setting may have changed during collection.
+		c.recomputeLocked(c.nowFn())
+		statuses = c.snapshot.Accounts
+	} else {
+		c.rebuildAvailIndexLocked()
+	}
 	c.persistStateLocked()
 	c.persistRuntimeLocked()
 	completedWatches := c.evaluateWatchesLocked(statuses, now)
@@ -777,6 +795,9 @@ func (c *Controller) UpdateSettings(candidate PolicySettings, expectedRevision s
 	c.snapshot.Settings = clonePolicySettings(cloned)
 	c.snapshot.SettingsRevision = c.settingsRev
 	c.persistSettingsLocked()
+	if c.embedded {
+		c.recomputeLocked(c.nowFn())
+	}
 	c.persistStateLocked()
 	select {
 	case c.wakeCh <- struct{}{}:
@@ -1066,24 +1087,7 @@ func (c *Controller) SetOverrides(next []Override) {
 	now := c.nowFn()
 	c.overrides = ActiveOverrides(next, now)
 	c.persistOverridesLocked()
-	decisions := ApplyOverrides(Decide(inputsOf(c.snapshot.Accounts), c.settings, now), c.overrides, now)
-	byName := make(map[string]Decision, len(decisions))
-	for _, d := range decisions {
-		byName[d.Name] = d
-	}
-	accounts := make([]AccountStatus, len(c.snapshot.Accounts))
-	copy(accounts, c.snapshot.Accounts)
-	for i := range accounts {
-		if d, ok := byName[accounts[i].Name]; ok {
-			accounts[i].State = d.State
-			accounts[i].Priority = d.Priority
-			accounts[i].ExcludedModels = d.ExcludedModels
-			accounts[i].Reason = d.Reason
-			accounts[i].Manual = d.Manual
-		}
-	}
-	c.snapshot.Accounts = accounts
-	c.rebuildAvailIndexLocked()
+	c.recomputeLocked(now)
 	c.persistStateLocked()
 	c.mu.Unlock()
 	select {
@@ -1247,4 +1251,25 @@ func hashSettings(s PolicySettings) string {
 	b, _ := json.Marshal(s)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:8])
+}
+
+func (c *Controller) recomputeLocked(now time.Time) {
+	decisions := ApplyOverrides(Decide(inputsOf(c.snapshot.Accounts), c.settings, now), c.overrides, now)
+	byName := make(map[string]Decision, len(decisions))
+	for _, d := range decisions {
+		byName[d.Name] = d
+	}
+	accounts := make([]AccountStatus, len(c.snapshot.Accounts))
+	copy(accounts, c.snapshot.Accounts)
+	for i := range accounts {
+		if d, ok := byName[accounts[i].Name]; ok {
+			accounts[i].State = d.State
+			accounts[i].Priority = d.Priority
+			accounts[i].ExcludedModels = d.ExcludedModels
+			accounts[i].Reason = d.Reason
+			accounts[i].Manual = d.Manual
+		}
+	}
+	c.snapshot.Accounts = accounts
+	c.rebuildAvailIndexLocked()
 }

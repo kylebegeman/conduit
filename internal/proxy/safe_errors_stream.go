@@ -15,6 +15,7 @@ type safeStreamReader struct {
 	route             string
 	offset, lineStart int
 	pending           []byte
+	failed            bool
 }
 
 // Read on demand so a caller that stops copying can close src directly.
@@ -37,7 +38,10 @@ func (r *safeStreamReader) Read(p []byte) (int, error) {
 			}
 			return 0, io.EOF
 		}
-		r.pending = safeFrame(r.scanner.Bytes(), r.route)
+		// The wire may already be committed as 200 when an error arrives.
+		var failure bool
+		r.pending, failure = safeFrame(r.scanner.Bytes(), r.route)
+		r.failed = r.failed || failure
 	}
 	n := copy(p, r.pending)
 	r.pending = r.pending[n:]
@@ -78,14 +82,14 @@ func (r *safeStreamReader) scanEvent(data []byte, atEOF bool) (int, []byte, erro
 	return 0, nil, nil
 }
 
-func safeFrame(frame []byte, route string) []byte {
+func safeFrame(frame []byte, route string) ([]byte, bool) {
 	// Gemini's stream handler writes a bare API error between SSE records.
 	rest := bytes.TrimPrefix(frame, []byte("\xef\xbb\xbf"))
 	if route == "gemini" && bytes.HasPrefix(bytes.TrimSpace(rest), []byte("{")) {
 		if _, replacement := sanitizeEvent(rest, route, ""); replacement != nil {
-			return append(replacement, '\n', '\n')
+			return append(replacement, '\n', '\n'), true
 		}
-		return frame
+		return frame, false
 	}
 
 	var name string
@@ -118,11 +122,11 @@ func safeFrame(frame []byte, route string) []byte {
 	}
 
 	if !hasData && !unknown && !failureType(name) {
-		return frame
+		return frame, false
 	}
 	kind, replacement := sanitizeEvent(data, route, name)
 	if replacement == nil {
-		return frame
+		return frame, false
 	}
 	// Discard the entire original failure, including comments and IDs.
 	var out []byte
@@ -131,5 +135,5 @@ func safeFrame(frame []byte, route string) []byte {
 	}
 	out = append(out, "data: "...)
 	out = append(out, replacement...)
-	return append(out, '\n', '\n')
+	return append(out, '\n', '\n'), true
 }

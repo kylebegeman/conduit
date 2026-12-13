@@ -17,7 +17,7 @@
 
 **Nobody needs Conduit.** This is how I manage my own AI subscriptions. I like being able to glance at one screen before a long coding session and see which account will take my next request, how much is left, and what resets soon.
 
-Conduit pools accounts by provider and switches between them as usage limits and reset times change. My tools keep pointing at the same address. One Go binary runs the gateway, routing rules, and dashboard. [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) handles provider connections and translates requests.
+Conduit pools accounts by provider and switches between them as usage limits and reset times change. My tools keep pointing at the same address. One Go binary runs the gateway, routing rules, dashboard, and the [CLIProxyAPI SDK](https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.23). The SDK handles provider sign-in, token refresh, and protocol translation.
 
 ## Try the demo
 
@@ -90,20 +90,54 @@ I can pin Codex to **Pro #2** for an hour, keep my usual credit rules, and choos
 
 ## Run on your computer
 
-Build the binary as shown in [Try the demo](#try-the-demo) and stop the demo if it’s running. The `t3-code` preset uses three local addresses.
+Build the binary as shown in [Try the demo](#try-the-demo) and stop the demo if it’s running. New `t3-code` configurations use the embedded engine. One process provides two addresses for you to use.
 
 | Address | Service | Used by |
 | --- | --- | --- |
-| `127.0.0.1:8316` | CLIProxyAPI | Conduit’s gateway and pool controller |
 | `127.0.0.1:8317` | Conduit gateway | T3 Code, SDKs, and compatible clients |
 | `127.0.0.1:8318` | Dashboard and control API | Your browser, Conduit CLI, and T3 Code |
 
-1. Install and configure [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) separately. Connect your authorized accounts and start it on `127.0.0.1:8316` with its management API available locally.
-2. Run `./bin/conduit init --preset t3-code`. It creates a starter configuration at `~/.config/conduit/config.yaml` and stores generated keys in the OS secret store or owner-only files.
-3. In `upstreams.cliproxy`, point `api_key` and `management_key` at secrets that match your CLIProxyAPI setup. Review the pool rules. **Use only one controller per pool.** Starting Conduit with the controller enabled can change account priorities and model exclusions in CLIProxyAPI.
-4. Run `./bin/conduit serve`. In another terminal, check `./bin/conduit doctor` and `./bin/conduit burn`. Open the [dashboard](http://127.0.0.1:8318/) and point your client at `http://127.0.0.1:8317`.
+1. Run `./bin/conduit init --preset t3-code`. This creates `~/.config/conduit/config.yaml` and stores a generated client key in the OS secret store or an owner-only file. Review the client and credit rules.
+2. Start `./bin/conduit serve`. Keep it running. In another terminal, run `./bin/conduit doctor`.
+3. For an account you’re authorized to connect, run a command such as `./bin/conduit login codex --name "Work"`. Complete the provider’s sign-in. If the local redirect fails, paste the callback URL only into the waiting CLI. Treat that URL as a secret.
+4. Check `./bin/conduit accounts list` and `./bin/conduit burn`. Wait for the first quota reading, then open the [dashboard](http://127.0.0.1:8318/) and point your client at `http://127.0.0.1:8317`.
+
+The SDK opens an ephemeral loopback listener. Its HTTP routes require private in-process context. Conduit uses separate internal inference and management credentials generated on each start. The SDK can contact providers for catalog updates and token refresh. Conduit checks account usage on a schedule. The demo skips the engine entirely.
 
 To start at login on macOS or Linux, stop the foreground process and run `./bin/conduit service install`. Undo it with `./bin/conduit service uninstall`.
+
+<details>
+<summary><strong>Existing pools and private state</strong></summary>
+
+Existing external and supervised CLIProxyAPI configurations remain supported. Leave those files unchanged to keep using a separate service. For a new embedded pool, the relevant part of the starter is
+
+```yaml
+upstreams:
+  cliproxy:
+    kind: cliproxyapi
+    embedded: true
+    pool_controller:
+      enabled: true
+      interval: 180s
+```
+
+Keep **one controller per pool**. Use a separate state directory and a separate account directory for each installation. The default account directory is `accounts/` under `state_dir`. An explicit `auth_dir` can point to another private directory. Keep account files, keys, client rules, usage, and snapshots outside your checkout. Back them up securely. An embedded pool reads its own credentials at startup and adopts new logins through the control API.
+
+To try a migration, save the old binary and configuration, initialize a fresh state directory with `CONDUIT_STATE_DIR`, and choose unused gateway and control ports. Sign in separately and verify the catalog, allowance, and client policies before redirecting traffic. To roll back, drain Conduit and restore the previous endpoint. Initialization leaves an existing config alone unless you explicitly pass `--force`.
+
+Embedded mode accepts one pool. It rejects an external engine URL, keys, binary, arguments, or SDK configuration file. Restart Conduit to change these settings. The embedded engine does not import SDK payload rules. Remote gateway listeners require authentication and remote control requires Cloudflare Access. Keep the default loopback bindings unless you have secured your deployment.
+
+</details>
+
+<details>
+<summary><strong>Routing, budgets, and long conversations</strong></summary>
+
+- A client rule such as `provider_pins: {"gpt-*": "codex/"}` restricts the embedded engine to that provider. A missing model, unavailable account, or stale quota reading can prevent dispatch. A client with `credits: preserve` cannot use a credit-only account.
+- Every embedded HTTP request or Responses WebSocket turn gets one admission. Retries recheck the live policy. Daily limits reset at midnight UTC. Conduit reserves estimated tokens before dispatch and reconciles completed usage. Cancellation, missing usage, and interrupted processes retain a conservative charge. Estimates can differ from provider billing.
+- A complete Responses WebSocket turn at 16 MiB or larger switches that connection to streaming HTTP. Conduit holds bounded history in memory so the next turn can include the prior answer. The starter accepts frames up to 32 MiB. Reconstructed history is limited to 64 MiB. If a continuation depends on unavailable history, start a new conversation with the complete transcript.
+- The [engine integration notes](./experiments/cliproxy/README.md) describe the pinned SDK, verification steps, and limits of the synthetic tests.
+
+</details>
 
 <details>
 <summary><strong>Using Ollama or a single upstream</strong></summary>
@@ -199,3 +233,5 @@ For changes to the dashboard itself, see the [frontend guide](./web/AGENT_GUIDE.
 ## License
 
 [MIT](./LICENSE) · Kyle Begeman
+
+The embedded CLIProxyAPI SDK is distributed under its [MIT license](./LICENSE-CLIProxyAPI).

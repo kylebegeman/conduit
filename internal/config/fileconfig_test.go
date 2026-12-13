@@ -127,3 +127,52 @@ upstreams:
 		t.Fatal("expected error for duplicate restricted listener name")
 	}
 }
+
+func TestEmbeddedConfig(t *testing.T) {
+	dir := t.TempDir()
+	embedded := UpstreamConfig{Kind: "cliproxyapi", Embedded: true, PoolController: &PoolControllerConfig{Enabled: true}}
+	newConfig := func() *FileConfig {
+		fc := &FileConfig{StateDir: dir, Upstreams: map[string]UpstreamConfig{"pool": embedded}}
+		fc.ApplyDefaults()
+		return fc
+	}
+	fc := newConfig()
+	if err := fc.Validate(); err != nil || fc.Upstreams["pool"].AuthDir != filepath.Join(dir, "accounts") {
+		t.Fatalf("bad defaults: %v", err)
+	}
+	for _, change := range []func(*UpstreamConfig){
+		func(u *UpstreamConfig) { u.Managed = true },
+		func(u *UpstreamConfig) { u.Config = "engine.yaml" },
+		func(u *UpstreamConfig) { u.Kind = "openai" },
+		func(u *UpstreamConfig) { u.APIKey = "dummy" },
+		func(u *UpstreamConfig) { u.ManagementKey = "dummy" },
+		func(u *UpstreamConfig) { u.URL = "http://127.0.0.1:8316" },
+		func(u *UpstreamConfig) { u.PoolController = nil },
+		func(u *UpstreamConfig) { u.Args = []string{"--config=other"} },
+	} {
+		fc := newConfig()
+		u := fc.Upstreams["pool"]
+		change(&u)
+		fc.Upstreams["pool"] = u
+		if fc.Validate() == nil {
+			t.Errorf("unexpected embedded settings accepted: %+v", u)
+		}
+	}
+	fc.Upstreams["second"] = fc.Upstreams["pool"]
+	if fc.Validate() == nil {
+		t.Fatal("multiple engines accepted")
+	}
+	fc = newConfig()
+	fc.Listeners.Local.Addr = ":8317"
+	if fc.Validate() == nil {
+		t.Fatal("unauthenticated public gateway accepted")
+	}
+	fc.Listeners.Local.RequireAuth = true
+	if err := fc.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	fc.Listeners.Control.Addr = "0.0.0.0:8318"
+	if fc.Validate() == nil {
+		t.Fatal("unprotected remote control accepted")
+	}
+}

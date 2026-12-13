@@ -21,6 +21,7 @@ type leaseState struct {
 	day             string
 	reservedTokens  int64
 	maxOutputTokens int
+	preserve        bool
 	settled         bool
 }
 
@@ -135,6 +136,7 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 	if client != nil {
 		l.clientName = client.Name
 		l.maxOutputTokens = client.MaxOutputTokens
+		l.preserve = client.Credits == "preserve"
 		client = m.clients[l.clientName]
 		if client == nil {
 			return nil, clientUnavailable()
@@ -201,6 +203,9 @@ func (l *Lease) Revalidate(model string) *RefusalError {
 		}
 		if _, refusal := client.ValidateModel(model); refusal != nil {
 			return refusal
+		}
+		if client.Credits == "preserve" && !l.preserve {
+			return &RefusalError{HTTPStatus: http.StatusForbidden, Reason: "policy", Type: "credits_policy_changed", Message: "The credit policy changed. Submit a new request."}
 		}
 		// A body prepared under a looser cap cannot safely be replayed.
 		if limit := client.MaxOutputTokens; limit > 0 && (l.maxOutputTokens == 0 || limit < l.maxOutputTokens) {

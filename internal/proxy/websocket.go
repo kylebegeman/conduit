@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/router"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
 
@@ -40,24 +41,12 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 		return
 	}
 
-	var lease *policy.Lease
-	if s.policies != nil {
-		var rErr *policy.RefusalError
-		lease, rErr = s.policies.Admit(client, 0)
-		if rErr != nil {
-			s.recordRefusal(start, r, clientName, device, threadKey, "websocket", "", rErr.HTTPStatus, rErr.Reason)
-			writeJSON(w, rErr.HTTPStatus, map[string]any{
-				"error": map[string]any{"message": rErr.Message, "type": rErr.Type},
-			})
+	for _, up := range s.router.All() {
+		if up.Embedded {
+			s.embeddedSocket(w, r, client, up)
 			return
 		}
-		defer func() {
-			if lease != nil {
-				lease.Settle(nil, true)
-			}
-		}()
 	}
-
 	// Pick upstream for OpenAI Responses WebSockets (prefer a gpt-* match if routed, else default).
 	up, err := s.router.Resolve("gpt-responses")
 	if err != nil {
@@ -68,6 +57,36 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 			"error": map[string]any{"message": "No upstream available for Responses WebSocket.", "type": "upstream_unreachable"},
 		})
 		return
+	}
+
+	s.externalSocket(w, r, client, up, nil, nil)
+}
+
+// A mixed configuration needs the first frame before it can resolve a model.
+// External-only configurations retain their original HTTP handshake behavior.
+func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *policy.Client, up *router.Upstream, downConn *websocket.Conn, first []byte) {
+	start := time.Now()
+	clientName, device, threadKey := clientLabel(client), extractDevice(r, client), extractThreadKey(r, client)
+	var lease *policy.Lease
+	if s.policies != nil {
+		var rErr *policy.RefusalError
+		lease, rErr = s.policies.Admit(client, 0)
+		if rErr != nil {
+			s.recordRefusal(start, r, clientName, device, threadKey, "websocket", "", rErr.HTTPStatus, rErr.Reason)
+			if downConn != nil {
+				_ = downConn.Close(websocket.StatusPolicyViolation, "Request denied")
+				return
+			}
+			writeJSON(w, rErr.HTTPStatus, map[string]any{
+				"error": map[string]any{"message": rErr.Message, "type": rErr.Type},
+			})
+			return
+		}
+		defer func() {
+			if lease != nil {
+				lease.Settle(nil, true)
+			}
+		}()
 	}
 
 	wsURL := up.WebSocketURL("/responses")
@@ -118,6 +137,10 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 			Reason:      "upstream",
 			Attempts:    1,
 		})
+		if downConn != nil {
+			_ = downConn.Close(websocket.StatusInternalError, "Upstream unavailable")
+			return
+		}
 		writeJSON(w, status, map[string]any{
 			"error": map[string]any{"message": "Could not connect upstream WebSocket.", "type": "upstream_unreachable"},
 		})
@@ -126,14 +149,16 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 	defer func() { _ = upConn.CloseNow() }()
 	upConn.SetReadLimit(wsMaxMessageBytes)
 
-	downConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Origin policy already enforced by CORSConfig.Wrap
-	})
-	if err != nil {
-		return
+	if downConn == nil {
+		downConn, err = websocket.Accept(w, r, &websocket.AcceptOptions{
+			InsecureSkipVerify: true, // Origin policy already enforced by CORSConfig.Wrap
+		})
+		if err != nil {
+			return
+		}
+		defer func() { _ = downConn.CloseNow() }()
+		downConn.SetReadLimit(wsMaxMessageBytes)
 	}
-	defer func() { _ = downConn.CloseNow() }()
-	downConn.SetReadLimit(wsMaxMessageBytes)
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -200,8 +225,8 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 	errCh := make(chan error, 2)
 	// Downstream -> Upstream (enforce client model policy + extract model & requested service_tier metadata)
 	go func() {
-		errCh <- pumpWS(ctx, downConn, upConn, touchIdle, func(msg []byte) ([]byte, error) {
-			if !bytes.Contains(msg, []byte(`"model"`)) && !bytes.Contains(msg, []byte(`"service_tier"`)) {
+		errCh <- pumpWS(ctx, downConn, upConn, first, touchIdle, func(msg []byte) ([]byte, error) {
+			if first == nil && !bytes.Contains(msg, []byte(`"model"`)) && !bytes.Contains(msg, []byte(`"service_tier"`)) {
 				return msg, nil
 			}
 			var env struct {
@@ -212,11 +237,19 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 				} `json:"response"`
 			}
 			if err := json.Unmarshal(msg, &env); err != nil {
+				if first != nil {
+					return nil, errWSPolicyViolation
+				}
 				return msg, nil
 			}
 			model := strings.TrimSpace(env.Model)
 			if model == "" {
 				model = strings.TrimSpace(env.Response.Model)
+			}
+			if first != nil && model != "" {
+				if resolved, err := s.router.Resolve(model); err != nil || resolved != up {
+					return nil, errWSPolicyViolation
+				}
 			}
 			if model != "" && client != nil {
 				if _, rErr := client.ValidateModel(model); rErr != nil {
@@ -250,7 +283,7 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 	}()
 	// Upstream -> Downstream (extract numeric usage counters & observed service_tier only)
 	go func() {
-		errCh <- pumpWS(ctx, upConn, downConn, touchIdle, func(msg []byte) ([]byte, error) {
+		errCh <- pumpWS(ctx, upConn, downConn, nil, touchIdle, func(msg []byte) ([]byte, error) {
 			var frameUsage telemetry.TokenUsage
 			obsTier := telemetry.ExtractUsageAndServiceTier(msg, &frameUsage, true)
 			var flushModel, flushReq, flushObs string
@@ -340,9 +373,14 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 	})
 }
 
-func pumpWS(ctx context.Context, src, dst *websocket.Conn, onActivity func(), inspect func([]byte) ([]byte, error)) error {
+func pumpWS(ctx context.Context, src, dst *websocket.Conn, first []byte, onActivity func(), inspect func([]byte) ([]byte, error)) error {
 	for {
-		typ, data, err := src.Read(ctx)
+		typ, data := websocket.MessageText, first
+		first = nil
+		var err error
+		if data == nil {
+			typ, data, err = src.Read(ctx)
+		}
 		if err != nil {
 			return err
 		}

@@ -300,10 +300,9 @@ func (c *Controller) LoginStatus(ctx context.Context, state string) (status, acc
 		}
 		c.persistMetadataLocked()
 	}
-	if rt := c.runtime[account]; rt != nil && rt.LoginRejected {
-		rt.PausedUntil = nil
-		c.persistRuntimeLocked()
-	}
+	c.invalidateLocked(account)
+	c.persistRuntimeLocked()
+	c.rebuildAvailIndexLocked()
 	c.mu.Unlock()
 	c.TriggerSync()
 	return status, account, true, nil

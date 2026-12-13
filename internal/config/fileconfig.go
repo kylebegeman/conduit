@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -140,6 +141,8 @@ func (c CooldownsConfig) PersistEnabled() bool {
 }
 
 type UpstreamConfig struct {
+	Embedded       bool                  `yaml:"embedded,omitempty" json:"embedded,omitempty"`
+	AuthDir        string                `yaml:"auth_dir,omitempty" json:"-"`
 	Kind           string                `yaml:"kind,omitempty" json:"kind,omitempty"` // openai | anthropic | ollama | cliproxyapi
 	URL            string                `yaml:"url" json:"url"`
 	APIKey         string                `yaml:"api_key,omitempty" json:"-"`
@@ -400,6 +403,10 @@ func (fc *FileConfig) ApplyDefaults() {
 		if up.Config != "" {
 			up.Config = ExpandPath(up.Config)
 		}
+		up.AuthDir = ExpandPath(up.AuthDir)
+		if up.Embedded && up.AuthDir == "" && fc.StateDir != "" {
+			up.AuthDir = filepath.Join(fc.StateDir, "accounts")
+		}
 		fc.Upstreams[name] = up
 	}
 	for name, cl := range fc.Clients {
@@ -433,6 +440,7 @@ func (fc *FileConfig) Validate() error {
 	if len(fc.Upstreams) == 0 {
 		return errors.New("at least one upstream must be configured")
 	}
+	embedded, controllers := 0, 0
 	for name, up := range fc.Upstreams {
 		if strings.TrimSpace(name) == "" {
 			return errors.New("upstream name cannot be empty")
@@ -442,9 +450,44 @@ func (fc *FileConfig) Validate() error {
 		default:
 			return fmt.Errorf("upstream %q has unsupported kind %q", name, up.Kind)
 		}
+		if up.PoolController != nil && up.PoolController.Enabled {
+			controllers++
+		}
+		if up.Embedded {
+			embedded++
+			if up.Kind != "cliproxyapi" || up.Managed || up.Binary != "" || len(up.Args) != 0 ||
+				up.URL != "" || up.APIKey != "" || up.ManagementKey != "" || up.Config != "" {
+				return fmt.Errorf("embedded upstream %q requires kind cliproxyapi without external URL, keys, binary, config or args", name)
+			}
+			if up.AuthDir == "" || fc.StateDir == "" || up.PoolController == nil || !up.PoolController.Enabled {
+				return fmt.Errorf("embedded upstream %q requires state_dir, auth_dir and an enabled pool controller", name)
+			}
+			continue
+		}
+		if up.AuthDir != "" {
+			return fmt.Errorf("auth_dir is only supported for embedded upstreams")
+		}
 		parsed, err := url.Parse(up.URL)
 		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 			return fmt.Errorf("upstream %q URL must be a valid http:// or https:// URL", name)
+		}
+	}
+	if embedded > 0 && (embedded != 1 || controllers != 1) {
+		return errors.New("embedded mode requires exactly one pool controller")
+	}
+	if embedded > 0 {
+		local := fc.Listeners.Local
+		if !local.RequireAuth && !localOnly(local.Addr) {
+			return errors.New("embedded gateway requires authentication outside loopback")
+		}
+		control := fc.Listeners.Control
+		if control.Addr != "" && control.CloudflareAccess == nil && !localOnly(control.Addr) {
+			return errors.New("embedded control listener requires access protection outside loopback")
+		}
+		for _, listener := range fc.Listeners.Restricted {
+			if listener.RequireAuth != nil && !*listener.RequireAuth && !localOnly(listener.Addr) {
+				return errors.New("embedded restricted listeners require authentication outside loopback")
+			}
 		}
 	}
 	for i, rule := range fc.Routes {
@@ -534,4 +577,9 @@ func isValidRouteName(r string) bool {
 	default:
 		return false
 	}
+}
+
+func localOnly(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	return err == nil && (host == "localhost" || net.ParseIP(host).IsLoopback())
 }

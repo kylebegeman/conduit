@@ -18,6 +18,7 @@ import (
 
 // Upstream is a validated, ready-to-dispatch backend target.
 type Upstream struct {
+	Embedded      bool
 	Name          string
 	Kind          string
 	RawURL        string
@@ -58,6 +59,11 @@ func New(ctx context.Context, fc *config.FileConfig, customClient *http.Client) 
 
 	for _, name := range names {
 		uc := fc.Upstreams[name]
+		if uc.Embedded {
+			// This origin is only a routing label. Never resolve it over DNS,
+			// even if the embedded service has not been attached yet.
+			uc.URL = "http://engine.invalid/v1"
+		}
 		parsed, err := url.Parse(uc.URL)
 		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 			return nil, fmt.Errorf("upstream %q has invalid URL", name)
@@ -72,7 +78,11 @@ func New(ctx context.Context, fc *config.FileConfig, customClient *http.Client) 
 		}
 
 		client := buildUpstreamClient(parsed, fc.Timeouts, customClient)
+		if uc.Embedded {
+			client.Transport = unavailableEngine{}
+		}
 		r.upstreams[name] = &Upstream{
+			Embedded:      uc.Embedded,
 			Name:          name,
 			Kind:          uc.Kind,
 			RawURL:        strings.TrimRight(uc.URL, "/"),
@@ -94,6 +104,12 @@ func New(ctx context.Context, fc *config.FileConfig, customClient *http.Client) 
 	}
 
 	return r, nil
+}
+
+type unavailableEngine struct{}
+
+func (unavailableEngine) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("embedded engine is not running")
 }
 
 func effectivePort(u *url.URL) string {
@@ -259,6 +275,9 @@ func (u *Upstream) WebSocketURL(v1Suffix string) string {
 
 // OriginLabel returns scheme://host without credentials or path for safe health display.
 func (u *Upstream) OriginLabel() string {
+	if u != nil && u.Embedded {
+		return "embedded"
+	}
 	if u == nil || u.ParsedURL == nil {
 		return ""
 	}

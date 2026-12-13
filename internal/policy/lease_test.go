@@ -140,6 +140,7 @@ func TestLeaseRetryUsesLivePolicyWithoutChargingAgain(t *testing.T) {
 		}
 	}
 	original := base.Clients["client-a"]
+	original.Credits = "inherit"
 	for _, tc := range []struct {
 		want              string
 		maxConc, reserved int
@@ -150,6 +151,7 @@ func TestLeaseRetryUsesLivePolicyWithoutChargingAgain(t *testing.T) {
 		{"client_concurrency_limit", 3, 1, func(p *MutableClientPolicy) { p.MaxConcurrent = 1 }},
 		{"concurrency_limit", 1, 0, nil},
 		{"interactive_slots_reserved", 3, 2, nil},
+		{"credits_policy_changed", 3, 1, func(p *MutableClientPolicy) { p.Credits = "preserve" }},
 		{"output_limit_changed", 3, 1, func(p *MutableClientPolicy) { p.MaxOutputTokens = 50 }},
 		{"model_not_allowed", 3, 1, func(p *MutableClientPolicy) { p.AllowedModels = &[]string{} }},
 	} {

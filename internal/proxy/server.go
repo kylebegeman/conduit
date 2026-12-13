@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/engine"
 	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/router"
@@ -630,10 +631,34 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		}
 	}
 
+	up, err := s.router.Resolve(modelKey)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": map[string]any{"message": "No configured upstream matches the requested model.", "type": "proxy_error"},
+		})
+		return
+	}
+
+	var turn *engine.Turn
+	if up.Embedded {
+		forwardBody, turn, err = embeddedRequest(forwardBody, modelKey, routeName, client)
+		if err != nil {
+			s.recordRefusal(start, r, clientName, device, threadKey, "http", "", 400, "policy")
+			writeJSON(w, 400, map[string]any{"error": map[string]any{"type": "invalid_request_error", "message": "Invalid model, provider or billing tier."}})
+			return
+		}
+		requestedTier = turn.Tier
+	}
+
 	// Enforce active cooldown immediately without hammering upstream or falling
 	// back silently to another paid provider.
 	if active, retrySec, until, reason := s.cooldowns.Active(modelKey); active {
 		s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, http.StatusTooManyRequests, "cooldown")
+		if up.Embedded && claudeRoute(routeName) {
+			hdr := http.Header{"Retry-After": {strconv.Itoa(retrySec)}}
+			safeHTTPError(w, 429, hdr, routeName)
+			return
+		}
 		writeCooldownError(w, retrySec, until, reason)
 		return
 	}
@@ -673,14 +698,6 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		}()
 	}
 
-	up, err := s.router.Resolve(modelKey)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{
-			"error": map[string]any{"message": "No configured upstream matches the requested model.", "type": "proxy_error"},
-		})
-		return
-	}
-
 	targetURL := up.V1URL(upstreamTarget)
 	if rootRelative {
 		targetURL = up.RootURL(upstreamTarget)
@@ -689,6 +706,14 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	upCtx, upCancel := context.WithCancel(r.Context())
 	defer upCancel()
 
+	if turn != nil {
+		bound := lease
+		turn.Check = func() bool { return bound != nil && bound.Revalidate(modelKey) == nil }
+		session := &engine.Session{}
+		session.Set(turn)
+		defer session.Set(nil)
+		upCtx = engine.WithSession(upCtx, session)
+	}
 	upReq, err := http.NewRequestWithContext(upCtx, http.MethodPost, targetURL, bytes.NewReader(forwardBody))
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
@@ -748,10 +773,14 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		}
 	}
 
-	if session := strings.TrimSpace(r.Header.Get("X-Conduit-Session")); session != "" {
-		w.Header().Set("X-Conduit-Session", session)
+	embeddedError := up.Embedded && resp.StatusCode >= 300
+	ct := ""
+	if !embeddedError {
+		if session := strings.TrimSpace(r.Header.Get("X-Conduit-Session")); session != "" {
+			w.Header().Set("X-Conduit-Session", session)
+		}
+		ct = resp.Header.Get("Content-Type")
 	}
-	ct := resp.Header.Get("Content-Type")
 	if ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
@@ -761,8 +790,6 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		w.Header().Set("X-Accel-Buffering", "no")
 	}
 
-	w.WriteHeader(resp.StatusCode)
-
 	var usage telemetry.TokenUsage
 	var observedTier string
 	var streamIdle time.Duration
@@ -770,14 +797,35 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		streamIdle = s.fc.Timeouts.StreamIdle.Duration
 	}
 	var upstreamAborted, clientClosed bool
-	if isSSE {
-		upstreamAborted, clientClosed = streamBodyWithUsage(w, resp.Body, &usage, &observedTier, streamIdle, upCancel)
+	if embeddedError {
+		headers := resp.Header
+		if w.Header().Get("Retry-After") != "" {
+			headers = w.Header()
+		}
+		safeHTTPError(w, resp.StatusCode, headers, routeName)
 	} else {
-		upstreamAborted, clientClosed = copyJSONWithUsage(w, resp.Body, &usage, &observedTier, streamIdle, upCancel)
+		w.WriteHeader(resp.StatusCode)
+		if isSSE {
+			var src io.Reader = resp.Body
+			if up.Embedded {
+				src = safeEventStream(src, routeName)
+			}
+			upstreamAborted, clientClosed = streamBodyWithUsage(w, src, &usage, &observedTier, streamIdle, upCancel)
+			if filtered, ok := src.(*safeStreamReader); ok && filtered.failed {
+				upstreamAborted = true
+			}
+		} else {
+			upstreamAborted, clientClosed = copyJSONWithUsage(w, resp.Body, &usage, &observedTier, streamIdle, upCancel)
+		}
 	}
 	aborted := upstreamAborted || clientClosed
+	attempts := 1
+	effectiveTier := requestedTier
+	if turn != nil {
+		_, effectiveTier, attempts = turn.Result()
+	}
 
-	if s.telemetry != nil && (routeName == "responses" || routeName == "chat") && modelKey != "" && (requestedTier != "" || observedTier != "") {
+	if s.telemetry != nil && (turn != nil || routeName == "responses" || routeName == "chat") && modelKey != "" && (requestedTier != "" || observedTier != "") {
 		reqTier := requestedTier
 		if reqTier == "" {
 			reqTier = "default"
@@ -787,10 +835,13 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 			t := observedTier
 			obsPtr = &t
 		}
+		if effectiveTier == "" {
+			effectiveTier = reqTier
+		}
 		dec := telemetry.ServiceTierDecision{
 			Model:     modelKey,
 			Requested: reqTier,
-			Effective: reqTier,
+			Effective: effectiveTier,
 			Observed:  obsPtr,
 			At:        time.Now().UnixMilli(),
 		}
@@ -801,7 +852,11 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 
 	succeeded := !aborted && resp.StatusCode >= 200 && resp.StatusCode < 300
 	if lease != nil {
-		lease.Settle(usage.Total(), succeeded)
+		total := usage.Total()
+		if turn != nil {
+			total = completeUsage(usage)
+		}
+		lease.Settle(total, succeeded)
 		lease = nil
 	}
 
@@ -841,7 +896,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		Status:           recStatus,
 		HTTPStatus:       resp.StatusCode,
 		Reason:           recReason,
-		Attempts:         1,
+		Attempts:         attempts,
 		InputTokens:      usage.InputTokens,
 		OutputTokens:     usage.OutputTokens,
 		CacheReadTokens:  usage.CacheReadTokens,

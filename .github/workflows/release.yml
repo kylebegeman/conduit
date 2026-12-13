@@ -58,7 +58,7 @@ jobs:
               -ldflags="-s -w -X github.com/kylebegeman/conduit/internal/proxy.Version=${VERSION}" \
               -o "${STAGE}/conduit${EXT}" \
               ./cmd/conduit
-            cp LICENSE README.md "$STAGE/"
+            cp LICENSE LICENSE-CLIProxyAPI README.md "$STAGE/"
             if [ "$GOOS" = "windows" ]; then
               (cd dist && zip -q -r "conduit_${VERSION}_${GOOS}_${GOARCH}.zip" "conduit_${VERSION}_${GOOS}_${GOARCH}")
             else
