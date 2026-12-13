@@ -3,12 +3,15 @@ package ui
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -279,5 +282,26 @@ func TestOverrideSizeValidationPrecedesAllWrites(t *testing.T) {
 	got := NewManager(m.overridesDir).LoadOverrides()
 	if got.Layout.Title != original.Title || got.ThemeCSS != css || got.CustomCSS != css {
 		t.Fatal("validation failure applied part of the change")
+	}
+}
+
+func TestDashboardContentSecurityPolicy(t *testing.T) {
+	m := NewManager("")
+	for _, route := range []string{"/", "/index.html", "/traffic"} {
+		rec := httptest.NewRecorder()
+		m.ServeStatic(rec, httptest.NewRequest("GET", route, nil))
+		_, rest, ok := strings.Cut(rec.Body.String(), "<script>")
+		script, _, closed := strings.Cut(rest, "</script>")
+		if !ok || !closed {
+			t.Fatal("missing appearance bootstrap")
+		}
+		digest := sha256.Sum256([]byte(strings.ReplaceAll(script, "\r\n", "\n")))
+		want := "script-src 'self' 'sha256-" + base64.StdEncoding.EncodeToString(digest[:]) + "'"
+		directives := strings.Split(rec.Header().Get("Content-Security-Policy"), "; ")
+		for _, rule := range []string{want, "default-src 'none'", "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"} {
+			if !slices.Contains(directives, rule) {
+				t.Errorf("%s: missing %s", route, rule)
+			}
+		}
 	}
 }

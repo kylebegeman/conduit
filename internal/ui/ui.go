@@ -21,6 +21,13 @@ var embeddedDist embed.FS
 
 const maxOverrideBytes = 256 << 10 // 256 KiB
 
+// Only the appearance bootstrap in web/index.html runs inline. React and
+// the user-editable theme still need styles on individual elements.
+const dashboardCSP = "default-src 'none'; " +
+	"script-src 'self' 'sha256-TGp80y3CNNe5QIQontTV+lCu99SjLb4q/ortUSX9O2M='; " +
+	"style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; " +
+	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
 const (
 	maxLayoutTabs    = 32
 	maxLayoutTabName = 64
@@ -392,6 +399,9 @@ func (m *Manager) getAsset(name string) (*cachedAsset, bool) {
 func writeCachedAsset(w http.ResponseWriter, r *http.Request, asset *cachedAsset) {
 	hdr := w.Header()
 	hdr.Set("Content-Type", asset.contentType)
+	if strings.HasPrefix(asset.contentType, "text/html") {
+		hdr.Set("Content-Security-Policy", dashboardCSP)
+	}
 	if asset.cacheControl != "" {
 		hdr.Set("Cache-Control", asset.cacheControl)
 	}

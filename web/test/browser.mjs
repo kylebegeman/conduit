@@ -55,6 +55,9 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
     });
     page.setDefaultTimeout(5_000);
     page.on("pageerror", (e) => errors.push(e.message));
+    page.on("console", (msg) => {
+      if (/Content Security Policy/i.test(msg.text())) errors.push(msg.text());
+    });
     await page.route("**/*", (route) => {
       if (new URL(route.request().url()).origin === origin) return route.continue();
       errors.push("Unexpected external request");
