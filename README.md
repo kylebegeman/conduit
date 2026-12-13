@@ -26,6 +26,9 @@
   <a href="#reference">Reference</a>
 </p>
 
+> [!WARNING]
+> **Conduit is in beta.** Local testing with live traffic is underway. Back up your configuration and [plan for rollback](./docs/migration.md#roll-back) before switching your tools over.
+
 <p align="center"><img src="./docs/media/allowance.gif" width="100%" alt="Eight demo accounts switching between Dials, Bars, Cells and Timeline to show remaining allowance and reset times."></p>
 
 ## What you can do
