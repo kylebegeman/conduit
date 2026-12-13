@@ -213,3 +213,41 @@ func BenchmarkOpsStaticDashboardInitialLoad(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkOpsReadiness40Accounts(b *testing.B) {
+	srv, _, _ := newBenchOpsServer(b)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/api/v1/readiness?model=gpt-6.2-sol&client=personal", nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			b.Fatalf("status=%d", rec.Code)
+		}
+	}
+}
+
+func BenchmarkOpsLimitsHistory6h(b *testing.B) {
+	srv, _, _ := newBenchOpsServer(b)
+	// Populate history via repeated RunPass calls so realistic history points exist across 40 accounts.
+	for i := 0; i < 60; i++ {
+		if err := srv.pool.RunPass(context.Background(), true); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/api/limits/history?hours=6", nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			b.Fatalf("status=%d", rec.Code)
+		}
+		if i == 0 {
+			b.ReportMetric(float64(rec.Body.Len()), "wire_bytes")
+		}
+	}
+}

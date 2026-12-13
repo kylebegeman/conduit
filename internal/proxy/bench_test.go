@@ -99,6 +99,71 @@ func BenchmarkStreamBodyWithUsage(b *testing.B) {
 	}
 }
 
+func BenchmarkEmbeddedSafeSSEStream250(b *testing.B) {
+	payload := buildSampleSSEStream(250)
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+
+	w := &discardResponseWriter{hdr: make(http.Header)}
+	var reader bytes.Reader
+	cancel := func() {}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		reader.Reset(payload)
+		var usage telemetry.TokenUsage
+		var tier string
+		src := safeEventStream(&reader, "responses")
+		src.passthrough = false
+		upAborted, clientClosed := streamBodyWithUsage(w, src, &usage, &tier, 15*time.Minute, cancel)
+		if upAborted || clientClosed || !src.result.complete || usage.InputTokens == nil || *usage.InputTokens != 4200 || tier != "priority" {
+			b.Fatalf("unexpected result: up=%v cl=%v res=%+v usage=%+v tier=%q", upAborted, clientClosed, src.result, usage, tier)
+		}
+	}
+}
+
+func BenchmarkExternalSafeSSEStream250(b *testing.B) {
+	payload := buildSampleSSEStream(250)
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+
+	w := &discardResponseWriter{hdr: make(http.Header)}
+	var reader bytes.Reader
+	cancel := func() {}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		reader.Reset(payload)
+		var usage telemetry.TokenUsage
+		var tier string
+		src := safeEventStream(&reader, "responses")
+		src.passthrough = true
+		upAborted, clientClosed := streamBodyWithUsage(w, src, &usage, &tier, 15*time.Minute, cancel)
+		if upAborted || clientClosed || usage.InputTokens == nil || *usage.InputTokens != 4200 || tier != "priority" {
+			b.Fatalf("unexpected result: up=%v cl=%v usage=%+v tier=%q", upAborted, clientClosed, usage, tier)
+		}
+	}
+}
+
+func BenchmarkEmbeddedRequest64KB(b *testing.B) {
+	raw := buildSampleRequestBody("gpt-6.2-sol", 64*1024)
+	allowed := []string{"gpt-6.2-sol", "gpt-6-luna", "gemini-4-neon"}
+	cl := &policy.Client{
+		Name:          "personal",
+		AllowedModels: &allowed,
+		Credits:       "preserve",
+	}
+	b.SetBytes(int64(len(raw)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		out, turn, err := embeddedRequest(raw, "gpt-6.2-sol", "responses", cl)
+		if err != nil || turn == nil || turn.Model != "gpt-6.2-sol" || turn.Tier != "priority" || len(out) == 0 {
+			b.Fatalf("embeddedRequest failed: err=%v turn=%+v len=%d", err, turn, len(out))
+		}
+	}
+}
+
 func BenchmarkCopyJSONWithUsage(b *testing.B) {
 	payload := buildSampleJSONResponse(64 * 1024)
 	b.SetBytes(int64(len(payload)))
