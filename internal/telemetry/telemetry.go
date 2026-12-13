@@ -429,7 +429,8 @@ func ComputeInsights(records []RequestRecord) TrafficInsights {
 		return ins
 	}
 	latencies := make([]int64, 0, len(records))
-	var threadIdx map[string]int
+	type threadID struct{ client, key string }
+	var threadIdx map[threadID]int
 	var cacheDenom int64
 
 	for i := range records {
@@ -480,12 +481,13 @@ func ComputeInsights(records []RequestRecord) TrafficInsights {
 
 		if r.ThreadKey != "" {
 			if threadIdx == nil {
-				threadIdx = make(map[string]int, 32)
+				threadIdx = make(map[threadID]int, 32)
 			}
-			idx, ok := threadIdx[r.ThreadKey]
+			id := threadID{r.Client, r.ThreadKey}
+			idx, ok := threadIdx[id]
 			if !ok {
 				idx = len(ins.Threads)
-				threadIdx[r.ThreadKey] = idx
+				threadIdx[id] = idx
 				ins.Threads = append(ins.Threads, ThreadSummary{
 					ThreadKey:  r.ThreadKey,
 					Client:     r.Client,

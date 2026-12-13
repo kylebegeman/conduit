@@ -13,7 +13,7 @@ import {
   providerLabel,
 } from "./format.ts";
 import { limitsFor, planLimit, sharedLimit, validPercent, type Limit } from "./limits.ts";
-import type { AccountStatus, DashboardPayload, ModelAvailability, Provider, RequestRecord } from "./types";
+import type { AccountStatus, DashboardPayload, ModelAvailability, Provider, RequestRecord, ThreadSummary, TrafficInsights } from "./types";
 
 /** At or below this much left, an allowance reads as running low. */
 export const LOW_PERCENT = 15;
@@ -625,3 +625,96 @@ export function providerIndex(provider: Provider): number {
   return index < 0 ? PROVIDER_ORDER.length - 1 : index;
 }
 
+
+export function computeScopedInsights(records: readonly RequestRecord[]): TrafficInsights {
+  let succeeded = 0;
+  let failed = 0;
+  let refused = 0;
+  let aborted = 0;
+  let failovers = 0;
+  let usageReported = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let cacheDenom = 0;
+  const latencies: number[] = [];
+  const threads = new Map<string, ThreadSummary>();
+
+  for (const r of records) {
+    if (r.status === "success") {
+      succeeded += 1;
+      latencies.push(r.latencyMs);
+    } else if (r.status === "failed") {
+      failed += 1;
+      latencies.push(r.latencyMs);
+    } else if (r.status === "refused") {
+      refused += 1;
+    } else {
+      aborted += 1;
+    }
+    failovers += r.failovers;
+    const hasUsage = r.inputTokens !== null || r.outputTokens !== null || r.cacheReadTokens !== null || r.cacheWriteTokens !== null;
+    if (hasUsage) usageReported += 1;
+    const recIn = r.inputTokens ?? 0;
+    const recOut = r.outputTokens ?? 0;
+    const recRead = r.cacheReadTokens ?? 0;
+    const recWrite = r.cacheWriteTokens ?? 0;
+    inputTokens += recIn;
+    outputTokens += recOut;
+    cacheReadTokens += recRead;
+    cacheWriteTokens += recWrite;
+    if (recIn > 0 || recRead > 0 || recWrite > 0) {
+      cacheDenom += r.route.startsWith("/v1/messages") || recWrite > 0 || recRead > recIn ? recIn + recRead + recWrite : recIn;
+    }
+    if (r.threadKey) {
+      const id = `${r.client}:${r.threadKey}`;
+      const existing = threads.get(id) ?? {
+        threadKey: r.threadKey,
+        client: r.client,
+        requests: 0,
+        reportedCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        lastSeenAt: r.completedAt || r.startedAt,
+      };
+      existing.requests += 1;
+      if (hasUsage) existing.reportedCount += 1;
+      existing.inputTokens += recIn;
+      existing.outputTokens += recOut;
+      existing.cacheReadTokens += recRead;
+      existing.cacheWriteTokens += recWrite;
+      const seen = r.completedAt || r.startedAt;
+      if (seen > existing.lastSeenAt) existing.lastSeenAt = seen;
+      threads.set(id, existing);
+    }
+  }
+  latencies.sort((a, b) => a - b);
+  const latencyP50Ms = latencies.length ? latencies[Math.floor((latencies.length - 1) * 0.5)]! : null;
+  const latencyP95Ms = latencies.length ? latencies[Math.ceil((latencies.length - 1) * 0.95)]! : null;
+  const cacheHitRatio = cacheDenom > 0 && cacheReadTokens > 0 ? Math.min(1, cacheReadTokens / cacheDenom) : null;
+  const threadList = [...threads.values()]
+    .sort((a, b) => b.requests - a.requests || b.lastSeenAt.localeCompare(a.lastSeenAt))
+    .slice(0, 25);
+
+  return {
+    totalRequests: records.length,
+    succeeded,
+    failed,
+    refused,
+    aborted,
+    failovers,
+    latencyP50Ms,
+    latencyP95Ms,
+    measuredCount: latencies.length,
+    usageReported,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    cacheHitRatio,
+    threads: threadList,
+  };
+}

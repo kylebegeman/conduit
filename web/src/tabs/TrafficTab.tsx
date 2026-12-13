@@ -14,9 +14,9 @@ import {
   Skeleton,
   useRetained,
 } from "../iris/react";
-import { inferProviderFromModel, modelProviders, requestMatches } from "../model";
+import { computeScopedInsights, inferProviderFromModel, modelProviders, requestMatches } from "../model";
 import { useConduit } from "../store";
-import type { RequestRecord, ThreadSummary, TrafficInsights, TrafficPayload } from "../types";
+import type { RequestRecord, ThreadSummary, TrafficPayload } from "../types";
 
 /** Recent requests through the gateway. Prompts and responses are never recorded. */
 export function TrafficTab() {
@@ -308,98 +308,6 @@ export function TrafficTab() {
 
 const tokens = (count: number | null) =>
   count === null ? <span className="cd-subtle">Not reported</span> : formatTokens(count);
-
-function computeScopedInsights(records: readonly RequestRecord[]): TrafficInsights {
-  let succeeded = 0;
-  let failed = 0;
-  let refused = 0;
-  let aborted = 0;
-  let failovers = 0;
-  let usageReported = 0;
-  let inputTokens = 0;
-  let outputTokens = 0;
-  let cacheReadTokens = 0;
-  let cacheWriteTokens = 0;
-  let cacheDenom = 0;
-  const latencies: number[] = [];
-  const threads = new Map<string, ThreadSummary>();
-
-  for (const r of records) {
-    if (r.status === "success") {
-      succeeded += 1;
-      latencies.push(r.latencyMs);
-    } else if (r.status === "failed") {
-      failed += 1;
-      latencies.push(r.latencyMs);
-    } else if (r.status === "refused") {
-      refused += 1;
-    } else {
-      aborted += 1;
-    }
-    failovers += r.failovers;
-    const hasUsage = r.inputTokens !== null || r.outputTokens !== null || r.cacheReadTokens !== null || r.cacheWriteTokens !== null;
-    if (hasUsage) usageReported += 1;
-    const recIn = r.inputTokens ?? 0;
-    const recOut = r.outputTokens ?? 0;
-    const recRead = r.cacheReadTokens ?? 0;
-    const recWrite = r.cacheWriteTokens ?? 0;
-    inputTokens += recIn;
-    outputTokens += recOut;
-    cacheReadTokens += recRead;
-    cacheWriteTokens += recWrite;
-    if (recIn > 0 || recRead > 0 || recWrite > 0) {
-      cacheDenom += r.route.startsWith("/v1/messages") || recWrite > 0 || recRead > recIn ? recIn + recRead + recWrite : recIn;
-    }
-    if (r.threadKey) {
-      const existing = threads.get(r.threadKey) ?? {
-        threadKey: r.threadKey,
-        client: r.client,
-        requests: 0,
-        reportedCount: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        lastSeenAt: r.completedAt || r.startedAt,
-      };
-      existing.requests += 1;
-      if (hasUsage) existing.reportedCount += 1;
-      existing.inputTokens += recIn;
-      existing.outputTokens += recOut;
-      existing.cacheReadTokens += recRead;
-      existing.cacheWriteTokens += recWrite;
-      const seen = r.completedAt || r.startedAt;
-      if (seen > existing.lastSeenAt) existing.lastSeenAt = seen;
-      threads.set(r.threadKey, existing);
-    }
-  }
-  latencies.sort((a, b) => a - b);
-  const latencyP50Ms = latencies.length ? latencies[Math.floor((latencies.length - 1) * 0.5)]! : null;
-  const latencyP95Ms = latencies.length ? latencies[Math.ceil((latencies.length - 1) * 0.95)]! : null;
-  const cacheHitRatio = cacheDenom > 0 && cacheReadTokens > 0 ? Math.min(1, cacheReadTokens / cacheDenom) : null;
-  const threadList = [...threads.values()]
-    .sort((a, b) => b.requests - a.requests || b.lastSeenAt.localeCompare(a.lastSeenAt))
-    .slice(0, 25);
-
-  return {
-    totalRequests: records.length,
-    succeeded,
-    failed,
-    refused,
-    aborted,
-    failovers,
-    latencyP50Ms,
-    latencyP95Ms,
-    measuredCount: latencies.length,
-    usageReported,
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheWriteTokens,
-    cacheHitRatio,
-    threads: threadList,
-  };
-}
 
 function RequestDetail({ record }: { record: RequestRecord }) {
   const state = requestState(record);

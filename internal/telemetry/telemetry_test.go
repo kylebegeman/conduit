@@ -315,3 +315,16 @@ func TestBoundedRouteHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestInsightsKeepClientThreadsSeparate(t *testing.T) {
+	a, b := int64(2), int64(7)
+	got := ComputeInsights([]RequestRecord{
+		{Client: "editor", ThreadKey: "shared", InputTokens: &a},
+		{Client: "ci", ThreadKey: "shared", InputTokens: &b},
+		{Client: "editor", ThreadKey: "shared", InputTokens: &a},
+	})
+	if len(got.Threads) != 2 || got.Threads[0].Client != "editor" || got.Threads[0].Requests != 2 || got.Threads[0].InputTokens != 4 ||
+		got.Threads[1].Client != "ci" || got.Threads[1].Requests != 1 || got.Threads[1].InputTokens != 7 {
+		t.Fatalf("unexpected thread attribution: %+v", got.Threads)
+	}
+}
