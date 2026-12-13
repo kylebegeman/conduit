@@ -137,6 +137,14 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
     await t.test(`read-only controls and all four allowance views on ${mobile ? "phone" : "desktop"}`, async () => {
       const page = await open("scenario=swarm", mobile, true);
       await page.getByText("Read only", { exact: true }).first().waitFor();
+      if (!mobile) {
+        const savedAppearance = () => page.evaluate(() => localStorage.getItem("conduit:appearance"));
+        const before = await savedAppearance();
+        await button(page, "Switch to dark theme").click();
+        await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+        assert.equal(await savedAppearance(), before, "read-only appearance persisted");
+        await button(page, "Switch to light theme").click();
+      }
       assert.equal(await page.getByRole("button", { name: /^(Pause |Pin )/ }).count(), 0);
       await page.getByRole("button", { name: /^Reload cached usage/ }).click();
       for (const [view, name] of [

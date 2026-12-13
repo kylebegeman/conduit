@@ -56,8 +56,8 @@ export function normalizeLayout(input: Partial<LayoutConfig> | null | undefined)
   return layout;
 }
 
-/** Puts the appearance on the document, and remembers it so the next load paints correctly. */
-export function applyLayout(layout: LayoutConfig) {
+/** Apply the current appearance, caching only saved preferences for first paint. */
+export function applyLayout(layout: LayoutConfig, remember: boolean) {
   const root = document.documentElement;
   if (layout.appearance === "system") delete root.dataset.theme;
   else root.dataset.theme = layout.appearance;
@@ -65,6 +65,7 @@ export function applyLayout(layout: LayoutConfig) {
   if (layout.density === "compact") root.dataset.density = "compact";
   else delete root.dataset.density;
   document.title = layout.title;
+  if (!remember) return;
   try {
     localStorage.setItem(
       "conduit:appearance",
