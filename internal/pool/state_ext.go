@@ -110,6 +110,19 @@ func ParseReplaySnapshot(raw []byte) (ReplaySnapshot, error) {
 	if _, err := time.Parse(time.RFC3339, snap.At); err != nil {
 		return ReplaySnapshot{}, fmt.Errorf("invalid snapshot timestamp %q: %w", snap.At, err)
 	}
+	// Both offline paths key account decisions by name. Older snapshots
+	// may supply only an ID, which must also be unique in that namespace.
+	names := make(map[string]bool, len(snap.Accounts))
+	for i := range snap.Accounts {
+		a := &snap.Accounts[i]
+		if a.Name == "" {
+			a.Name = a.ID
+		}
+		if strings.TrimSpace(a.Name) == "" || names[a.Name] {
+			return ReplaySnapshot{}, errors.New("missing or ambiguous snapshot account identity")
+		}
+		names[a.Name] = true
+	}
 	return snap, nil
 }
 

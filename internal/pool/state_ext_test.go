@@ -560,3 +560,23 @@ func TestDuplicateQuotaIdentityAndLongRetry(t *testing.T) {
 		t.Fatalf("overflow: %v", got)
 	}
 }
+
+func TestReplaySnapshotRequiresDistinctAccountNames(t *testing.T) {
+	parse := func(accounts ...AccountStatus) error {
+		raw, err := json.Marshal(ReplaySnapshot{Version: 1, At: "2030-01-01T00:00:00Z", Accounts: accounts})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = ParseReplaySnapshot(raw)
+		return err
+	}
+	legacy := AccountStatus{ID: "one"}
+	if err := parse(legacy, AccountStatus{Name: "two"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []AccountStatus{{}, {Name: " "}, {Name: "one"}, legacy} {
+		if parse(legacy, a) == nil {
+			t.Errorf("accepted ambiguous account %q/%q", a.ID, a.Name)
+		}
+	}
+}
