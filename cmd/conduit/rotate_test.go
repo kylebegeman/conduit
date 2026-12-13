@@ -45,3 +45,22 @@ func TestRotateDevicePrivateFile(t *testing.T) {
 		t.Fatal("rotated public file")
 	}
 }
+
+func TestRotateStoreReferenceIdentity(t *testing.T) {
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	fc := &config.FileConfig{Clients: map[string]config.ClientConfig{"app": {Key: "store:fixture / laptop"}}}
+	check := func() error { return rotateKey(t.Context(), fc, "app", "", false) }
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"STORE:fixture/laptop", "Keychain:fixture/laptop", "secret-service: fixture/ laptop"} {
+		fc.Clients["second"] = config.ClientConfig{Key: ref}
+		if check() == nil {
+			t.Errorf("accepted shared store reference %q", ref)
+		}
+	}
+	fc.Clients["second"] = config.ClientConfig{Key: "store:fixture/other"}
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+}

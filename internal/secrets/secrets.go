@@ -83,21 +83,21 @@ func Resolve(ctx context.Context, spec string) (string, error) {
 		return readCredentialsDir(strings.TrimSpace(rest))
 
 	case "keychain":
-		svc, acct, err := splitServiceAccount(rest)
+		svc, acct, err := SplitServiceAccount(rest)
 		if err != nil {
 			return "", err
 		}
 		return readKeychain(ctx, svc, acct)
 
 	case "secret-service":
-		svc, acct, err := splitServiceAccount(rest)
+		svc, acct, err := SplitServiceAccount(rest)
 		if err != nil {
 			return "", err
 		}
 		return readSecretService(ctx, svc, acct)
 
 	case "store":
-		svc, acct, err := splitServiceAccount(rest)
+		svc, acct, err := SplitServiceAccount(rest)
 		if err != nil {
 			return "", err
 		}
@@ -178,12 +178,13 @@ func EnsureKey(ctx context.Context, service, account string) (created bool, err 
 	return true, nil
 }
 
-func splitServiceAccount(raw string) (string, string, error) {
+// SplitServiceAccount normalizes the service/account portion for reads and rotation.
+func SplitServiceAccount(raw string) (string, string, error) {
 	svc, acct, ok := strings.Cut(strings.TrimSpace(raw), "/")
 	svc = strings.TrimSpace(svc)
 	acct = strings.TrimSpace(acct)
-	if !ok || svc == "" || acct == "" || strings.Contains(acct, "/") {
-		return "", "", fmt.Errorf("invalid secret reference %q: expected service/account", raw)
+	if !ok || svc == "" || acct == "" || strings.Contains(acct, "/") || strings.ContainsAny(svc+acct, "\r\n\x00") {
+		return "", "", errors.New("invalid secret reference: expected service/account")
 	}
 	return svc, acct, nil
 }

@@ -72,6 +72,7 @@ func rotateKey(ctx context.Context, fc *config.FileConfig, name, device string, 
 		target = cl.DeviceKeys[device]
 	}
 	scheme, ref, _ := strings.Cut(strings.TrimSpace(target), ":")
+	scheme = strings.ToLower(strings.TrimSpace(scheme))
 	if ref == "" || (scheme != "file" && scheme != "store") {
 		return errors.New("rotation requires a dedicated file: or store: reference")
 	}
@@ -88,8 +89,9 @@ func rotateKey(ctx context.Context, fc *config.FileConfig, name, device string, 
 		}
 		original = info
 	} else {
-		service, account, ok = strings.Cut(ref, "/")
-		if !ok || service == "" || account == "" || strings.TrimSpace(ref) != ref || strings.Contains(account, "/") || os.Getenv("CREDENTIALS_DIRECTORY") != "" {
+		var err error
+		service, account, err = secrets.SplitServiceAccount(ref)
+		if err != nil || os.Getenv("CREDENTIALS_DIRECTORY") != "" {
 			return errors.New("rotation requires an OS store reference without credential directory overrides")
 		}
 	}
@@ -109,12 +111,15 @@ func rotateKey(ctx context.Context, fc *config.FileConfig, name, device string, 
 	count := 0
 	for _, r := range refs {
 		kind, spec, _ := strings.Cut(strings.TrimSpace(r), ":")
-		if scheme == "file" && strings.EqualFold(strings.TrimSpace(kind), "file") {
+		kind = strings.ToLower(strings.TrimSpace(kind))
+		if scheme == "file" && kind == "file" {
 			if info, err := os.Stat(config.ExpandPath(spec)); err == nil && os.SameFile(info, original) {
 				count++
 			}
-		} else if scheme == "store" && (kind == "store" || kind == "keychain" || kind == "secret-service") && strings.TrimSpace(spec) == ref {
-			count++
+		} else if scheme == "store" && (kind == "store" || kind == "keychain" || kind == "secret-service") {
+			if svc, acct, err := secrets.SplitServiceAccount(spec); err == nil && svc == service && acct == account {
+				count++
+			}
 		}
 	}
 	if count != 1 {
