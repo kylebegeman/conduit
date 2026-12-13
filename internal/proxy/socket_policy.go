@@ -25,6 +25,9 @@ type socketPolicy struct {
 func (p *socketPolicy) prepare(frame []byte) ([]byte, string, error) {
 	s := p.gateway
 	c := p.client
+	if c == nil && s.policies != nil && s.policies.RequiresCredential() {
+		return nil, "", errWSPolicyViolation
+	}
 	if c != nil && s.policies != nil {
 		current, ok := s.policies.RefreshClient(c)
 		if !ok || !current.AllowWebSockets || !current.AllowsRoute("responses") {

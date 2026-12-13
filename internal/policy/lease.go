@@ -131,6 +131,9 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 		return nil, refusal
 	}
 
+	if client == nil && m.RequiresCredential() {
+		return nil, clientUnavailable()
+	}
 	l := &Lease{&leaseState{
 		mgr: m, clientName: "anonymous", anonymous: client == nil, interactive: true, day: m.ledger.Day,
 	}}
@@ -196,6 +199,9 @@ func (l *Lease) Revalidate(model string) *RefusalError {
 			Type:       "lease_expired",
 			Message:    "This request no longer has a valid reservation.",
 		}
+	}
+	if l.anonymous && m.RequiresCredential() {
+		return clientUnavailable()
 	}
 	var client *Client
 	if !l.anonymous {

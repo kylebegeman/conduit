@@ -78,7 +78,7 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
       await page.getByText(/may run out within 24 hours/).first().waitFor();
       await page.getByRole("heading", { name: "Banked resets" }).waitFor();
       await fits(page);
-      await page.getByRole("group", { name: "Reset view" }).evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 90));
+      await page.getByRole("group", { name: "Reset view" }).evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 73));
       await capture(page, mobile ? "capacity-phone" : "capacity-desktop");
       await page.close();
     });

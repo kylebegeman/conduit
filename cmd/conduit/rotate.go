@@ -64,6 +64,9 @@ func rotateKey(ctx context.Context, fc *config.FileConfig, name, device string, 
 	if !ok {
 		return errors.New("unknown client")
 	}
+	if !fc.Listeners.Local.RequireAuth && len(fc.Clients) == 1 && fc.Listeners.Local.DefaultClient == name && len(cl.DeviceKeys) == 0 {
+		return errors.New("the local listener allows access without a key. Set require_auth and restart before rotating")
+	}
 	target := cl.Key
 	if device != "" {
 		target = cl.DeviceKeys[device]

@@ -25,6 +25,7 @@ jobs:
       - name: Build minimalist dashboard
         run: |
           npm --prefix web ci
+          npm --prefix web test
           npm --prefix web run build
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -59,6 +60,8 @@ jobs:
               -o "${STAGE}/conduit${EXT}" \
               ./cmd/conduit
             cp LICENSE LICENSE-CLIProxyAPI README.md "$STAGE/"
+            mkdir -p "$STAGE/docs"
+            cp docs/migration.md docs/upgrades.md docs/operations.md "$STAGE/docs/"
             if [ "$GOOS" = "windows" ]; then
               (cd dist && zip -q -r "conduit_${VERSION}_${GOOS}_${GOARCH}.zip" "conduit_${VERSION}_${GOOS}_${GOARCH}")
             else

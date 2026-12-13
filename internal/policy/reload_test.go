@@ -133,3 +133,23 @@ func TestNoFallbackAcrossClientProfiles(t *testing.T) {
 		}
 	}
 }
+
+func TestAnonymousLeaseCannotOutliveAuthReload(t *testing.T) {
+	fc := &config.FileConfig{}
+	m, err := NewManager(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, r := m.Admit(nil, 0)
+	if r != nil {
+		t.Fatal(r)
+	}
+	defer lease.Settle(nil, false)
+	fc.Clients = map[string]config.ClientConfig{"app": {Key: "fixture"}}
+	if err = m.ReloadClients(t.Context(), fc); err != nil {
+		t.Fatal(err)
+	}
+	if _, r = m.Admit(nil, 0); r == nil || lease.Revalidate("test") == nil {
+		t.Error("anonymous dispatch survived transition to authenticated mode")
+	}
+}

@@ -121,7 +121,7 @@ func (m *Manager) ResolveRequest(raw string, required bool) (*Client, bool) {
 }
 
 func (snap *clientSnapshot) requiresCredential() bool {
-	return snap.hasAuth && (snap.defaultClient == nil || len(snap.byName) > 1 || len(snap.defaultClient.deviceKeys) > 0)
+	return len(snap.byName) > 1 || (snap.hasAuth && (snap.defaultClient == nil || len(snap.defaultClient.deviceKeys) > 0))
 }
 
 func (m *Manager) RequiresCredential() bool {
