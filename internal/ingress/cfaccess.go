@@ -50,7 +50,6 @@ type CloudflareAccess struct {
 	fetchMu     sync.Mutex
 	keys        map[string]*rsa.PublicKey
 	fetchedAt   time.Time
-	lastRefresh time.Time
 	lastAttempt time.Time
 }
 
@@ -218,51 +217,45 @@ func audienceMatches(aud any, want string) bool {
 }
 
 func (ca *CloudflareAccess) publicKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
-	now := ca.nowFn()
 	ca.mu.Lock()
-	if k, ok := ca.keys[kid]; ok && now.Sub(ca.fetchedAt) < jwksCacheTTL {
-		ca.mu.Unlock()
-		return k, nil
-	}
-	canRefresh := ca.lastRefresh.IsZero() || now.Sub(ca.lastRefresh) >= jwksMinRefreshWait || now.Sub(ca.fetchedAt) >= jwksCacheTTL
-	// If we already have cached keys and a refresh attempt just failed, wait briefly
-	// before retrying so bogus kids during a JWKS outage cannot hammer upstream.
-	if canRefresh && len(ca.keys) > 0 && !ca.lastAttempt.IsZero() && now.Sub(ca.lastAttempt) < 5*time.Second {
-		canRefresh = false
-	}
+	k := ca.keys[kid]
+	fresh := ca.nowFn().Sub(ca.fetchedAt) < jwksCacheTTL
 	ca.mu.Unlock()
-
-	if !canRefresh {
-		return nil, fmt.Errorf("signing key %q not found in cache", kid)
+	if k != nil && fresh {
+		return k, nil
 	}
 
 	ca.fetchMu.Lock()
 	defer ca.fetchMu.Unlock()
 
-	// Re-check after acquiring fetchMu in case a concurrent request just refreshed.
-	now = ca.nowFn()
+	// A preceding waiter may have refreshed or failed. Apply both limits
+	// here, including when there are no cached keys yet.
+	now := ca.nowFn()
 	ca.mu.Lock()
-	if k, ok := ca.keys[kid]; ok && now.Sub(ca.fetchedAt) < jwksCacheTTL {
+	if k := ca.keys[kid]; k != nil && now.Sub(ca.fetchedAt) < jwksCacheTTL {
 		ca.mu.Unlock()
 		return k, nil
 	}
-	ca.lastAttempt = now
+	lastSuccess := ca.fetchedAt
 	ca.mu.Unlock()
+	if (!lastSuccess.IsZero() && now.Sub(lastSuccess) < jwksMinRefreshWait) ||
+		(!ca.lastAttempt.IsZero() && now.Sub(ca.lastAttempt) < 5*time.Second) {
+		return nil, errors.New("signing key not found in cache")
+	}
 
 	keys, err := ca.fetchJWKS(ctx)
+	ca.lastAttempt = ca.nowFn()
 	if err != nil {
 		return nil, err
 	}
 	ca.mu.Lock()
 	ca.keys = keys
-	ca.fetchedAt = now
-	ca.lastRefresh = now
-	k, ok := ca.keys[kid]
+	ca.fetchedAt = ca.lastAttempt
 	ca.mu.Unlock()
-	if !ok {
-		return nil, fmt.Errorf("signing key %q not found in JWKS", kid)
+	if keys[kid] == nil {
+		return nil, errors.New("signing key not found in JWKS")
 	}
-	return k, nil
+	return keys[kid], nil
 }
 
 func (ca *CloudflareAccess) fetchJWKS(ctx context.Context) (map[string]*rsa.PublicKey, error) {
