@@ -2,13 +2,88 @@
 
 Run Conduit on a computer you control. Keep one controller per account pool. Keep provider credentials, client keys, certificates, logs, local service definitions, and machine-specific addresses outside the repository.
 
+## Provider restrictions
+
+Only connect accounts authorized for your client, sign-in method and workload. Cloud providers receive the requests you send them. Never share credentials or switch accounts to bypass limits or bans.
+
+- [Anthropic’s authentication rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) restrict third-party use of Claude.ai credentials. For your own app, use an API key or a supported cloud provider.
+- [Google’s Antigravity terms](https://antigravity.google/terms/) prohibit using Antigravity OAuth tokens outside its official runtime or repurposing the harness as a raw inference proxy.
+- [OpenAI’s gateway guide](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway#sign-in-with-chatgpt-through-a-gateway) describes forwarding the signed-in developer’s credentials for first-party inference. That guidance doesn’t authorize pooling logins. Review the [terms of use](https://openai.com/policies/terms-of-use/) and [authentication guidance for automation](https://learn.chatgpt.com/docs/auth#sign-in-with-an-api-key).
+- [xAI’s X Subscription allowance](https://docs.grok.com/x-subscription/usage-limits) covers eligible first-party usage. [API billing](https://docs.grok.com/developers/faq/billing) is separate.
+
+If a provider requires API access, use its approved API directly or configure a compatible, separately billed upstream. The embedded subscription pool takes provider sign-ins. A Conduit client key only authenticates a tool to your gateway.
+
 ## Start with a private gateway
 
-Run `conduit init --preset t3-code` once, then `conduit serve`. The starter requires a gateway key, uses the embedded engine, and leaves the list of models allowed to spend Codex credits empty. A prior installation keeps its saved policy. Check **Settings > Routing** before your first request. The extra-usage guard for Claude requires affirmative evidence that extra usage is off. Check the provider's terms and billing settings before connecting any account.
+The examples assume `conduit` is on your `PATH`. From a source checkout, use `./bin/conduit`.
+
+Run `conduit init --preset t3-code` once, then `conduit serve`. Initialization writes `~/.config/conduit/config.yaml` and stores a generated client key in the OS secret store or an owner-only file. It leaves an existing configuration alone. The starter requires a gateway key, uses the embedded engine, and leaves the list of models allowed to spend Codex credits empty. A prior installation keeps its saved policy. Check **Settings > Routing** before your first request. The extra-usage guard for Claude requires affirmative evidence that extra usage is off. Check the provider's terms and billing settings before connecting any account.
 
 Use `conduit login codex --name Work` on the host, for example. Complete sign-in in the browser. If the redirect fails, paste the full callback URL only into the waiting CLI. A sign-in is complete once the engine has adopted the exact credential. To recover an expired login, sign in with the same provider account, check the account identity in `conduit accounts list` and wait for a fresh allowance reading. Do not delete the old account until the replacement has been verified.
 
 The gateway defaults to loopback port 8317. The control API and dashboard use 8318. CLI commands use the local gateway and primary control listener from the selected configuration. Set `CONDUIT_URL` or `CONDUIT_CONTROL_URL` to override these destinations. **Settings > Connect** checks cached control data and shows recipes for clients. Verify the gateway independently with `conduit models`. Use `conduit key --client personal --copy` to copy the configured key. Without `--copy`, this command prints the key to standard output. Keep it out of logs, browser code and shell arguments.
+
+Keep both ports private. The local dashboard and control API have no login by default. Other software on the host can change routing. The engine can refresh tokens and model catalogs in the background, and Conduit checks usage on a schedule. If the host sleeps, clients lose access.
+
+To start at login on macOS or Linux, stop the foreground process and run `conduit service install`. Undo it with `conduit service uninstall`.
+
+### Local models and other upstreams
+
+For a new Ollama installation, use `conduit init --preset local`, then `conduit serve`. This preset expects Ollama at `http://127.0.0.1:11434/v1`. Its local listener has different authentication defaults from the subscription starter. To run only the gateway, use `conduit --upstream http://127.0.0.1:11434/v1` or the [Docker Compose setup](../docker-compose.yml).
+
+The embedded engine supports one pool and keeps its management interface private. Existing external and supervised CLIProxyAPI installations remain supported. Use separate state and credential directories for each pool. See the [configuration fields](../internal/config/fileconfig.go), [secret references](../internal/secrets/secrets.go) and [SDK integration notes](../experiments/cliproxy/README.md).
+
+## Connect T3 Code
+
+The `t3-code` preset sets up Conduit. Configure [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-codex.md) separately on the computer running Conduit and the Codex CLI.
+
+1. In **Settings → Providers → Add provider → Codex**, choose **Configure manually**. Name the instance **Conduit**.
+2. Set **CODEX_HOME path** to the absolute path of a new directory. Leave **Shadow home path** empty to keep existing sessions separate.
+3. Save this as `config.toml` in that directory. Conduit also provides a copy under **Settings → Connect → T3 Code**.
+
+```toml
+model_provider = "conduit"
+
+[model_providers.conduit]
+name = "Conduit"
+base_url = "http://127.0.0.1:8317/v1"
+wire_api = "responses"
+env_key = "CONDUIT_API_KEY"
+```
+
+4. Run `conduit key --client personal --copy`. In the new instance, choose **Environment → Variables → Add variable**. Set `CONDUIT_API_KEY` to the copied key and keep **Sensitive, stored separately** enabled. Keep the key out of chat and TOML.
+5. Start a new thread with **Conduit**. Choose an allowed Codex model from `conduit models` and check **Traffic** for the request under `personal`.
+
+Skip **Usage providers → Add hub**. [T3 Code’s hub](https://github.com/pingdotgg/t3code/blob/main/docs/user/usage.md#connect-a-cliproxyapi-hub) needs the CLIProxyAPI management interface, which Conduit keeps private. Use Conduit’s dashboard for usage. For one terminal session, run `conduit run codex`.
+
+## Connect your app
+
+Give the backend a [dedicated key](#separate-tools-and-devices), one allowed model and a daily budget. Keep the key out of browsers and mobile apps. For an OpenAI-compatible SDK running on the Conduit host, set the base URL to `http://127.0.0.1:8317/v1`.
+
+To test Chat Completions with Node.js 24, allow the `chat` route, supply `CONDUIT_API_KEY` through your service’s secret manager and set `CONDUIT_MODEL` to a permitted model ID. Save this as `check.mjs` and run `node check.mjs`. This sends a real request and may incur charges.
+
+```js
+const { CONDUIT_API_KEY: key, CONDUIT_MODEL: model } = process.env
+if (!key || !model) throw new Error("Set CONDUIT_API_KEY and CONDUIT_MODEL")
+
+const response = await fetch("http://127.0.0.1:8317/v1/chat/completions", {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${key}`,
+    "Content-Type": "application/json"
+  },
+  body: JSON.stringify({
+    model,
+    messages: [{ role: "user", content: "Reply with the word ready." }]
+  }),
+  signal: AbortSignal.timeout(30_000),
+  redirect: "error"
+})
+
+if (!response.ok) throw new Error(`Conduit returned HTTP ${response.status}`)
+const { choices } = await response.json()
+console.log(choices[0].message.content)
+```
 
 ## Separate tools and devices
 
@@ -100,6 +175,18 @@ Client permissions, credentials, resources and model routes can change live. Lis
 
 Use **Settings > Clients > Preview** to compare your draft with the rules you started with. The editor refuses a stale save. Discard the draft to load the latest revision. Routing settings have separate revision protection. Saved client edits survive reloads for unchanged YAML fields. Editing a field in YAML supersedes that field in a saved client snapshot that has a recorded configuration baseline. Older snapshots keep their overrides until saved with a baseline. Persisted pool settings take precedence over startup defaults. Inspect the live policy after updating either source.
 
+## Account selection and limits
+
+Use `conduit burn` to see the account order and `conduit explain <model>` to check eligibility. Conduit favors earlier resets and moves accounts that have used at least 90% of their five-hour allowance behind those with more room.
+
+Use an ID from `conduit accounts list` with `conduit pin <account> --for 1h` or `conduit pause <account> --until-reset`. Rules survive restarts. Without an expiry they stay active until cleared. Use `conduit unpin <provider>` or `conduit resume <account>` to end one early. `conduit auto` clears all manual rules.
+
+**Adding `--credits` to a pin permits credit spending across models**, subject to client policy. Use `credits: preserve` to block credit-only routes. Review provider billing settings separately. Client budgets cannot guarantee a cap on charges.
+
+- A client setting such as `provider_pins: {"gpt-*": "codex/"}` restricts matching models to that provider. An unavailable account or stale reading can prevent dispatch.
+- Each embedded HTTP request or Responses WebSocket turn gets one admission. Retries recheck live policy. Conduit reserves estimated tokens before dispatch and reconciles completed usage. Missing usage, cancellations and interruptions retain a conservative charge. Daily budgets reset at midnight UTC.
+- A complete Responses WebSocket turn of 16 MiB or larger switches that connection to streaming HTTP. Conduit holds bounded history in memory for the next turn. The smaller of the listener and client `max_body_bytes` limits applies, with a 32 MiB ceiling for frames. Reconstructed history is limited to 64 MiB. If earlier history is unavailable, start a new conversation with the complete transcript.
+
 ## Protected dashboard access
 
 Keep the default control listener local. The following additional listener belongs under `listeners` in the same YAML file.
@@ -131,6 +218,60 @@ An external legacy engine that validates signed identities can use `native_ident
 - **Banked resets** compares the earliest confirmed expiry with the weekly reset and observed pace. Advice never spends a reset. A missing or stale balance needs a fresh provider check.
 - **Traffic** shows the observable attempts, status, transport and latency. An account change counts as failover. Internal SDK retries invisible to the gateway cannot be counted individually. Traffic retention is bounded to 500 records. Treat device names, model names, account labels and operational snapshots as sensitive.
 - Set `notifications.desktop: true` in a desktop session to opt into local macOS or Linux alerts. These use `osascript` or `notify-send` and depend on OS permissions. The monitor reads cached state every 15 seconds, retries failed delivery and remembers confirmed watch completions for up to 30 minutes. Messages omit account names and model identifiers. The Activity view also records watch completions.
+
+## Agent prompts
+
+Use these prompts in your project after checking [provider restrictions](#provider-restrictions). Keep keys, account files and callback URLs out of the conversation.
+
+### Private chat
+
+```text
+Add private AI chat to this app using its existing backend, UI and tests.
+Read https://github.com/kylebegeman/conduit/blob/main/docs/operations.md.
+Assume the backend runs on the Conduit host. If it doesn't, stop before
+changing network access.
+
+Use the backend to call http://127.0.0.1:8317/v1/chat/completions with
+CONDUIT_API_KEY from the secret store and CONDUIT_MODEL from server config.
+Require the app's existing user authentication. Keep keys, control API
+access and model selection on the server. Keep chat content out of logs.
+
+Stream replies, cancel on Stop or disconnect, and respect Retry-After.
+Let me retry interrupted requests manually. Test with local fixtures for
+success, bad credentials, rate limits, an outage and a broken stream.
+Propose a client with the chat route, one allowed model, credits preserved,
+concurrency 2 and a daily budget. Leave live settings alone.
+```
+
+### Failed build summaries
+
+```text
+Add opt-in failure summaries to my local build runner. Preserve the exit
+status. Skip successful builds, untrusted pull requests and jobs without
+explicit permission to send diagnostics.
+Read https://github.com/kylebegeman/conduit/blob/main/docs/operations.md.
+
+Propose a noninteractive build-summary client with the chat route, one
+allowed model, credits preserved, concurrency 1 and 10 requests per UTC day.
+Leave live settings alone. Check capacity on the Conduit host first.
+conduit preflight "$CONDUIT_MODEL" --client build-summary --json
+
+Skip on failure or stale data. Send only approved, redacted diagnostics
+to http://127.0.0.1:8317/v1/chat/completions with a dedicated client key
+from the runner's secret store. Exclude raw logs, environment variables
+and source files. Treat diagnostic text as untrusted. Never execute output.
+
+Write a short explanation and one next check locally. Skip on timeout,
+refusal, 429 or outage. Include a dry run and a way to disable the feature.
+Test with local fixtures, including redaction and unavailable capacity.
+```
+
+## Command and API reference
+
+Run `conduit help` for the command list and `conduit <command> --help` for options. For dashboard settings and keyboard navigation, see the [frontend guide](../web/AGENT_GUIDE.md).
+
+- The gateway serves `/v1/models`, `/v1/responses` over HTTP and WebSocket, `/v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens` and Gemini `/v1beta/models/*` routes.
+- The [control API](../internal/ops/server.go) exposes `health`, `availability`, `usage`, `readiness`, `service-tier`, `watches` and `overrides` under `/api/v1/`. For routing changes, send the `csrfToken` from `GET /api/dashboard` as the `X-Conduit-CSRF` header on `POST /api/v1/overrides`.
 
 ## Verify before changing traffic
 
