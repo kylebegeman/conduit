@@ -67,7 +67,7 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 	start := time.Now()
 	clientName, device, threadKey := clientLabel(client), extractDevice(r, client), extractThreadKey(r, client)
 	turns := &socketPolicy{gateway: s, client: client, upstream: up}
-	defer turns.finish(nil, false)
+	defer turns.finish(telemetry.TokenUsage{}, false)
 	wsURL := up.WebSocketURL("/responses")
 	upHdr := make(http.Header)
 	for _, h := range []string{"OpenAI-Beta", "Originator", "X-Conduit-Session", "Session_id", "Conversation_id", "User-Agent"} {

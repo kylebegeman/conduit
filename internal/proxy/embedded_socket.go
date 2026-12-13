@@ -1,13 +1,13 @@
 package proxy
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -129,54 +129,61 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 		Previous string `json:"previous_response_id"`
 		Generate *bool
 	}
+	var model string
+	refuse := func(status int, code, reason string) bool {
+		s.recordRefusal(start, c.request, clientLabel(c.client), extractDevice(c.request, c.client), extractThreadKey(c.request, c.client), "websocket", model, status, reason)
+		return c.fail(ctx, status, code)
+	}
 	if json.Unmarshal(frame, &msg) != nil || (msg.Type != "response.create" && msg.Type != "response.append") {
-		return c.fail(ctx, 400, "invalid_request_error")
+		return refuse(400, "invalid_request_error", "policy")
 	}
 	if c.client != nil {
 		fresh, ok := s.policies.RefreshClient(c.client)
 		if !ok || !fresh.AllowWebSockets || !fresh.AllowsRoute("responses") {
-			return c.fail(ctx, 403, "policy_denied")
+			return refuse(403, "policy_denied", "policy")
 		}
 		c.client = fresh
 		if fresh.MaxBodyBytes > 0 && int64(len(frame)) > fresh.MaxBodyBytes {
-			return c.fail(ctx, 413, "request_too_large")
+			return refuse(413, "request_too_large", "policy")
 		}
 	}
 	if msg.Model == "" && c.model != "" {
 		var obj map[string]json.RawMessage
 		if json.Unmarshal(frame, &obj) != nil {
-			return c.fail(ctx, 400, "invalid_request_error")
+			return refuse(400, "invalid_request_error", "policy")
 		}
 		obj["model"], _ = json.Marshal(c.model)
 		frame, _ = json.Marshal(obj)
 	}
 	body, model, refusal := c.client.ProcessJSONBody(frame, "responses")
 	if refusal != nil {
-		return c.fail(ctx, refusal.HTTPStatus, refusal.Type)
+		return refuse(refusal.HTTPStatus, refusal.Type, refusal.Reason)
 	}
 	body, turn, err := embeddedRequest(body, model, "responses", c.client)
 	if err != nil {
-		return c.fail(ctx, 400, "invalid_request_error")
+		return refuse(400, "invalid_request_error", "policy")
 	}
 	if up, err := s.router.Resolve(model); err != nil || up != c.up {
-		return c.fail(ctx, 403, "route_changed")
+		return refuse(403, "route_changed", "policy")
 	}
 	if blocked, _ := s.creditPreserveBlocked(c.client, model); blocked {
-		return c.fail(ctx, 429, "credits_preserve")
+		return refuse(429, "credits_preserve", "policy")
 	}
 	if active, _, _, _ := s.cooldowns.Active(model); active {
-		return c.fail(ctx, 429, "cooldown")
+		return refuse(429, "cooldown", "cooldown")
 	}
 	payload, useHTTP, err := c.history.Prepare(body)
 	if err != nil {
-		return c.fail(ctx, 409, "replay_required")
+		return refuse(409, "replay_required", "policy")
 	}
-	if msg.Previous != "" || msg.Type == "response.append" || useHTTP {
+	// Only continuations depend on the prior account. A self-contained
+	// reset can select an eligible alternate even when it switches to HTTP.
+	if msg.Previous != "" || msg.Type == "response.append" {
 		turn.Pinned = c.account
 	}
 	lease, refusal := s.policies.Admit(c.client, estimateTokenReserve(c.client, len(payload)))
 	if refusal != nil {
-		return c.fail(ctx, refusal.HTTPStatus, refusal.Type)
+		return refuse(refusal.HTTPStatus, refusal.Type, refusal.Reason)
 	}
 	turn.Check = func() bool { return lease.Revalidate(model) == nil }
 	c.session.Set(turn)
@@ -185,37 +192,30 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	defer cancel()
 	var usage telemetry.TokenUsage
 	var observed string
-	success := false
+	rec := telemetry.RequestRecord{
+		StartedAt: start.UTC().Format(time.RFC3339), Client: clientLabel(c.client),
+		Device: extractDevice(c.request, c.client), ThreadKey: extractThreadKey(c.request, c.client),
+		Method: "GET", Route: "/v1/responses", Transport: "websocket", Upstream: c.up.Name,
+		Model: model, Status: "failed", Reason: "upstream",
+	}
 	defer func() {
-		lease.Settle(completeUsage(usage), success)
-		account, tier, attempts := turn.Result()
-		if success {
-			c.model = model
-			if account != "" {
-				c.account = account
-			}
+		rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
+		rec.InputTokens, rec.OutputTokens = usage.InputTokens, usage.OutputTokens
+		rec.CacheReadTokens, rec.CacheWriteTokens = usage.CacheReadTokens, usage.CacheWriteTokens
+		if ctx.Err() != nil && rec.Status != "success" {
+			rec.Status, rec.Reason = "aborted", "aborted"
 		}
-		status, reason := "failed", "upstream"
-		if success {
-			status, reason = "success", "none"
+		account, tier := turn.Finish(&rec)
+		settleUsage(lease, usage, rec.Status == "success")
+		if rec.Status == "success" {
+			c.model, c.account = model, account
 		}
-		s.recordTelemetry(telemetry.RequestRecord{
-			StartedAt: start.UTC().Format(time.RFC3339), CompletedAt: time.Now().UTC().Format(time.RFC3339),
-			LatencyMs: time.Since(start).Milliseconds(), Client: clientLabel(c.client), Device: extractDevice(c.request, c.client), ThreadKey: extractThreadKey(c.request, c.client),
-			Method: "GET", Route: "/v1/responses", Transport: "websocket", Upstream: c.up.Name, Model: model, Status: status, Reason: reason, Attempts: attempts,
-			InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, CacheReadTokens: usage.CacheReadTokens, CacheWriteTokens: usage.CacheWriteTokens,
-		})
-		if s.telemetry != nil && (turn.Tier != "" || observed != "") {
-			d := telemetry.ServiceTierDecision{Model: model, Requested: turn.Tier, Effective: tier, At: time.Now().UnixMilli()}
-			if observed != "" {
-				d.Observed = &observed
-			}
-			for _, id := range extractSessionIDs(c.request) {
-				s.telemetry.RecordServiceTier(id, d)
-			}
+		if rec.Attempts > 0 {
+			s.recordTier(c.request, model, turn.Tier, tier, observed)
 		}
+		s.recordTelemetry(rec)
 	}()
-	events := make(chan []byte)
+	events := make(chan socketEvent)
 	if useHTTP {
 		c.closeNative()
 		if msg.Generate != nil && !*msg.Generate {
@@ -231,7 +231,7 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			}
 			zero := int64(0)
 			usage.InputTokens, usage.OutputTokens = &zero, &zero
-			success = true
+			rec.Status, rec.Reason = "success", "none"
 			return true
 		}
 		go c.replayHTTP(ctx, payload, events)
@@ -264,11 +264,18 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			_ = c.local.Write(c.request.Context(), websocket.MessageText, []byte(fmt.Sprintf(`{"type":"response.interrupt.accepted","response_id":%q}`, activeID)))
 			_ = c.local.Write(c.request.Context(), websocket.MessageText, []byte(fmt.Sprintf(`{"type":"response.incomplete","response":{"id":%q,"status":"incomplete","incomplete_details":{"reason":"interrupted"},"output":[]}}`, activeID)))
 			return false
-		case event, ok := <-events:
+		case frame, ok := <-events:
 			if !ok {
 				return c.fail(ctx, 502, "upstream_error")
 			}
 			idle.Reset(s.fc.Timeouts.StreamIdle.Duration)
+			event := frame.data
+			result, replacement := sanitizeEvent(event, "responses", frame.name)
+			if replacement != nil {
+				event = replacement
+				rec.HTTPStatus, rec.Reason = result.status, telemetry.FailureReason(result.status)
+				s.eventCooldown(model, c.up.Name, result)
+			}
 			var env struct {
 				Type     string
 				Response struct{ ID string }
@@ -279,23 +286,22 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			if env.Type == "response.created" {
 				activeID = env.Response.ID
 			}
-			if env.Type == "response.completed" && useHTTP && c.history.Complete(event) != nil {
-				return c.fail(ctx, 409, "replay_required")
-			}
 			if tier := telemetry.ExtractUsageAndServiceTier(event, &usage, true); tier != "" {
 				observed = tier
 			}
-			if c.local.Write(ctx, websocket.MessageText, safeResponseEvent(event, "responses")) != nil {
+			if result.complete && useHTTP && c.history.Complete(event) != nil {
+				return c.fail(ctx, 409, "replay_required")
+			}
+			if c.local.Write(ctx, websocket.MessageText, event) != nil {
+				rec.Status, rec.Reason = "aborted", "aborted"
 				return false
 			}
-			switch env.Type {
-			case "response.completed":
-				success = true
+			switch {
+			case result.complete:
+				rec.Status, rec.Reason = "success", "none"
 				return true
-			case "response.incomplete":
-				return !useHTTP
-			case "response.failed", "error":
-				return false
+			case result.status != 0:
+				return result.kind == "response.incomplete" && !useHTTP
 			}
 		}
 	}
@@ -326,7 +332,12 @@ func (c *conversation) writeNative(ctx context.Context, payload []byte) error {
 	return c.native.Write(ctx, websocket.MessageText, payload)
 }
 
-func readNative(ctx context.Context, conn *websocket.Conn, events chan<- []byte) {
+type socketEvent struct {
+	name string
+	data []byte
+}
+
+func readNative(ctx context.Context, conn *websocket.Conn, events chan<- socketEvent) {
 	defer close(events)
 	for {
 		_, b, err := conn.Read(ctx)
@@ -338,18 +349,18 @@ func readNative(ctx context.Context, conn *websocket.Conn, events chan<- []byte)
 			return
 		}
 		select {
-		case events <- b:
+		case events <- socketEvent{data: b}:
 		case <-ctx.Done():
 			return
 		}
 		switch env.Type {
-		case "response.completed", "response.incomplete", "error", "response.failed":
+		case "response.completed", "response.done", "response.incomplete", "error", "response.failed", "response.error":
 			return
 		}
 	}
 }
 
-func (c *conversation) replayHTTP(ctx context.Context, payload []byte, events chan<- []byte) {
+func (c *conversation) replayHTTP(ctx context.Context, payload []byte, events chan<- socketEvent) {
 	defer close(events)
 	req, err := http.NewRequestWithContext(ctx, "POST", c.up.V1URL("/responses"), bytes.NewReader(payload))
 	if err != nil {
@@ -371,26 +382,28 @@ func (c *conversation) replayHTTP(ctx context.Context, payload []byte, events ch
 		if values := resp.Header.Values("Retry-After"); len(values) == 1 && retryableStatus(status) {
 			retry = retrySeconds(ParseRetryAfter(values[0], time.Now(), -1))
 		}
-		event, _ := json.Marshal(map[string]any{"type": "error", "status": status, "error": publicError(status, retry, "responses")})
+		data := map[string]any{"type": "error", "status": status}
+		if retry > 0 {
+			data["headers"] = map[string]string{"Retry-After": strconv.Itoa(retry)}
+		}
+		event, _ := json.Marshal(data)
 		select {
-		case events <- event:
+		case events <- socketEvent{data: event}:
 		case <-ctx.Done():
 		}
 		return
 	}
-	scan := bufio.NewScanner(resp.Body)
-	scan.Buffer(nil, wsMaxMessageBytes)
+	scan := safeEventStream(resp.Body, "responses").scanner
 	for scan.Scan() {
-		line := scan.Text()
-		if !strings.HasPrefix(line, "data:") {
+		name, data, ok := frameData(scan.Bytes())
+		if !ok {
 			continue
 		}
-		value := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if value == "[DONE]" {
+		if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
 			return
 		}
 		select {
-		case events <- []byte(value):
+		case events <- socketEvent{name: name, data: bytes.Clone(data)}:
 		case <-ctx.Done():
 			return
 		}

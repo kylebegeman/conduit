@@ -209,6 +209,13 @@ func (s *Server) withAuth(route string, next authedHandler) http.HandlerFunc {
 			return
 		}
 
+		// Session headers can drive SDK affinity and service-tier lookup as
+		// well as traffic attribution. Apply the policy at the common ingress.
+		if cl != nil && !cl.AllowThreadHeader {
+			for _, name := range threadKeyHeaders {
+				r.Header.Del(name)
+			}
+		}
 		if cl != nil && !cl.AllowsRoute(route) {
 			s.recordRefusal(time.Now(), r, cl.Name, extractDevice(r, cl), extractThreadKey(r, cl), "http", "", http.StatusNotFound, "policy")
 			writeJSON(w, http.StatusNotFound, map[string]any{
@@ -710,25 +717,23 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	}
 	s.applyUpstreamHeaders(upReq, r, up, client, true, rootRelative)
 
+	rec := telemetry.RequestRecord{
+		StartedAt: start.UTC().Format(time.RFC3339), Client: clientName, Device: device, ThreadKey: threadKey,
+		Method: r.Method, Route: registeredRouteLabel(r), Transport: "http", Upstream: up.Name, Model: modelKey,
+	}
 	resp, err := up.Client.Do(upReq)
 	if err != nil {
-		s.recordTelemetry(telemetry.RequestRecord{
-			StartedAt:   start.UTC().Format(time.RFC3339),
-			CompletedAt: time.Now().UTC().Format(time.RFC3339),
-			LatencyMs:   time.Since(start).Milliseconds(),
-			Client:      clientName,
-			Device:      device,
-			ThreadKey:   threadKey,
-			Method:      r.Method,
-			Route:       registeredRouteLabel(r),
-			Transport:   "http",
-			Upstream:    up.Name,
-			Model:       modelKey,
-			Status:      "failed",
-			HTTPStatus:  http.StatusBadGateway,
-			Reason:      "upstream",
-			Attempts:    1,
-		})
+		rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
+		rec.Status, rec.Reason, rec.HTTPStatus = "failed", "upstream", http.StatusBadGateway
+		if r.Context().Err() != nil {
+			rec.Status, rec.Reason = "aborted", "aborted"
+		}
+		if turn != nil {
+			turn.Finish(&rec)
+		} else {
+			rec.Attempts = 1
+		}
+		s.recordTelemetry(rec)
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error": map[string]any{
 				"message": "Upstream AI server is unreachable. Verify your model runner or proxy URL is online.",
@@ -740,24 +745,9 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
-		retrySec, until := s.cooldowns.Record(
-			modelKey,
-			resp.Header.Get("Retry-After"),
-			s.fc.Cooldowns.Default.Duration,
-			fmt.Sprintf("Upstream returned HTTP %d", resp.StatusCode),
-		)
+		retrySec, until := s.recordCooldown(modelKey, up.Name, resp.StatusCode, resp.Header.Get("Retry-After"))
 		w.Header().Set("Retry-After", strconv.Itoa(retrySec))
 		w.Header().Set("X-Conduit-Cooldown-Until", until.UTC().Format(time.RFC3339))
-		if s.telemetry != nil {
-			s.telemetry.RecordActivity(telemetry.ActivityEvent{
-				Severity: "warn",
-				Category: "cooldown",
-				Title:    fmt.Sprintf("Model %s entered cooldown (%ds)", modelKey, retrySec),
-				Detail:   fmt.Sprintf("Upstream %s returned HTTP %d", up.Name, resp.StatusCode),
-				Model:    modelKey,
-				Upstream: up.Name,
-			})
-		}
 	}
 
 	embeddedError := up.Embedded && resp.StatusCode >= 300
@@ -784,6 +774,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		streamIdle = s.fc.Timeouts.StreamIdle.Duration
 	}
 	var upstreamAborted, clientClosed bool
+	var outcome eventResult
 	if embeddedError {
 		headers := resp.Header
 		if w.Header().Get("Retry-After") != "" {
@@ -798,115 +789,101 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 				src = safeEventStream(src, routeName)
 			}
 			upstreamAborted, clientClosed = streamBodyWithUsage(w, src, &usage, &observedTier, streamIdle, upCancel)
-			if filtered, ok := src.(*safeStreamReader); ok && filtered.failed {
-				upstreamAborted = true
+			if filtered, ok := src.(*safeStreamReader); ok {
+				outcome = filtered.result
+				if outcome.status == 0 && !outcome.complete && !clientClosed {
+					upstreamAborted = true
+				}
 			}
 		} else {
 			upstreamAborted, clientClosed = copyJSONWithUsage(w, resp.Body, &usage, &observedTier, streamIdle, upCancel)
 		}
 	}
-	aborted := upstreamAborted || clientClosed
-	attempts := 1
+	rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
+	rec.HTTPStatus = resp.StatusCode
+	rec.InputTokens, rec.OutputTokens = usage.InputTokens, usage.OutputTokens
+	rec.CacheReadTokens, rec.CacheWriteTokens = usage.CacheReadTokens, usage.CacheWriteTokens
+	switch {
+	case clientClosed || r.Context().Err() != nil:
+		rec.Status, rec.Reason = "aborted", "aborted"
+	case outcome.status != 0:
+		rec.Status, rec.Reason = "failed", telemetry.FailureReason(outcome.status)
+		s.eventCooldown(modelKey, up.Name, outcome)
+	case upstreamAborted:
+		rec.Status, rec.Reason = "aborted", "aborted"
+	case resp.StatusCode < 200 || resp.StatusCode >= 300:
+		rec.Status, rec.Reason = "failed", telemetry.FailureReason(resp.StatusCode)
+	default:
+		rec.Status, rec.Reason = "success", "none"
+	}
+
 	effectiveTier := requestedTier
 	if turn != nil {
-		_, effectiveTier, attempts = turn.Result()
+		_, effectiveTier = turn.Finish(&rec)
+	} else {
+		status := "failed"
+		if rec.Status == "success" {
+			status = "success"
+		}
+		rec.Attempts = 1
+		rec.RouteAttempts = []telemetry.RouteAttempt{{
+			Upstream: up.Name, Status: status, Transport: "http", Reason: rec.Reason,
+			HTTPStatus: resp.StatusCode, LatencyMs: rec.LatencyMs, InputTokens: usage.InputTokens,
+			OutputTokens: usage.OutputTokens, CacheReadTokens: usage.CacheReadTokens, CacheWriteTokens: usage.CacheWriteTokens,
+		}}
 	}
-
-	if s.telemetry != nil && (turn != nil || routeName == "responses" || routeName == "chat") && modelKey != "" && (requestedTier != "" || observedTier != "") {
-		reqTier := requestedTier
-		if reqTier == "" {
-			reqTier = "default"
-		}
-		var obsPtr *string
-		if observedTier != "" {
-			t := observedTier
-			obsPtr = &t
-		}
-		if effectiveTier == "" {
-			effectiveTier = reqTier
-		}
-		dec := telemetry.ServiceTierDecision{
-			Model:     modelKey,
-			Requested: reqTier,
-			Effective: effectiveTier,
-			Observed:  obsPtr,
-			At:        time.Now().UnixMilli(),
-		}
-		for _, sid := range extractSessionIDs(r) {
-			s.telemetry.RecordServiceTier(sid, dec)
-		}
-	}
-
-	succeeded := !aborted && resp.StatusCode >= 200 && resp.StatusCode < 300
 	if lease != nil {
-		total := usage.Total()
-		if turn != nil || (client != nil && client.TokensPerDay > 0) {
-			total = completeUsage(usage)
-		}
-		lease.Settle(total, succeeded)
+		settleUsage(lease, usage, rec.Status == "success")
 		lease = nil
 	}
-
-	recStatus := "success"
-	recReason := "none"
-	if aborted {
-		recStatus = "aborted"
-		recReason = "aborted"
-	} else if resp.StatusCode == http.StatusTooManyRequests {
-		recStatus = "failed"
-		recReason = "rate-limit"
-	} else if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		recStatus = "failed"
-		recReason = "authentication"
-	} else if resp.StatusCode >= 400 {
-		recStatus = "failed"
-		recReason = "upstream"
+	if rec.Attempts > 0 && (turn != nil || routeName == "responses" || routeName == "chat") {
+		s.recordTier(r, modelKey, requestedTier, effectiveTier, observedTier)
 	}
-
-	attemptStatus := "success"
-	if recStatus != "success" {
-		attemptStatus = "failed"
-	}
-
-	s.recordTelemetry(telemetry.RequestRecord{
-		StartedAt:        start.UTC().Format(time.RFC3339),
-		CompletedAt:      time.Now().UTC().Format(time.RFC3339),
-		LatencyMs:        time.Since(start).Milliseconds(),
-		Client:           clientName,
-		Device:           device,
-		ThreadKey:        threadKey,
-		Method:           r.Method,
-		Route:            registeredRouteLabel(r),
-		Transport:        "http",
-		Upstream:         up.Name,
-		Model:            modelKey,
-		Status:           recStatus,
-		HTTPStatus:       resp.StatusCode,
-		Reason:           recReason,
-		Attempts:         attempts,
-		InputTokens:      usage.InputTokens,
-		OutputTokens:     usage.OutputTokens,
-		CacheReadTokens:  usage.CacheReadTokens,
-		CacheWriteTokens: usage.CacheWriteTokens,
-		RouteAttempts: []telemetry.RouteAttempt{
-			{
-				Upstream:         up.Name,
-				Status:           attemptStatus,
-				Transport:        "http",
-				Reason:           recReason,
-				HTTPStatus:       resp.StatusCode,
-				LatencyMs:        time.Since(start).Milliseconds(),
-				InputTokens:      usage.InputTokens,
-				OutputTokens:     usage.OutputTokens,
-				CacheReadTokens:  usage.CacheReadTokens,
-				CacheWriteTokens: usage.CacheWriteTokens,
-			},
-		},
-	})
+	s.recordTelemetry(rec)
 
 	if upstreamAborted {
 		panic(http.ErrAbortHandler)
 	}
+}
+
+func (s *Server) recordTier(r *http.Request, model, requested, effective, observed string) {
+	if s.telemetry == nil || model == "" || (requested == "" && observed == "") {
+		return
+	}
+	if requested == "" {
+		requested = "default"
+	}
+	d := telemetry.ServiceTierDecision{Model: model, Requested: requested, Effective: effective, At: time.Now().UnixMilli()}
+	if observed != "" {
+		d.Observed = &observed
+	}
+	for _, sid := range extractSessionIDs(r) {
+		s.telemetry.RecordServiceTier(sid, d)
+	}
+}
+
+func (s *Server) eventCooldown(model, upstream string, result eventResult) {
+	if result.status != http.StatusTooManyRequests && result.status != http.StatusServiceUnavailable {
+		return
+	}
+	var retry string
+	if result.retry > 0 {
+		retry = strconv.Itoa(result.retry)
+	}
+	s.recordCooldown(model, upstream, result.status, retry)
+}
+
+func (s *Server) recordCooldown(model, upstream string, status int, retry string) (int, time.Time) {
+	seconds, until := s.cooldowns.Record(model, retry, s.fc.Cooldowns.Default.Duration, fmt.Sprintf("Upstream returned HTTP %d", status))
+	if s.telemetry != nil {
+		s.telemetry.RecordActivity(telemetry.ActivityEvent{
+			Severity: "warn", Category: "cooldown",
+			Title:  fmt.Sprintf("Model %s entered cooldown (%ds)", model, seconds),
+			Detail: fmt.Sprintf("Upstream %s returned HTTP %d", upstream, status),
+			Model:  model, Upstream: upstream,
+		})
+	}
+	return seconds, until
 }
 
 func (s *Server) creditPreserveBlocked(client *policy.Client, modelKey string) (blocked bool, retryAfterSec int) {
@@ -1099,6 +1076,12 @@ func containsASCIIFold(s, lowerNeedle string) bool {
 // Returns (upstreamAborted, clientClosed).
 func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage, observedTier *string, idleTimeout time.Duration, cancel context.CancelFunc) (upstreamAborted, clientClosed bool) {
 	var timer *time.Timer
+	// Embedded SSE frames are already joined and validated by the filter.
+	// Individual lines may only contain fragments of a usage object.
+	filtered, embedded := src.(*safeStreamReader)
+	if embedded {
+		filtered.usage, filtered.observedTier = usage, observedTier
+	}
 	pooled := sseReaderPool.Get().(*ssePooledReader)
 	if idleTimeout > 0 && cancel != nil {
 		timer = time.AfterFunc(idleTimeout, cancel)
@@ -1132,7 +1115,7 @@ func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.
 		}
 
 		if len(line) > 0 {
-			if len(line) > len(sseDataPrefix) && bytes.HasPrefix(line, sseDataPrefix) {
+			if !embedded && len(line) > len(sseDataPrefix) && bytes.HasPrefix(line, sseDataPrefix) {
 				payload := trimASCIISpace(line[len(sseDataPrefix):])
 				if len(payload) > 0 && payload[0] == '{' {
 					wantTier := observedTier != nil && *observedTier == ""

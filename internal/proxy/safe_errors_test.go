@@ -222,7 +222,7 @@ func TestSafeEventStreamReadsOneEventAndPropagatesErrors(t *testing.T) {
 
 func TestSafeEventStreamBoundsEntireFrame(t *testing.T) {
 	// Exercise the scanner's limit with many short data lines.
-	r := safeEventStream(strings.NewReader(strings.Repeat("data: private\n", 128)), "messages").(*safeStreamReader)
+	r := safeEventStream(strings.NewReader(strings.Repeat("data: private\n", 128)), "messages")
 	r.scanner.Buffer(make([]byte, 32), 256)
 	got, err := io.ReadAll(r)
 	if len(got) != 0 || err == nil {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 
 	"github.com/kylebegeman/conduit/internal/engine"
@@ -46,7 +47,7 @@ func embeddedRequest(body []byte, model, route string, client *policy.Client) ([
 		switch strings.ToLower(k) {
 		case "provider", "providers", "model_provider", "fallbacks", "fallback_models":
 			return nil, nil, errEmbeddedPolicy
-		case "model", "service_tier", "speed", "max_tokens", "max_output_tokens", "max_completion_tokens", "type", "previous_response_id":
+		case "model", "service_tier", "speed", "max_tokens", "max_output_tokens", "max_completion_tokens", "type", "previous_response_id", "generate":
 			if k != strings.ToLower(k) {
 				return nil, nil, errEmbeddedPolicy
 			}
@@ -114,15 +115,18 @@ func embeddedRequest(body []byte, model, route string, client *policy.Client) ([
 	return data, t, err
 }
 
-// Require a complete usage pair. Interrupted streams and partial usage retain
-// the reservation instead of reporting unknown output as zero.
-func completeUsage(u telemetry.TokenUsage) *int64 {
-	if u.InputTokens == nil || u.OutputTokens == nil || *u.InputTokens < 0 || *u.OutputTokens < 0 {
-		return nil
+// Only a complete pair on a successful turn can refund the reservation.
+// A partial counter can still establish that the estimate was too low.
+func settleUsage(lease *policy.Lease, u telemetry.TokenUsage, success bool) {
+	var charge int64
+	for _, count := range []*int64{u.InputTokens, u.OutputTokens} {
+		if count == nil || *count < 0 {
+			success = false
+		} else if *count > math.MaxInt64-charge {
+			charge = math.MaxInt64
+		} else {
+			charge += *count
+		}
 	}
-	total := u.Total()
-	if total == nil || *total < 0 {
-		return nil
-	}
-	return total
+	lease.Settle(&charge, success)
 }

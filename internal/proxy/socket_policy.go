@@ -122,17 +122,17 @@ func (p *socketPolicy) observe(msg []byte, usage telemetry.TokenUsage) {
 	}
 	switch event.Type {
 	case "response.completed", "response.done":
-		p.finish(completeUsage(usage), true)
+		p.finish(usage, true)
 	case "response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error":
-		p.finish(completeUsage(usage), false)
+		p.finish(usage, false)
 	}
 }
 
-func (p *socketPolicy) finish(total *int64, success bool) {
+func (p *socketPolicy) finish(usage telemetry.TokenUsage, success bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.lease != nil {
-		p.lease.Settle(total, success)
+		settleUsage(p.lease, usage, success)
 		p.lease = nil
 	}
 }
