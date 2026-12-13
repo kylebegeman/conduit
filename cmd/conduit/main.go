@@ -25,6 +25,7 @@ import (
 	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/engine"
 	"github.com/kylebegeman/conduit/internal/ingress"
+	"github.com/kylebegeman/conduit/internal/notify"
 	"github.com/kylebegeman/conduit/internal/ops"
 	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/pool"
@@ -72,6 +73,10 @@ func main() {
 		runAccounts(args[1:])
 	case "login":
 		runLogin(args[1:])
+	case "upgrade":
+		runUpgrade(args[1:])
+	case "rollback":
+		runRollback(args[1:])
 	case "reload":
 		runReload(args[1:])
 	case "rotate-key":
@@ -135,6 +140,10 @@ Usage:
                                   List, label, or remove connected subscription accounts
   conduit login <claude|codex|antigravity|xai> [--name label]
                                   Start OAuth sign-in via CLIProxyAPI
+  conduit upgrade --from PATH --target PATH --sha256 HEX
+                                  Verify and replace a stopped installation, keeping a backup
+  conduit rollback --backup PATH --target PATH --sha256 HEX --current-sha256 HEX
+                                  Verify both binaries and restore an earlier backup
   conduit reload                 Reload client keys, permissions, budgets and model routes
   conduit rotate-key <client> [--device name] [--apply]
                                   Preview or rotate a client credential and reload
@@ -146,7 +155,7 @@ Usage:
   conduit models [--json]         List discovered models from Conduit
   conduit dashboard               Open the minimalist dashboard in your browser
   conduit run claude|codex [args] Launch a CLI session routed through Conduit
-  conduit service install|uninstall|restart|logs [lines]|status
+  conduit service install|uninstall|stop|restart|logs [lines]|status
                                   Manage start-on-login service (macOS/Linux)
   conduit version                 Print version and exit
 
@@ -388,6 +397,9 @@ func runServe(args []string) {
 		}
 	}
 
+	if fc.Notifications.Desktop && poolCtrl != nil {
+		go notify.Run(ctx, poolCtrl, fc.StateDir, logger)
+	}
 	var servers []*http.Server
 
 	// 1. Primary local inference gateway
@@ -1157,7 +1169,7 @@ func runRoutedCLI(args []string) {
 
 func runService(args []string) {
 	if len(args) < 1 {
-		fatalf("usage: conduit service install|uninstall|restart|logs [lines]|status")
+		fatalf("usage: conduit service install|uninstall|stop|restart|logs [lines]|status")
 	}
 	ctx := context.Background()
 	switch args[0] {
@@ -1182,6 +1194,11 @@ func runService(args []string) {
 			fatalf("service uninstall: %v", err)
 		}
 		fmt.Println("Uninstalled Conduit login service.")
+	case "stop":
+		if err := service.Stop(ctx); err != nil {
+			fatalf("service stop: %v", err)
+		}
+		fmt.Println("Stopped Conduit login service.")
 	case "restart":
 		if err := service.Restart(ctx); err != nil {
 			fatalf("service restart: %v", err)
@@ -1205,7 +1222,7 @@ func runService(args []string) {
 		inst, running, path := service.Status(ctx)
 		fmt.Printf("installed=%v running=%v path=%s\n", inst, running, path)
 	default:
-		fatalf("unknown service subcommand %q (expected install|uninstall|restart|logs|status)", args[0])
+		fatalf("unknown service subcommand %q (expected install|uninstall|stop|restart|logs|status)", args[0])
 	}
 }
 
