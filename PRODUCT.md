@@ -8,14 +8,9 @@ web
 
 ## Users
 
-People who pay for several AI subscriptions (Claude, Codex, Google, xAI) and want them
-pooled behind one endpoint. They clone the repo, run Conduit on their own computer and
-have it start at login, so their providers are being hosted whenever the machine is on.
-They are developers who work in coding tools all day; the dashboard is something they
-glance at between tasks, not a place they live.
-
-Kyle is the first user. He is retiring his private Switchboard setup in favour of Conduit
-and will find issues by using it daily.
+Developers who manage several AI subscriptions and want one endpoint for their
+coding tools. They run Conduit on their own computer and can start it at login.
+Between tasks, they check the dashboard to see which accounts have capacity.
 
 ## Product Purpose
 
@@ -28,10 +23,8 @@ answer "how much do I have left" in one look.
 
 ## Positioning
 
-Subscription pooling with automatic burn-order switching is the product. Routing to local
-runners and browser-direct access are a welcome byproduct, not the pitch. Kyle corrected
-this explicitly: the project must never read as a "local first" gateway that happens to
-pool subscriptions.
+Lead with subscription pooling and automatic account selection as allowances
+change. Local runners and direct browser access are secondary use cases.
 
 ## Operating Context
 
@@ -63,26 +56,27 @@ pool subscriptions.
 
 ## Brand Commitments
 
-- The dashboard's visual language is Kyle's Iris design system, copied into this
-  repository rather than installed from the private package.
+- The dashboard uses the [Iris components included in this repository](web/src/iris/NOTICE.md).
+  Contributors can build the dashboard using only public dependencies.
 - No decorative accent lines or stripes along any view, card or component edge. Accent
   color stays inside content, icons and filled surfaces; boundaries are neutral.
 - No em dashes in product copy.
-- The dashboard must not be overwhelming. Switchboard's dashboard is the reference for
-  what it can show and the warning for how much it shows at once.
+- Show the most important allowance and routing information first. Keep account
+  details one click away.
 
 ## Evidence on Hand
 
 - Demo mode supplies synthetic accounts, traffic and activity. It is labelled as demo.
-- No logo, wordmark or product imagery exists yet.
+- The [dashboard media](docs/media/) uses synthetic accounts and traffic.
 - No font binaries may be redistributed from Iris's preferred face (Satoshi is under the
   Fontshare license). Any bundled face must be openly licensed.
-- No customer claims, benchmarks or pricing exist and none may be invented.
+- Use only verifiable customer claims, benchmark results and pricing.
 
 ## Product Principles
 
 1. Answer "how much is left" before anything else.
 2. Show less at once. Detail is one click away, never in the way.
 3. Unknown is a state of its own, not a zero and not a guess.
-4. Looking never costs anything. Only an explicit check talks to a provider.
+4. Viewing the dashboard reads cached data. Conduit checks usage on a schedule or
+   on request. The SDK can refresh credentials and model catalogs in the background.
 5. Easy to change beats clever: one obvious place for every customization.

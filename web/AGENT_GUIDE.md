@@ -183,25 +183,30 @@ It appears in the switch beside the allowance, in Settings and in `Cmd+K`, and
 Sections that change the layout call `saveLayout()` and save as you go. Sections that
 change routing or clients keep a draft and show a `ChangeBar` with Save.
 
-## 7. Bring another Iris component across
+## 7. Work with the bundled components
 
-Copy its source file from Iris into `src/iris/` unchanged, then export it from
-`src/iris/react.tsx`. The stylesheet is already complete. See `src/iris/NOTICE.md`.
+The dashboard includes the Iris components it uses. Import them from
+`src/iris/react.tsx`. Build Conduit-specific components in `src/components/`.
+See the [Iris notice](src/iris/NOTICE.md) for attribution and local changes.
 
 ## 8. Run and check
 
-```bash
-# Terminal 1: synthetic data, no accounts needed
-go run ./cmd/conduit serve --demo --control-addr 127.0.0.1:8325
+From the repository root, install the public dependencies and build the dashboard
+once so Go can embed it. Start the demo with synthetic accounts and temporary state.
 
-# Terminal 2: live reload on http://127.0.0.1:8319
+```bash
+npm --prefix web ci --ignore-scripts
+npm --prefix web run build
+CONDUIT_STATE_DIR="$(mktemp -d)" go run ./cmd/conduit serve --demo --control-addr 127.0.0.1:8325
+```
+
+In a second terminal at the repository root, start live reload on port 8319.
+
+```bash
 CONDUIT_API_TARGET=http://127.0.0.1:8325 npm --prefix web run dev
 ```
 
-Set `CONDUIT_STATE_DIR` to a scratch folder on the first command to keep experiments
-out of your real `~/.config/conduit`.
-
-Before finishing:
+Run the checks before finishing.
 
 ```bash
 npm --prefix web run build     # type-checks, then writes internal/ui/dist

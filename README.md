@@ -26,7 +26,7 @@ Explore eight sample accounts and simulated traffic without signing in. The demo
 You’ll need Node.js 24 with npm and [Go 1.26.12 or newer](./go.mod). From the repository root, build the dashboard first so Go can embed it.
 
 ```sh
-npm --prefix web ci
+npm --prefix web ci --ignore-scripts
 npm --prefix web run build
 CGO_ENABLED=0 go build -trimpath \
   -o bin/conduit ./cmd/conduit
@@ -89,7 +89,7 @@ Open **Resets > Capacity forecast** and choose a time horizon and workload. Cond
 
 - **Check each provider’s terms.** Don’t share logins or rotate accounts to bypass limits, restrictions, or bans. See [Anthropic’s Usage Policy](https://www.anthropic.com/legal/aup).
 - **For Claude integrations, use an API key or supported cloud provider.** [Anthropic’s authentication rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) restrict third-party use of Claude.ai subscription credentials. Seeing Claude in the demo doesn’t grant permission to proxy a subscription.
-- **Use a computer you trust.** The default gateway and dashboard listen on `127.0.0.1` without a login. Other software on that computer can send requests or change routing. Keep both ports private. If the computer sleeps or goes offline, clients lose access.
+- **Use a computer you trust.** The `t3-code` preset binds both services to `127.0.0.1`. Inference requests require a client key. The local dashboard and control API have no login by default, so other software on the computer can view account details and change routing. Keep both ports private. If the computer sleeps or goes offline, clients lose access.
 - **Check billing before sending traffic.** New starter pools preserve Codex credits by default. Existing saved settings still apply. Review `credit_models` and your provider’s billing settings. Set a client’s `credits` policy to `preserve` to block credit-only routes. Client budgets don’t cap your provider bill.
 
 ## Run on your computer
