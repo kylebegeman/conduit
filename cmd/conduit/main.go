@@ -73,6 +73,8 @@ func main() {
 		runAccounts(args[1:])
 	case "login":
 		runLogin(args[1:])
+	case "migrate":
+		runMigrate(args[1:])
 	case "upgrade":
 		runUpgrade(args[1:])
 	case "rollback":
@@ -140,6 +142,8 @@ Usage:
                                   List, label, or remove connected subscription accounts
   conduit login <claude|codex|antigravity|xai> [--name label]
                                   Start OAuth sign-in via CLIProxyAPI
+  conduit migrate --source DIR [--personal-client NAME] [--accounts DIR] [--stage NEW_DIR]
+                                  Rehearse or stage a private offline migration
   conduit upgrade --from PATH --target PATH --sha256 HEX
                                   Verify and replace a stopped installation, keeping a backup
   conduit rollback --backup PATH --target PATH --sha256 HEX --current-sha256 HEX
@@ -632,9 +636,19 @@ func runInit(args []string) {
 	} else {
 		// Fallback for headless environments without Keychain/Secret Service
 		keyFile := filepath.Join(dir, "client.key")
-		if _, statErr := os.Stat(keyFile); statErr != nil {
-			k, _ := secrets.GenerateHexKey()
-			_ = os.WriteFile(keyFile, []byte(k+"\n"), 0o600)
+		if info, statErr := os.Lstat(keyFile); errors.Is(statErr, os.ErrNotExist) {
+			k, err := secrets.GenerateHexKey()
+			if err != nil {
+				fatalf("generate client key: %v", err)
+			}
+			if err = writeExclusiveSnapshot(keyFile, []byte(k+"\n")); err != nil {
+				fatalf("save client key: %v", err)
+			}
+		} else if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+			fatalf("client.key must be a private regular file")
+		}
+		if _, err := secrets.Resolve(ctx, "file:"+keyFile); err != nil {
+			fatalf("client key unavailable")
 		}
 		keyRef = "file:" + keyFile
 		fmt.Printf("OS secret store unavailable; saved key to %s (mode 0600)\n", keyFile)
