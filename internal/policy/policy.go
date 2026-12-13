@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -831,6 +832,7 @@ type MutablePoliciesFile struct {
 }
 
 type clientSnapshot struct {
+	byName        map[string]*Client
 	authClients   []*Client
 	defaultClient *Client
 	hasAuth       bool
@@ -859,6 +861,7 @@ type Manager struct {
 	ledgerPersisted     uint64
 	ledgerJCount        int
 	ledgerFlushing      bool
+	ledgerErr           error
 	ledgerFlushCond     *sync.Cond
 	policiesPath        string
 	revision            string
@@ -909,11 +912,6 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 		for _, r := range cc.Routes {
 			routeSet[r] = struct{}{}
 		}
-		var allowedCopy *[]string
-		if cc.AllowedModels != nil {
-			cp := append([]string(nil), (*cc.AllowedModels)...)
-			allowedCopy = &cp
-		}
 		cl := &Client{
 			Name:                 name,
 			UpstreamKey:          upKey,
@@ -922,7 +920,7 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 			AllowDeviceHeader:    cc.AllowDeviceHeader,
 			AllowThreadHeader:    cc.AllowThreadHeader,
 			Routes:               routeSet,
-			AllowedModels:        allowedCopy,
+			AllowedModels:        copyAllowedModels(cc.AllowedModels),
 			ForbidModelSubstring: append([]string(nil), cc.ForbidModelSubstring...),
 			ProviderPins:         copyStringMap(cc.ProviderPins),
 			Credits:              cc.Credits,
@@ -951,14 +949,22 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 
 	if fc.StateDir != "" {
 		stateSubdir := filepath.Join(fc.StateDir, "state")
-		if err := os.MkdirAll(stateSubdir, 0o700); err == nil {
-			m.ledgerPath = filepath.Join(stateSubdir, "ledger.json")
-			m.ledgerTmpPath = m.ledgerPath + ".tmp"
-			m.ledgerJournalPath = filepath.Join(stateSubdir, "ledger.journal")
-			m.loadLedgerLocked()
+		if err := os.MkdirAll(stateSubdir, 0o700); err != nil {
+			return nil, fmt.Errorf("create accounting directory: %w", err)
 		}
+		if err := syncDirectory(fc.StateDir); err != nil {
+			return nil, fmt.Errorf("sync accounting directory: %w", err)
+		}
+		m.ledgerPath = filepath.Join(stateSubdir, "ledger.json")
+		m.ledgerTmpPath = m.ledgerPath + ".tmp"
+		m.ledgerJournalPath = filepath.Join(stateSubdir, "ledger.journal")
 		m.policiesPath = filepath.Join(fc.StateDir, "clients.json")
-		m.loadMutablePoliciesLocked()
+		if err := m.loadMutablePoliciesLocked(); err != nil {
+			return nil, fmt.Errorf("load client policies: %w", err)
+		}
+		if err := m.loadLedger(); err != nil {
+			return nil, fmt.Errorf("load accounting ledger: %w", err)
+		}
 	}
 	m.publishClientSnapshotLocked()
 	m.revision = m.computeRevisionLocked()
@@ -982,6 +988,7 @@ func (m *Manager) publishClientSnapshotLocked() {
 		def = m.clients[m.defaultClient]
 	}
 	m.clientSnap.Store(&clientSnapshot{
+		byName:        maps.Clone(m.clients),
 		authClients:   auth,
 		defaultClient: def,
 		hasAuth:       len(auth) > 0,
@@ -1003,6 +1010,17 @@ func (m *Manager) DefaultClient() *Client {
 		return snap.defaultClient
 	}
 	return nil
+}
+
+// CurrentClient returns the latest published policy for a configured client.
+// Like DefaultClient, the result is a snapshot and must be treated as read-only.
+func (m *Manager) CurrentClient(name string) (*Client, bool) {
+	snap := m.clientSnap.Load()
+	if snap == nil {
+		return nil, false
+	}
+	cl, ok := snap.byName[name]
+	return cloneClient(cl), ok
 }
 
 // Authenticate finds the client matching rawToken using constant-time SHA-256 comparison.
@@ -1032,16 +1050,8 @@ func cloneClient(cl *Client) *Client {
 		return nil
 	}
 	cp := *cl
-	if cl.AllowedModels != nil {
-		s := append([]string(nil), (*cl.AllowedModels)...)
-		cp.AllowedModels = &s
-	}
-	if len(cl.Routes) > 0 {
-		cp.Routes = make(map[string]struct{}, len(cl.Routes))
-		for k := range cl.Routes {
-			cp.Routes[k] = struct{}{}
-		}
-	}
+	cp.AllowedModels = copyAllowedModels(cl.AllowedModels)
+	cp.Routes = maps.Clone(cl.Routes)
 	cp.ForbidModelSubstring = append([]string(nil), cl.ForbidModelSubstring...)
 	cp.ProviderPins = copyStringMap(cl.ProviderPins)
 	return &cp
@@ -1062,191 +1072,6 @@ func (m *Manager) ActiveRequests() int {
 	return int(m.activeTotalAtomic.Load())
 }
 
-// Lease represents an admitted in-flight request slot & conservative token hold.
-type Lease struct {
-	mgr            *Manager
-	clientName     string
-	interactive    bool
-	day            string
-	reservedTokens int64
-	settled        bool
-}
-
-// Admit checks maintenance mode, concurrency ceilings, interactive slot
-// reservation, and UTC daily request/token budgets.
-func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalError) {
-	if m.draining.Load() {
-		return nil, &RefusalError{
-			HTTPStatus: http.StatusServiceUnavailable,
-			Reason:     "maintenance",
-			Type:       "maintenance_drain",
-			Message:    "Conduit is draining active requests for maintenance. Retry shortly.",
-		}
-	}
-
-	now := m.nowFn()
-	m.mu.Lock()
-
-	m.rolloverDayLocked(now)
-
-	clientName := "anonymous"
-	interactive := true
-	var maxClientConc, reqPerDay int
-	var tokPerDay int64
-	if client != nil {
-		clientName = client.Name
-		interactive = client.Interactive
-		if live, ok := m.clients[client.Name]; ok {
-			maxClientConc = live.MaxConcurrent
-			reqPerDay = live.RequestsPerDay
-			tokPerDay = live.TokensPerDay
-		} else {
-			maxClientConc = client.MaxConcurrent
-			reqPerDay = client.RequestsPerDay
-			tokPerDay = client.TokensPerDay
-		}
-	}
-
-	if m.maxConcurrent > 0 {
-		if m.activeTotal >= m.maxConcurrent {
-			m.mu.Unlock()
-			return nil, &RefusalError{
-				HTTPStatus: http.StatusTooManyRequests,
-				Reason:     "concurrency",
-				Type:       "concurrency_limit",
-				Message:    "Gateway concurrency ceiling reached.",
-			}
-		}
-		if !interactive && m.interactiveReserved > 0 {
-			nonInteractiveSlots := m.maxConcurrent - m.interactiveReserved
-			activeNonInteractive := m.activeTotal - m.activeInteractive
-			if activeNonInteractive >= nonInteractiveSlots {
-				m.mu.Unlock()
-				return nil, &RefusalError{
-					HTTPStatus: http.StatusTooManyRequests,
-					Reason:     "concurrency",
-					Type:       "interactive_slots_reserved",
-					Message:    "Remaining concurrency slots are reserved for interactive clients.",
-				}
-			}
-		}
-	}
-
-	counter := m.ledger.Clients[clientName]
-	if maxClientConc > 0 && counter.Active >= maxClientConc {
-		m.mu.Unlock()
-		return nil, &RefusalError{
-			HTTPStatus: http.StatusTooManyRequests,
-			Reason:     "concurrency",
-			Type:       "client_concurrency_limit",
-			Message:    fmt.Sprintf("Concurrency limit reached for client %q.", clientName),
-		}
-	}
-	if reqPerDay > 0 && counter.Requests >= reqPerDay {
-		m.mu.Unlock()
-		return nil, &RefusalError{
-			HTTPStatus: http.StatusTooManyRequests,
-			Reason:     "requests",
-			Type:       "daily_request_budget",
-			Message:    fmt.Sprintf("Daily UTC request budget exhausted for client %q.", clientName),
-		}
-	}
-	effectiveReserve := int64(0)
-	if tokPerDay > 0 {
-		effectiveReserve = reserveTokens
-		if effectiveReserve < 0 {
-			effectiveReserve = 0
-		}
-		spent := counter.Tokens + counter.ReservedTokens
-		if spent >= tokPerDay || spent+effectiveReserve > tokPerDay {
-			m.mu.Unlock()
-			return nil, &RefusalError{
-				HTTPStatus: http.StatusTooManyRequests,
-				Reason:     "tokens",
-				Type:       "daily_token_budget",
-				Message:    fmt.Sprintf("Daily UTC token budget exhausted for client %q.", clientName),
-			}
-		}
-	}
-
-	m.activeTotal++
-	m.activeTotalAtomic.Store(int64(m.activeTotal))
-	if interactive {
-		m.activeInteractive++
-	}
-	counter.Active++
-	counter.Requests++
-	counter.ReservedTokens += effectiveReserve
-	m.ledger.Clients[clientName] = counter
-	m.ledger.UpdatedAt = m.formatUpdatedAtLocked(now)
-	m.ledgerGen++
-	targetGen := m.ledgerGen
-	leaseDay := m.ledger.Day
-	m.mu.Unlock()
-
-	m.flushLedger(targetGen)
-
-	return &Lease{
-		mgr:            m,
-		clientName:     clientName,
-		interactive:    interactive,
-		day:            leaseDay,
-		reservedTokens: effectiveReserve,
-	}, nil
-}
-
-// Settle releases the concurrency slot and reconciles conservative token holds
-// against actual reported usage (or keeps the conservative hold if unknown/failed).
-func (l *Lease) Settle(actualTokens *int64, succeeded bool) {
-	if l == nil || l.mgr == nil {
-		return
-	}
-	m := l.mgr
-	now := m.nowFn()
-	m.mu.Lock()
-	if l.settled {
-		m.mu.Unlock()
-		return
-	}
-	l.settled = true
-
-	if m.activeTotal > 0 {
-		m.activeTotal--
-		m.activeTotalAtomic.Store(int64(m.activeTotal))
-	}
-	if l.interactive && m.activeInteractive > 0 {
-		m.activeInteractive--
-	}
-
-	m.rolloverDayLocked(now)
-	counter := m.ledger.Clients[l.clientName]
-	if counter.Active > 0 {
-		counter.Active--
-	}
-	if l.day == m.ledger.Day {
-		if counter.ReservedTokens >= l.reservedTokens {
-			counter.ReservedTokens -= l.reservedTokens
-		} else {
-			counter.ReservedTokens = 0
-		}
-		if succeeded && actualTokens != nil && *actualTokens >= 0 {
-			counter.Tokens += *actualTokens
-		} else if l.reservedTokens > 0 {
-			// Failed/interrupted/unknown usage retains the conservative reservation.
-			counter.Tokens += l.reservedTokens
-		} else if actualTokens != nil && *actualTokens > 0 {
-			counter.Tokens += *actualTokens
-		}
-	}
-	m.ledger.Clients[l.clientName] = counter
-	m.ledger.UpdatedAt = m.formatUpdatedAtLocked(now)
-	m.ledgerGen++
-	targetGen := m.ledgerGen
-	m.mu.Unlock()
-
-	m.flushLedger(targetGen)
-}
-
 // ClientReadinessInfo holds a race-safe snapshot of one client's policy,
 // daily ledger counter, and gateway concurrency ceilings for readiness checks.
 type ClientReadinessInfo struct {
@@ -1262,23 +1087,15 @@ type ClientReadinessInfo struct {
 // ClientReadiness returns a snapshot of a named client's policy and counters,
 // or (zero, false) if no client with that name exists.
 func (m *Manager) ClientReadiness(name string) (ClientReadinessInfo, bool) {
-	now := m.nowFn()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.rolloverDayLocked(now)
+	m.rolloverDayLocked(m.nowFn())
 	cl, ok := m.clients[name]
 	if !ok {
 		return ClientReadinessInfo{}, false
 	}
-	cp := *cl
-	if cl.AllowedModels != nil {
-		s := append([]string(nil), (*cl.AllowedModels)...)
-		cp.AllowedModels = &s
-	}
-	cp.ForbidModelSubstring = append([]string(nil), cl.ForbidModelSubstring...)
-	cp.ProviderPins = copyStringMap(cl.ProviderPins)
 	return ClientReadinessInfo{
-		Client:              cp,
+		Client:              *cloneClient(cl),
 		Counter:             m.ledger.Clients[name],
 		GatewayMaxConc:      m.maxConcurrent,
 		InteractiveReserved: m.interactiveReserved,
@@ -1290,10 +1107,9 @@ func (m *Manager) ClientReadiness(name string) (ClientReadinessInfo, bool) {
 
 // Snapshot returns current policies, revision hash, and durable UTC ledger.
 func (m *Manager) Snapshot() (MutablePoliciesFile, string, LedgerSnapshot) {
-	now := m.nowFn()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.rolloverDayLocked(now)
+	m.rolloverDayLocked(m.nowFn())
 	return m.currentMutableLocked(), m.revision, m.copyLedgerLocked()
 }
 
@@ -1372,12 +1188,7 @@ func (m *Manager) mergeMutableLocked(candidate MutablePoliciesFile) MutablePolic
 		if !ok {
 			continue
 		}
-		if pol.AllowedModels != nil {
-			cp := append([]string(nil), (*pol.AllowedModels)...)
-			cur.AllowedModels = &cp
-		} else {
-			cur.AllowedModels = nil
-		}
+		cur.AllowedModels = copyAllowedModels(pol.AllowedModels)
 		if pol.Credits != "" {
 			cur.Credits = pol.Credits
 		}
@@ -1399,12 +1210,7 @@ func (m *Manager) commitMutableLocked(next MutablePoliciesFile) {
 			continue
 		}
 		cl := cloneClient(existing)
-		if pol.AllowedModels != nil {
-			cp := append([]string(nil), (*pol.AllowedModels)...)
-			cl.AllowedModels = &cp
-		} else {
-			cl.AllowedModels = nil
-		}
+		cl.AllowedModels = copyAllowedModels(pol.AllowedModels)
 		if pol.Credits == "inherit" || pol.Credits == "preserve" {
 			cl.Credits = pol.Credits
 		}
@@ -1449,17 +1255,12 @@ func (m *Manager) ClientSummaries() []ClientSummary {
 			routes = append(routes, r)
 		}
 		sort.Strings(routes)
-		var models *[]string
-		if c.AllowedModels != nil {
-			cp := append([]string(nil), (*c.AllowedModels)...)
-			models = &cp
-		}
 		out = append(out, ClientSummary{
 			Name:            c.Name,
 			Interactive:     c.Interactive,
 			AllowWebSockets: c.AllowWebSockets,
 			Routes:          routes,
-			AllowedModels:   models,
+			AllowedModels:   copyAllowedModels(c.AllowedModels),
 			Credits:         c.Credits,
 			MaxConcurrent:   c.MaxConcurrent,
 			RequestsPerDay:  c.RequestsPerDay,
@@ -1491,254 +1292,17 @@ func (m *Manager) formatUpdatedAtLocked(now time.Time) string {
 
 func (m *Manager) rolloverDayLocked(now time.Time) {
 	dayNum := utcDayNumber(now)
-	if dayNum == m.ledgerDayNum && m.ledger.Day != "" {
+	if dayNum <= m.ledgerDayNum {
 		return
 	}
-	today := now.UTC().Format("2006-01-02")
 	m.ledgerDayNum = dayNum
-	if m.ledger.Day == today {
-		return
-	}
-	m.ledger.Day = today
+	m.ledger.Day = now.UTC().Format(time.DateOnly)
+	m.ledger.UpdatedAt = m.formatUpdatedAtLocked(now)
+	m.ledgerGen++
 	for name, c := range m.ledger.Clients {
 		// Preserve active concurrency across UTC midnight rollover while resetting daily spend.
 		m.ledger.Clients[name] = ClientCounter{Active: c.Active}
 	}
-}
-
-type persistedLedger struct {
-	LedgerSnapshot
-	Seq uint64 `json:"seq,omitempty"`
-}
-
-func (m *Manager) loadLedgerLocked() {
-	if m.ledgerPath == "" {
-		return
-	}
-	var base persistedLedger
-	hasBase := false
-	if raw, err := os.ReadFile(m.ledgerPath); err == nil {
-		if err := json.Unmarshal(raw, &base); err == nil && base.Clients != nil {
-			hasBase = true
-		}
-	}
-	var jBest persistedLedger
-	hasJournal := false
-	if m.ledgerJournalPath != "" {
-		if raw, err := os.ReadFile(m.ledgerJournalPath); err == nil {
-			for _, line := range bytes.Split(raw, []byte{'\n'}) {
-				trimmed := bytes.TrimSpace(line)
-				if len(trimmed) == 0 {
-					continue
-				}
-				var cand persistedLedger
-				if err := json.Unmarshal(trimmed, &cand); err == nil && cand.Clients != nil {
-					if !hasJournal || cand.Seq >= jBest.Seq {
-						jBest = cand
-						hasJournal = true
-					}
-					m.ledgerJCount++
-				}
-			}
-		}
-	}
-	if !hasBase && !hasJournal {
-		return
-	}
-	winner := base
-	if hasJournal && (!hasBase || jBest.Seq > base.Seq || (jBest.Seq == 0 && base.Seq == 0)) {
-		winner = jBest
-	}
-	if winner.Seq > m.ledgerGen {
-		m.ledgerGen = winner.Seq
-		m.ledgerPersisted = winner.Seq
-	}
-
-	now := m.nowFn()
-	today := now.UTC().Format("2006-01-02")
-	if winner.Day != today {
-		return
-	}
-	// Recover abandoned active reservations from prior crashes while retaining conservative charges.
-	recovered := false
-	for name, c := range winner.Clients {
-		if c.Active > 0 || c.ReservedTokens > 0 {
-			winner.RecoveredReservations += c.Active
-			c.Tokens += c.ReservedTokens
-			c.Active = 0
-			c.ReservedTokens = 0
-			winner.Clients[name] = c
-			recovered = true
-		}
-	}
-	m.ledger = winner.LedgerSnapshot
-	m.ledgerDayNum = utcDayNumber(now)
-	for name := range m.clients {
-		if _, ok := m.ledger.Clients[name]; !ok {
-			m.ledger.Clients[name] = ClientCounter{}
-		}
-	}
-	if recovered {
-		m.ledger.UpdatedAt = m.formatUpdatedAtLocked(now)
-		m.ledgerGen++
-		m.saveLedgerLocked()
-		m.ledgerPersisted = m.ledgerGen
-		m.ledgerJCount = 0
-		if m.ledgerJournalPath != "" {
-			_ = os.Remove(m.ledgerJournalPath)
-		}
-	}
-}
-
-func (m *Manager) saveLedgerLocked() {
-	if m.ledgerPath == "" {
-		return
-	}
-	data, err := json.Marshal(persistedLedger{LedgerSnapshot: m.ledger, Seq: m.ledgerGen})
-	if err != nil {
-		return
-	}
-	_ = writeLedgerAtomic(m.ledgerPath, m.ledgerTmpPath, data)
-}
-
-// Flush checkpoints any pending ledger journal entries cleanly into state/ledger.json.
-func (m *Manager) Flush() {
-	if m.ledgerPath == "" {
-		return
-	}
-	m.mu.Lock()
-	for m.ledgerFlushing {
-		m.ledgerFlushCond.Wait()
-	}
-	if m.ledgerJCount == 0 && m.ledgerPersisted >= m.ledgerGen {
-		m.mu.Unlock()
-		return
-	}
-	m.ledgerFlushing = true
-	writeGen := m.ledgerGen
-	data, err := json.Marshal(persistedLedger{LedgerSnapshot: m.ledger, Seq: writeGen})
-	path := m.ledgerPath
-	tmpPath := m.ledgerTmpPath
-	journalPath := m.ledgerJournalPath
-	m.mu.Unlock()
-
-	if err == nil {
-		if writeErr := writeLedgerAtomic(path, tmpPath, data); writeErr == nil && journalPath != "" {
-			_ = os.Remove(journalPath)
-		}
-	}
-
-	m.mu.Lock()
-	m.ledgerJCount = 0
-	if writeGen > m.ledgerPersisted {
-		m.ledgerPersisted = writeGen
-	}
-	m.ledgerFlushing = false
-	m.ledgerFlushCond.Broadcast()
-	m.mu.Unlock()
-}
-
-// flushLedger performs synchronous group-commit persistence of ledger state outside
-// m.mu using an append-only snapshot journal with periodic atomic checkpointing to
-// ledger.json, preserving strict fail-closed crash recovery before Admit/Settle returns.
-func (m *Manager) flushLedger(targetGen uint64) {
-	if m.ledgerPath == "" {
-		return
-	}
-	const compactEvery = 128
-
-	m.mu.Lock()
-	for {
-		if m.ledgerPersisted >= targetGen {
-			m.mu.Unlock()
-			return
-		}
-		if m.ledgerFlushing {
-			m.ledgerFlushCond.Wait()
-			continue
-		}
-		m.ledgerFlushing = true
-		writeGen := m.ledgerGen
-		compact := m.ledgerJournalPath == "" || m.ledgerJCount >= compactEvery-1
-		data, err := json.Marshal(persistedLedger{LedgerSnapshot: m.ledger, Seq: writeGen})
-		path := m.ledgerPath
-		tmpPath := m.ledgerTmpPath
-		journalPath := m.ledgerJournalPath
-		m.mu.Unlock()
-
-		if err == nil {
-			if compact {
-				if writeErr := writeLedgerAtomic(path, tmpPath, data); writeErr == nil && journalPath != "" {
-					_ = os.Remove(journalPath)
-				}
-			} else {
-				data = append(data, '\n')
-				_ = appendLedgerFast(journalPath, data)
-			}
-		}
-
-		m.mu.Lock()
-		if compact {
-			m.ledgerJCount = 0
-		} else {
-			m.ledgerJCount++
-		}
-		if writeGen > m.ledgerPersisted {
-			m.ledgerPersisted = writeGen
-		}
-		m.ledgerFlushing = false
-		m.ledgerFlushCond.Broadcast()
-	}
-}
-
-func appendLedgerFast(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		if os.IsNotExist(err) {
-			if mkErr := os.MkdirAll(filepath.Dir(path), 0o700); mkErr != nil {
-				return mkErr
-			}
-			f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	_, wErr := f.Write(data)
-	cErr := f.Close()
-	if wErr != nil {
-		return wErr
-	}
-	return cErr
-}
-
-func writeLedgerAtomic(target, tmpPath string, data []byte) error {
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		if os.IsNotExist(err) {
-			if mkErr := os.MkdirAll(filepath.Dir(target), 0o700); mkErr != nil {
-				return mkErr
-			}
-			f, err = os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
 }
 
 func (m *Manager) currentMutableLocked() MutablePoliciesFile {
@@ -1749,13 +1313,8 @@ func (m *Manager) currentMutableLocked() MutablePoliciesFile {
 		Clients:             make(map[string]MutableClientPolicy, len(m.clients)),
 	}
 	for name, cl := range m.clients {
-		var models *[]string
-		if cl.AllowedModels != nil {
-			cp := append([]string(nil), (*cl.AllowedModels)...)
-			models = &cp
-		}
 		out.Clients[name] = MutableClientPolicy{
-			AllowedModels:   models,
+			AllowedModels:   copyAllowedModels(cl.AllowedModels),
 			Credits:         cl.Credits,
 			MaxConcurrent:   cl.MaxConcurrent,
 			RequestsPerDay:  cl.RequestsPerDay,
@@ -1766,22 +1325,47 @@ func (m *Manager) currentMutableLocked() MutablePoliciesFile {
 	return out
 }
 
-func (m *Manager) loadMutablePoliciesLocked() {
-	if m.policiesPath == "" {
-		return
-	}
+func (m *Manager) loadMutablePoliciesLocked() error {
 	raw, err := os.ReadFile(m.policiesPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
-		return
+		return err
 	}
 	var saved MutablePoliciesFile
 	if err := json.Unmarshal(raw, &saved); err != nil {
-		return
+		return err
+	}
+	if saved.Version != 1 || saved.Clients == nil {
+		return errors.New("invalid saved client policies")
+	}
+	// Saved policies are complete snapshots. A missing or null numeric
+	// limit would otherwise decode as unlimited.
+	var limits struct {
+		MaxConcurrent       *int
+		InteractiveReserved *int
+		Clients             map[string]struct {
+			MaxConcurrent   *int
+			RequestsPerDay  *int
+			TokensPerDay    *int64
+			MaxOutputTokens *int
+			AllowedModels   json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(raw, &limits); err != nil || limits.MaxConcurrent == nil || limits.InteractiveReserved == nil {
+		return errors.New("missing saved gateway limits")
+	}
+	for _, cl := range limits.Clients {
+		if cl.MaxConcurrent == nil || cl.RequestsPerDay == nil || cl.TokensPerDay == nil || cl.MaxOutputTokens == nil || cl.AllowedModels == nil {
+			return errors.New("incomplete saved client policy")
+		}
 	}
 	if err := m.validateMutableLocked(saved, true); err != nil {
-		return
+		return err
 	}
 	m.commitMutableLocked(m.mergeMutableLocked(saved))
+	return nil
 }
 
 func (m *Manager) computeRevisionLocked() string {
@@ -1797,6 +1381,16 @@ func (m *Manager) copyLedgerLocked() LedgerSnapshot {
 		cp.Clients[k] = v
 	}
 	return cp
+}
+
+// An empty allowlist disables all models. Preserve [] through JSON storage,
+// since null means the full catalog is allowed.
+func copyAllowedModels(in *[]string) *[]string {
+	if in == nil {
+		return nil
+	}
+	out := append([]string{}, (*in)...)
+	return &out
 }
 
 func copyStringMap(in map[string]string) map[string]string {
@@ -1825,12 +1419,11 @@ func atomicWriteFile(target string, data []byte, perm os.FileMode) error {
 		_ = tmp.Close()
 		return err
 	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
+	if err := writeSyncClose(tmp, data); err != nil {
 		return err
 	}
-	if err := tmp.Close(); err != nil {
+	if err := os.Rename(tmpName, target); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, target)
+	return syncDirectory(dir)
 }
