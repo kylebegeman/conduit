@@ -12,7 +12,7 @@ import (
 // avoiding intermediate []ModelAvailability/[]ModelAccountDecision heap allocations
 // and reflection on the dashboard and /api/v1/availability hot paths.
 func (c *Controller) AppendAvailabilityJSON(dst []byte, now time.Time) []byte {
-	idx := c.availIdx.Load()
+	idx := c.indexAt(now)
 	if idx == nil {
 		return append(dst, '[', ']')
 	}

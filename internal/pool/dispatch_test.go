@@ -1,6 +1,8 @@
 package pool
 
 import (
+	"bytes"
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -102,6 +104,12 @@ func TestEmbeddedPinExpiresWithoutCollection(t *testing.T) {
 	check("codex-spent.json", true)
 	check("codex-a.json", false)
 	now = until
+	// The availability endpoint may be the first reader after expiry.
+	got := c.AppendAvailabilityJSON(nil, now)
+	want, err := json.Marshal(c.Availability(now))
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatal("first availability response after expiry disagrees with routing")
+	}
 	check("codex-spent.json", false)
 	check("codex-a.json", true)
 	if c.Snapshot().Accounts[0].Manual != nil || len(c.Overrides()) != 0 {
