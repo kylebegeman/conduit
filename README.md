@@ -46,21 +46,23 @@
 
 ## Ask your agent how to use Conduit in your own setup
 
-Paste this into an agent that can browse GitHub.
+Paste this into an agent that can browse GitHub. You can add a sentence about your tools or workflow.
 
 ```text
 Explore https://github.com/kylebegeman/conduit. Read the README and
 check the docs and source code as needed. Link to the files you use.
 
-Briefly explain Conduit, then ask which tools and AI providers I use
-and what I’d like to improve. Wait for my answer.
+Explain in plain English what Conduit does and how it could fit into
+my setup. If details are missing, use a realistic example and state
+your assumptions.
 
-Show me how Conduit would handle a request from one of my tools.
-How would it choose an account? What if that account hits a limit?
+Walk through one request from a tool to an AI provider. Show how
+Conduit chooses an account and what happens if it hits a limit.
 If CLIProxyAPI alone or my current setup is a better fit, explain why.
 
-Flag relevant costs, privacy risks and provider restrictions. Keep
-replies short. Don’t ask for credentials or make any changes.
+Flag relevant costs, privacy risks and provider restrictions. Give me
+one concise answer without follow-up questions. Don’t request
+credentials or make any changes.
 ```
 
 ## When to use Conduit
