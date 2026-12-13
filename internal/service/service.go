@@ -99,36 +99,83 @@ func Status(ctx context.Context) (installed bool, running bool, path string) {
 	return installed, running, path
 }
 
+type commandRunner func(context.Context, string, ...string) ([]byte, error)
+
+func commandOutput(ctx context.Context, command string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, command, args...).CombinedOutput()
+}
+
+// Stop stops the current login service without disabling it or deleting its
+// definition. Restart can load it again without another Install.
+func Stop(ctx context.Context) error {
+	return stop(ctx, runtime.GOOS, commandOutput)
+}
+
+func stop(ctx context.Context, platform string, run commandRunner) error {
+	switch platform {
+	case "darwin":
+		target := fmt.Sprintf("gui/%d/%s", os.Getuid(), DarwinLabel)
+		// A signal alone triggers KeepAlive. Boot out this job only, then
+		// wait for launchd to release the label before allowing a bootstrap.
+		if out, err := run(ctx, "launchctl", "bootout", target); err != nil {
+			return fmt.Errorf("launchctl bootout failed: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		for {
+			if _, err := run(ctx, "launchctl", "print", target); err != nil {
+				return ctx.Err()
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("waiting for launchctl to unload %s: %w", target, ctx.Err())
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	case "linux":
+		if out, err := run(ctx, "systemctl", "--user", "stop", LinuxUnit); err != nil {
+			return fmt.Errorf("systemctl stop failed: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	default:
+		return fmt.Errorf("service stop is not supported on %s", platform)
+	}
+}
+
 // Restart restarts the installed start-on-login user service.
 func Restart(ctx context.Context) error {
+	return restart(ctx, runtime.GOOS, commandOutput)
+}
+
+func restart(ctx context.Context, platform string, run commandRunner) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	switch runtime.GOOS {
+	switch platform {
 	case "darwin":
 		domain := fmt.Sprintf("gui/%d", os.Getuid())
 		target := domain + "/" + DarwinLabel
-		if out, err := exec.CommandContext(ctx, "launchctl", "kickstart", "-k", target).CombinedOutput(); err == nil {
+		if out, err := run(ctx, "launchctl", "kickstart", "-k", target); err == nil {
 			return nil
 		} else {
 			plist := filepath.Join(home, "Library", "LaunchAgents", DarwinLabel+".plist")
 			if _, statErr := os.Stat(plist); statErr != nil {
 				return fmt.Errorf("conduit login service is not installed (%s): %w", plist, statErr)
 			}
-			if bootOut, bootErr := exec.CommandContext(ctx, "launchctl", "bootstrap", domain, plist).CombinedOutput(); bootErr != nil {
+			if bootOut, bootErr := run(ctx, "launchctl", "bootstrap", domain, plist); bootErr != nil {
 				return fmt.Errorf("launchctl restart failed: %v (%s); bootstrap failed: %w (%s)",
 					err, strings.TrimSpace(string(out)), bootErr, strings.TrimSpace(string(bootOut)))
 			}
 			return nil
 		}
 	case "linux":
-		if out, err := exec.CommandContext(ctx, "systemctl", "--user", "restart", LinuxUnit).CombinedOutput(); err != nil {
+		if out, err := run(ctx, "systemctl", "--user", "restart", LinuxUnit); err != nil {
 			return fmt.Errorf("systemctl restart failed: %w (%s)", err, strings.TrimSpace(string(out)))
 		}
 		return nil
 	default:
-		return fmt.Errorf("service restart is not supported on %s", runtime.GOOS)
+		return fmt.Errorf("service restart is not supported on %s", platform)
 	}
 }
 
