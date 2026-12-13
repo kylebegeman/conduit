@@ -204,6 +204,9 @@ clients:
 		t.Error("wrong access on primary dashboard")
 	}
 	request(monitor, "/api/v1/reload", "monitor", "{}", 403)
+	request(gw, "/healthz", "", "", 200)
+	request(restricted, "/healthz", "", "", 404)
+	request(restricted, "/healthz", "fixture-personal", "", 404)
 	request(restricted, "/v8/management/credentials", "fixture-personal", "", 404)
 	request(restricted, "/v1/models", "unknown", "", 401)
 	if strings.Contains(request(restricted, "/v1/models", "fixture-app", "", 200), "claude") {

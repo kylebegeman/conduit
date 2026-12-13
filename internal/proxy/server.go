@@ -139,7 +139,9 @@ func NewGateway(opts GatewayOptions) (*Server, error) {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", s.handleHealth)
+	if !s.restricted {
+		mux.HandleFunc("GET /healthz", s.handleHealth)
+	}
 	mux.HandleFunc("GET /v1/models", s.withAuth("models", s.handleModels))
 	mux.HandleFunc("GET /v1/responses", s.withAuth("responses", func(w http.ResponseWriter, r *http.Request, cl *policy.Client) {
 		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
