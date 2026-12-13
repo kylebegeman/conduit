@@ -219,6 +219,14 @@ An external legacy engine that validates signed identities can use `native_ident
 - **Traffic** shows the observable attempts, status, transport and latency. An account change counts as failover. Internal SDK retries invisible to the gateway cannot be counted individually. Traffic retention is bounded to 500 records. Treat device names, model names, account labels and operational snapshots as sensitive.
 - Set `notifications.desktop: true` in a desktop session to opt into local macOS or Linux alerts. These use `osascript` or `notify-send` and depend on OS permissions. The monitor reads cached state every 15 seconds, retries failed delivery and remembers confirmed watch completions for up to 30 minutes. Messages omit account names and model identifiers. The Activity view also records watch completions.
 
+### Diagnose a failed turn
+
+Open the request in **Traffic** or run `conduit traffic --status failed`. Look for an error code alongside the HTTP status. A response can start with HTTP 200 and finish incomplete. `max_output_tokens` means the answer hit its output limit. Reduce the batch or adjust the output budget before trying again. `client_disconnected` means the caller went away. Check its deadline. A missing status means the gateway observed no HTTP response for that turn.
+
+For an embedded Responses WebSocket, `previous_response_not_found` asks the client to send a fresh `response.create` with the complete input and no previous ID. Conduit issues this signal only for unavailable history or an explicit refusal before streaming starts. The client owns the retry. The replacement goes through the normal policy and budget checks. A replacement on the same connection keeps the account and reports whether recovery succeeded. A new connection appears as an independent request.
+
+If the WebSocket closes with an unknown outcome, check for completed work before resubmitting. Conduit does not automatically replay ambiguous failures. The service log keeps fixed outcome codes and timings beyond the traffic window without provider messages, response IDs or conversation content.
+
 ## Agent prompts
 
 Use these prompts in your project after checking [provider restrictions](#provider-restrictions). Keep keys, account files and callback URLs out of the conversation.

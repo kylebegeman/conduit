@@ -163,6 +163,13 @@ func (t *Turn) Finish(rec *telemetry.RequestRecord) (account, tier string) {
 	}
 	if a := t.current; a != nil {
 		last := &rec.RouteAttempts[len(rec.RouteAttempts)-1]
+		// Native sockets report errors in-band, sometimes without an SDK
+		// StatusError. Preserve actual HTTP handshakes when one was observed.
+		if last.Transport == "websocket" && last.HTTPStatus == 0 && rec.HTTPStatus >= 400 {
+			last.HTTPStatus = rec.HTTPStatus
+			last.Reason = telemetry.FailureReason(rec.HTTPStatus)
+		}
+		last.ErrorCode = rec.ErrorCode
 		if last.Status == "failed" {
 			if rec.Status == "success" {
 				rec.Status, rec.Reason = "failed", last.Reason

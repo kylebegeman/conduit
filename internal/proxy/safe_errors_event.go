@@ -82,7 +82,7 @@ func (e engineEvent) failed() bool {
 	return bare || e.eventOutcome.failed() || e.Response.failed() || e.Body.failed()
 }
 
-// Use codes solely for classification. They are never copied to the wire.
+// Prefer explicit statuses. Use only known codes to infer a missing status.
 func eventErrorStatus(e engineEvent, detail eventOutcome) int {
 	for _, outcome := range []eventOutcome{e.eventOutcome, detail, *e.Response, e.Body} {
 		if status := outcome.httpStatus(); status != 0 {
@@ -108,11 +108,13 @@ func eventErrorStatus(e engineEvent, detail eventOutcome) int {
 			return http.StatusPaymentRequired
 		case "not_found_error", "model_not_found", "NOT_FOUND":
 			return http.StatusNotFound
-		case "request_too_large", "context_length_exceeded":
+		case "request_too_large":
 			return http.StatusRequestEntityTooLarge
+		case missingPrevious:
+			return http.StatusConflict
 		case "timeout_error", "request_timeout", "DEADLINE_EXCEEDED":
 			return http.StatusRequestTimeout
-		case "invalid_request_error", "INVALID_ARGUMENT":
+		case "invalid_request_error", "INVALID_ARGUMENT", "invalid_value", "invalid_tool_output", "invalid_encrypted_content", "context_length_exceeded":
 			return http.StatusBadRequest
 		}
 	}
@@ -155,7 +157,7 @@ func safeResponseEvent(data []byte, route string) []byte {
 type eventResult struct {
 	complete      bool
 	status, retry int
-	kind          string
+	kind, code    string
 }
 
 func (e engineEvent) completed(route string) bool {
@@ -210,8 +212,18 @@ func sanitizeEvent(data []byte, route, name string) (eventResult, []byte) {
 		}
 	}
 	status := eventErrorStatus(e, detail.eventOutcome)
+	code := classifyError(status).code
+	if valid {
+		candidate := eventValue(detail.Code)
+		if candidate == "" {
+			candidate = eventValue(e.Code)
+		}
+		if specificFailure(status, candidate) != "" {
+			code = candidate
+		}
+	}
 	var retry int
-	if retryableStatus(status) {
+	if retryableStatus(status) && code != "upstream_websocket_lost" {
 		switch {
 		case e.Headers.RetryAfter != nil:
 			retry = retrySeconds(ParseRetryAfter(eventValue(e.Headers.RetryAfter), time.Now(), -1))
@@ -241,28 +253,37 @@ func sanitizeEvent(data []byte, route, name string) (eventResult, []byte) {
 			}
 		}
 	}
-	if incomplete && route == "responses" {
-		kind = "response.incomplete"
+	if incomplete {
 		reason := "interrupted"
 		d := e.Response.Incomplete
 		if d == nil {
 			d = e.Incomplete
 		}
-		if d != nil && (d.Reason == "max_output_tokens" || d.Reason == "content_filter") {
-			reason = d.Reason
+		if d != nil {
+			switch d.Reason {
+			case "max_output_tokens", "content_filter", "interrupted":
+				reason, code = d.Reason, d.Reason
+			default:
+				code = "incomplete"
+			}
+		} else if e.Error == nil && e.Response.Error == nil {
+			code = "incomplete"
 		}
-		target["status"] = "incomplete"
-		target["incomplete_details"] = map[string]string{"reason": reason}
+		if route == "responses" {
+			kind = "response.incomplete"
+			target["status"] = "incomplete"
+			target["incomplete_details"] = map[string]string{"reason": reason}
+		}
 	}
 	if kind != "response.incomplete" || e.Error != nil || e.Response.Error != nil {
-		target["error"] = publicError(status, retry, route)
+		target["error"] = publicErrorFor(status, retry, route, code)
 	}
 	if claudeRoute(route) || route == "responses" {
 		out["type"] = kind
 	}
 	addEventAccounting(target, data, route)
 	b, _ := json.Marshal(out)
-	return eventResult{kind: kind, status: status, retry: retry}, b
+	return eventResult{kind: kind, code: code, status: status, retry: retry}, b
 }
 
 // Usage may arrive on the terminal event. Reuse the accounting allowlist

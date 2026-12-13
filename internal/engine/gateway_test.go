@@ -141,10 +141,11 @@ func TestEmbeddedGateway(t *testing.T) {
 		StateDir:  t.TempDir(),
 		Upstreams: map[string]config.UpstreamConfig{"pool": {Kind: "cliproxyapi", Embedded: true, PoolController: &config.PoolControllerConfig{Enabled: true}}},
 		Clients: map[string]config.ClientConfig{
-			"caller":  {Key: callerKey, AllowThreadHeader: true, AllowWebSockets: true, MaxBodyBytes: 32 << 20, RequestsPerDay: 12, ProviderPins: map[string]string{"gpt-*": "codex/"}},
-			"remote":  {Key: "remote-key", AllowWebSockets: true, Interactive: true, AllowDeviceHeader: true, AllowThreadHeader: true, TokensPerDay: 100_000, ProviderPins: map[string]string{"*": "openai-compatible-sample/"}},
-			"ci":      {Key: "ci-key", Routes: []string{"messages"}, AllowedModels: &[]string{"ci-model"}, MaxOutputTokens: 24, CanonicalizeJSON: true},
-			"blocked": {Key: "restricted-key", ProviderPins: map[string]string{"*": "claude/"}},
+			"continuity": {Key: "recovery-key", AllowWebSockets: true, RequestsPerDay: 12, ProviderPins: map[string]string{"gpt-*": "codex/"}},
+			"caller":     {Key: callerKey, AllowThreadHeader: true, AllowWebSockets: true, MaxBodyBytes: 32 << 20, RequestsPerDay: 12, ProviderPins: map[string]string{"gpt-*": "codex/"}},
+			"remote":     {Key: "remote-key", AllowWebSockets: true, Interactive: true, AllowDeviceHeader: true, AllowThreadHeader: true, TokensPerDay: 100_000, ProviderPins: map[string]string{"*": "openai-compatible-sample/"}},
+			"ci":         {Key: "ci-key", Routes: []string{"messages"}, AllowedModels: &[]string{"ci-model"}, MaxOutputTokens: 24, CanonicalizeJSON: true},
+			"blocked":    {Key: "restricted-key", ProviderPins: map[string]string{"*": "claude/"}},
 		},
 	}
 	configFile.Upstreams["local"] = config.UpstreamConfig{Kind: "openai", URL: sink.URL + "/v1", StaticModels: []string{"local-model"}}
@@ -201,6 +202,13 @@ func TestEmbeddedGateway(t *testing.T) {
 		_, _, ledger := pm.Snapshot()
 		if got := ledger.Clients["caller"].Requests; got != 7 {
 			t.Fatalf("got %d requests, want seven distinct turns", got)
+		}
+	})
+	t.Run("continuation", func(t *testing.T) {
+		checkContinuation(t, front.URL, seen, traffic)
+		_, _, ledger := pm.Snapshot()
+		if client := ledger.Clients["continuity"]; client.Requests != 10 || client.Active != 0 {
+			t.Fatalf("unexpected recovery accounting %+v", client)
 		}
 	})
 	t.Run("routes", func(t *testing.T) { routes.check(t, front.URL, traffic, pm, cooldowns) })

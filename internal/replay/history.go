@@ -21,8 +21,9 @@ const (
 )
 
 var (
-	errInvalid     = errors.New("invalid Responses request")
-	errUnavailable = errors.New("response history unavailable")
+	errInvalid = errors.New("invalid Responses request")
+	// ErrUnavailable means a valid continuation has no usable local parent.
+	ErrUnavailable = errors.New("response history unavailable")
 	errPending     = errors.New("previous response is still pending")
 	errCompletion  = errors.New("invalid response completion")
 	errTooLarge    = errors.New("response history too large")
@@ -62,6 +63,16 @@ func (h *History) Reset() { *h = History{} }
 // match that turn. HTTP mode lasts until Reset. For generate:false the
 // caller supplies a synthetic completion with empty output via Complete.
 func (h *History) Prepare(frame []byte) (payload []byte, useHTTP bool, err error) {
+	return h.prepare(frame, false)
+}
+
+// PrepareReplacement accepts only a fresh create with explicit, nonempty
+// input. The SDK otherwise defaults omitted input to an empty array.
+func (h *History) PrepareReplacement(frame []byte) ([]byte, bool, error) {
+	return h.prepare(frame, true)
+}
+
+func (h *History) prepare(frame []byte, replacement bool) (payload []byte, useHTTP bool, err error) {
 	if h.state == pending {
 		return nil, false, errPending
 	}
@@ -79,6 +90,10 @@ func (h *History) Prepare(frame []byte) (payload []byte, useHTTP bool, err error
 		}
 	}
 	raw := fields["input"]
+	if replacement && (kind != "response.create" || previous != "" || string(fields["generate"]) == "false" ||
+		len(raw) < 2 || len(bytes.TrimSpace(raw[1:len(raw)-1])) == 0) {
+		return nil, false, errInvalid
+	}
 	if raw == nil {
 		if kind == "response.append" {
 			return nil, false, errInvalid
@@ -91,7 +106,7 @@ func (h *History) Prepare(frame []byte) (payload []byte, useHTTP bool, err error
 	incremental := kind == "response.append" || previous != ""
 	if h.state != completed && len(frame) < Threshold {
 		if incremental && h.state == initial {
-			return nil, false, errUnavailable
+			return nil, false, ErrUnavailable
 		}
 		h.state = native
 		return frame, false, nil
@@ -103,7 +118,7 @@ func (h *History) Prepare(frame []byte) (payload []byte, useHTTP bool, err error
 	var prior, output []byte
 	if incremental {
 		if h.state != completed || previous != "" && previous != h.id {
-			return nil, false, errUnavailable
+			return nil, false, ErrUnavailable
 		}
 		prior, output = h.input, h.output
 		if fields["model"] == nil {

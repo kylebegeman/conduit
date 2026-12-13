@@ -396,7 +396,12 @@ func TestInterruptedUpstreamStreamReachesClientAsReadError(t *testing.T) {
 		Status        int
 		Aborted       bool
 	}
-	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(logs.Bytes()))
+	var outcome struct{ Msg, Code string }
+	if err := decoder.Decode(&outcome); err != nil || outcome.Msg != "proxy_outcome" || outcome.Code != "upstream_interrupted" {
+		t.Fatalf("unexpected interruption diagnostic: %+v, %v", outcome, err)
+	}
+	if err := decoder.Decode(&entry); err != nil {
 		t.Fatalf("reading the interrupted request's access log: %v", err)
 	}
 	if !entry.Aborted || entry.Status != resp.StatusCode || entry.Path != "/v1/chat/completions" || entry.Session != "ffdff1e1" {

@@ -69,7 +69,7 @@ func TestNativeAndThreshold(t *testing.T) {
 	nativeTurn([]byte(follow))
 	nativeTurn([]byte(add))
 	for _, frame := range []string{follow, add} {
-		if body, _, err := h.Prepare(padded(frame, Threshold)); err != errUnavailable || body != nil {
+		if body, _, err := h.Prepare(padded(frame, Threshold)); err != ErrUnavailable || body != nil {
 			t.Fatalf("tried to switch with native-only history, err=%v", err)
 		}
 	}
@@ -78,7 +78,7 @@ func TestNativeAndThreshold(t *testing.T) {
 		`{"model":"example","stream":true,"input":[{"role":"user","content":"one"}]}`)
 	complete(t, &h, []byte(done))
 	h.Reset()
-	if _, _, err := h.Prepare([]byte(follow)); err != errUnavailable {
+	if _, _, err := h.Prepare([]byte(follow)); err != ErrUnavailable {
 		t.Fatalf("reset retained prior history, err=%v", err)
 	}
 	nativeTurn([]byte(create))
@@ -114,7 +114,7 @@ func TestReplayAndFullReset(t *testing.T) {
 	const items = `{"role":"user","content":"one"},` + output + `,` + delta
 	checkBody(t, body, `{"model":"example","instructions":"guide","stream":true,"input":[`+items+`]}`)
 	complete(t, &h, []byte(`{"type":"response.completed","response":{"id":"r2","output":[{"role":"assistant","content":"two"}]}}`))
-	if _, _, err := h.Prepare([]byte(`{"type":"response.append","previous_response_id":"r1","input":[]}`)); err != errUnavailable {
+	if _, _, err := h.Prepare([]byte(`{"type":"response.append","previous_response_id":"r1","input":[]}`)); err != ErrUnavailable {
 		t.Fatalf("accepted stale ID, err=%v", err)
 	}
 	body = prepareHTTP(t, &h, []byte(`{"type":"response.append","model":"next","instructions":"new","input":"three"}`))
@@ -146,7 +146,7 @@ func TestPrewarm(t *testing.T) {
 
 func TestRejectInvalidTurns(t *testing.T) {
 	var h History
-	if _, _, err := h.Prepare([]byte(`{"type":"response.append","input":[]}`)); err != errUnavailable {
+	if _, _, err := h.Prepare([]byte(`{"type":"response.append","input":[]}`)); err != ErrUnavailable {
 		t.Fatalf("append without history, err=%v", err)
 	}
 	prepareHTTP(t, &h, padded(create, Threshold))
@@ -250,5 +250,24 @@ func TestFrameDecoderParity(t *testing.T) {
 				t.Fatalf("value changed for %q", k)
 			}
 		}
+	}
+}
+
+func TestReplacementRequiresFreshInput(t *testing.T) {
+	var h History
+	for _, frame := range []string{
+		`{"type":"response.create","model":"example"}`,
+		`{"type":"response.create","model":"example","input":[ ]}`,
+		`{"type":"response.create","model":"example","input":""}`,
+		`{"type":"response.create","model":"example","input":"x","generate":false}`,
+		`{"type":"response.create","model":"example","input":"x","previous_response_id":"r1"}`,
+		`{"type":"response.append","model":"example","input":[{}]}`,
+	} {
+		if _, _, err := h.PrepareReplacement([]byte(frame)); err == nil {
+			t.Fatalf("accepted replacement %s", frame)
+		}
+	}
+	if got, http, err := h.PrepareReplacement([]byte(create)); err != nil || http || string(got) != create {
+		t.Fatalf("full replacement failed: %v", err)
 	}
 }

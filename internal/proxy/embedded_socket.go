@@ -28,6 +28,7 @@ type conversation struct {
 	session        engine.Session
 	history        replay.History
 	model, account string
+	recoveryModel  string
 	incoming       chan []byte
 }
 
@@ -125,6 +126,23 @@ func (c *conversation) fail(ctx context.Context, status int, code string) bool {
 	return false
 }
 
+func (c *conversation) lost(ctx context.Context, rec *telemetry.RequestRecord, native bool) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	rec.ErrorCode = "upstream_interrupted"
+	if native {
+		rec.ErrorCode = "upstream_websocket_lost"
+	}
+	detail := publicErrorFor(502, 0, "responses", rec.ErrorCode)
+	if !native {
+		detail["message"] = "The response stream ended early. Check for completed work before retrying."
+	}
+	data, _ := json.Marshal(map[string]any{"type": "error", "status": 502, "error": detail})
+	_ = c.local.Write(ctx, websocket.MessageText, data)
+	return false
+}
+
 func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Timer) bool {
 	s := c.gateway
 	start := time.Now()
@@ -135,13 +153,25 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 		Generate *bool
 	}
 	var model string
+	recovering := c.recoveryModel != ""
+	rec := telemetry.RequestRecord{
+		StartedAt: start.UTC().Format(time.RFC3339), Client: clientLabel(c.client),
+		Method: "GET", Route: "/v1/responses", Transport: "websocket",
+	}
 	refuse := func(status int, code, reason string) bool {
-		s.recordRefusal(start, c.request, clientLabel(c.client), extractDevice(c.request, c.client), extractThreadKey(c.request, c.client), "websocket", model, status, reason)
+		rec.Device, rec.ThreadKey = extractDevice(c.request, c.client), extractThreadKey(c.request, c.client)
+		rec.Status, rec.Reason, rec.HTTPStatus, rec.Model = "refused", reason, status, model
+		rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
+		if recovering {
+			rec.ErrorCode, rec.Recovery = code, "failed"
+		}
+		s.recordTelemetry(rec)
 		return c.fail(ctx, status, code)
 	}
 	if json.Unmarshal(frame, &msg) != nil || (msg.Type != "response.create" && msg.Type != "response.append") {
 		return refuse(400, "invalid_request_error", "policy")
 	}
+	rec.Continuation = msg.Previous != "" || msg.Type == "response.append"
 	if c.client != nil {
 		fresh, ok := s.policies.RefreshClient(c.client)
 		if !ok || !fresh.AllowWebSockets || !fresh.AllowsRoute("responses") {
@@ -177,13 +207,32 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	if active, _, _, _ := s.cooldowns.Active(model); active {
 		return refuse(429, "cooldown", "cooldown")
 	}
-	payload, useHTTP, err := c.history.Prepare(body)
+	rec.Device, rec.ThreadKey = extractDevice(c.request, c.client), extractThreadKey(c.request, c.client)
+	rec.Model, rec.Upstream, rec.Status, rec.Reason = model, c.up.Name, "failed", "upstream"
+	prepare := c.history.Prepare
+	if recovering {
+		if c.recoveryModel != model {
+			return refuse(409, "replay_required", "policy")
+		}
+		prepare = c.history.PrepareReplacement
+	}
+	payload, useHTTP, err := prepare(body)
+	if err == replay.ErrUnavailable && rec.Continuation && !recovering {
+		// No dispatch or reservation took place. A reconnected client can
+		// replace the missing parent with its own full input.
+		rec.Status, rec.Reason, rec.HTTPStatus = "refused", "history", 409
+		rec.ErrorCode, rec.Recovery = missingPrevious, "requested"
+		rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
+		s.recordTelemetry(rec)
+		c.requestFullInput(model)
+		return c.local.Write(ctx, websocket.MessageText, continuationError(409, nil, true)) == nil
+	}
 	if err != nil {
 		return refuse(409, "replay_required", "policy")
 	}
-	// Only continuations depend on the prior account. A self-contained
-	// reset can select an eligible alternate even when it switches to HTTP.
-	if msg.Previous != "" || msg.Type == "response.append" {
+	// Same-socket replacements keep the previous account. Ordinary
+	// self-contained resets can select an eligible alternate.
+	if rec.Continuation || recovering {
 		turn.Pinned = c.account
 	}
 	lease, refusal := s.policies.Admit(c.client, c.client.TokenReserve(len(payload)))
@@ -197,20 +246,21 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	defer cancel()
 	var usage telemetry.TokenUsage
 	var observed string
-	rec := telemetry.RequestRecord{
-		StartedAt: start.UTC().Format(time.RFC3339), Client: clientLabel(c.client),
-		Device: extractDevice(c.request, c.client), ThreadKey: extractThreadKey(c.request, c.client),
-		Method: "GET", Route: "/v1/responses", Transport: "websocket", Upstream: c.up.Name,
-		Model: model, Status: "failed", Reason: "upstream",
-	}
 	defer func() {
 		rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
 		rec.InputTokens, rec.OutputTokens = usage.InputTokens, usage.OutputTokens
 		rec.CacheReadTokens, rec.CacheWriteTokens = usage.CacheReadTokens, usage.CacheWriteTokens
-		if ctx.Err() != nil && rec.Status != "success" {
+		if ctx.Err() != nil && rec.Status != "success" && rec.ErrorCode == "" {
 			rec.Status, rec.Reason = "aborted", "aborted"
 		}
 		account, tier := turn.Finish(&rec)
+		if recovering {
+			c.recoveryModel = ""
+			rec.Recovery = "failed"
+			if rec.Status == "success" {
+				rec.Recovery = "succeeded"
+			}
+		}
 		settleUsage(lease, usage, rec.Status == "success")
 		if rec.Status == "success" {
 			c.model, c.account = model, account
@@ -242,16 +292,18 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 		go c.replayHTTP(ctx, payload, events)
 	} else {
 		if err := c.writeNative(ctx, payload); err != nil {
-			return c.fail(ctx, 502, "upstream_error")
+			return c.lost(ctx, &rec, true)
 		}
 		go readNative(ctx, c.native, events)
 	}
 	var activeID string
+	canRecover := !useHTTP && rec.Continuation
 	for {
 		select {
 		case <-ctx.Done():
 			return false
 		case next := <-c.incoming:
+			canRecover = false
 			var interrupt struct {
 				Type string `json:"type"`
 				ID   string `json:"response_id,omitempty"`
@@ -274,7 +326,7 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			return false
 		case frame, ok := <-events:
 			if !ok {
-				return c.fail(ctx, 502, "upstream_error")
+				return c.lost(ctx, &rec, !useHTTP)
 			}
 			idle.Reset(s.fc.Timeouts.StreamIdle.Duration)
 			event := frame.data
@@ -282,10 +334,15 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			if replacement != nil {
 				event = replacement
 				rec.HTTPStatus, rec.Reason = result.status, telemetry.FailureReason(result.status)
+				rec.ErrorCode = result.code
+				if result.kind == "response.incomplete" {
+					rec.HTTPStatus = 0
+				}
 				s.eventCooldown(model, c.up.Name, result)
 			}
 			var env struct {
 				Type     string
+				Sequence *uint64 `json:"sequence_number"`
 				Response struct{ ID string }
 			}
 			if json.Unmarshal(event, &env) != nil {
@@ -297,6 +354,15 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			if tier := telemetry.ExtractUsageAndServiceTier(event, &usage, true); tier != "" {
 				observed = tier
 			}
+			if result.code == missingPrevious {
+				confirmed := canRecover && confirmedMissingPrevious(frame.data)
+				event = continuationError(result.status, env.Sequence, confirmed)
+				if confirmed {
+					c.requestFullInput(model)
+					rec.Recovery = "requested"
+				}
+			}
+			canRecover = false
 			if result.complete && useHTTP && c.history.Complete(event) != nil {
 				return c.fail(ctx, 409, "replay_required")
 			}
@@ -309,10 +375,19 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 				rec.Status, rec.Reason = "success", "none"
 				return true
 			case result.status != 0:
-				return result.kind == "response.incomplete" && !useHTTP
+				return rec.Recovery == "requested" || result.kind == "response.incomplete" && !useHTTP
 			}
 		}
 	}
+}
+
+// Drop the failed SDK connection before accepting one full replacement.
+// The gateway never resubmits a frame. The new create passes the normal
+// policy, account, size and budget checks, even after a configuration reload.
+func (c *conversation) requestFullInput(model string) {
+	c.closeNative()
+	c.history.Reset()
+	c.recoveryModel = model
 }
 
 func (c *conversation) writeNative(ctx context.Context, payload []byte) error {
@@ -390,7 +465,8 @@ func (c *conversation) replayHTTP(ctx context.Context, payload []byte, events ch
 		if values := resp.Header.Values("Retry-After"); len(values) == 1 && retryableStatus(status) {
 			retry = retrySeconds(ParseRetryAfter(values[0], time.Now(), -1))
 		}
-		data := map[string]any{"type": "error", "status": status}
+		code := httpFailureCode(status, "responses", resp.Body)
+		data := map[string]any{"type": "error", "status": status, "error": publicErrorFor(status, retry, "responses", code)}
 		if retry > 0 {
 			data["headers"] = map[string]string{"Retry-After": strconv.Itoa(retry)}
 		}

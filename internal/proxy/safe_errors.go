@@ -2,14 +2,18 @@ package proxy
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
 )
 
-// Only the status and a validated retry interval cross the engine's HTTP
-// error boundary. The caller must invoke this before copying response headers.
+// Invoke before copying response headers. Never forward an upstream message.
 func safeHTTPError(w http.ResponseWriter, status int, headers http.Header, route string) {
+	writeHTTPFailure(w, status, headers, route, "")
+}
+
+func writeHTTPFailure(w http.ResponseWriter, status int, headers http.Header, route, code string) {
 	if status < 400 || status > 599 {
 		status = http.StatusBadGateway
 	}
@@ -20,11 +24,62 @@ func safeHTTPError(w http.ResponseWriter, status int, headers http.Header, route
 	if retry > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(retry))
 	}
-	body := map[string]any{"error": publicError(status, retry, route)}
+	body := map[string]any{"error": publicErrorFor(status, retry, route, code)}
 	if claudeRoute(route) {
 		body["type"] = "error"
 	}
 	writeJSON(w, status, body)
+}
+
+// Only these machine-readable causes have public wording. Do not classify
+// errors by searching provider messages, tool arguments or model output.
+const missingPrevious = "previous_response_not_found"
+
+func specificFailure(status int, code string) string {
+	switch status {
+	case 400, 404, 409, 422:
+		if code == missingPrevious {
+			return "The previous response is unavailable. Resend the full conversation without previous_response_id."
+		}
+		if status != 400 && status != 422 {
+			break
+		}
+		switch code {
+		case "invalid_encrypted_content":
+			return "The model could not verify encrypted conversation data. Start a new conversation."
+		case "invalid_tool_output":
+			return "The model rejected a tool result. Check the tool call and its matching output."
+		case "invalid_value":
+			return "A request field has an invalid value. Check the input and options."
+		case "context_length_exceeded":
+			return "The conversation exceeds the model's context window. Shorten it and try again."
+		}
+	case 502:
+		switch code {
+		case "upstream_websocket_not_sent":
+			return "The connection closed before the request was sent. Resend the full conversation."
+		case "upstream_websocket_lost":
+			return "The connection closed and the outcome is unknown. Check for completed work before retrying."
+		}
+	}
+	return ""
+}
+
+// Read only a bounded error envelope from the private HTTP handler. Discard
+// ambiguous or oversized bodies and fall back to the actual HTTP status.
+func httpFailureCode(status int, route string, body io.Reader) string {
+	if route == "responses" && (status == 400 || status == 404 || status == 409 || status == 422) {
+		const limit = 64 << 10
+		b, err := io.ReadAll(io.LimitReader(body, limit+1))
+		if err == nil && len(b) <= limit {
+			envelope := refusalFields(b, "error", "type")
+			detail := refusalFields(envelope["error"], "code", "type", "message", "param")
+			if code := eventValue(detail["code"]); specificFailure(status, code) != "" {
+				return code
+			}
+		}
+	}
+	return classifyError(status).code
 }
 
 func claudeRoute(route string) bool {
@@ -76,8 +131,15 @@ func classifyError(status int) publicErrorClass {
 	return publicErrorClass{"invalid_request_error", "invalid_request_error", "INVALID_ARGUMENT", "Check the model, input and request options, then try again."}
 }
 
-func publicError(status, retry int, route string) map[string]any {
+func publicErrorFor(status, retry int, route, code string) map[string]any {
 	c := classifyError(status)
+	// Only the guarded WebSocket refusal path may ask for a resubmission.
+	if message := specificFailure(status, code); route == "responses" && message != "" && code != missingPrevious {
+		c.code, c.message = code, message
+		if status < 500 || code == "upstream_websocket_not_sent" {
+			c.kind = "invalid_request_error"
+		}
+	}
 	if retry > 0 {
 		c.message = fmt.Sprintf("The model is temporarily unavailable. Retry after %ds.", retry)
 		if claudeRoute(route) {

@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -70,6 +71,20 @@ func codexFixture(t *testing.T, model string) ([]sdk.CodexKey, <-chan turn) {
 					return
 				}
 				capture(data, true, alternate)
+				if bytes.Contains(data, []byte("refuse-follow-up")) {
+					code := "previous_response_not_found"
+					switch {
+					case bytes.Contains(data, []byte("generic")):
+						code = "private-response"
+					case bytes.Contains(data, []byte("invalid-tool")):
+						code = "invalid_tool_output"
+					case bytes.Contains(data, []byte("after-start")):
+						_ = conn.Write(r.Context(), websocket.MessageText, []byte(created))
+					}
+					event := fmt.Sprintf(`{"type":"response.error","sequence_number":52,"status":400,"error":{"type":"invalid_request_error","code":%q,"message":"secret-provider-marker"}}`, code)
+					_ = conn.Write(r.Context(), websocket.MessageText, []byte(event))
+					continue
+				}
 				for _, event := range []string{created, completed} {
 					if err := conn.Write(r.Context(), websocket.MessageText, []byte(event)); err != nil {
 						return
@@ -149,5 +164,113 @@ func checkHistory(t *testing.T, base, model string, seen <-chan turn, traffic *t
 		if a.Transport != transport || a.Status != "success" || a.InputTokens == nil || *a.InputTokens != 2 || a.OutputTokens == nil || *a.OutputTokens != 1 {
 			t.Fatalf("socket turn %d: %+v", i, a)
 		}
+	}
+}
+
+// Exercise the real SDK route. A refused delta must not be sent twice. Only
+// the client can provide a complete replacement, on this socket or a new one.
+func checkContinuation(t *testing.T, base string, seen <-chan turn, traffic *telemetry.Store) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	const full = `{"type":"response.create","model":"gpt-5.4","input":[{"role":"user","content":"initial"}]}`
+	const replacement = `{"type":"response.create","model":"gpt-5.4","input":[{"role":"user","content":"initial"},{"role":"assistant","content":"first-answer"},{"role":"user","content":"follow-up"}]}`
+	const delta = `{"type":"response.create","model":"gpt-5.4","previous_response_id":"resp_test","input":[{"role":"user","content":"refuse-follow-up %s"}]}`
+	var pinned *bool
+	expect := func(want turn) {
+		t.Helper()
+		select {
+		case got := <-seen:
+			if pinned == nil {
+				pinned = &got.alternate
+			}
+			want.alternate = *pinned
+			if got != want {
+				t.Fatalf("dispatch %+v, want %+v", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatal("no provider request")
+		}
+	}
+	for _, tc := range []struct{ name, wire, diagnostic string }{
+		{"missing", "previous_response_not_found", "previous_response_not_found"},
+		{"generic", "invalid_request_error", "invalid_request_error"},
+		{"invalid-tool", "invalid_tool_output", "invalid_tool_output"},
+		{"after-start", "invalid_request_error", "previous_response_not_found"},
+		{"reconnect", "previous_response_not_found", "previous_response_not_found"},
+	} {
+		pinned = nil
+		ws := dialSocket(t, base, "recovery-key", "")
+		count := len(traffic.Records())
+		if tc.name != "reconnect" {
+			sendTurn(t, ws, []byte(full))
+			expect(turn{websocket: true})
+			count++
+		}
+		if err := ws.Write(ctx, websocket.MessageText, fmt.Appendf(nil, delta, tc.name)); err != nil {
+			t.Fatal(err)
+		}
+		if tc.name == "after-start" {
+			_, first, err := ws.Read(ctx)
+			if err != nil || !bytes.Contains(first, []byte("response.created")) {
+				t.Fatalf("missing start: %v", err)
+			}
+		}
+		_, data, err := ws.Read(ctx)
+		var event struct {
+			Type     string
+			Status   int
+			Sequence int `json:"sequence_number"`
+			Error    struct{ Code, Param string }
+		}
+		if err != nil || json.Unmarshal(data, &event) != nil || event.Type != "error" || event.Error.Code != tc.wire || bytes.Contains(data, []byte("private-response")) || bytes.Contains(data, []byte("secret-provider-marker")) {
+			t.Fatalf("%s: unexpected event %.300s, %v", tc.name, data, err)
+		}
+		rec := awaitRecords(t, traffic, count+1)[0]
+		if !rec.Continuation || rec.ErrorCode != tc.diagnostic || rec.Failovers != 0 {
+			t.Fatalf("%s: bad diagnosis %+v", tc.name, rec)
+		}
+		if tc.name == "reconnect" {
+			if rec.Attempts != 0 || event.Status != 409 {
+				t.Fatalf("reconnect dispatched: %+v", rec)
+			}
+		} else {
+			expect(turn{websocket: true, previousID: true, followup: true})
+			if event.Sequence != 52 || event.Status != 400 || rec.HTTPStatus != 400 || rec.Attempts != 1 || len(rec.RouteAttempts) != 1 || rec.RouteAttempts[0].HTTPStatus != 400 || rec.RouteAttempts[0].ErrorCode != tc.diagnostic {
+				t.Fatalf("%s: lost error metadata %+v", tc.name, rec)
+			}
+		}
+		if tc.wire == "previous_response_not_found" {
+			if rec.Recovery != "requested" || event.Error.Param != "previous_response_id" {
+				t.Fatalf("no recovery instruction %+v", rec)
+			}
+			sendTurn(t, ws, []byte(replacement))
+			expect(turn{websocket: true, answer: true, followup: true})
+			r := awaitRecords(t, traffic, count+2)[0]
+			if r.Recovery != "succeeded" || r.Continuation || r.Attempts != 1 || r.Failovers != 0 || r.Status != "success" {
+				t.Fatalf("replacement %+v", r)
+			}
+		} else if rec.Recovery != "" {
+			t.Fatalf("unsafe recovery %+v", rec)
+		}
+		ws.CloseNow()
+	}
+	// A second delta or an empty replacement cannot start inference.
+	for _, bad := range []string{fmt.Sprintf(delta, "again"), `{"type":"response.create","model":"gpt-5.4"}`} {
+		ws := dialSocket(t, base, "recovery-key", "")
+		count := len(traffic.Records())
+		for _, request := range []string{fmt.Sprintf(delta, "reconnect"), bad} {
+			if err := ws.Write(ctx, websocket.MessageText, []byte(request)); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := ws.Read(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec := awaitRecords(t, traffic, count+2)[0]
+		if rec.Status != "refused" || rec.Recovery != "failed" || rec.Attempts != 0 || rec.ErrorCode != "replay_required" {
+			t.Fatalf("invalid replacement: %+v", rec)
+		}
+		ws.CloseNow()
 	}
 }

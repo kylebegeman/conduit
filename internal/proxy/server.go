@@ -324,10 +324,14 @@ func (sr *statusRecorder) Unwrap() http.ResponseWriter {
 func (s *Server) logMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		rec := &statusRecorder{ResponseWriter: w}
 		completed := false
 		defer func() {
-			s.logRequest(r, rec.status, time.Since(start), !completed)
+			aborted := !completed || r.Context().Err() != nil
+			if rec.status == 0 && !aborted {
+				rec.status = http.StatusOK
+			}
+			s.logRequest(r, rec.status, time.Since(start), aborted)
 		}()
 		next.ServeHTTP(rec, r)
 		completed = true
@@ -762,8 +766,9 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	if err != nil {
 		rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
 		rec.Status, rec.Reason, rec.HTTPStatus = "failed", "upstream", http.StatusBadGateway
+		rec.ErrorCode = "upstream_unreachable"
 		if r.Context().Err() != nil {
-			rec.Status, rec.Reason = "aborted", "aborted"
+			rec.Status, rec.Reason, rec.HTTPStatus, rec.ErrorCode = "aborted", "aborted", 0, "client_disconnected"
 		}
 		if turn != nil {
 			turn.Finish(&rec)
@@ -771,6 +776,9 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 			rec.Attempts = 1
 		}
 		s.recordTelemetry(rec)
+		if rec.Status == "aborted" {
+			return
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error": map[string]any{
 				"message": "Upstream AI server is unreachable. Verify your model runner or proxy URL is online.",
@@ -817,7 +825,8 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		if w.Header().Get("Retry-After") != "" {
 			headers = w.Header()
 		}
-		safeHTTPError(w, resp.StatusCode, headers, routeName)
+		rec.ErrorCode = httpFailureCode(resp.StatusCode, routeName, resp.Body)
+		writeHTTPFailure(w, resp.StatusCode, headers, routeName, rec.ErrorCode)
 	} else {
 		w.WriteHeader(resp.StatusCode)
 		if isSSE {
@@ -839,11 +848,14 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	switch {
 	case clientClosed || r.Context().Err() != nil:
 		rec.Status, rec.Reason = "aborted", "aborted"
+		rec.ErrorCode = "client_disconnected"
 	case outcome.status != 0:
 		rec.Status, rec.Reason = "failed", telemetry.FailureReason(outcome.status)
+		rec.ErrorCode = outcome.code
 		s.eventCooldown(modelKey, up.Name, outcome)
 	case upstreamAborted:
 		rec.Status, rec.Reason = "aborted", "aborted"
+		rec.ErrorCode = "upstream_interrupted"
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
 		rec.Status, rec.Reason = "failed", telemetry.FailureReason(resp.StatusCode)
 	default:
@@ -860,7 +872,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		}
 		rec.Attempts = 1
 		rec.RouteAttempts = []telemetry.RouteAttempt{{
-			Upstream: up.Name, Status: status, Transport: "http", Reason: rec.Reason,
+			Upstream: up.Name, Status: status, Transport: "http", Reason: rec.Reason, ErrorCode: rec.ErrorCode,
 			HTTPStatus: resp.StatusCode, LatencyMs: rec.LatencyMs, InputTokens: usage.InputTokens,
 			OutputTokens: usage.OutputTokens, CacheReadTokens: usage.CacheReadTokens, CacheWriteTokens: usage.CacheWriteTokens,
 		}}
@@ -1271,6 +1283,13 @@ func extractSessionIDs(r *http.Request) []string {
 }
 
 func (s *Server) recordTelemetry(rec telemetry.RequestRecord) {
+	if s.log != nil && (rec.ErrorCode != "" || rec.Recovery != "") {
+		// The traffic ring is short. Keep terminal classifications beyond
+		// it, without identifiers, account names or provider text.
+		s.log.Info("proxy_outcome", "transport", rec.Transport, "outcome", rec.Status,
+			"status", rec.HTTPStatus, "code", rec.ErrorCode, "continuation", rec.Continuation,
+			"recovery", rec.Recovery, "attempts", rec.Attempts, "duration_ms", rec.LatencyMs)
+	}
 	if s.telemetry != nil {
 		s.telemetry.RecordRequest(rec)
 	}
