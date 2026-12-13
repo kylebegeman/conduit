@@ -71,12 +71,16 @@ I can pin Codex to **Pro #2** for an hour, keep my usual credit rules, and choos
 
 ### What happened to a request?
 
-**Traffic** keeps the last 500 completed requests. Here, one request succeeded after a failover and another was refused. You can inspect latency, tokens, and cache usage by client or thread. Conduit’s traffic history leaves out prompts and response text.
+**Traffic** keeps the last 500 completed requests. Open a request to see the attempts Conduit observed, including the transport, outcome, and time for each one. Here, one request succeeded after a failover and another was refused. You can inspect latency, tokens, and cache usage by client or thread. Conduit’s traffic history leaves out prompts and response text.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/media/traffic-dark.png">
   <img src="./docs/media/traffic-light.png" alt="Traffic for six demo requests, with client, model, result, latency, input, output, and cached token counts.">
 </picture>
+
+### Will the allowance last?
+
+Open **Resets > Capacity forecast** and choose a time horizon and workload. Conduit estimates how long each window will last from recent readings. It stops at the next reset and flags missing evidence. The Codex advice compares banked reset expiry with renewal and recent usage. It never spends a reset for you.
 
 ## Before you connect accounts
 
@@ -86,7 +90,7 @@ I can pin Codex to **Pro #2** for an hour, keep my usual credit rules, and choos
 - **Check each provider’s terms.** Don’t share logins or rotate accounts to bypass limits, restrictions, or bans. See [Anthropic’s Usage Policy](https://www.anthropic.com/legal/aup).
 - **For Claude integrations, use an API key or supported cloud provider.** [Anthropic’s authentication rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) restrict third-party use of Claude.ai subscription credentials. Seeing Claude in the demo doesn’t grant permission to proxy a subscription.
 - **Use a computer you trust.** The default gateway and dashboard listen on `127.0.0.1` without a login. Other software on that computer can send requests or change routing. Keep both ports private. If the computer sleeps or goes offline, clients lose access.
-- **Check billing before sending traffic.** The starter pool allows paid Codex credits for selected models. Review `credit_models` and your provider’s billing settings. Set a client’s `credits` policy to `preserve` to block credit-only routes. Client budgets don’t cap your provider bill.
+- **Check billing before sending traffic.** New starter pools preserve Codex credits by default. Existing saved settings still apply. Review `credit_models` and your provider’s billing settings. Set a client’s `credits` policy to `preserve` to block credit-only routes. Client budgets don’t cap your provider bill.
 
 ## Run on your computer
 
@@ -100,16 +104,18 @@ Build the binary as shown in [Try the demo](#try-the-demo) and stop the demo if 
 1. Run `./bin/conduit init --preset t3-code`. This creates `~/.config/conduit/config.yaml` and stores a generated client key in the OS secret store or an owner-only file. Review the client and credit rules.
 2. Start `./bin/conduit serve`. Keep it running. In another terminal, run `./bin/conduit doctor`.
 3. For an account you’re authorized to connect, run a command such as `./bin/conduit login codex --name "Work"`. Complete the provider’s sign-in. If the local redirect fails, paste the callback URL only into the waiting CLI. Treat that URL as a secret.
-4. Check `./bin/conduit accounts list` and `./bin/conduit burn`. Wait for the first quota reading, then open the [dashboard](http://127.0.0.1:8318/) and point your client at `http://127.0.0.1:8317`.
+4. Check `./bin/conduit accounts list` and `./bin/conduit burn`. Wait for the first quota reading, then open the [dashboard](http://127.0.0.1:8318/) and point your client at `http://127.0.0.1:8317`. Copy its required gateway key with `./bin/conduit key --client personal --copy`.
 
 The SDK opens an ephemeral loopback listener. Its HTTP routes require private in-process context. Conduit uses separate internal inference and management credentials generated on each start. The SDK can contact providers for catalog updates and token refresh. Conduit checks account usage on a schedule. The demo skips the engine entirely.
+
+For per-device keys, app and CI limits, protected dashboard access, Loom compatibility and desktop notifications, see [Operating Conduit](./docs/operations.md). The [migration guide](./docs/migration.md) covers offline rehearsal and staging. The [upgrade guide](./docs/upgrades.md) covers verification and rollback.
 
 To start at login on macOS or Linux, stop the foreground process and run `./bin/conduit service install`. Undo it with `./bin/conduit service uninstall`.
 
 <details>
 <summary><strong>Existing pools and private state</strong></summary>
 
-Existing external and supervised CLIProxyAPI configurations remain supported. Leave those files unchanged to keep using a separate service. For a new embedded pool, the relevant part of the starter is
+Existing external and supervised CLIProxyAPI configurations remain supported. Review listener authentication before upgrading. Restricted listeners require keys. Reference any legacy key explicitly. For a new embedded pool, the relevant part of the starter is
 
 ```yaml
 upstreams:
@@ -119,13 +125,14 @@ upstreams:
     pool_controller:
       enabled: true
       interval: 180s
+      credit_models: []
 ```
 
 Keep **one controller per pool**. Use a separate state directory and a separate account directory for each installation. The default account directory is `accounts/` under `state_dir`. An explicit `auth_dir` can point to another private directory. Keep account files, keys, client rules, usage, and snapshots outside your checkout. Back them up securely. An embedded pool reads its own credentials at startup and adopts new logins through the control API.
 
 To try a migration, save the old binary and configuration, initialize a fresh state directory with `CONDUIT_STATE_DIR`, and choose unused gateway and control ports. Sign in separately and verify the catalog, allowance, and client policies before redirecting traffic. To roll back, drain Conduit and restore the previous endpoint. Initialization leaves an existing config alone unless you explicitly pass `--force`.
 
-Embedded mode accepts one pool. It rejects an external engine URL, keys, binary, arguments, or SDK configuration file. Restart Conduit to change these settings. The embedded engine does not import SDK payload rules. Remote gateway listeners require authentication and remote control requires Cloudflare Access. Keep the default loopback bindings unless you have secured your deployment.
+Embedded mode accepts one pool. It rejects an external engine URL, keys, binary, arguments, or SDK configuration file. Restart Conduit to change these settings. The embedded engine does not import SDK payload rules. Remote embedded gateway listeners require authentication. For remote control, use Cloudflare Access or TLS with a separate dashboard password. Keep the default loopback bindings unless you have secured your deployment.
 
 </details>
 
@@ -195,10 +202,16 @@ conduit clients [show|preview <file>|apply <file> [--revision <hash>]] [--json]
 conduit accounts [list|rename <account> <name>|remove <account>] [--json]
 conduit login <provider> [--name <label>] [--no-open]
 conduit key <account> [--service conduit] [--copy]
+conduit key --client <name> [--device <name>] [--copy]
+conduit rotate-key <client> [--device <name>] [--apply]
+conduit reload [--url <control-origin>]
+conduit migrate --source <dir> [--personal-client <name>] [--accounts <dir>] [--stage <new-dir>]
+conduit upgrade --from <binary> --target <path> --sha256 <digest>
+conduit rollback --backup <path> --target <path> --sha256 <digest> --current-sha256 <digest>
 conduit snapshot --output <new-file.json>
 conduit replay <snapshot.json> [--settings <file>] [--at <RFC3339>] [--json]
 conduit run claude|codex [args...]
-conduit service install|uninstall|restart|logs [lines]|status
+conduit service install|uninstall|stop|restart|logs [lines]|status
 conduit version
 ```
 
@@ -211,7 +224,7 @@ conduit version
 
 Use `--config` or `CONDUIT_CONFIG` to select a different configuration file. See the [Go configuration types](./internal/config/fileconfig.go) for the complete set of fields.
 
-- `listeners` configures the local gateway, dashboard, and optional restricted listeners. The control listener supports TLS certificate reload and Cloudflare Access.
+- `listeners` configures the local gateway, dashboard, and optional restricted listeners. Use `additional_controls` for authenticated dashboard listeners alongside the local one. TLS certificate reload, Cloudflare Access and read-only access are optional.
 - `upstreams` and `routes` map model patterns to services in order. Use secret references such as `store:service/account`, `env:NAME`, or `file:/absolute/path`. See [supported secret sources](./internal/secrets/secrets.go).
 - `clients` and `resources` set model and route permissions, provider pins, daily UTC request and token budgets, and reserved capacity for interactive work. Saved dashboard routing settings persist across restarts and take precedence over the starter defaults.
 - The gateway serves `/v1/responses` over HTTP and WebSocket, `/v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens`, and Gemini `/v1beta/models/*` routes.
@@ -226,7 +239,7 @@ Press `Cmd+K` or `Ctrl+K` to jump to a tab, view, account, model, or setting. Bo
 
 Use **Settings** or edit the files under `~/.config/conduit/ui/` and reload. `layout.json` controls appearance, density, allowance view, and tab order. `theme.css` overrides design tokens. `custom.css` loads last.
 
-For changes to the dashboard itself, see the [frontend guide](./web/AGENT_GUIDE.md), [design notes](./DESIGN.md), and [Iris notice](./web/src/iris/NOTICE.md).
+For the [test commands and compiled browser checks](./docs/operations.md#verify-before-changing-traffic), use an isolated demo. For changes to the dashboard itself, see the [frontend guide](./web/AGENT_GUIDE.md), [design notes](./DESIGN.md), and [Iris notice](./web/src/iris/NOTICE.md).
 
 </details>
 
