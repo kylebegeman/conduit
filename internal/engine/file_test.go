@@ -96,7 +96,7 @@ func checkFileAccount(t *testing.T, e *engine.Engine, front string, account pool
 			rt.ReplaceRoutes(rules)
 			r := traffic.Records()[0]
 			if !refreshed.Load() || bytes.Contains(data, []byte("unauthorized detail")) || r.Attempts != attempts || r.Failovers != 0 || len(r.RouteAttempts) != attempts || r.RouteAttempts[0].HTTPStatus != 401 || r.RouteAttempts[0].Reason != "authentication" || (r.Status == "success") == revoke {
-				t.Fatalf("unexpected refresh outcome: %+v", r)
+				t.Fatalf("change=%s refreshed=%t: unexpected refresh outcome: %+v", change, refreshed.Load(), r)
 			}
 		}
 		_, _, after := pm.Snapshot()
