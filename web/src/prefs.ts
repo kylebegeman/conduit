@@ -17,10 +17,10 @@ export const ACCENTS: readonly { value: string; label: string; color: string }[]
 
 /** The ways the allowance can be drawn. The components live in src/views/. */
 export const VIEWS: readonly { id: AllowanceView; label: string; description: string }[] = [
-  { id: "dials", label: "Dials", description: "A gauge per account: weekly outside, 5-hour inside" },
+  { id: "dials", label: "Dials", description: "Plan allowance outside and 5-hour window inside" },
   { id: "bars", label: "Bars", description: "Columns per account on one baseline" },
   { id: "cells", label: "Cells", description: "Each account as a pack of ten cells, in burn order" },
-  { id: "timeline", label: "Timeline", description: "When each weekly allowance resets over the next week" },
+  { id: "timeline", label: "Timeline", description: "When each plan allowance resets" },
 ];
 
 export const isHexColor = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Icon, IconButton, SegmentedControl, SettingsRow, SettingsSection, Switch } from "../iris/react";
+import { useDraft, useUnsavedChanges } from "./useDraft";
+import { Button, Icon, IconButton, SegmentedControl, SettingsRow, SettingsSection, Switch } from "../iris/react";
 import { VIEWS, orderedTabs, visibleTabs } from "../prefs";
 import { useConduit } from "../store";
 import { AccentPicker } from "./AccentPicker";
@@ -10,8 +10,13 @@ import type { LayoutConfig } from "../types";
 export function GeneralSettings() {
   const { layout, saveLayout } = useConduit();
   const set = (patch: Partial<LayoutConfig>) => void saveLayout({ ...layout, ...patch });
-  const [title, setTitle] = useState(layout.title);
-  useEffect(() => setTitle(layout.title), [layout.title]);
+  const title = useDraft(layout.title, "");
+  useUnsavedChanges(title.dirty, false);
+  const saveTitle = () => {
+    if (title.conflict || !title.dirty) return;
+    if (title.draft.trim()) set({ title: title.draft.trim() });
+    title.discard();
+  };
 
   const known = TAB_META.map((tab) => tab.id);
   const order = orderedTabs(layout, known);
@@ -165,16 +170,20 @@ export function GeneralSettings() {
           title="Dashboard title"
           description="Shown in the top bar and on the browser tab."
           control={
-            <input
-              className="iris-field cd-input"
-              aria-label="Dashboard title"
-              value={title}
-              maxLength={40}
-              onChange={(event) => setTitle(event.target.value)}
-              onBlur={() => title.trim() && title !== layout.title && set({ title: title.trim() })}
-              onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
-            />
+            <>
+              <input
+                className="iris-field cd-input"
+                aria-label="Dashboard title"
+                value={title.draft}
+                maxLength={40}
+                onChange={(event) => title.change(event.target.value)}
+                onBlur={saveTitle}
+                onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
+              />
+              {title.conflict ? <Button onClick={title.discard}>Discard</Button> : null}
+            </>
           }
+          status={title.conflict ? <p role="alert">Title changed elsewhere. Discard to reload it.</p> : null}
         />
       </SettingsSection>
     </>

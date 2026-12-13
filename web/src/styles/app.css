@@ -1593,6 +1593,19 @@ body {
   align-items: center;
   gap: 10px;
 }
+.cd-forecast-tools {
+  gap: 12px 24px;
+}
+.iris-table-scroll[data-stacked="true"] .iris-data-table td,
+.cd-plainlist li,
+.cd-figure,
+.cd-panel .cd-cellstack {
+  overflow-wrap: anywhere;
+}
+.cd-forecast-tools > div {
+  display: grid;
+  gap: 4px;
+}
 .cd-panel-tools .iris-search-field {
   width: 220px;
 }
@@ -1699,7 +1712,6 @@ body {
 .cd-figure {
   color: var(--iris-ui-text-2);
   font-size: var(--iris-t-caption);
-  white-space: nowrap;
 }
 .cd-figure b {
   color: var(--iris-ui-text);
@@ -1996,6 +2008,12 @@ dialog.iris-dialog.cd-settings {
   flex-wrap: wrap;
   gap: 10px 14px;
 }
+.cd-draft {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
 .cd-form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2018,10 +2036,6 @@ dialog.iris-dialog.cd-settings {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
-}
-.cd-recipe > .iris-seg {
-  justify-self: start;
-  max-width: 100%;
 }
 /* The row's title already names the file; the field's own label is for screen readers. */
 .cd-editor .iris-label {

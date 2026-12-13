@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { accountShortName, formatUntil, providerLabel } from "../format";
 import { Button, SegmentedControl, Switch } from "../iris/react";
+import { limitsFor } from "../limits";
 import { findAccount } from "../model";
 import { useConduit } from "../store";
 import type { AccountStatus, OverrideRequest } from "../types";
@@ -21,7 +22,7 @@ export function AccountRouting({ account }: { account: AccountStatus }) {
   const manual = account.manual ?? null;
   const alone = (pools.find((pool) => pool.provider === account.provider)?.cells.length ?? 1) < 2;
   const resetAt = account.usage?.weekly?.resetsAt ?? null;
-  const canEndAtReset = resetAt !== null && resetAt > now;
+  const canEndAtReset = resetAt !== null && resetAt > now && limitsFor(account.usage).some((limit) => limit.kind === "weekly");
   // Only Codex accounts carry credits that Conduit guards.
   const hasCredits = account.provider === "codex";
   const until = manual?.until ? ` It ends ${formatUntil(Date.parse(manual.until), now)}.` : " It stays until you turn it off.";

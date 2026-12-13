@@ -1,0 +1,186 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { bankedResetAdvice, capacityForecast } from "../src/capacity.ts";
+import { forecastResult, resetAdviceText } from "../src/format.ts";
+import { buildKpis, buildPools, upcomingResets } from "../src/model.ts";
+
+const now = Date.UTC(2026, 5, 4, 10, 0, 9);
+const minute = 60_000;
+const hour = 60 * minute;
+const iso = (at) => new Date(at).toISOString();
+const reset = now + 8 * hour;
+const account = {
+  id: "one", name: "one.json", provider: "codex", state: "ready", usageAt: iso(now - 1000),
+  excludedModels: [], models: [], priority: 1, stale: false,
+  usage: { provider: "codex", weekly: { usedPercent: 60, resetsAt: reset }, bankedResets: 2 },
+  resetCredits: { checkedAt: iso(now), availableCount: 2, nextExpiresAt: iso(now + 12 * hour) },
+};
+const history = [0, 1, 2].map((i) => ({
+  account: account.name, provider: account.provider,
+  at: now - (2 - i) * 10 * minute - 500,
+  weeklyUsed: 56 + i * 2, weeklyResetsAt: reset,
+}));
+const workload = { hours: 1, multiplier: 1 };
+const forecast = (acct = account, points = history, work = workload) => capacityForecast([acct], points, now, work)[0];
+
+test("history is matched to RFC3339 seconds, sorted, and projected from the last reading", () => {
+  const row = forecast(account, history.toReversed());
+  assert.equal(row.state, "forecast");
+  assert.deepEqual(row.pace, { perHour: 12, minutes: 20, readings: 3 });
+  assert.equal(row.exhaustsAt, now - 1000 + 200 * minute);
+  assert.ok(Math.abs(row.usedAfter - (72 + 12 / 3600)) < .0001);
+  assert.match(forecastResult(row, now), /Around/);
+  assert.equal(history[0].weeklyUsed, 56);
+});
+
+test("multiplier affects future work only and a reset ends the projection", () => {
+  const faster = forecast(account, history, { hours: 4, multiplier: 2 });
+  assert.equal(faster.usedAfter, 100);
+  assert.equal(faster.exhaustsAt, now + 100 * minute - 500);
+  const slow = forecast(account, history, { hours: 8, multiplier: .25 });
+  assert.equal(slow.exhaustsAt, null);
+  assert.equal(slow.usedAfter, null);
+  assert.equal(forecastResult(slow, now), "Lasts until reset");
+  for (const bad of [{ hours: 0 }, { hours: 25 }, { multiplier: Infinity }, { multiplier: 0 }]) {
+    assert.throws(() => forecast(account, history, { ...workload, ...bad }), RangeError);
+  }
+});
+
+test("short, interrupted, unrelated and mismatched histories never produce an estimate", () => {
+  for (const points of [
+    [], history.slice(1), [history[0], history[2]],
+    ...[
+      { weeklyUsed: undefined }, { weeklyUsed: null }, { weeklyUsed: 105 }, { weeklyUsed: -2 },
+      { weeklyUsed: 53 }, { weeklyResetsAt: reset + 1 }, { weeklyResetsAt: null },
+      { account: "other.json" }, { provider: "claude" }, { at: now + minute },
+    ].map((patch) => history.map((point, i) => i === 1 ? { ...point, ...patch } : point)),
+    history.map((point, i) => i === 2 ? { ...point, weeklyUsed: 62 } : point),
+    history.map((point) => ({ ...point, at: point.at - 2 * minute })),
+  ]) {
+    const row = forecast(account, points);
+    assert.equal(row.state, "insufficient-history");
+    assert.equal(row.exhaustsAt, null);
+    assert.equal(row.usedAfter, null);
+  }
+  const flat = forecast(account, history.map((point) => ({ ...point, weeklyUsed: 60 })));
+  assert.equal(flat.state, "flat");
+  assert.equal(flat.usedAfter, null);
+});
+
+test("stale, missing, signed-out and expired windows are never treated as fresh", () => {
+  for (const patch of [
+    { usage: null }, { usageAt: null }, { usageAt: "invalid" }, { usageAt: iso(now + minute) },
+    { usageAt: iso(now - 31 * minute) }, { stale: true }, { error: "unavailable" },
+    { state: "signed-out" }, { loginRejected: true }, { state: "unknown" },
+    { usage: { ...account.usage, weekly: { usedPercent: 10, resetsAt: null } } },
+  ]) {
+    assert.equal(forecast({ ...account, ...patch }).state, "unknown");
+  }
+  const full = { ...account, usage: { ...account.usage, weekly: { usedPercent: 100, resetsAt: reset } } };
+  assert.equal(forecast(full).state, "exhausted");
+  assert.equal(forecast({ ...full, usage: { ...full.usage, weekly: { usedPercent: 100, resetsAt: now } } }).state, "awaiting-reset");
+});
+
+test("a monthly plan is not displayed or forecast as a week, even when the summary mirrors it", () => {
+  const monthly = { id: "billing", label: "Monthly", kind: "monthly", usedPercent: 60, resetsAt: reset };
+  const xai = { ...account, provider: "xai", usage: { provider: "xai", weekly: account.usage.weekly, windows: [monthly], scoped: [{ model: "Monthly", usedPercent: 60, resetsAt: reset }] } };
+  const points = history.map((point) => ({ ...point, provider: "xai", windows: [{ ...monthly, usedPercent: point.weeklyUsed }] }));
+  const rows = capacityForecast([xai], points, now, workload);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].limit.label, "Monthly");
+  assert.equal(rows[0].pace.perHour, 12);
+  assert.equal(forecast(xai, points.map(({ windows, ...p }) => p)).state, "insufficient-history");
+  const [pool] = buildPools([xai], now);
+  assert.equal(pool.weeklyLeft, 40);
+  assert.equal(pool.cells[0].weeklyTimeLeft, null);
+  assert.equal(pool.nextReset.kind, "monthly");
+  assert.equal(upcomingResets([xai], [], now)[0].window, "Monthly");
+});
+
+test("model limits retain independent readings even with identical reset times", () => {
+  const scoped = [
+    { model: "alpha", usedPercent: 60, resetsAt: reset },
+    { model: "beta", usedPercent: 80, resetsAt: reset },
+  ];
+  const windows = scoped.map((limit) => ({ ...limit, label: limit.model, id: limit.model, kind: "model" }));
+  const google = { ...account, provider: "antigravity", usage: { provider: "antigravity", scoped, windows, weekly: account.usage.weekly } };
+  const points = history.map((point) => ({ ...point, provider: "antigravity",
+    scoped: [{ ...scoped[0], usedPercent: point.weeklyUsed }, scoped[1]],
+  }));
+  const [a, b, extra] = capacityForecast([google], points, now, workload);
+  assert.equal(a.pace.perHour, 12);
+  assert.equal(b.state, "flat");
+  assert.equal(extra, undefined);
+  const notices = [{ account: google.id, provider: google.provider, window: "scoped", label: "beta", resetsAt: reset }];
+  const schedule = upcomingResets([google], notices, now);
+  assert.deepEqual(schedule.map((row) => [row.window, row.expiring]), [["alpha", false], ["beta", true]]);
+  const kpis = buildKpis({ pool: { accounts: [google] }, resetWindows: notices }, [], now);
+  assert.equal(kpis.find((kpi) => kpi.id === "expiring").value, "1");
+  assert.equal(upcomingResets([{ ...google, stale: true }], notices, now).length, 0);
+});
+
+test("a five-hour reading never borrows a weekly pace", () => {
+  const acct = { ...account, usage: { ...account.usage, session: { usedPercent: 90, resetsAt: reset } } };
+  const [short, long] = capacityForecast([acct], history, now, workload);
+  assert.equal(short.state, "insufficient-history");
+  assert.equal(long.state, "forecast");
+});
+
+test("Codex advice uses actual weekly pace regardless of selected multiplier", () => {
+  const fast = forecast(account, history, { ...workload, multiplier: 4 });
+  const result = bankedResetAdvice(account, now, fast);
+  assert.equal(result.action, "consider");
+  assert.equal(result.at, forecast().exhaustsAt);
+  assert.notEqual(result.at, fast.exhaustsAt);
+  assert.match(resetAdviceText(result, now), /Recheck/);
+  assert.equal(bankedResetAdvice(account, now).action, "hold");
+  assert.equal(bankedResetAdvice({ ...account, provider: "claude" }, now), null);
+  assert.equal(bankedResetAdvice({ ...account, usage: { ...account.usage, bankedResets: 0 }, resetCredits: null }, now), null);
+});
+
+test("banked reset advice checks balance freshness, expiry, and natural refills", () => {
+  const credit = (patch) => bankedResetAdvice({ ...account, resetCredits: { ...account.resetCredits, ...patch } }, now, forecast());
+  for (const patch of [{ checkedAt: iso(now - 11 * minute) }, { checkedAt: iso(now + 1) }, { error: "unknown" },
+    { availableCount: 1 }, { nextExpiresAt: "bad date" }, { nextExpiresAt: iso(now - 1) }]) {
+    assert.equal(credit(patch).action, "verify");
+    assert.equal(credit(patch).count, null);
+  }
+  assert.equal(credit({ nextExpiresAt: iso(now + hour) }).action, "review-expiry");
+  assert.equal(credit({ nextExpiresAt: undefined }).expiresAt, null);
+  assert.equal(bankedResetAdvice({ ...account, stale: true }, now).action, "refresh");
+  const full = (at) => ({ ...account, usage: { ...account.usage, weekly: { usedPercent: 100, resetsAt: at } } });
+  assert.equal(bankedResetAdvice(full(now + hour), now).action, "save");
+  assert.equal(bankedResetAdvice(full(now + 2 * hour), now).action, "use");
+  assert.equal(bankedResetAdvice(full(now), now).action, "refresh");
+});
+
+test("shared Google families retain distinct reset identities and use the tightest summary", () => {
+  const windows = [
+    { id: "a", label: "Alpha · Weekly", kind: "weekly", usedPercent: 60, resetsAt: reset },
+    { id: "b", label: "Beta · Weekly", kind: "weekly", usedPercent: 99, resetsAt: reset },
+    { id: "c", label: "Beta · 5-hour", kind: "session", usedPercent: 37, resetsAt: reset },
+  ];
+  const google = { ...account, provider: "antigravity", usage: { provider: "antigravity", windows } };
+  const points = history.map((point) => ({ ...point, provider: "antigravity",
+    windows: [{ ...windows[0], usedPercent: point.weeklyUsed }, windows[1]] }));
+  const rows = capacityForecast([google], points, now, workload);
+  assert.deepEqual(rows.map((row) => row.state), ["forecast", "flat", "insufficient-history"]);
+  const cell = buildPools([google], now)[0].cells[0];
+  assert.equal(cell.plan.label, "Beta · Weekly");
+  assert.equal(cell.weeklyLeft, 1);
+  assert.equal(cell.sessionLeft, 63);
+  const notice = { account: google.name, window: "weekly", label: windows[0].label, resetsAt: reset };
+  assert.deepEqual(upcomingResets([google], [notice], now).map((row) => row.expiring), [true, false, false]);
+});
+
+test("a billing period cannot be projected before its start or across a changed start", () => {
+  const monthly = { id: "billing", label: "Monthly", kind: "monthly", usedPercent: 60, startsAt: now + 1, resetsAt: reset };
+  const xai = { ...account, provider: "xai", usage: { provider: "xai", windows: [monthly] } };
+  const points = history.map((point) => ({ ...point, provider: "xai",
+    windows: [{ ...monthly, startsAt: now - 3 * hour, usedPercent: point.weeklyUsed }] }));
+  assert.equal(forecast(xai, points).state, "unknown");
+  monthly.startsAt = now - 2 * hour;
+  assert.equal(forecast(xai, points).state, "insufficient-history");
+  monthly.startsAt = now - 3 * hour;
+  assert.equal(forecast(xai, points).state, "forecast");
+});

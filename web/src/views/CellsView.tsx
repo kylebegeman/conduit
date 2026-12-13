@@ -66,7 +66,7 @@ function PoolRow({ pool }: { pool: ProviderPool }) {
                   onClick={() => openAccount(cell.account.id)}
                 >
                   <Strip series="weekly" value={entered ? weeklyFigure(cell, showRemaining) : 0} empty={weeklyFigure(cell, showRemaining) === null} />
-                  {cell.account.usage?.session && cell.tone !== "blocked" ? (
+                  {cell.session && cell.tone !== "blocked" ? (
                     <Strip series="session" value={entered ? shown(cell.sessionLeft, showRemaining) : 0} empty={cell.sessionLeft === null} />
                   ) : null}
                   {/* Every account shows its own figure; a state is said on a line of its own. */}
@@ -93,7 +93,7 @@ function PoolRow({ pool }: { pool: ProviderPool }) {
 
       <p className="cd-pool-figure">
         <strong>{figure === null ? "Unknown" : <AnimatedNumber value={figure} format={(value) => `${Math.round(value)}%`} />}</strong>
-        <span>{figure === null ? "no reading yet" : `${side} this week`}</span>
+        <span>{figure === null ? "no reading yet" : pool.cells.some((cell) => cell.plan && cell.plan.kind !== "weekly") ? `${side} on plan` : `${side} this week`}</span>
       </p>
 
       <p className="cd-pool-now" data-tone={pool.burning ? undefined : pool.onCredits || pool.held ? "warn" : "danger"}>
@@ -136,8 +136,8 @@ function Strip({ series, value, empty }: { series: "weekly" | "session"; value: 
 }
 
 function sessionSentence(cell: PoolCell, showRemaining: boolean, now: number): string {
-  if (cell.account.usage?.session) {
-    return `5-hour window ${formatPercent(shown(cell.sessionLeft, showRemaining))} ${showRemaining ? "left" : "used"}, resets ${formatUntil(cell.sessionResetAt, now)}`;
+  if (cell.session) {
+    return `${cell.session.label} window ${formatPercent(shown(cell.sessionLeft, showRemaining))} ${showRemaining ? "left" : "used"}, resets ${formatUntil(cell.sessionResetAt, now)}`;
   }
-  return cell.weeklyResetAt ? `Weekly allowance resets ${formatUntil(cell.weeklyResetAt, now)}` : "No reset time known";
+  return cell.weeklyResetAt ? `${cell.plan?.label ?? "Plan"} allowance resets ${formatUntil(cell.weeklyResetAt, now)}` : "No reset time known";
 }

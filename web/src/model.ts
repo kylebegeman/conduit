@@ -11,8 +11,9 @@ import {
   formatTokens,
   plural,
   providerLabel,
-} from "./format";
-import type { AccountStatus, DashboardPayload, ModelAvailability, Provider } from "./types";
+} from "./format.ts";
+import { limitsFor, planLimit, sharedLimit, validPercent, type Limit } from "./limits.ts";
+import type { AccountStatus, DashboardPayload, ModelAvailability, Provider, RequestRecord } from "./types";
 
 /** At or below this much left, an allowance reads as running low. */
 export const LOW_PERCENT = 15;
@@ -22,7 +23,10 @@ export type CellTone = "normal" | "low" | "empty" | "blocked" | "unknown";
 /** One account inside its provider's pool. */
 export interface PoolCell {
   account: AccountStatus;
-  /** Percent of the weekly allowance left, or null when there is no reading. */
+  /** The outer drawing uses a monthly or model allowance on plans without a week. */
+  plan?: Limit;
+  session?: Limit;
+  /** Percent of the plan allowance left, or null when there is no reading. */
   weeklyLeft: number | null;
   /** Percent of the 5-hour window left, or null when the provider has none or it is unread. */
   sessionLeft: number | null;
@@ -75,7 +79,7 @@ export interface ProviderPool {
 export interface UpcomingReset {
   id: string;
   account: AccountStatus;
-  kind: "session" | "weekly" | "scoped";
+  kind: "session" | "weekly" | "monthly" | "scoped";
   /** "5-hour", "Weekly", or the model a scoped limit covers. */
   window: string;
   at: number;
@@ -174,9 +178,12 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now())
       if (held) hasHeld = true;
       const usable = !blocked && !held && !parked;
       const usage = account.usage;
-      const weeklyLeft = blocked ? null : left(usage?.weekly?.usedPercent);
-      const weeklyResetAt = usage?.weekly?.resetsAt ?? null;
-      const sessionResetAt = usage?.session?.resetsAt ?? null;
+      const limits = limitsFor(usage);
+      const plan = planLimit(usage, limits);
+      const session = sharedLimit(limits, "session");
+      const weeklyLeft = blocked ? null : left(plan?.usedPercent);
+      const weeklyResetAt = plan?.resetsAt ?? null;
+      const sessionResetAt = session?.resetsAt ?? null;
 
       let burning = false;
       if (burningCell === null && account.state === "ready" && usable) {
@@ -185,11 +192,13 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now())
 
       const cell: PoolCell = {
         account,
+        plan,
+        session,
         weeklyLeft,
-        sessionLeft: left(usage?.session?.usedPercent),
+        sessionLeft: blocked ? null : left(session?.usedPercent),
         weeklyResetAt,
         sessionResetAt,
-        weeklyTimeLeft: timeLeft(weeklyResetAt, WEEK_MS, now),
+        weeklyTimeLeft: plan?.kind === "weekly" ? timeLeft(weeklyResetAt, WEEK_MS, now) : null,
         sessionTimeLeft: timeLeft(sessionResetAt, SESSION_MS, now),
         burning,
         carrying: false,
@@ -215,43 +224,15 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now())
       }
       cells[i] = cell;
 
-      if (usage) {
-        if (usage.session) {
-          const at = usage.session.resetsAt;
-          if (at && at > now && at < bestAt) {
-            bestAt = at;
-            bestAccount = account;
-            bestKind = "session";
-            bestWindow = "5-hour";
-            bestUsed = usage.session.usedPercent;
-          }
-        }
-        if (usage.weekly) {
-          const at = usage.weekly.resetsAt;
-          if (at && at > now && at < bestAt) {
-            bestAt = at;
-            bestAccount = account;
-            bestKind = "weekly";
-            bestWindow = "Weekly";
-            bestUsed = usage.weekly.usedPercent;
-          }
-        }
-        const scopedList = usage.scoped;
-        if (scopedList && scopedList.length > 0) {
-          const wAt = usage.weekly?.resetsAt;
-          for (let j = 0; j < scopedList.length; j += 1) {
-            const scoped = scopedList[j]!;
-            const sAt = scoped.resetsAt;
-            if (wAt && Math.abs((sAt ?? 0) - wAt) < 60_000) continue;
-            if (sAt && sAt > now && sAt < bestAt) {
-              bestAt = sAt;
-              bestAccount = account;
-              bestKind = "scoped";
-              bestWindow = scoped.model;
-              bestUsed = scoped.usedPercent;
-            }
-          }
-        }
+      if (blocked || account.stale) continue;
+      for (const limit of limits) {
+        const at = limit.resetsAt;
+        if (!at || at <= now || at >= bestAt || !validPercent(limit.usedPercent)) continue;
+        bestAt = at;
+        bestAccount = account;
+        bestKind = limit.kind === "model" ? "scoped" : limit.kind;
+        bestWindow = limit.label;
+        bestUsed = limit.usedPercent;
       }
     }
 
@@ -308,49 +289,28 @@ export function upcomingResets(
   notices: DashboardPayload["resetWindows"],
   now = Date.now(),
 ): UpcomingReset[] {
-  let flagged: Set<string> | null = null;
-  if (notices.length > 0) {
-    flagged = new Set<string>();
-    for (let i = 0; i < notices.length; i += 1) {
-      const notice = notices[i]!;
-      flagged.add(
-        notice.window === "scoped" ? `${notice.account}:scoped:${notice.label}` : `${notice.account}:${notice.window}`,
-      );
-    }
-  }
+  const flagged = new Set(notices.map((notice) => {
+    const kind = notice.window === "model" ? "scoped" : notice.window;
+    const label = notice.label === "Five-hour" ? "5-hour" : notice.label;
+    return `${notice.account}:${kind}:${label}:${notice.resetsAt}`;
+  }));
   const out: UpcomingReset[] = [];
-  for (let i = 0; i < accounts.length; i += 1) {
-    const account = accounts[i]!;
-    const usage = account.usage;
-    if (!usage) continue;
-    const add = (kind: UpcomingReset["kind"], window: string, used: number, at: number | null) => {
-      if (!at || at <= now) return;
-      let expiring = false;
-      if (flagged) {
-        const suffix = kind === "scoped" ? `scoped:${window}` : kind;
-        expiring = flagged.has(`${account.id}:${suffix}`) || flagged.has(`${account.name}:${suffix}`);
-      }
+  for (const account of accounts) {
+    if (account.stale || isBlocked(account)) continue;
+    for (const limit of limitsFor(account.usage)) {
+      const { resetsAt: at, usedPercent: used, label: window } = limit;
+      if (!at || at <= now || !validPercent(used)) continue;
+      const kind = limit.kind === "model" ? "scoped" : limit.kind;
+      const suffix = `${kind}:${window}`;
       out.push({
-        id: `${account.id}:${kind}:${window}`,
+        id: `${account.id}:${limit.key}`,
         account,
         kind,
         window,
         at,
-        unused: left(used) ?? 0,
-        expiring,
+        unused: 100 - used,
+        expiring: flagged.has(`${account.id}:${suffix}:${at}`) || flagged.has(`${account.name}:${suffix}:${at}`),
       });
-    };
-    if (usage.session) add("session", "5-hour", usage.session.usedPercent, usage.session.resetsAt);
-    if (usage.weekly) add("weekly", "Weekly", usage.weekly.usedPercent, usage.weekly.resetsAt);
-    const scopedList = usage.scoped;
-    if (scopedList && scopedList.length > 0) {
-      const wAt = usage.weekly?.resetsAt;
-      for (let j = 0; j < scopedList.length; j += 1) {
-        const scoped = scopedList[j]!;
-        // A scoped limit that resets with the weekly window is the same event; list it once.
-        const sameAsWeekly = wAt && Math.abs((scoped.resetsAt ?? 0) - wAt) < 60_000;
-        if (!sameAsWeekly) add("scoped", scoped.model, scoped.usedPercent, scoped.resetsAt);
-      }
     }
   }
   if (out.length > 1) out.sort((a, b) => a.at - b.at);
@@ -364,7 +324,11 @@ export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPoo
     return {
       tone: "unknown",
       headline: "No accounts connected yet",
-      detail: "Sign in to a subscription through CLIProxyAPI and it will appear here within a minute.",
+      detail: data.demo
+        ? "This demo pool is empty. Open Connect for sign-in instructions or choose another scenario in Settings."
+        : data.pool.health.enabled
+          ? "Run conduit login codex in a terminal, or open Connect to choose another provider."
+          : "This gateway has no active subscription pool. Open Connect for client setup.",
     };
   }
   // The next reset is one of the headline figures beside the verdict, so it is not said twice.
@@ -486,7 +450,7 @@ export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPoo
     return {
       tone: "warn",
       headline: `${listWords(low.map((pool) => pool.label))} ${low.length === 1 ? "is" : "are"} running low`,
-      detail: `${formatPercent(first.weeklyLeft)} of this week's ${first.label} allowance is left. ${summary}`,
+      detail: `${formatPercent(first.weeklyLeft)} of the ${first.label} allowance is left. ${summary}`,
     };
   }
   return { tone: "ok", headline: "Everything is ready", detail: summary };
@@ -513,6 +477,17 @@ export function inferProviderFromModel(model: string | undefined, known: Readonl
   if (lower.startsWith("gemini-")) return "antigravity";
   if (lower.startsWith("grok-")) return "xai";
   return undefined;
+}
+
+/** Include intermediate failures even if the final response succeeded. */
+export function requestMatches(record: RequestRecord, needle: string): boolean {
+  if (!needle) return true;
+  const matches = (field?: string) => field?.toLowerCase().includes(needle);
+  const fields = [record.model, record.client, record.status, record.route, record.reason, record.upstream];
+  if (fields.some(matches) || (record.failovers && matches("failover"))) return true;
+  return record.routeAttempts?.some((attempt) =>
+    [attempt.upstream, attempt.reason, attempt.status, String(attempt.httpStatus ?? "")].some(matches),
+  ) ?? false;
 }
 
 /** Position in burn order within the account's provider, starting at 1. */
@@ -549,60 +524,17 @@ export interface Kpi {
 /** The four figures worth a glance: who is usable, what resets next, what is about to be lost, what is in reserve. */
 export function buildKpis(data: DashboardPayload, _pools: readonly ProviderPool[], now = Date.now()): Kpi[] {
   const accounts = data.pool.accounts;
-  const notices = data.resetWindows;
-  let flagged: Set<string> | null = null;
-  if (notices.length > 0) {
-    flagged = new Set<string>();
-    for (let i = 0; i < notices.length; i += 1) {
-      const notice = notices[i]!;
-      flagged.add(
-        notice.window === "scoped" ? `${notice.account}:scoped:${notice.label}` : `${notice.account}:${notice.window}`,
-      );
-    }
-  }
+  const resets = upcomingResets(accounts, data.resetWindows, now);
+  const next = resets[0];
+  const expiring = resets.filter((reset) => reset.expiring);
+  const mostUnused = expiring.reduce<UpcomingReset | undefined>(
+    (best, reset) => !best || reset.unused > best.unused ? reset : best, undefined,
+  );
 
   let usableCount = 0;
   let parkedCount = 0;
   let creditCount = 0;
   let creditSum = 0;
-
-  let nextAt = Infinity;
-  let nextAccount: AccountStatus | null = null;
-  let nextKind: UpcomingReset["kind"] | null = null;
-  let nextWindow = "";
-
-  let expiringCount = 0;
-  let topExpUnused = -1;
-  let topExpAt = Infinity;
-  let topExpAccount: AccountStatus | null = null;
-
-  const inspect = (
-    account: AccountStatus,
-    kind: UpcomingReset["kind"],
-    window: string,
-    used: number,
-    at: number | null,
-  ) => {
-    if (!at || at <= now) return;
-    if (at < nextAt) {
-      nextAt = at;
-      nextAccount = account;
-      nextKind = kind;
-      nextWindow = window;
-    }
-    if (flagged) {
-      const suffix = kind === "scoped" ? `scoped:${window}` : kind;
-      if (flagged.has(`${account.id}:${suffix}`) || flagged.has(`${account.name}:${suffix}`)) {
-        expiringCount += 1;
-        const unused = left(used) ?? 0;
-        if (unused > topExpUnused || (unused === topExpUnused && at < topExpAt)) {
-          topExpUnused = unused;
-          topExpAt = at;
-          topExpAccount = account;
-        }
-      }
-    }
-  };
 
   for (let i = 0; i < accounts.length; i += 1) {
     const account = accounts[i]!;
@@ -618,18 +550,6 @@ export function buildKpis(data: DashboardPayload, _pools: readonly ProviderPool[
     if (credit && !credit.unlimited && typeof credit.balance === "number") {
       creditCount += 1;
       creditSum += credit.balance;
-    }
-
-    if (usage.session) inspect(account, "session", "5-hour", usage.session.usedPercent, usage.session.resetsAt);
-    if (usage.weekly) inspect(account, "weekly", "Weekly", usage.weekly.usedPercent, usage.weekly.resetsAt);
-    const scopedList = usage.scoped;
-    if (scopedList && scopedList.length > 0) {
-      const wAt = usage.weekly?.resetsAt;
-      for (let j = 0; j < scopedList.length; j += 1) {
-        const scoped = scopedList[j]!;
-        if (wAt && Math.abs((scoped.resetsAt ?? 0) - wAt) < 60_000) continue;
-        inspect(account, "scoped", scoped.model, scoped.usedPercent, scoped.resetsAt);
-      }
     }
   }
 
@@ -660,20 +580,20 @@ export function buildKpis(data: DashboardPayload, _pools: readonly ProviderPool[
     {
       id: "next",
       label: "Next reset",
-      value: nextAccount ? formatShort(nextAt, now) : "None",
-      caption: nextAccount
-        ? `${accountTitle(nextAccount)}, ${nextKind === "scoped" ? `${nextWindow} limit` : nextWindow.toLowerCase()}`
+      value: next ? formatShort(next.at, now) : "None",
+      caption: next
+        ? `${accountTitle(next.account)}, ${next.kind === "scoped" ? `${next.window} limit` : next.window.toLowerCase()}`
         : "No reset time known yet",
     },
     {
       id: "expiring",
       label: "Use it or lose it",
-      value: String(expiringCount),
-      unit: expiringCount === 1 ? "window" : "windows",
-      caption: topExpAccount
-        ? `${Math.round(topExpUnused)}% unused on ${accountTitle(topExpAccount)}`
+      value: String(expiring.length),
+      unit: expiring.length === 1 ? "window" : "windows",
+      caption: mostUnused
+        ? `${Math.round(mostUnused.unused)}% unused on ${accountTitle(mostUnused.account)}`
         : "Nothing is about to go unused",
-      tone: expiringCount ? "warn" : undefined,
+      tone: expiring.length ? "warn" : undefined,
     },
     creditCount
       ? {

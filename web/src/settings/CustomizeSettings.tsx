@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { reloadOverrideStylesheets, saveUIConfig } from "../api";
 import { DescriptionList } from "../iris/patterns";
 import { Button, SettingsRow, SettingsSection, TextArea } from "../iris/react";
 import { useConduit } from "../store";
+import { useDraft, useUnsavedChanges } from "./useDraft";
 
 const THEME_EXAMPLE = `:root {
   /* Any Iris token can be set here. */
@@ -14,26 +15,21 @@ const THEME_EXAMPLE = `:root {
 /** The files behind the dashboard's look. They are plain text, made for editing. */
 export function CustomizeSettings() {
   const { data, notify, reload } = useConduit();
-  const [theme, setTheme] = useState(data.ui.themeCss);
-  const [custom, setCustom] = useState(data.ui.customCss);
+  const theme = useDraft(data.ui.themeCss, data.ui.overridesDir);
+  const custom = useDraft(data.ui.customCss, data.ui.overridesDir);
   const [saving, setSaving] = useState<"theme" | "custom" | null>(null);
   const directory = data.ui.overridesDir || "~/.config/conduit/ui";
-
-  // Follow edits made on disk while this window is open, unless there is unsaved typing.
-  const synced = useRef({ theme: data.ui.themeCss, custom: data.ui.customCss });
-  useEffect(() => {
-    if (theme === synced.current.theme) setTheme(data.ui.themeCss);
-    if (custom === synced.current.custom) setCustom(data.ui.customCss);
-    synced.current = { theme: data.ui.themeCss, custom: data.ui.customCss };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data.ui.themeCss, data.ui.customCss]);
+  useUnsavedChanges(theme.dirty || custom.dirty, !!saving);
 
   async function save(file: "theme" | "custom") {
+    const editor = file === "theme" ? theme : custom;
+    if (editor.conflict || !editor.dirty || saving) return;
     setSaving(file);
     try {
-      await saveUIConfig(data.csrfToken, file === "theme" ? { themeCss: theme } : { customCss: custom });
+      await saveUIConfig(data.csrfToken, file === "theme" ? { themeCss: theme.draft } : { customCss: custom.draft });
       reloadOverrideStylesheets();
       await reload();
+      editor.discard();
       notify({ message: `Saved ${file}.css`, tone: "ok" });
     } catch (cause) {
       notify({
@@ -73,18 +69,21 @@ export function CustomizeSettings() {
               rows={9}
               spellCheck={false}
               placeholder={THEME_EXAMPLE}
-              value={theme}
-              onChange={(event) => setTheme(event.target.value)}
+              value={theme.draft}
+              disabled={!!saving}
+              onChange={(event) => theme.change(event.target.value)}
             />
             <div className="cd-editor-actions">
-              <Button onClick={() => setTheme(THEME_EXAMPLE)} disabled={Boolean(theme.trim())}>
+              <Button onClick={() => theme.change(THEME_EXAMPLE)} disabled={!!saving || Boolean(theme.draft.trim())}>
                 Insert example
               </Button>
+              {theme.conflict ? <span className="cd-row-note" role="alert">File changed on disk. Discard to reload it.</span> : null}
+              {theme.dirty ? <Button disabled={!!saving} onClick={theme.discard}>Discard</Button> : null}
               <Button
                 variant="primary"
                 pending={saving === "theme"}
                 pendingLabel="Saving"
-                disabled={theme === data.ui.themeCss}
+                disabled={!!saving || !theme.dirty || theme.conflict}
                 onClick={() => void save("theme")}
               >
                 Save theme.css
@@ -103,15 +102,18 @@ export function CustomizeSettings() {
               rows={7}
               spellCheck={false}
               placeholder={".cd-verdict h1 {\n  font-size: 40px;\n}"}
-              value={custom}
-              onChange={(event) => setCustom(event.target.value)}
+              value={custom.draft}
+              disabled={!!saving}
+              onChange={(event) => custom.change(event.target.value)}
             />
             <div className="cd-editor-actions">
+              {custom.conflict ? <span className="cd-row-note" role="alert">File changed on disk. Discard to reload it.</span> : null}
+              {custom.dirty ? <Button disabled={!!saving} onClick={custom.discard}>Discard</Button> : null}
               <Button
                 variant="primary"
                 pending={saving === "custom"}
                 pendingLabel="Saving"
-                disabled={custom === data.ui.customCss}
+                disabled={!!saving || !custom.dirty || custom.conflict}
                 onClick={() => void save("custom")}
               >
                 Save custom.css

@@ -44,18 +44,14 @@ export function AccountsTab() {
     for (const pool of pools) {
       if (scope && pool.provider !== scope) continue;
       pool.cells.forEach((cell, index) => {
-        const session = cell.account.usage?.session?.resetsAt ?? null;
-        const weekly = cell.account.usage?.weekly?.resetsAt ?? null;
-        const sessionFuture = session !== null && session > now ? session : null;
-        const weeklyFuture = weekly !== null && weekly > now ? weekly : null;
-        const s = sessionFuture ?? (weeklyFuture === null ? session : null);
-        const w = weeklyFuture ?? (sessionFuture === null ? weekly : null);
-        const sessionFirst = s !== null && (w === null || s <= w);
+        const session = cell.sessionResetAt;
+        const plan = cell.weeklyResetAt;
+        const sessionFirst = session && session > now && (!plan || plan <= now || session <= plan);
         list.push({
           ...cell,
           position: index + 1,
-          nextAt: sessionFirst ? s : w,
-          nextWindow: sessionFirst ? "5-hour" : "Weekly",
+          nextAt: sessionFirst ? session : plan && plan > now ? plan : null,
+          nextWindow: sessionFirst ? cell.session!.label : cell.plan?.label ?? "Unknown",
         });
       });
     }
@@ -75,7 +71,7 @@ export function AccountsTab() {
             </Button>
           }
         >
-          Each one shows its allowance and its place in the burn order.
+          Open Connect for the conduit login command, client addresses and connection checks.
         </EmptyState>
       </div>
     );
@@ -148,14 +144,20 @@ export function AccountsTab() {
     return isNotable(row) && row.account.reason ? sentenceCase(row.account.reason) : null;
   };
   // Some providers have no 5-hour window at all. That is said in words, never as a figure.
-  const hasSession = (row: Row) => !row.account.usage || Boolean(row.account.usage.session);
+  const hasSession = (row: Row) => !row.account.usage || Boolean(row.session);
   const session = (row: Row) =>
-    hasSession(row) ? (
-      percent(row.account.usage?.session?.usedPercent)
+    row.tone === "blocked" ? "Off" : hasSession(row) ? (
+      percent(row.session?.usedPercent)
     ) : (
       <span className="cd-subtle cd-nowrap">No 5-hour window</span>
     );
 
+  const mixed = rows.some((row) => row.plan ? row.plan.kind !== "weekly" : row.account.usage?.scoped?.length);
+  const plan = (row: Row) => {
+    if (row.tone === "blocked") return "Off";
+    if (!row.plan && row.account.usage?.scoped?.length) return "Per model";
+    return percent(row.plan?.usedPercent);
+  };
   const columns: DataColumn<Row>[] = [
     // Within one provider the position is the burn order; across providers it would only repeat.
     ...(scope
@@ -179,7 +181,12 @@ export function AccountsTab() {
     },
     { id: "state", label: "State", render: state },
     { id: "session", label: `5-hour ${side}`, numeric: true, render: session },
-    { id: "weekly", label: `Weekly ${side}`, numeric: true, render: (row) => percent(row.account.usage?.weekly?.usedPercent) },
+    {
+      id: "weekly", label: `${mixed ? "Plan" : "Weekly"} ${side}`, numeric: true,
+      render: (row) => mixed && row.plan
+        ? <span className="cd-cellstack">{plan(row)}<span className="cd-subtle">{row.plan.label}</span></span>
+        : plan(row),
+    },
     {
       id: "resets",
       label: "Next reset",
@@ -227,7 +234,7 @@ export function AccountsTab() {
                       ) : (
                         <span className="cd-figure">No 5-hour window</span>
                       )}
-                      <Figure label="Weekly">{percent(row.account.usage?.weekly?.usedPercent)}</Figure>
+                      <Figure label={row.plan?.label ?? "Plan"}>{plan(row)}</Figure>
                     </>
                   }
                   end={row.nextAt ? <span className="cd-subtle cd-num">resets {formatUntil(row.nextAt, now)}</span> : null}

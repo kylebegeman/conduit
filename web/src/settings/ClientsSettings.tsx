@@ -1,8 +1,11 @@
-import { useEffect, useState } from "react";
-import { saveClients } from "../api";
+import { useState } from "react";
+import { RevisionConflict, saveClients } from "../api";
 import { formatCount, formatTokens, plural } from "../format";
-import { Badge, Button, ChangeBar, EmptyState, Icon, SegmentedControl, SettingsRow, SettingsSection } from "../iris/react";
+import { DataTable } from "../iris/dashboard";
+import { Badge, Button, ChangeBar, Dialog, EmptyState, Icon, SegmentedControl, SettingsRow, SettingsSection } from "../iris/react";
 import { useConduit } from "../store";
+import { clientDiff, commaList, modelText } from "./drafts";
+import { useDraft, useUnsavedChanges } from "./useDraft";
 import type { ClientSummary, MutableClientPolicy, MutablePoliciesFile } from "../types";
 
 /** Who may use the gateway, which models they get, and how much per day. */
@@ -10,36 +13,46 @@ export function ClientsSettings() {
   const { data, scenario, notify, reload } = useConduit();
   const saved: MutablePoliciesFile = {
     ...(data.clientPolicy ?? { version: 1, maxConcurrent: 0, interactiveReserved: 0 }),
-    clients: data.clientPolicy?.clients ?? {},
+    clients: { ...data.clientPolicy?.clients },
   };
-  const [draft, setDraft] = useState<MutablePoliciesFile>(saved);
+  for (const client of data.clients) {
+    saved.clients[client.name] ??= policyFor(saved, client.name, data.clients);
+  }
+  const editor = useDraft(saved, data.clientRev);
+  const { draft, dirty, conflict } = editor;
   const [modelInputs, setModelInputs] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  const [preview, setPreview] = useState(false);
+  useUnsavedChanges(dirty, saving);
+  const changes = clientDiff(editor.base, draft);
+  const invalid = draft.interactiveReserved > draft.maxConcurrent;
 
-  const savedKey = JSON.stringify(saved);
-  useEffect(() => {
-    if (!dirty) {
-      setDraft(saved);
-      setModelInputs({});
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedKey]);
-
+  const discard = () => {
+    editor.discard();
+    setModelInputs({});
+    setPreview(false);
+  };
   const patchClient = (name: string, change: Partial<MutableClientPolicy>) =>
-    setDraft((current) => ({
-      ...current,
-      clients: { ...(current.clients ?? {}), [name]: { ...policyFor(current, name, data.clients), ...change } },
-    }));
+    editor.change({
+      ...draft,
+      clients: { ...draft.clients, [name]: { ...policyFor(draft, name, data.clients), ...change } },
+    });
 
   async function save() {
+    if (conflict || invalid || saving || !dirty || !editor.revision) return;
     setSaving(true);
     try {
-      await saveClients(data.csrfToken, draft, data.clientRev, scenario);
+      await saveClients(data.csrfToken, draft, editor.revision, scenario);
       await reload();
+      discard();
       notify({ message: "Client rules saved", tone: "ok" });
     } catch (cause) {
+      if (cause instanceof RevisionConflict) {
+        editor.reject();
+        await reload();
+        return;
+      }
       notify({
         message: "Could not save the client rules",
         description: cause instanceof Error ? cause.message : undefined,
@@ -66,148 +79,160 @@ export function ClientsSettings() {
 
   return (
     <>
-      <SettingsSection title="Capacity" description="Background clients can never crowd out the tools you are typing in.">
-        <SettingsRow
-          title="Requests at once"
-          description="The most requests Conduit runs together. 0 means no limit."
-          control={number("Requests at once", draft.maxConcurrent, (maxConcurrent) => setDraft({ ...draft, maxConcurrent }))}
-        />
-        <SettingsRow
-          title="Held for interactive clients"
-          description="Slots that background clients may never take."
-          control={number("Slots held for interactive clients", draft.interactiveReserved, (interactiveReserved) =>
-            setDraft({ ...draft, interactiveReserved }),
-          )}
-        />
-      </SettingsSection>
+      <fieldset disabled={saving} className="cd-draft">
+        <SettingsSection title="Capacity" description="Background clients can never crowd out the tools you are typing in.">
+          <SettingsRow
+            title="Requests at once"
+            description="The most requests Conduit runs together. 0 means no limit."
+            control={number("Requests at once", draft.maxConcurrent, (maxConcurrent) => editor.change({ ...draft, maxConcurrent }))}
+          />
+          <SettingsRow
+            title="Held for interactive clients"
+            description="Slots that background clients may never take."
+            control={number("Slots held for interactive clients", draft.interactiveReserved, (interactiveReserved) =>
+              editor.change({ ...draft, interactiveReserved }),
+            )}
+          />
+        </SettingsSection>
 
-      <SettingsSection title="Clients" description="Each client has its own key. Budgets reset at midnight UTC.">
-        {data.clients.length === 0 ? (
-          <EmptyState icon={<Icon name="shield-check" size={22} />} title="No named clients" heading="h3">
-            Add clients to config.yaml to give each tool its own key, models and budget.
-          </EmptyState>
-        ) : (
-          data.clients.map((client) => {
-            const policy = policyFor(draft, client.name, data.clients);
-            const used = data.ledger?.clients?.[client.name];
-            const open = editing === client.name;
-            const modelText =
-              modelInputs[client.name] ?? (policy.allowedModels === null ? "" : policy.allowedModels.join(", "));
-            return (
-              <SettingsRow
-                key={client.name}
-                title={client.name}
-                description={describe(client, policy)}
-                status={
-                  <p className="cd-row-usage">
-                    Today: {usedOf(used?.requests ?? 0, policy.requestsPerDay, "request")},{" "}
-                    {tokensOf(used?.tokens ?? 0, policy.tokensPerDay)}
-                    {used?.active ? `, ${used.active} running now` : ""}
-                  </p>
-                }
-                control={
-                  <>
-                    <Badge tone={client.interactive ? "accent" : undefined}>
-                      {client.interactive ? "Interactive" : "Background"}
-                    </Badge>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      aria-expanded={open}
-                      aria-controls={`client-${client.name}`}
-                      onClick={() => setEditing(open ? null : client.name)}
-                    >
-                      {open ? "Done" : "Edit"}
-                    </Button>
-                  </>
-                }
-              >
-                {open ? (
-                  <div className="cd-form" id={`client-${client.name}`}>
-                    <label className="cd-form-wide">
-                      <span className="iris-label">Models it may use</span>
-                      <input
-                        className="iris-field cd-input"
-                        placeholder="Every model"
-                        value={modelText}
-                        onChange={(event) => {
-                          const raw = event.target.value;
-                          setModelInputs((current) => ({ ...current, [client.name]: raw }));
-                          const models = raw.split(",").map((item) => item.trim()).filter(Boolean);
-                          patchClient(client.name, { allowedModels: models.length > 0 ? models : null });
-                        }}
-                      />
-                      <span className="iris-help">Separate model names with commas. Leave it empty for every model.</span>
-                    </label>
-                    <div className="cd-form-wide">
-                      <span className="iris-label" id={`credits-${client.name}`}>
-                        Paid credits
-                      </span>
-                      <SegmentedControl
-                        label="Paid credits"
-                        value={policy.credits === "preserve" ? "preserve" : "inherit"}
-                        fit="content"
-                        options={[
-                          { value: "inherit", label: "Follow routing rules" },
-                          { value: "preserve", label: "Never spend" },
-                        ]}
-                        onChange={(credits) => patchClient(client.name, { credits })}
-                      />
+        <SettingsSection title="Clients" description="Each client has its own key. Budgets reset at midnight UTC.">
+          {data.clients.length === 0 ? (
+            <EmptyState icon={<Icon name="shield-check" size={22} />} title="No named clients" heading="h3">
+              Add clients to config.yaml to give each tool its own key, models and budget.
+            </EmptyState>
+          ) : (
+            data.clients.map((client) => {
+              const policy = policyFor(draft, client.name, data.clients);
+              const used = data.ledger?.clients?.[client.name];
+              const open = editing === client.name;
+
+              return (
+                <SettingsRow
+                  key={client.name}
+                  title={client.name}
+                  description={describe(client, policy)}
+                  status={
+                    <p className="cd-row-usage">
+                      Today: {usedOf(used?.requests ?? 0, policy.requestsPerDay, "request")},{" "}
+                      {tokensOf(used?.tokens ?? 0, policy.tokensPerDay)}
+                      {used?.active ? `, ${used.active} running now` : ""}
+                    </p>
+                  }
+                  control={
+                    <>
+                      <Badge tone={client.interactive ? "accent" : undefined}>
+                        {client.interactive ? "Interactive" : "Background"}
+                      </Badge>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        aria-expanded={open}
+                        aria-controls={`client-${client.name}`}
+                        onClick={() => setEditing(open ? null : client.name)}
+                      >
+                        {open ? "Done" : "Edit"}
+                      </Button>
+                    </>
+                  }
+                >
+                  {open ? (
+                    <div className="cd-form" id={`client-${client.name}`}>
+                      <label className="cd-form-wide">
+                        <span className="iris-label">Models it may use</span>
+                        <input
+                          className="iris-field cd-input"
+                          placeholder={policy.allowedModels?.length === 0 ? "No models" : "Every model"}
+                          value={modelText(modelInputs[client.name], policy.allowedModels)}
+                          onChange={(event) => {
+                            const raw = event.target.value;
+                            setModelInputs((current) => ({ ...current, [client.name]: raw }));
+                            const models = commaList(raw);
+                            patchClient(client.name, { allowedModels: models.length > 0 ? models : null });
+                          }}
+                        />
+                        <span className="iris-help">Separate model names with commas. Leave it empty for every model.</span>
+                      </label>
+                      <div className="cd-form-wide">
+                        <span className="iris-label" id={`credits-${client.name}`}>
+                          Paid credits
+                        </span>
+                        <SegmentedControl
+                          label="Paid credits"
+                          value={policy.credits === "preserve" ? "preserve" : "inherit"}
+                          fit="content"
+                          options={[
+                            { value: "inherit", label: "Follow routing rules" },
+                            { value: "preserve", label: "Never spend" },
+                          ]}
+                          onChange={(credits) => patchClient(client.name, { credits })}
+                        />
+                      </div>
+                      <div>
+                        <span className="iris-label">At once</span>
+                        {number(`${client.name} requests at once`, policy.maxConcurrent, (maxConcurrent) =>
+                          patchClient(client.name, { maxConcurrent }),
+                        )}
+                      </div>
+                      <div>
+                        <span className="iris-label">Requests per day</span>
+                        {number(`${client.name} requests per day`, policy.requestsPerDay, (requestsPerDay) =>
+                          patchClient(client.name, { requestsPerDay }),
+                        )}
+                      </div>
+                      <div>
+                        <span className="iris-label">Tokens per day</span>
+                        {number(`${client.name} tokens per day`, policy.tokensPerDay, (tokensPerDay) =>
+                          patchClient(client.name, { tokensPerDay }),
+                        )}
+                      </div>
+                      <div>
+                        <span className="iris-label">Longest reply, in tokens</span>
+                        {number(`${client.name} longest reply in tokens`, policy.maxOutputTokens, (maxOutputTokens) =>
+                          patchClient(client.name, { maxOutputTokens }),
+                        )}
+                      </div>
+                      <p className="iris-help cd-form-wide">0 means no limit.</p>
                     </div>
-                    <div>
-                      <span className="iris-label">At once</span>
-                      {number(`${client.name} requests at once`, policy.maxConcurrent, (maxConcurrent) =>
-                        patchClient(client.name, { maxConcurrent }),
-                      )}
-                    </div>
-                    <div>
-                      <span className="iris-label">Requests per day</span>
-                      {number(`${client.name} requests per day`, policy.requestsPerDay, (requestsPerDay) =>
-                        patchClient(client.name, { requestsPerDay }),
-                      )}
-                    </div>
-                    <div>
-                      <span className="iris-label">Tokens per day</span>
-                      {number(`${client.name} tokens per day`, policy.tokensPerDay, (tokensPerDay) =>
-                        patchClient(client.name, { tokensPerDay }),
-                      )}
-                    </div>
-                    <div>
-                      <span className="iris-label">Longest reply, in tokens</span>
-                      {number(`${client.name} longest reply in tokens`, policy.maxOutputTokens, (maxOutputTokens) =>
-                        patchClient(client.name, { maxOutputTokens }),
-                      )}
-                    </div>
-                    <p className="iris-help cd-form-wide">0 means no limit.</p>
-                  </div>
-                ) : null}
-              </SettingsRow>
-            );
-          })
-        )}
-      </SettingsSection>
+                  ) : null}
+                </SettingsRow>
+              );
+            })
+          )}
+        </SettingsSection>
+      </fieldset>
 
       {dirty ? (
         <ChangeBar
           label="Client changes"
-          status="You have unsaved client changes."
+          status={conflict
+            ? "Client rules changed elsewhere. Discard this draft to load the latest rules."
+            : !editor.revision
+              ? "Client rules are unavailable. Reload before saving."
+              : invalid
+                ? "Reserved slots need a request limit at least as high."
+                : "You have unsaved client changes."}
           actions={
             <>
-              <Button
-                onClick={() => {
-                  setDraft(saved);
-                  setModelInputs({});
-                }}
-              >
-                Discard
-              </Button>
-              <Button variant="primary" pending={saving} pendingLabel="Saving" onClick={() => void save()}>
+              <Button disabled={saving} onClick={discard}>Discard</Button>
+              <Button disabled={saving} variant="outline" onClick={() => setPreview(true)}>Preview</Button>
+              <Button variant="primary" disabled={conflict || invalid || !editor.revision} pending={saving} pendingLabel="Saving" onClick={() => void save()}>
                 Save
               </Button>
             </>
           }
         />
       ) : null}
+
+      <Dialog open={preview} title="Client policy preview" size="lg" onClose={() => setPreview(false)}
+        description={conflict ? "The saved rules changed. This compares your draft with the rules you started from." : "Review the changes before saving."}
+        closeLabel="Close preview">
+        <DataTable caption="Client policy changes" rows={changes} rowKey={(row) => row.setting} responsive="stack" stackBelow={600}
+          columns={[
+            { id: "setting", label: "Setting", render: (row) => row.setting },
+            { id: "before", label: "Before", render: (row) => row.before },
+            { id: "after", label: "After", render: (row) => <strong>{row.after}</strong> },
+          ]} />
+      </Dialog>
     </>
   );
 }

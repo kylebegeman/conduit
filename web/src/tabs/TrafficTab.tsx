@@ -14,7 +14,7 @@ import {
   Skeleton,
   useRetained,
 } from "../iris/react";
-import { inferProviderFromModel, modelProviders } from "../model";
+import { inferProviderFromModel, modelProviders, requestMatches } from "../model";
 import { useConduit } from "../store";
 import type { RequestRecord, ThreadSummary, TrafficInsights, TrafficPayload } from "../types";
 
@@ -52,13 +52,7 @@ export function TrafficTab() {
   );
   const records = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return scopedRecords.filter(
-      (record) =>
-        !needle ||
-        [record.model, record.client, record.status, record.route, record.reason].some((field) =>
-          field?.toLowerCase().includes(needle),
-        ),
-    );
+    return scopedRecords.filter((record) => requestMatches(record, needle));
   }, [scopedRecords, query]);
   const scopedInsights = useMemo(
     () => (scope && traffic ? computeScopedInsights(scopedRecords) : traffic?.insights ?? null),
@@ -173,7 +167,7 @@ export function TrafficTab() {
             size="sm"
             label="Succeeded"
             value={success === null ? "Unknown" : `${success}%`}
-            description={insights.failovers ? `${plural(insights.failovers, "failover")} to another account` : "No failovers"}
+            description={insights.failovers ? plural(insights.failovers, "failover") : "No failovers"}
           />
           <MetricCard
             variant="plain"
@@ -245,7 +239,7 @@ export function TrafficTab() {
                         <span className="cd-subtle">{record.client}</span>
                       </>
                     }
-                    end={<StatusLabel word={state.word} tone={state.tone} />}
+                    end={<StatusLabel word={state.word} tone={state.tone} reason={record.failovers ? plural(record.failovers, "failover") : undefined} />}
                   />
                   <RowLine
                     start={record.model ? <span className="cd-code">{record.model}</span> : <span className="cd-subtle">No model</span>}
@@ -434,6 +428,8 @@ function RequestDetail({ record }: { record: RequestRecord }) {
         ) : null}
         <dt>Sent to</dt>
         <dd>{[record.upstream ?? "No upstream", record.transport].join(" over ")}</dd>
+        <dt>Routing</dt>
+        <dd>{plural(record.attempts, "attempt")}, {plural(record.failovers, "failover")}</dd>
         <dt>Latency</dt>
         <dd>{formatLatency(record.latencyMs)}</dd>
         <dt>Tokens</dt>
@@ -446,13 +442,13 @@ function RequestDetail({ record }: { record: RequestRecord }) {
       {record.routeAttempts?.length ? (
         <section aria-labelledby="cd-attempts-title">
           <h3 id="cd-attempts-title" className="cd-dialog-heading">
-            {plural(record.routeAttempts.length, "attempt")}
+            Route attempts
           </h3>
           <ol className="cd-plainlist">
             {record.routeAttempts.map((attempt, index) => (
               <li key={index}>
                 <span className="cd-strong">
-                  {attempt.upstream} over {attempt.transport}
+                  {index + 1}. {attempt.upstream || "Upstream unknown"}{attempt.transport ? ` over ${attempt.transport}` : ""}
                 </span>
                 <span>
                   {attempt.status}

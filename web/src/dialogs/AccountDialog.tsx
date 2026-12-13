@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { fetchLimitsHistory, requestRecheck } from "../api";
+import { endpoint, loginCommand } from "../connection";
+import { bankedResetAdvice } from "../capacity";
 import { AccountDisc } from "../components/Identity";
 import { accountState, accountTitle, formatAgo, formatUntil, formatWhen, plural, providerLabel, sentenceCase, shownPercent } from "../format";
 import { CapacityMeter } from "../iris/dashboard";
@@ -11,10 +13,12 @@ import {
   Icon,
   Notice,
   SegmentedControl,
+  Select,
   TimeSeriesChart,
   useRetained,
   type TimeSeriesPoint,
 } from "../iris/react";
+import { historyValue, limitsFor, planLimit, sharedLimit, type Limit } from "../limits";
 import { LOW_PERCENT, burnPosition, findAccount, isBlocked } from "../model";
 import { useConduit } from "../store";
 import type { AccountStatus, HistoryPoint } from "../types";
@@ -41,50 +45,63 @@ export function AccountDialog() {
 }
 
 function AccountDetail({ account }: { account: AccountStatus }) {
-  const { data, pools, layout, now, scenario, notify, reload } = useConduit();
+  const { data, pools, layout, now, offline, scenario, notify, reload } = useConduit();
   const [hours, setHours] = useState<"24" | "168">("24");
   const [history, setHistory] = useState<HistoryPoint[] | null>(null);
   const [cursor, setCursor] = useState<number | undefined>(undefined);
+  const [historyLimit, setHistoryLimit] = useState("");
+  const [historySession, setHistorySession] = useState("");
   const [rechecking, setRechecking] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setHistory(null);
     setCursor(undefined);
-    fetchLimitsHistory(account.id, Number(hours), scenario)
+    fetchLimitsHistory(account.name, Number(hours), scenario)
       .then((points) => !cancelled && setHistory(points))
       .catch(() => !cancelled && setHistory([]));
     return () => {
       cancelled = true;
     };
-  }, [account.id, hours, scenario]);
+  }, [account.name, hours, scenario]);
 
-  const points = useMemo<TimeSeriesPoint[]>(
-    () =>
-      (history ?? []).map((point) => ({
-        at: point.at,
-        values: {
-          session: shownPercent(point.sessionUsed, layout.showRemaining),
-          weekly: shownPercent(point.weeklyUsed, layout.showRemaining),
-        },
-      })),
-    [history, layout.showRemaining],
-  );
+  const limits = useMemo(() => limitsFor(account.usage), [account.usage]);
+  const choices = limits.filter((limit) => limit.kind !== "session");
+  const selected = choices.find((limit) => limit.key === historyLimit) ?? planLimit(account.usage, limits) ?? choices[0];
+  const sessions = limits.filter((limit) => limit.kind === "session");
+  const session = sessions.find((limit) => limit.key === historySession) ?? sharedLimit(limits, "session");
+  const series = [selected, session].filter((limit): limit is Limit => !!limit);
+  const points = useMemo<TimeSeriesPoint[]>(() => {
+    const previous = new Map<string, number | null | undefined>();
+    return (history ?? []).map((point) => {
+      const values: Record<string, number | null> = {};
+      const breaks: string[] = [];
+      for (const limit of [selected, session]) {
+        if (!limit) continue;
+        const value = historyValue(point, limit);
+        values[limit.key] = shownPercent(value?.usedPercent, layout.showRemaining);
+        if (previous.has(limit.key) && previous.get(limit.key) !== value?.resetsAt) breaks.push(limit.key);
+        previous.set(limit.key, value?.resetsAt);
+      }
+      return { at: point.at, values, breaks };
+    });
+  }, [history, selected, session, layout.showRemaining]);
 
   const state = accountState(account);
   const usage = account.usage;
+  const banked = bankedResetAdvice(offline || data.pool.health.stale ? { ...account, stale: true } : account, now);
   const position = burnPosition(pools, account.id);
   const burning = pools.some((pool) => pool.burning?.account.id === account.id);
   const side = layout.showRemaining ? "left" : "used";
 
-  const meter = (label: string, used: number, resetsAt: number | null, series: "weekly" | "session" = "weekly") => {
+  const meter = ({ key, label, usedPercent: used, resetsAt, kind }: Limit) => {
     const remaining = 100 - used;
     return (
       <CapacityMeter
-        key={label}
-        className={series === "session" ? "cd-capacity-session" : undefined}
-        label={`${label} ${side}`}
-        value={shownPercent(used, layout.showRemaining)}
+        key={key}
+        className={kind === "session" ? "cd-capacity-session" : undefined}
+        label={`${label} ${kind === "model" ? "limit" : kind === "session" ? "window" : "allowance"} ${side}`}
+        value={account.stale || isBlocked(account) ? null : shownPercent(used, layout.showRemaining)}
         tone={remaining <= 0 ? "danger" : remaining <= LOW_PERCENT ? "warn" : "accent"}
         description={resetsAt ? `Resets ${formatUntil(resetsAt, now)}, ${formatWhen(resetsAt, now)}` : "No reset time known"}
       />
@@ -123,7 +140,9 @@ function AccountDetail({ account }: { account: AccountStatus }) {
             </Button>
           }
         >
-          The provider rejected this account's sign-in. Sign in again through CLIProxyAPI, then recheck.
+          Sign in again with <code className="cd-code">{loginCommand(account.provider, endpoint(data.controlAddr, location.protocol))}</code> on the Conduit host, then recheck.
+          {data.demo ? " Sign-in is disabled in the demo." : data.upstreams.some((up) => up.kind === "cliproxyapi" && up.origin !== "embedded")
+            ? " You can also sign in through your external CLIProxyAPI service." : ""}
         </Notice>
       ) : null}
 
@@ -139,10 +158,8 @@ function AccountDetail({ account }: { account: AccountStatus }) {
       </div>
 
       <div className="cd-meters">
-        {usage?.session ? meter("5-hour window", usage.session.usedPercent, usage.session.resetsAt, "session") : null}
-        {usage?.weekly ? meter("Weekly allowance", usage.weekly.usedPercent, usage.weekly.resetsAt) : null}
-        {(usage?.scoped ?? []).map((scoped) => meter(`${scoped.model} limit`, scoped.usedPercent, scoped.resetsAt))}
-        {!usage ? <CapacityMeter label="Allowance" value={null} description="No usage reading yet." /> : null}
+        {limits.map(meter)}
+        {!limits.length ? <CapacityMeter label="Allowance" value={null} description="No usage reading yet." /> : null}
       </div>
 
       {isBlocked(account) ? null : <AccountRouting account={account} />}
@@ -163,13 +180,22 @@ function AccountDetail({ account }: { account: AccountStatus }) {
             onChange={setHours}
           />
         </div>
+        {choices.length > 1 ? (
+          <Select label="Allowance history" value={selected.key} onChange={setHistoryLimit}
+            options={choices.map((limit) => ({ value: limit.key, label: limit.label }))} />
+        ) : null}
+        {sessions.length > 1 ? (
+          <Select label="Session history" value={session?.key ?? ""} onChange={setHistorySession}
+            options={sessions.map((limit) => ({ value: limit.key, label: limit.label }))} />
+        ) : null}
         <TimeSeriesChart
           label={`Percent ${side} over time for ${accountTitle(account)}`}
           points={points}
-          series={[
-            { id: "weekly", label: `Weekly allowance ${side}`, tone: "primary" },
-            { id: "session", label: `5-hour window ${side}`, tone: "secondary" },
-          ]}
+          series={series.map((limit) => ({
+            id: limit.key,
+            label: `${limit.label} ${limit.kind === "session" ? "window" : "allowance"} ${side}`,
+            tone: limit.kind === "session" ? "secondary" : "primary",
+          }))}
           formatTime={(at) => formatWhen(at, now)}
           formatValue={(value) => `${Math.round(value)}%`}
           activeIndex={cursor}
@@ -218,12 +244,12 @@ function AccountDetail({ account }: { account: AccountStatus }) {
             </dd>
           </>
         ) : null}
-        {account.resetCredits?.availableCount ? (
+        {banked ? (
           <>
             <dt>Banked resets</dt>
             <dd>
-              {account.resetCredits.availableCount}
-              {account.resetCredits.nextExpiresAt ? `, the next expires ${formatWhen(account.resetCredits.nextExpiresAt, now)}` : ""}
+              {banked.count ?? "Balance unconfirmed"}
+              {banked.expiresAt ? `, next expires ${formatWhen(banked.expiresAt, now)}` : banked.count ? ", expiry unknown" : ""}
             </dd>
           </>
         ) : null}

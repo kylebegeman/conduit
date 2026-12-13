@@ -11,6 +11,8 @@ import type { DashboardPayload, LayoutConfig, Override, OverrideRequest, Provide
 /** How often the page re-reads Conduit's cached state. This never contacts a provider. */
 const POLL_MS = 15_000;
 
+type SettingsState = "clean" | "dirty" | "saving";
+
 export interface Conduit {
   data: DashboardPayload;
   pools: ProviderPool[];
@@ -35,6 +37,7 @@ export interface Conduit {
   settings: string | null;
   openSettings: (section?: string) => void;
   closeSettings: () => void;
+  setSettingsState: (state: SettingsState) => void;
   paletteOpen: boolean;
   setPaletteOpen: (open: boolean) => void;
   reload: () => Promise<void>;
@@ -47,7 +50,7 @@ export interface Conduit {
   /** Sets or removes a manual routing rule, then says what changed. Resolves true when it took. */
   route: (request: OverrideRequest) => Promise<boolean>;
   notify: (options: ToastOptions) => void;
-  copy: (text: string, what: string) => Promise<void>;
+  copy: (text: string, what: string) => Promise<boolean>;
 }
 
 const Context = createContext<Conduit | null>(null);
@@ -86,6 +89,8 @@ export function ConduitProvider({
   const [tab, setTabState] = useState<string | null>(() => param("tab"));
   const [scope, setScopeState] = useState<Provider | null>(() => param("provider") as Provider | null);
   const [settings, setSettings] = useState<string | null>(() => param("settings"));
+  const settingsState = useRef<SettingsState>("clean");
+  const setSettingsState = useCallback((state: SettingsState) => { settingsState.current = state; }, []);
   const [accountId, setAccountId] = useState<string | null>(() => param("account"));
   const [modelId, setModelId] = useState<string | null>(() => param("model"));
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -97,6 +102,10 @@ export function ConduitProvider({
   // poll that started just before a save could land after it and undo the change on screen.
   const lastRequest = useRef(0);
   const lastApplied = useRef(0);
+  // Layout writes are independent of polling. Serialize them so a slow save cannot
+  // land on disk after a later edit, or leave a permanent draft when a poll wins.
+  const layoutSaves = useRef(Promise.resolve());
+  const layoutSavedAt = useRef(0);
 
   const load = useCallback(async () => {
     const request = ++lastRequest.current;
@@ -105,7 +114,13 @@ export function ConduitProvider({
       if (request < lastApplied.current) return;
       lastApplied.current = request;
       hasData.current = true;
-      setData(next);
+      // A poll started before the layout write may still carry fresher routing,
+      // client or usage data. Only preserve the layout field that was just saved.
+      if (request < layoutSavedAt.current) {
+        setData((current) => current ? { ...next, ui: { ...next.ui, layout: current.ui.layout } } : next);
+      } else {
+        setData(next);
+      }
       setOffline(false);
       setError(null);
     } catch (cause) {
@@ -144,6 +159,17 @@ export function ConduitProvider({
 
   const value = useMemo<Conduit | null>(() => {
     if (!data) return null;
+    // All exits, including a Settings jump from the command palette, share the guard.
+    const goToSettings = (next: string | null) => {
+      if (next === settings) return;
+      if (settings && settingsState.current === "saving") {
+        notify({ message: "Wait for the save to finish." });
+        return;
+      }
+      if (settings && settingsState.current === "dirty" && !window.confirm("Discard your unsaved changes?")) return;
+      writeParams({ settings: next });
+      setSettings(next);
+    };
     return {
       data,
       pools,
@@ -177,14 +203,9 @@ export function ConduitProvider({
         setModelId(id);
       },
       settings,
-      openSettings: (section = "general") => {
-        writeParams({ settings: section });
-        setSettings(section);
-      },
-      closeSettings: () => {
-        writeParams({ settings: null });
-        setSettings(null);
-      },
+      setSettingsState,
+      openSettings: (section = "general") => goToSettings(section),
+      closeSettings: () => goToSettings(null),
       paletteOpen,
       setPaletteOpen,
       reload: load,
@@ -216,24 +237,26 @@ export function ConduitProvider({
           setChecking(false);
         }
       },
-      saveLayout: async (next) => {
-        const request = ++lastRequest.current;
+      saveLayout: (next) => {
         setDraftLayout(next);
-        try {
-          const saved = await api.saveUIConfig(data.csrfToken, { layout: next });
-          if (request < lastApplied.current) return;
-          // The save's answer is the newest truth; any earlier read or save is now stale.
-          lastApplied.current = request;
-          setData((current) => (current ? { ...current, ui: saved } : current));
-          if (request === lastRequest.current) setDraftLayout(null);
-        } catch (cause) {
-          if (request < lastRequest.current) return;
-          notify({
-            message: "Applied for this session only",
-            description: cause instanceof Error ? cause.message : "The layout could not be saved to disk.",
-            tone: "warn",
-          });
-        }
+        const write = layoutSaves.current.then(async () => {
+          try {
+            const saved = await api.saveUIConfig(data.csrfToken, { layout: next });
+            if (layoutSaves.current !== write) return;
+            layoutSavedAt.current = ++lastRequest.current;
+            setData((current) => current ? { ...current, ui: { ...current.ui, layout: saved.layout } } : current);
+            setDraftLayout(null);
+          } catch (cause) {
+            if (layoutSaves.current !== write) return;
+            notify({
+              message: "Applied for this session only",
+              description: cause instanceof Error ? cause.message : "The layout could not be saved to disk.",
+              tone: "warn",
+            });
+          }
+        });
+        layoutSaves.current = write;
+        return write;
       },
       overrides: data.overrides ?? [],
       route: async (request) => {
@@ -259,8 +282,10 @@ export function ConduitProvider({
         try {
           await navigator.clipboard.writeText(text);
           notify({ message: `Copied ${what}`, tone: "ok", duration: 2500 });
+          return true;
         } catch {
           notify({ message: "Could not copy", description: "Select the text and copy it by hand.", tone: "warn" });
+          return false;
         }
       },
     };
