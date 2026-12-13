@@ -38,6 +38,8 @@ pool subscriptions.
 - One static Go binary with the dashboard embedded. It runs as a login service.
 - Conduit sits on top of CLIProxyAPI, which is trusted and kept. Conduit does not
   reimplement provider sign-in or wire translation.
+  The [SDK experiment](experiments/cliproxy/README.md) tracks what must work
+  before embedding the engine in the gateway.
 - Streamlined for T3 Code, and usable by anything that speaks the same APIs: Claude Code,
   Codex, SDKs, browser apps.
 - The dashboard is served by the control plane (default `127.0.0.1:8318`).
