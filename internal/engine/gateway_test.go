@@ -96,6 +96,9 @@ func TestEmbeddedGateway(t *testing.T) {
 	routes := newRouteFixture(t)
 	codex, seen := codexFixture(t, "gpt-5.4")
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("MANAGEMENT_PASSWORD", "")
 	t.Setenv("HOME", dir)
 	t.Setenv("WRITABLE_PATH", dir)

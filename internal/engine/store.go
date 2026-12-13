@@ -2,11 +2,40 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
+
+// CheckAccountDir checks metadata only. The SDK enumerates JSON files
+// recursively, including any with an uppercase extension.
+func CheckAccountDir(dir string) error {
+	return filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			if path == dir && errors.Is(err, os.ErrNotExist) {
+				return os.ErrNotExist
+			}
+			return errors.New("cannot inspect embedded account directory")
+		}
+		if path == dir && !entry.IsDir() {
+			return errors.New("invalid embedded account directory")
+		}
+		if !entry.IsDir() && !strings.EqualFold(filepath.Ext(entry.Name()), ".json") {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil || (!info.IsDir() && !info.Mode().IsRegular()) ||
+			(runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+			return errors.New("embedded accounts require private directories and private regular JSON files")
+		}
+		return nil
+	})
+}
 
 // The SDK's file watcher normally copies the plan from saved metadata.
 // Without it, startup would give every Codex login the Pro catalog.

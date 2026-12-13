@@ -835,8 +835,8 @@ func runDoctor(args []string) {
 				if err := engine.CheckEnvironment(); err != nil {
 					add("engine:environment", "error", err.Error(), "Remove the override from the service environment")
 				}
-				if info, err := os.Lstat(up.AuthDir); (err != nil && !os.IsNotExist(err)) || (err == nil && !info.IsDir()) {
-					add("engine:accounts", "error", "Invalid account directory", "Check auth_dir")
+				if err := engine.CheckAccountDir(up.AuthDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+					add("engine:accounts", "error", err.Error(), "Check auth_dir and account file permissions")
 				}
 				continue
 			}

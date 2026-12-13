@@ -87,9 +87,8 @@ func start(ctx context.Context, dir string, timeout time.Duration, fixture func(
 	if err = os.MkdirAll(abs, 0700); err != nil {
 		return nil, err
 	}
-	info, err := os.Lstat(abs)
-	if err != nil || !info.IsDir() {
-		return nil, errors.New("invalid embedded account directory")
+	if err := CheckAccountDir(abs); err != nil {
+		return nil, err
 	}
 	if timeout <= 0 {
 		timeout = 60 * time.Second

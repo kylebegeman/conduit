@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,7 +18,7 @@ import (
 
 func TestNoPayloadRules(t *testing.T) {
 	t.Setenv("MANAGEMENT_PASSWORD", "")
-	_, err := start(t.Context(), t.TempDir(), 0, func(cfg *sdk.Config) {
+	_, err := start(t.Context(), filepath.Join(t.TempDir(), "accounts"), 0, func(cfg *sdk.Config) {
 		cfg.Payload.Override = []sdk.PayloadRule{{Params: map[string]any{"service_tier": "priority"}}}
 	})
 	if err == nil || !strings.Contains(err.Error(), "payload rules") {
