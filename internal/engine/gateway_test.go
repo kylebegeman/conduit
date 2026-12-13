@@ -138,7 +138,7 @@ func TestEmbeddedGateway(t *testing.T) {
 		StateDir:  t.TempDir(),
 		Upstreams: map[string]config.UpstreamConfig{"pool": {Kind: "cliproxyapi", Embedded: true, PoolController: &config.PoolControllerConfig{Enabled: true}}},
 		Clients: map[string]config.ClientConfig{
-			"caller":  {Key: callerKey, AllowThreadHeader: true, AllowWebSockets: true, MaxBodyBytes: 32 << 20, RequestsPerDay: 11, ProviderPins: map[string]string{"gpt-*": "codex/"}},
+			"caller":  {Key: callerKey, AllowThreadHeader: true, AllowWebSockets: true, MaxBodyBytes: 32 << 20, RequestsPerDay: 12, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"remote":  {Key: "remote-key", AllowWebSockets: true, Interactive: true, AllowDeviceHeader: true, AllowThreadHeader: true, TokensPerDay: 100_000, ProviderPins: map[string]string{"*": "openai-compatible-sample/"}},
 			"ci":      {Key: "ci-key", Routes: []string{"messages"}, AllowedModels: &[]string{"ci-model"}, MaxOutputTokens: 24, CanonicalizeJSON: true},
 			"blocked": {Key: "restricted-key", ProviderPins: map[string]string{"*": "claude/"}},
@@ -201,7 +201,9 @@ func TestEmbeddedGateway(t *testing.T) {
 		}
 	})
 	t.Run("routes", func(t *testing.T) { routes.check(t, front.URL, traffic, pm, cooldowns) })
-	t.Run("file-account", func(t *testing.T) { checkFileAccount(t, e, front.URL, accounts[1], catalog, pm, traffic) })
+	t.Run("file-account", func(t *testing.T) {
+		checkFileAccount(t, e, front.URL, accounts[1], catalog, pm, traffic, rt, configFile.Routes)
+	})
 	if err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err

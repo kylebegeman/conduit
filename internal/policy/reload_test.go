@@ -153,3 +153,73 @@ func TestAnonymousLeaseCannotOutliveAuthReload(t *testing.T) {
 		t.Error("anonymous dispatch survived transition to authenticated mode")
 	}
 }
+
+func TestDefaultAccessDoesNotBecomeAuthenticatedOnReload(t *testing.T) {
+	for _, change := range []string{"new client", "new device"} {
+		t.Run(change, func(t *testing.T) {
+			fc := &config.FileConfig{Clients: map[string]config.ClientConfig{"user": {Key: "fixture"}}}
+			fc.Listeners.Local.DefaultClient = "user"
+			fc.ApplyDefaults()
+			m, err := NewManager(t.Context(), fc, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			implicit, ok := m.ResolveRequest("placeholder", false)
+			if !ok || implicit == nil {
+				t.Fatal("missing default")
+			}
+			implicit, ok = m.RefreshClient(implicit)
+			if !ok {
+				t.Fatal("failed to refresh implicit client")
+			}
+			explicit, _ := m.ResolveRequest("fixture", false)
+			first := mustAdmit(t, m, implicit, 0)
+			second := mustAdmit(t, m, explicit, 0)
+			defer first.Settle(nil, false)
+			defer second.Settle(nil, false)
+			if change == "new client" {
+				fc.Clients["other"] = config.ClientConfig{Key: "other"}
+			} else {
+				c := fc.Clients["user"]
+				c.DeviceKeys = map[string]string{"tablet": "tablet"}
+				fc.Clients["user"] = c
+			}
+			if err = m.ReloadClients(t.Context(), fc); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := m.RefreshClient(implicit); ok || first.Revalidate("test") == nil {
+				t.Fatal("default client inherited authenticated access")
+			}
+			if _, refusal := m.Admit(implicit, 0); refusal == nil {
+				t.Fatal("stale default admitted")
+			}
+			if _, ok := m.RefreshClient(explicit); !ok || second.Revalidate("test") != nil {
+				t.Fatal("authenticated client was revoked")
+			}
+		})
+	}
+}
+
+func TestAnonymousLeaseCannotSkipNewDefaultPolicy(t *testing.T) {
+	fc := &config.FileConfig{}
+	m, err := NewManager(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := mustAdmit(t, m, nil, 0)
+	defer lease.Settle(nil, false)
+	fc.Clients = map[string]config.ClientConfig{"user": {AllowedModels: &[]string{}}}
+	fc.Listeners.Local.DefaultClient = "user"
+	if err = m.ReloadClients(t.Context(), fc); err != nil {
+		t.Fatal(err)
+	}
+	if lease.Revalidate("test") == nil {
+		t.Fatal("anonymous lease bypassed default policy")
+	}
+	if _, refusal := m.Admit(nil, 0); refusal == nil {
+		t.Fatal("anonymous socket bypassed default policy")
+	}
+	if cl, ok := m.ResolveRequest("", false); !ok || cl == nil || cl.AllowedModels == nil {
+		t.Fatal("default client is not applied")
+	}
+}

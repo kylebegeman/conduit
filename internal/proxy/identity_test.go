@@ -93,3 +93,41 @@ func TestExternalSocketChargesTurnsAndRechecksRotation(t *testing.T) {
 		t.Fatal("revoked socket still active")
 	}
 }
+
+func TestSocketCumulativeUsageAndFailedTurns(t *testing.T) {
+	fc := &config.FileConfig{Upstreams: map[string]config.UpstreamConfig{"local": {URL: "http://localhost"}}, Clients: map[string]config.ClientConfig{"app": {AllowWebSockets: true, Key: "test", TokensPerDay: 4000}}}
+	fc.ApplyDefaults()
+	m, err := policy.NewManager(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := router.New(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := m.Authenticate("test")
+	p := socketPolicy{gateway: &Server{policies: m, router: r}, client: c, upstream: r.Default()}
+	start := func() {
+		t.Helper()
+		if _, _, err := p.prepare([]byte(`{"type":"response.create","model":"test"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start()
+	in, out := int64(80), int64(20)
+	p.observe([]byte(`{"type":"response.in_progress"}`), telemetry.TokenUsage{InputTokens: &in})
+	p.observe([]byte(`{"type":"response.completed"}`), telemetry.TokenUsage{InputTokens: &in, OutputTokens: &out})
+	start()
+	p.observe([]byte(`{"type":"response.done","response":{"status":"failed"}}`), telemetry.TokenUsage{InputTokens: &in, OutputTokens: &out})
+	start()
+	over := int64(1200)
+	p.observe([]byte(`{"type":"response.in_progress"}`), telemetry.TokenUsage{InputTokens: &over})
+	total, failed := p.finish(false)
+	if !failed || *total.InputTokens != 1360 || *total.OutputTokens != 40 {
+		t.Fatalf("unexpected usage %+v, failed=%t", total, failed)
+	}
+	_, _, ledger := m.Snapshot()
+	if got := ledger.Clients["app"]; got.Active != 0 || got.Requests != 3 || got.Tokens != 2300 {
+		t.Fatalf("incorrect charge %+v", got)
+	}
+}

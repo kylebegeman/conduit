@@ -354,52 +354,33 @@ func parseGeminiUsageObject(raw []byte, dst *TokenUsage) bool {
 	if len(raw) == 0 || raw[0] != '{' {
 		return false
 	}
+	var usage geminiUsageShape
 	var parseErr bool
-	var prompt, cand, cached int64
-	var hasPrompt, hasCand, hasCached bool
 	ok, fb := walkJSONObject(raw, func(key, val []byte) {
-		if parseErr {
-			return
-		}
+		var counter **int64
 		switch string(key) {
 		case "promptTokenCount":
-			v, valid, isNull := parseJSONInt64(val)
-			if !valid {
-				parseErr = true
-			} else if !isNull {
-				prompt, hasPrompt = v, true
-			}
+			counter = &usage.PromptTokenCount
 		case "candidatesTokenCount":
-			v, valid, isNull := parseJSONInt64(val)
-			if !valid {
-				parseErr = true
-			} else if !isNull {
-				cand, hasCand = v, true
-			}
+			counter = &usage.CandidatesTokenCount
 		case "cachedContentTokenCount":
-			v, valid, isNull := parseJSONInt64(val)
-			if !valid {
-				parseErr = true
-			} else if !isNull {
-				cached, hasCached = v, true
-			}
+			counter = &usage.CachedContentTokenCount
+		case "totalTokenCount":
+			counter = &usage.TotalTokenCount
+		default:
+			return
+		}
+		v, valid, isNull := parseJSONInt64(val)
+		if !valid {
+			parseErr = true
+		} else if !isNull {
+			*counter = &v
 		}
 	})
 	if fb || !ok || parseErr {
 		return false
 	}
-	if hasPrompt && prompt >= 0 {
-		v := prompt
-		dst.InputTokens = &v
-	}
-	if hasCand && cand >= 0 {
-		v := cand
-		dst.OutputTokens = &v
-	}
-	if hasCached && cached >= 0 {
-		v := cached
-		dst.CacheReadTokens = &v
-	}
+	applyGeminiUsageShape(&usage, dst)
 	return true
 }
 

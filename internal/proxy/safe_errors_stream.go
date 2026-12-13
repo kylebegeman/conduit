@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"io"
 
 	"github.com/kylebegeman/conduit/internal/telemetry"
@@ -15,6 +16,7 @@ const maxSafeEventBytes = 32 << 20
 type safeStreamReader struct {
 	scanner           *bufio.Scanner
 	route             string
+	passthrough       bool
 	offset, lineStart int
 	pending           []byte
 	result            eventResult
@@ -89,7 +91,13 @@ func (r *safeStreamReader) scanEvent(data []byte, atEOF bool) (int, []byte, erro
 }
 
 func (r *safeStreamReader) inspect(data []byte, name string) (eventResult, []byte) {
-	result, replacement := sanitizeEvent(data, r.route, name)
+	var result eventResult
+	var replacement []byte
+	if r.passthrough {
+		result = reportedFailure(data, name)
+	} else {
+		result, replacement = sanitizeEvent(data, r.route, name)
+	}
 	if replacement != nil {
 		data = replacement
 	}
@@ -162,4 +170,27 @@ func frameData(rest []byte) (string, []byte, bool) {
 	}
 
 	return name, data, hasData || unknown || failureType(name)
+}
+
+// External providers own their wire formats. Classify only explicit failures
+// and leave both the payload and the usage counters intact.
+func reportedFailure(data []byte, name string) eventResult {
+	if !failureType(name) {
+		if !bytes.Contains(data, []byte("error")) && !bytes.Contains(data, []byte("fail")) &&
+			!bytes.Contains(data, []byte("incomplete")) && !bytes.Contains(data, []byte("cancel")) {
+			return eventResult{}
+		}
+		var e engineEvent
+		if json.Unmarshal(data, &e) != nil {
+			return eventResult{}
+		}
+		if e.Response == nil {
+			e.Response = &eventOutcome{}
+		}
+		if !e.eventOutcome.failed() && !e.Response.failed() && !e.Body.failed() {
+			return eventResult{}
+		}
+	}
+	result, _ := sanitizeEvent(data, "", name)
+	return result
 }

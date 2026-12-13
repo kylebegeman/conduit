@@ -14,8 +14,11 @@ import (
 // re-added client cannot inherit an open socket from an earlier incarnation.
 type profileVersion struct{ marker byte }
 
-func sameIdentity(prev, current *Client) bool {
+func (snap *clientSnapshot) sameIdentity(prev, current *Client) bool {
 	if current == nil || prev == nil || current.generation != prev.generation {
+		return false
+	}
+	if prev.implicit && (snap.requiresCredential() || snap.defaultClient == nil || snap.defaultClient.Name != prev.Name) {
 		return false
 	}
 	if prev.Device != "" {
@@ -31,12 +34,15 @@ func (m *Manager) RefreshClient(prev *Client) (*Client, bool) {
 	if prev == nil {
 		return nil, false
 	}
-	current, ok := m.CurrentClient(prev.Name)
-	if !ok || !sameIdentity(prev, current) {
+	snap := m.clientSnap.Load()
+	current := snap.byName[prev.Name]
+	if !snap.sameIdentity(prev, current) {
 		return nil, false
 	}
-	current.Device, current.KeyDigest, current.HasKey = prev.Device, prev.KeyDigest, prev.HasKey
-	return current, true
+	bound := *current
+	bound.Device, bound.KeyDigest, bound.HasKey = prev.Device, prev.KeyDigest, prev.HasKey
+	bound.implicit = prev.implicit
+	return &bound, true
 }
 
 func sameProfile(a, b *Client) bool {
@@ -121,7 +127,7 @@ func (m *Manager) ResolveRequest(raw string, required bool) (*Client, bool) {
 }
 
 func (snap *clientSnapshot) requiresCredential() bool {
-	return len(snap.byName) > 1 || (snap.hasAuth && (snap.defaultClient == nil || len(snap.defaultClient.deviceKeys) > 0))
+	return len(snap.byName) > 1 || (len(snap.byName) == 1 && (snap.defaultClient == nil || len(snap.defaultClient.deviceKeys) > 0))
 }
 
 func (m *Manager) RequiresCredential() bool {
@@ -179,4 +185,11 @@ func mergeDeclared(saved *MutablePoliciesFile, base, current MutablePoliciesFile
 		}
 		saved.Clients[name] = pol
 	}
+}
+
+// AllowsAnonymous is distinct from allowing an unkeyed request through a
+// selected default policy. Old anonymous sockets must never skip that policy.
+func (m *Manager) AllowsAnonymous() bool {
+	snap := m.clientSnap.Load()
+	return snap == nil || len(snap.byName) == 0
 }

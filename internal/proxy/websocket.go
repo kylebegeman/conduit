@@ -2,9 +2,7 @@ package proxy
 
 import (
 	"context"
-
 	"errors"
-
 	"net/http"
 	"strings"
 	"sync"
@@ -40,17 +38,14 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 		return
 	}
 
-	for _, up := range s.router.All() {
-		if up.Embedded {
-			s.embeddedSocket(w, r, client, up)
-			return
-		}
+	// With multiple upstreams only the first actual frame can identify the
+	// destination. A guessed model sends the handshake to the wrong server.
+	ups := s.router.All()
+	if len(ups) > 1 || len(ups) == 1 && ups[0].Embedded {
+		s.routedSocket(w, r, client, len(ups) > 1)
+		return
 	}
-	// Pick upstream for OpenAI Responses WebSockets (prefer a gpt-* match if routed, else default).
-	up, err := s.router.Resolve("gpt-responses")
-	if err != nil {
-		up = s.router.Default()
-	}
+	up := s.router.Default()
 	if up == nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error": map[string]any{"message": "No upstream available for Responses WebSocket.", "type": "upstream_unreachable"},
@@ -61,16 +56,17 @@ func (s *Server) handleResponsesWS(w http.ResponseWriter, r *http.Request, clien
 	s.externalSocket(w, r, client, up, nil, nil)
 }
 
-// A mixed configuration needs the first frame before it can resolve a model.
-// External-only configurations retain their original HTTP handshake behavior.
+// A single external upstream retains its original HTTP handshake behavior.
 func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *policy.Client, up *router.Upstream, downConn *websocket.Conn, first []byte) {
 	start := time.Now()
 	clientName, device, threadKey := clientLabel(client), extractDevice(r, client), extractThreadKey(r, client)
 	turns := &socketPolicy{gateway: s, client: client, upstream: up}
-	defer turns.finish(telemetry.TokenUsage{}, false)
 	wsURL := up.WebSocketURL("/responses")
 	upHdr := make(http.Header)
 	for _, h := range []string{"OpenAI-Beta", "Originator", "X-Conduit-Session", "Session_id", "Conversation_id", "User-Agent"} {
+		if client != nil && !client.Interactive && (h == "Session_id" || h == "Conversation_id") {
+			continue
+		}
 		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
 			upHdr.Set(h, v)
 		}
@@ -133,7 +129,7 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 			return
 		}
 		defer func() { _ = downConn.CloseNow() }()
-		downConn.SetReadLimit(wsMaxMessageBytes)
+		downConn.SetReadLimit(s.socketReadLimit(client))
 	}
 
 	ctx, cancel := context.WithCancel(r.Context())
@@ -168,7 +164,6 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 		idleMu.Unlock()
 	}
 
-	var usage telemetry.TokenUsage
 	var usageMu sync.Mutex
 	var wsModel, wsRequestedTier, wsObservedTier string
 	var wsRecordedTier bool
@@ -236,7 +231,6 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 			turns.observe(msg, frameUsage)
 			var flushModel, flushReq, flushObs string
 			usageMu.Lock()
-			usage.Add(frameUsage)
 			if obsTier != "" {
 				wsObservedTier = obsTier
 				if wsModel != "" {
@@ -281,7 +275,10 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 
 	usageMu.Lock()
 
-	uCopy := usage
+	uCopy, failed := turns.finish(false)
+	if status == "success" && failed {
+		status, reason = "failed", "upstream"
+	}
 	lastModel := wsModel
 	unflushedModel, unflushedReq, unflushedObs := "", "", ""
 	if !wsRecordedTier && wsModel != "" && (wsRequestedTier != "" || wsObservedTier != "") {

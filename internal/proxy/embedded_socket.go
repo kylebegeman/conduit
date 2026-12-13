@@ -31,7 +31,15 @@ type conversation struct {
 	incoming       chan []byte
 }
 
-func (s *Server) embeddedSocket(w http.ResponseWriter, r *http.Request, client *policy.Client, up *router.Upstream) {
+func (s *Server) socketReadLimit(client *policy.Client) int64 {
+	limit := min(wsMaxMessageBytes, s.maxBodyBytes)
+	if client != nil && client.MaxBodyBytes > 0 {
+		limit = min(limit, client.MaxBodyBytes)
+	}
+	return limit
+}
+
+func (s *Server) routedSocket(w http.ResponseWriter, r *http.Request, client *policy.Client, multiple bool) {
 	if s.policies == nil || s.policies.IsDraining() {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
@@ -42,13 +50,10 @@ func (s *Server) embeddedSocket(w http.ResponseWriter, r *http.Request, client *
 		return
 	}
 	defer ws.CloseNow()
-	limit := min(wsMaxMessageBytes, s.maxBodyBytes)
-	if client != nil && client.MaxBodyBytes > 0 {
-		limit = min(limit, client.MaxBodyBytes)
-	}
-	ws.SetReadLimit(limit)
+	ws.SetReadLimit(s.socketReadLimit(client))
 	var first []byte
-	if len(s.router.All()) > 1 {
+	up := s.router.Default()
+	if multiple {
 		read, cancel := context.WithTimeout(r.Context(), s.fc.Timeouts.StreamIdle.Duration)
 		typ, b, err := ws.Read(read)
 		cancel()
@@ -64,7 +69,7 @@ func (s *Server) embeddedSocket(w http.ResponseWriter, r *http.Request, client *
 			s.externalSocket(w, r, client, resolved, ws, b)
 			return
 		}
-		first = b
+		up, first = resolved, b
 	}
 	c := &conversation{gateway: s, request: r, client: client, up: up, local: ws, incoming: make(chan []byte)}
 	defer c.closeNative()
@@ -185,7 +190,7 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	if refusal != nil {
 		return refuse(refusal.HTTPStatus, refusal.Type, refusal.Reason)
 	}
-	turn.Check = func() bool { return lease.Revalidate(model) == nil }
+	turn.Check = s.dispatchCheck(lease, model, c.up)
 	c.session.Set(turn)
 	defer c.session.Set(nil)
 	ctx, cancel := context.WithCancel(engine.WithSession(ctx, &c.session))
@@ -248,14 +253,17 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			return false
 		case next := <-c.incoming:
 			var interrupt struct {
-				Type string
-				ID   string `json:"response_id"`
+				Type string `json:"type"`
+				ID   string `json:"response_id,omitempty"`
 			}
 			if json.Unmarshal(next, &interrupt) != nil || interrupt.Type != "response.interrupt" || (interrupt.ID != "" && interrupt.ID != activeID) {
 				return c.fail(ctx, 409, "turn_in_progress")
 			}
 			if !useHTTP {
-				if c.native.Write(ctx, websocket.MessageText, next) != nil {
+				// Forward only the control fields we validated. The SDK and Go
+				// may disagree about duplicate keys on the original frame.
+				control, _ := json.Marshal(interrupt)
+				if c.native.Write(ctx, websocket.MessageText, control) != nil {
 					return false
 				}
 				continue

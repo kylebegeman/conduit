@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"regexp"
@@ -274,12 +275,18 @@ var (
 func extractClientToken(r *http.Request, isGemini bool) (token string, conflict bool) {
 	var bearer string
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(r.Header.Values("Authorization")) > 1 {
+		return "", true
+	}
 	if len(auth) >= 7 && strings.EqualFold(auth[:7], "bearer ") {
 		bearer = strings.TrimSpace(auth[7:])
 	}
 	altHeader := "X-Api-Key"
 	if isGemini {
 		altHeader = "X-Goog-Api-Key"
+	}
+	if len(r.Header.Values(altHeader)) > 1 {
+		return "", true
 	}
 	altKey := strings.TrimSpace(r.Header.Get(altHeader))
 	if bearer != "" && altKey != "" && bearer != altKey {
@@ -404,6 +411,9 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, client *po
 	if client != nil && client.AllowedModels != nil {
 		list := make([]modelEntry, 0, len(*client.AllowedModels))
 		for _, id := range *client.AllowedModels {
+			if _, refusal := client.ValidateModel(id); refusal != nil {
+				continue
+			}
 			list = append(list, modelEntry{ID: id, Object: "model", OwnedBy: ownerFromModelID(id)})
 		}
 		sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
@@ -548,7 +558,12 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request, client *po
 			return
 		}
 	}
-	s.dispatchHTTP(w, r, client, "gemini", modelID, r.URL.RequestURI(), true)
+	// Never forward credentials or other caller query parameters upstream.
+	target := r.URL.Path
+	if r.URL.Query().Get("alt") == "sse" {
+		target += "?alt=sse"
+	}
+	s.dispatchHTTP(w, r, client, "gemini", modelID, target, true)
 }
 
 func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, client *policy.Client, routeName, upstreamSuffix string) {
@@ -626,6 +641,22 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		return
 	}
 
+	if rootRelative && client != nil {
+		forwarded, _ := client.ValidateModel(modelKey)
+		// External Gemini paths cannot express a provider prefix.
+		if forwarded != modelKey && !up.Embedded {
+			s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, 403, "policy")
+			writeJSON(w, 403, map[string]any{"error": map[string]any{"type": "policy_denied", "message": "The required provider pin cannot be applied to this Gemini route."}})
+			return
+		}
+		forwardBody, err = geminiBody(bodyBytes, client.MaxOutputTokens, strings.HasSuffix(r.URL.Path, ":countTokens"))
+		if err != nil {
+			s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, 400, "policy")
+			writeJSON(w, 400, map[string]any{"error": map[string]any{"type": "invalid_request_error", "message": "Invalid Gemini request or conflicting generation settings."}})
+			return
+		}
+	}
+
 	var turn *engine.Turn
 	if up.Embedded {
 		forwardBody, turn, err = embeddedRequest(forwardBody, modelKey, routeName, client)
@@ -694,8 +725,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	defer upCancel()
 
 	if turn != nil {
-		bound := lease
-		turn.Check = func() bool { return bound != nil && bound.Revalidate(modelKey) == nil }
+		turn.Check = s.dispatchCheck(lease, modelKey, up)
 		session := &engine.Session{}
 		session.Set(turn)
 		defer session.Set(nil)
@@ -714,6 +744,11 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 			writeJSON(w, refusal.HTTPStatus, map[string]any{"error": map[string]any{"type": refusal.Type, "message": refusal.Message}})
 			return
 		}
+	}
+	if current, err := s.router.Resolve(modelKey); err != nil || current != up {
+		s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, 503, "maintenance")
+		writeJSON(w, 503, map[string]any{"error": map[string]any{"type": "route_changed", "message": "The model route changed. Retry the request."}})
+		return
 	}
 	s.applyUpstreamHeaders(upReq, r, up, client, true, rootRelative)
 
@@ -784,19 +819,15 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	} else {
 		w.WriteHeader(resp.StatusCode)
 		if isSSE {
-			var src io.Reader = resp.Body
-			if up.Embedded {
-				src = safeEventStream(src, routeName)
-			}
+			src := safeEventStream(resp.Body, routeName)
+			src.passthrough = !up.Embedded
 			upstreamAborted, clientClosed = streamBodyWithUsage(w, src, &usage, &observedTier, streamIdle, upCancel)
-			if filtered, ok := src.(*safeStreamReader); ok {
-				outcome = filtered.result
-				if outcome.status == 0 && !outcome.complete && !clientClosed {
-					upstreamAborted = true
-				}
+			outcome = src.result
+			if up.Embedded && outcome.status == 0 && !outcome.complete && !clientClosed {
+				upstreamAborted = true
 			}
 		} else {
-			upstreamAborted, clientClosed = copyJSONWithUsage(w, resp.Body, &usage, &observedTier, streamIdle, upCancel)
+			upstreamAborted, clientClosed = copyJSONWithUsage(w, resp.Body, &usage, &observedTier, streamIdle, upCancel, &outcome)
 		}
 	}
 	rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
@@ -843,6 +874,18 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 
 	if upstreamAborted {
 		panic(http.ErrAbortHandler)
+	}
+}
+
+// Check the live route as well as the lease. A config reload can move a
+// model without changing its client's profile during a refresh or retry.
+func (s *Server) dispatchCheck(lease *policy.Lease, model string, original *router.Upstream) func() bool {
+	return func() bool {
+		if lease == nil || lease.Revalidate(model) != nil {
+			return false
+		}
+		current, err := s.router.Resolve(model)
+		return err == nil && current == original
 	}
 }
 
@@ -902,10 +945,7 @@ func estimateTokenReserve(client *policy.Client, bodyBytes int) int64 {
 	if estOut <= 0 {
 		estOut = 4096
 	}
-	reserve := estIn + estOut
-	if reserve > 100_000 {
-		reserve = 100_000
-	}
+	reserve := min(estIn+min(estOut, 100_000), 100_000)
 	// Never let the conservative pre-attempt hold exceed a small client's daily budget
 	// so clients configured with modest budgets (< 100k tokens/day) can still execute.
 	budgetCap := max(int64(1), client.TokensPerDay/4)
@@ -992,10 +1032,10 @@ func (ir *idleResetReader) Read(p []byte) (int, error) {
 }
 
 func readBoundedBody(r io.Reader, contentLength, maxBody int64) ([]byte, error) {
-	limit := maxBody + 1
+	limit := min(maxBody, int64(math.MaxInt64-1)) + 1
 	initCap := int64(512)
 	if contentLength > 0 {
-		initCap = contentLength + 1
+		initCap = min(contentLength, 256<<10) + 1
 		if initCap > limit {
 			initCap = limit
 		}
@@ -1107,6 +1147,9 @@ func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.
 			longLine = append(longLine[:0], frag...)
 			for err == bufio.ErrBufferFull {
 				frag, err = reader.ReadSlice('\n')
+				if len(frag) > maxSafeEventBytes-len(longLine) {
+					return true, false
+				}
 				longLine = append(longLine, frag...)
 			}
 			line = longLine
@@ -1140,7 +1183,7 @@ func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.
 	}
 }
 
-func copyJSONWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage, observedTier *string, idleTimeout time.Duration, cancel context.CancelFunc) (upstreamAborted, clientClosed bool) {
+func copyJSONWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.TokenUsage, observedTier *string, idleTimeout time.Duration, cancel context.CancelFunc, outcome *eventResult) (upstreamAborted, clientClosed bool) {
 	var timer *time.Timer
 	if idleTimeout > 0 && cancel != nil {
 		timer = time.AfterFunc(idleTimeout, cancel)
@@ -1189,6 +1232,9 @@ func copyJSONWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.To
 				return true, false
 			}
 			if !overflowed && sniff.Len() > 0 {
+				if outcome != nil {
+					*outcome = reportedFailure(sniff.Bytes(), "")
+				}
 				wantTier := observedTier != nil && *observedTier == ""
 				if t := telemetry.ExtractUsageAndServiceTier(sniff.Bytes(), usage, wantTier); t != "" && wantTier {
 					*observedTier = t

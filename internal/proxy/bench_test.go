@@ -113,7 +113,7 @@ func BenchmarkCopyJSONWithUsage(b *testing.B) {
 		reader.Reset(payload)
 		var usage telemetry.TokenUsage
 		var tier string
-		upAborted, clientClosed := copyJSONWithUsage(w, &reader, &usage, &tier, 15*time.Minute, cancel)
+		upAborted, clientClosed := copyJSONWithUsage(w, &reader, &usage, &tier, 15*time.Minute, cancel, nil)
 		if upAborted || clientClosed || usage.InputTokens == nil || *usage.InputTokens != 8192 || tier != "priority" {
 			b.Fatalf("unexpected result: up=%v cl=%v usage=%+v tier=%q", upAborted, clientClosed, usage, tier)
 		}

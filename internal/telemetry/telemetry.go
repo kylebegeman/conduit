@@ -128,7 +128,7 @@ func (u *TokenUsage) Add(other TokenUsage) {
 			*dst = &v
 			return
 		}
-		v := **dst + *src
+		v := **dst + min(*src, math.MaxInt64-**dst)
 		*dst = &v
 	}
 	addPtr(&u.InputTokens, other.InputTokens)
@@ -557,6 +557,7 @@ func ExtractUsageFromJSON(raw []byte, dst *TokenUsage) {
 }
 
 type geminiUsageShape struct {
+	TotalTokenCount         *int64 `json:"totalTokenCount"`
 	PromptTokenCount        *int64 `json:"promptTokenCount"`
 	CandidatesTokenCount    *int64 `json:"candidatesTokenCount"`
 	CachedContentTokenCount *int64 `json:"cachedContentTokenCount"`
@@ -573,6 +574,13 @@ func applyGeminiUsageShape(u *geminiUsageShape, dst *TokenUsage) {
 	if u.CandidatesTokenCount != nil && *u.CandidatesTokenCount >= 0 {
 		v := *u.CandidatesTokenCount
 		dst.OutputTokens = &v
+	}
+	// Total includes billed reasoning tokens omitted from candidates.
+	if u.TotalTokenCount != nil && u.PromptTokenCount != nil && *u.PromptTokenCount >= 0 && *u.TotalTokenCount >= *u.PromptTokenCount {
+		output := *u.TotalTokenCount - *u.PromptTokenCount
+		if u.CandidatesTokenCount == nil || output > *u.CandidatesTokenCount {
+			dst.OutputTokens = &output
+		}
 	}
 	if u.CachedContentTokenCount != nil && *u.CachedContentTokenCount >= 0 {
 		v := *u.CachedContentTokenCount

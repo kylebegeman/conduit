@@ -45,7 +45,7 @@ func eventValue(raw json.RawMessage) string {
 func failureType(name string) bool {
 	name = strings.ToLower(strings.TrimSpace(name))
 	switch name {
-	case "error", "failed", "incomplete", "response.failed", "response.incomplete", "response.error", "model_cooldown", "rate_limit_exceeded":
+	case "error", "failed", "incomplete", "response.failed", "response.incomplete", "response.error", "response.canceled", "response.cancelled", "model_cooldown", "rate_limit_exceeded":
 		return true
 	}
 	return strings.HasSuffix(name, "_error")

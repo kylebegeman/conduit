@@ -11,9 +11,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/engine"
 	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/pool"
+	"github.com/kylebegeman/conduit/internal/router"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -36,7 +38,7 @@ func (f *fileProvider) Execute(_ context.Context, a *auth.Auth, _ executor.Reque
 
 // Use actual SDK metadata and catalogs with fake usage and inference. No
 // credential from the temporary account store ever goes to a real endpoint.
-func checkFileAccount(t *testing.T, e *engine.Engine, front string, account pool.Credential, catalog []string, pm *policy.Manager, traffic *telemetry.Store) {
+func checkFileAccount(t *testing.T, e *engine.Engine, front string, account pool.Credential, catalog []string, pm *policy.Manager, traffic *telemetry.Store, rt *router.Router, rules []config.RouteRule) {
 	t.Helper()
 	mgmt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -75,21 +77,30 @@ func checkFileAccount(t *testing.T, e *engine.Engine, front string, account pool
 	t.Run("revalidate", func(t *testing.T) {
 		defer pm.SetDraining(false)
 		_, _, before := pm.Snapshot()
-		for _, revoke := range []bool{false, true} {
+		defer rt.ReplaceRoutes(rules)
+		for _, change := range []string{"none", "reroute", "drain"} {
+			revoke := change != "none"
 			want, attempts := 200, 2
 			if revoke {
 				want, attempts = 403, 1
 			}
 			var refreshed atomic.Bool
-			e.UseRefreshFixture(t, account.Name, func() { refreshed.Store(true); pm.SetDraining(revoke) })
+			e.UseRefreshFixture(t, account.Name, func() {
+				refreshed.Store(true)
+				if change == "reroute" {
+					rt.ReplaceRoutes([]config.RouteRule{{Match: []string{"*"}, Upstream: "local"}})
+				}
+				pm.SetDraining(change == "drain")
+			})
 			data := request(t, front, "/v1/chat/completions", callerKey, fmt.Sprintf(`{"model":%q,"messages":[]}`, model), want)
+			rt.ReplaceRoutes(rules)
 			r := traffic.Records()[0]
 			if !refreshed.Load() || bytes.Contains(data, []byte("unauthorized detail")) || r.Attempts != attempts || r.Failovers != 0 || len(r.RouteAttempts) != attempts || r.RouteAttempts[0].HTTPStatus != 401 || r.RouteAttempts[0].Reason != "authentication" || (r.Status == "success") == revoke {
 				t.Fatalf("unexpected refresh outcome: %+v", r)
 			}
 		}
 		_, _, after := pm.Snapshot()
-		if after.Clients["caller"].Requests-before.Clients["caller"].Requests != 2 || pm.ActiveRequests() != 0 {
+		if after.Clients["caller"].Requests-before.Clients["caller"].Requests != 3 || pm.ActiveRequests() != 0 {
 			t.Fatal("refresh did not settle once per request")
 		}
 	})

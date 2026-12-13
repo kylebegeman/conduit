@@ -46,6 +46,7 @@ type Client struct {
 	Device               string
 	deviceKeys           map[string][32]byte
 	generation           *profileVersion
+	implicit             bool // resolved through loopback default without a matching key
 	Name                 string
 	KeyDigest            [32]byte
 	HasKey               bool
@@ -1014,8 +1015,10 @@ func (m *Manager) publishClientSnapshotLocked() {
 		}
 	}
 	var def *Client
-	if m.defaultClient != "" {
-		def = m.clients[m.defaultClient]
+	if c := m.clients[m.defaultClient]; c != nil && m.defaultClient != "" {
+		fallback := *c
+		fallback.implicit = true
+		def = &fallback
 	}
 	m.clientSnap.Store(&clientSnapshot{
 		byName:        maps.Clone(m.clients),

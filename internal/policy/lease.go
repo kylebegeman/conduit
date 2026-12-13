@@ -131,7 +131,7 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 		return nil, refusal
 	}
 
-	if client == nil && m.RequiresCredential() {
+	if client == nil && !m.AllowsAnonymous() {
 		return nil, clientUnavailable()
 	}
 	l := &Lease{&leaseState{
@@ -143,7 +143,7 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 		l.maxOutputTokens = client.MaxOutputTokens
 		l.preserve = client.Credits == "preserve"
 		client = m.clients[l.clientName]
-		if !sameIdentity(l.identity, client) {
+		if !m.clientSnap.Load().sameIdentity(l.identity, client) {
 			return nil, clientUnavailable()
 		}
 		l.interactive = client.Interactive
@@ -200,13 +200,13 @@ func (l *Lease) Revalidate(model string) *RefusalError {
 			Message:    "This request no longer has a valid reservation.",
 		}
 	}
-	if l.anonymous && m.RequiresCredential() {
+	if l.anonymous && !m.AllowsAnonymous() {
 		return clientUnavailable()
 	}
 	var client *Client
 	if !l.anonymous {
 		client = m.clients[l.clientName]
-		if !sameIdentity(l.identity, client) {
+		if !m.clientSnap.Load().sameIdentity(l.identity, client) {
 			return clientUnavailable()
 		}
 		if _, refusal := client.ValidateModel(model); refusal != nil {

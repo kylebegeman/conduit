@@ -59,24 +59,8 @@ func embeddedRequest(body []byte, model, route string, client *policy.Client) ([
 			return nil, nil, errEmbeddedPolicy
 		}
 		fields["model"], _ = json.Marshal(model)
-	} else {
-		if _, ok := fields["model"]; ok {
-			return nil, nil, errEmbeddedPolicy
-		}
-		if client != nil && client.MaxOutputTokens > 0 {
-			var gen map[string]json.RawMessage
-			if raw, ok := fields["generationConfig"]; ok && json.Unmarshal(raw, &gen) != nil {
-				return nil, nil, errEmbeddedPolicy
-			}
-			if gen == nil {
-				gen = make(map[string]json.RawMessage)
-			}
-			var limit int
-			if json.Unmarshal(gen["maxOutputTokens"], &limit) != nil || limit <= 0 || limit > client.MaxOutputTokens {
-				gen["maxOutputTokens"], _ = json.Marshal(client.MaxOutputTokens)
-			}
-			fields["generationConfig"], _ = json.Marshal(gen)
-		}
+	} else if _, ok := fields["model"]; ok {
+		return nil, nil, errEmbeddedPolicy
 	}
 	if raw, ok := fields["service_tier"]; ok {
 		var v string

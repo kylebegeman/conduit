@@ -14,18 +14,20 @@ import (
 // appends independently and release capacity on a terminal event, even if the
 // caller keeps the connection open. Only the downstream reader writes model.
 type socketPolicy struct {
-	gateway  *Server
-	client   *policy.Client
-	upstream *router.Upstream
-	model    string
-	mu       sync.Mutex
-	lease    *policy.Lease
+	gateway        *Server
+	client         *policy.Client
+	upstream       *router.Upstream
+	model          string
+	mu             sync.Mutex
+	lease          *policy.Lease
+	active, failed bool
+	usage, total   telemetry.TokenUsage
 }
 
 func (p *socketPolicy) prepare(frame []byte) ([]byte, string, error) {
 	s := p.gateway
 	c := p.client
-	if c == nil && s.policies != nil && s.policies.RequiresCredential() {
+	if c == nil && s.policies != nil && !s.policies.AllowsAnonymous() {
 		return nil, "", errWSPolicyViolation
 	}
 	if c != nil && s.policies != nil {
@@ -74,6 +76,11 @@ func (p *socketPolicy) prepare(frame []byte) ([]byte, string, error) {
 	if up, err := s.router.Resolve(model); err != nil || up != p.upstream {
 		return nil, "", errWSPolicyViolation
 	}
+	if s.cooldowns != nil {
+		if active, _, _, _ := s.cooldowns.Active(model); active {
+			return nil, "", errWSPolicyViolation
+		}
+	}
 	if c != nil {
 		var obj map[string]json.RawMessage
 		if json.Unmarshal(frame, &obj) != nil {
@@ -98,7 +105,7 @@ func (p *socketPolicy) prepare(frame []byte) ([]byte, string, error) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.lease != nil {
+	if p.active {
 		return nil, "", errWSPolicyViolation
 	}
 	if s.policies != nil {
@@ -106,36 +113,67 @@ func (p *socketPolicy) prepare(frame []byte) ([]byte, string, error) {
 		if refusal != nil {
 			return nil, "", errWSPolicyViolation
 		}
-		if l.Revalidate(model) != nil {
+		if !s.dispatchCheck(l, model, p.upstream)() {
 			l.Settle(nil, false)
 			return nil, "", errWSPolicyViolation
 		}
 		p.lease = l
 	}
-	p.model = model
+	p.model, p.active = model, true
 	return frame, model, nil
 }
 
+// Responses usage is cumulative within a turn. Keep one value per counter,
+// including partial usage on disconnect, and add it to the session just once.
 func (p *socketPolicy) observe(msg []byte, usage telemetry.TokenUsage) {
 	var event struct {
-		Type string `json:"type"`
+		eventOutcome
+		Response eventOutcome
 	}
 	if json.Unmarshal(msg, &event) != nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.active {
+		return
+	}
+	if usage.InputTokens != nil {
+		p.usage.InputTokens = usage.InputTokens
+	}
+	if usage.OutputTokens != nil {
+		p.usage.OutputTokens = usage.OutputTokens
+	}
+	if usage.CacheReadTokens != nil {
+		p.usage.CacheReadTokens = usage.CacheReadTokens
+	}
+	if usage.CacheWriteTokens != nil {
+		p.usage.CacheWriteTokens = usage.CacheWriteTokens
+	}
 	switch event.Type {
 	case "response.completed", "response.done":
-		p.finish(usage, true)
-	case "response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error":
-		p.finish(usage, false)
+		p.finishLocked(!event.eventOutcome.failed() && !event.Response.failed() &&
+			(event.Response.Status == nil || eventValue(event.Response.Status) == "completed"))
+	case "response.failed", "response.error", "response.incomplete", "response.cancelled", "response.canceled", "error":
+		p.finishLocked(false)
 	}
 }
 
-func (p *socketPolicy) finish(usage telemetry.TokenUsage, success bool) {
+func (p *socketPolicy) finish(success bool) (telemetry.TokenUsage, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.lease != nil {
-		settleUsage(p.lease, usage, success)
-		p.lease = nil
+	p.finishLocked(success)
+	return p.total, p.failed
+}
+
+func (p *socketPolicy) finishLocked(success bool) {
+	if !p.active {
+		return
 	}
+	p.failed = p.failed || !success
+	p.total.Add(p.usage)
+	if p.lease != nil {
+		settleUsage(p.lease, p.usage, success)
+	}
+	p.active, p.lease, p.usage = false, nil, telemetry.TokenUsage{}
 }

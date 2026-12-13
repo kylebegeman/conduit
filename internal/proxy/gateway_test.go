@@ -61,7 +61,7 @@ func TestMultiClientWebSocketClaudeGeminiAndTelemetry(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	appModels := []string{"gpt-6.2-sol", "gemini-4-neon-xhigh"}
+	appModels := []string{"gpt-6.2-sol", "gemini-4-neon-xhigh", "claude-forbidden"}
 	fc := &config.FileConfig{
 		Version:  1,
 		StateDir: t.TempDir(),
@@ -151,7 +151,7 @@ func TestMultiClientWebSocketClaudeGeminiAndTelemetry(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if !strings.Contains(string(body), "gpt-6.2-sol") || !strings.Contains(string(body), "gemini-4-neon-xhigh") {
+	if !strings.Contains(string(body), "gpt-6.2-sol") || !strings.Contains(string(body), "gemini-4-neon-xhigh") || strings.Contains(string(body), "claude-forbidden") {
 		t.Fatalf("unexpected app models: %s", body)
 	}
 
@@ -579,5 +579,130 @@ func TestWebSocketMultiTurnUsageAccumulationAndPolicyEnforcement(t *testing.T) {
 	}
 	if !sawSuccess || !sawRefused {
 		t.Fatalf("expected both success and refused WS telemetry records, got %+v", recs)
+	}
+}
+
+func TestExternalSocketSelectsRouteFromFirstFrame(t *testing.T) {
+	wrong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("contacted fallback before routing first frame")
+		w.WriteHeader(400)
+	}))
+	defer wrong.Close()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Session_id") != "" || r.Header.Get("Conversation_id") != "" {
+			t.Error("passed session headers for a noninteractive client")
+		}
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.CloseNow()
+		_, msg, err := c.Read(r.Context())
+		if err != nil || !strings.Contains(string(msg), "local-test") {
+			t.Errorf("first frame %s, %v", msg, err)
+			return
+		}
+		_ = c.Write(r.Context(), websocket.MessageText, []byte(`{"type":"response.completed"}`))
+		_ = c.Close(websocket.StatusNormalClosure, "done")
+	}))
+	defer target.Close()
+	fc := &config.FileConfig{StateDir: t.TempDir(), Upstreams: map[string]config.UpstreamConfig{
+		"default": {URL: wrong.URL}, "local": {URL: target.URL},
+	}, Routes: []config.RouteRule{{Match: []string{"local-*"}, Upstream: "local"}, {Match: []string{"*"}, Upstream: "default"}},
+		Clients: map[string]config.ClientConfig{"app": {Key: "fixture", AllowThreadHeader: true, AllowWebSockets: true}}}
+	fc.ApplyDefaults()
+	rt, err := router.New(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm, err := policy.NewManager(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewGateway(GatewayOptions{Config: fc, Router: rt, Policies: pm, RequireAuth: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := httptest.NewServer(srv)
+	defer gw.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(gw.URL, "http")+"/v1/responses", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer fixture"}, "Session_id": {"session"}, "Conversation_id": {"conversation"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	if err = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"response.create","model":"local-test"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, msg, err := conn.Read(ctx); err != nil || !strings.Contains(string(msg), "response.completed") {
+		t.Fatalf("%s, %v", msg, err)
+	}
+}
+
+func TestGeminiPolicyAndStreamSettlement(t *testing.T) {
+	const failed = "event: error\r\ndata: {\"error\":{\"code\":400},\r\ndata: \"usageMetadata\":{\"promptTokenCount\":2,\"candidatesTokenCount\":3,\"totalTokenCount\":12}}\r\n\r\n"
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		if strings.HasSuffix(r.URL.Path, ":countTokens") {
+			if string(data) != "{}" || r.URL.RawQuery != "" {
+				t.Errorf("count request %s %s", r.URL, data)
+			}
+			_, _ = io.WriteString(w, `{"totalTokens":1}`)
+			return
+		}
+		if r.URL.RawQuery != "alt=sse" || string(data) != `{"generationConfig":{"maxOutputTokens":5,"temperature":0.4}}` {
+			t.Errorf("unexpected request %s %s", r.URL, data)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, failed)
+	}))
+	defer up.Close()
+	fc := &config.FileConfig{StateDir: t.TempDir(), Upstreams: map[string]config.UpstreamConfig{"default": {URL: up.URL}}, Clients: map[string]config.ClientConfig{"app": {Key: "fixture", TokensPerDay: 4000, MaxOutputTokens: 5}}}
+	fc.ApplyDefaults()
+	rt, err := router.New(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm, err := policy.NewManager(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tel := telemetry.NewStore(fc.StateDir)
+	srv, err := NewGateway(GatewayOptions{Config: fc, Router: rt, Policies: pm, Telemetry: tel, RequireAuth: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(action, body string, duplicate bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/v1beta/models/gemini-local:"+action, strings.NewReader(body))
+		req.Header.Set("X-Goog-Api-Key", "fixture")
+		if duplicate {
+			req.Header.Add("X-Goog-Api-Key", "fixture")
+		}
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		return w
+	}
+	const body = `{"generation_config":{"max_output_tokens":999,"temperature":0.4}}`
+	w := post("streamGenerateContent?alt=sse&key=discard", body, false)
+	if w.Code != 200 || w.Body.String() != failed {
+		t.Fatalf("changed SSE %d %s", w.Code, w.Body)
+	}
+	rec := tel.Records()[0]
+	_, _, ledger := pm.Snapshot()
+	if rec.Status != "failed" || rec.OutputTokens == nil || *rec.OutputTokens != 10 || ledger.Clients["app"].Tokens != estimateTokenReserve(&policy.Client{TokensPerDay: 4000, MaxOutputTokens: 5}, len(`{"generationConfig":{"maxOutputTokens":5,"temperature":0.4}}`)) {
+		t.Fatalf("incorrect failure settlement %+v %+v", rec, ledger)
+	}
+	if w = post("countTokens?key=discard", "{}", false); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	for _, bad := range []string{`{"generationConfig":{},"generation_config":{}}`, `{"generationConfig":{"maxOutputTokens":2,"max_output_tokens":900}}`, `{"model":"other"}`} {
+		if w = post("generateContent", bad, false); w.Code != 400 {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+	if w = post("generateContent", body, true); w.Code != 401 {
+		t.Fatal("accepted duplicate credentials")
 	}
 }
