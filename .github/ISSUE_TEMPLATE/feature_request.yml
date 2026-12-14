@@ -1,0 +1,26 @@
+name: Feature request
+description: Propose an improvement to Conduit.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This proposal is public. Use fictional examples and leave out private data.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Who runs into this problem and how do you handle it today?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a good outcome look like?
+      description: Describe the smallest useful change and how you would verify it.
+    validations:
+      required: true
+  - type: textarea
+    id: tradeoffs
+    attributes:
+      label: Alternatives and tradeoffs
+      description: Mention any compatibility, billing or privacy concerns.

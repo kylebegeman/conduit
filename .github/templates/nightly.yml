@@ -1,0 +1,18 @@
+# Inactive here. See docs/releases.md before moving this file into workflows/.
+name: Nightly
+
+on:
+  workflow_dispatch:
+  # Future opt-in only, after a successful manual trial on main.
+  # schedule:
+  #   - cron: "17 4 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  archives:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+    with:
+      channel: nightly

@@ -1,0 +1,30 @@
+name: Bug report
+description: Report a reproducible problem with Conduit.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Use synthetic data only. Omit logs, credentials, callback URLs, account details, prompts, replies and real configuration.
+        For a possible vulnerability or data leak, follow [SECURITY.md](https://github.com/kylebegeman/conduit/blob/main/SECURITY.md).
+  - type: input
+    id: environment
+    attributes:
+      label: Version and platform
+      description: Include the output of `conduit version`, OS, architecture and installation method.
+      placeholder: conduit 0.3.1-beta, macOS arm64, built from main
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Use demo mode or a local fake upstream where possible.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+      description: Describe what you expected and what happened. Include a sanitized error code if available.
+    validations:
+      required: true

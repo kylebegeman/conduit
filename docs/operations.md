@@ -294,7 +294,8 @@ Follow the [offline migration guide](migration.md) and [upgrade and rollback gui
 For local source verification, use Node 24, the Go toolchain in `go.mod` and a Chromium installation for Playwright. The browser test starts its own isolated demo and uses temporary UI overrides.
 
 ```sh
-npm --prefix web ci
+node --test scripts/version.test.mjs
+npm --prefix web ci --ignore-scripts
 npm --prefix web test
 npm --prefix web run build
 go mod verify
@@ -304,6 +305,7 @@ CGO_ENABLED=0 go test -count=1 ./...
 mkdir -p bin
 CGO_ENABLED=0 go build -trimpath -o bin/conduit-check ./cmd/conduit
 export CONDUIT_TEST_BINARY="$PWD/bin/conduit-check"
+test "$("$CONDUIT_TEST_BINARY" version)" = "conduit $(node scripts/version.mjs source)"
 go test -count=1 -run '^TestGatewayRuntime$' ./cmd/conduit
 ./web/node_modules/.bin/playwright install chromium
 npm --prefix web run test:browser

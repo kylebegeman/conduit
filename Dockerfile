@@ -6,14 +6,16 @@ COPY web ./
 RUN npm run build
 
 FROM golang:1.26.12-alpine AS builder
-ARG VERSION=0.3.1
+ARG VERSION
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 COPY --from=web-builder /src/internal/ui/dist ./internal/ui/dist
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X github.com/kylebegeman/conduit/internal/proxy.Version=${VERSION#v}" -o /out/conduit ./cmd/conduit
+RUN flags="-s -w" && \
+    if [ -n "$VERSION" ]; then flags="$flags -X github.com/kylebegeman/conduit/internal/proxy.Version=${VERSION#v}"; fi && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="$flags" -o /out/conduit ./cmd/conduit
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /out/conduit /conduit

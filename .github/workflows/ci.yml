@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+    inputs:
+      channel:
+        description: Build stable or nightly archives after verification
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -20,6 +26,12 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Check version rules
+        env:
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          node --test scripts/version.test.mjs
+          node scripts/version.mjs "${CHANNEL:-source}"
       - name: Build minimalist dashboard
         run: |
           npm --prefix web ci --ignore-scripts
@@ -33,7 +45,9 @@ jobs:
       - name: Test
         run: go test -race -count=1 ./...
       - name: Build static binary
-        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/conduit ./cmd/conduit
+        run: |
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/conduit ./cmd/conduit
+          test "$(/tmp/conduit version)" = "conduit $(node scripts/version.mjs source)"
 
       - name: Test compiled CLI and dashboard
         env:
@@ -42,3 +56,17 @@ jobs:
           go test -count=1 -run '^TestGatewayRuntime$' ./cmd/conduit
           ./web/node_modules/.bin/playwright install --with-deps chromium
           npm --prefix web run test:browser
+      - name: Package verified binaries
+        if: inputs.channel != ''
+        env:
+          CHANNEL: ${{ inputs.channel }}
+        run: scripts/package.sh "$CHANNEL"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.channel != ''
+        with:
+          name: conduit-${{ inputs.channel }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: ${{ inputs.channel == 'nightly' }}
+          compression-level: 0

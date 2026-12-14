@@ -413,6 +413,12 @@ Use **Settings** or edit `~/.config/conduit/ui/` and reload. `layout.json` sets 
 
 </details>
 
+## Contributing
+
+Start with the [contribution guide](./CONTRIBUTING.md) to set up a local demo, report a bug or submit a change. For sensitive issues, follow the [security reporting instructions](./SECURITY.md).
+
+The [release guide](./docs/releases.md) explains version names, build verification and the plan for future nightly builds. Nightlies are disabled.
+
 ## License
 
 [MIT](./LICENSE) · Kyle Begeman · [CLIProxyAPI license](./LICENSE-CLIProxyAPI) · [Figtree license](./web/src/fonts/OFL.txt)
