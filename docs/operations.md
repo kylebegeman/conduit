@@ -225,6 +225,8 @@ Open the request in **Traffic** or run `conduit traffic --status failed`. Look f
 
 For an embedded Responses WebSocket, `previous_response_not_found` asks the client to send a fresh `response.create` with the complete input and no previous ID. Conduit issues this signal only for unavailable history or an explicit refusal before streaming starts. The client owns the retry. The replacement goes through the normal policy and budget checks. A replacement on the same connection keeps the account and reports whether recovery succeeded. A new connection appears as an independent request.
 
+If a response finishes before the provider acknowledges an interrupt, Conduit keeps the result and closes that upstream socket. This prevents a delayed interrupt error from failing the next turn. The service log records `responses_interrupt_unacknowledged`. A client sending an incremental follow-up must supply the full input when asked. An interrupt for the most recently finished response has no effect on a new turn.
+
 If the WebSocket closes with an unknown outcome, check for completed work before resubmitting. Conduit does not automatically replay ambiguous failures. The service log keeps fixed outcome codes and timings beyond the traffic window without provider messages, response IDs or conversation content.
 
 For a generic WebSocket 400, look for `responses_invalid_request` in the service log. It records the recognized field group, whether the error code was absent, generic or unrecognized, and whether earlier events or output were observed. A field name alone cannot confirm a missing response.

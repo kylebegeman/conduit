@@ -71,6 +71,30 @@ func codexFixture(t *testing.T, model string) ([]sdk.CodexKey, <-chan turn) {
 					return
 				}
 				capture(data, true, alternate)
+				if bytes.Contains(data, []byte("interrupt-fixture")) {
+					_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"response.created","response":{"id":"resp_busy","output":[]}}`))
+					_, control, err := conn.Read(r.Context())
+					var fields map[string]string
+					if err != nil || json.Unmarshal(control, &fields) != nil || len(fields) != 3 ||
+						fields["type"] != "response.interrupt" || fields["response_id"] != "resp_busy" || fields["mode"] != "discard_partial_items" {
+						t.Errorf("wrong interrupt: %s, %v", control, err)
+					}
+					ack := bytes.Contains(data, []byte("with-ack"))
+					if ack {
+						_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"response.interrupt.accepted","response_id":"resp_busy"}`))
+					}
+					_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"response.completed","response":{"id":"resp_busy","output":[]}}`))
+					if !ack {
+						// A rejection of the old interrupt can arrive after the next create.
+						// There must never be a new request on this connection.
+						if _, _, err := conn.Read(r.Context()); err == nil {
+							_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"response.error","status":400,"sequence_number":336,"error":{"code":"private-response","param":"response_id"}}`))
+							t.Error("reused a socket with a pending interrupt")
+						}
+						return
+					}
+					continue
+				}
 				if bytes.Contains(data, []byte("refuse-follow-up")) {
 					code := "previous_response_not_found"
 					switch {
@@ -119,6 +143,73 @@ func codexFixture(t *testing.T, model string) ([]sdk.CodexKey, <-chan turn) {
 	backup := cfg
 	backup.APIKey, backup.Priority = key+"-alternate", 1
 	return []sdk.CodexKey{cfg, backup}, seen
+}
+
+func checkInterrupts(t *testing.T, base string, seen <-chan turn, traffic *telemetry.Store) {
+	for _, mode := range []string{"late", "with-ack"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			ws := dialSocket(t, base, "interrupt-key", "")
+			write := func(body string) {
+				t.Helper()
+				if err := ws.Write(ctx, websocket.MessageText, []byte(body)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expect := func(kind string) {
+				t.Helper()
+				_, data, err := ws.Read(ctx)
+				var event struct{ Type string }
+				if err != nil || json.Unmarshal(data, &event) != nil || event.Type != kind {
+					t.Fatalf("want %s, got %s, %v", kind, data, err)
+				}
+			}
+			before := len(traffic.Records())
+			sendTurn(t, ws, []byte(`{"type":"response.create","model":"gpt-5.4","input":[{"role":"user","content":"initial"}]}`))
+			const stale = `{"type":"response.interrupt","response_id":"resp_test"}`
+			if mode == "with-ack" {
+				write(stale)
+			}
+			write(fmt.Sprintf(`{"type":"response.create","model":"gpt-5.4","previous_response_id":"resp_test","input":[{"role":"user","content":"interrupt-fixture %s"}]}`, mode))
+			expect("response.created")
+			if mode == "with-ack" {
+				write(stale)
+			}
+			write(`{"type":"response.interrupt","response_id":"resp_busy","mode":"discard_partial_items","extra":"private"}`)
+			if mode == "with-ack" {
+				expect("response.interrupt.accepted")
+			}
+			expect("response.completed")
+			const delta = `{"type":"response.create","model":"gpt-5.4","previous_response_id":"resp_busy","input":[{"role":"user","content":"follow-up"}]}`
+			if mode == "late" {
+				write(delta)
+				_, data, err := ws.Read(ctx)
+				if err != nil || !bytes.Contains(data, []byte(`"code":"previous_response_not_found"`)) {
+					t.Fatalf("missing full input request: %s, %v", data, err)
+				}
+				records := awaitRecords(t, traffic, before+3)
+				if records[1].Status != "success" || records[0].Attempts != 0 || records[0].Recovery != "requested" {
+					t.Fatalf("unsafe recovery: %+v", records[:2])
+				}
+				sendTurn(t, ws, []byte(`{"type":"response.create","model":"gpt-5.4","input":[{"role":"user","content":"initial"},{"role":"assistant","content":"first-answer"},{"role":"user","content":"follow-up"}]}`))
+				if rec := awaitRecords(t, traffic, before+4)[0]; rec.Recovery != "succeeded" || rec.Attempts != 1 {
+					t.Fatalf("bad replacement: %+v", rec)
+				}
+			} else {
+				sendTurn(t, ws, []byte(delta))
+				awaitRecords(t, traffic, before+3)
+			}
+			if len(seen) != 3 {
+				t.Fatalf("got %d upstream creates, want 3", len(seen))
+			}
+			first, second, last := <-seen, <-seen, <-seen
+			if !second.previousID || last.previousID != (mode == "with-ack") || !last.followup ||
+				first.alternate != second.alternate || second.alternate != last.alternate {
+				t.Fatalf("unexpected dispatches: %+v %+v %+v", first, second, last)
+			}
+		})
+	}
 }
 
 func checkHistory(t *testing.T, base, model string, seen <-chan turn, traffic *telemetry.Store) {

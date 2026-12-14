@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -28,6 +29,7 @@ type conversation struct {
 	session        engine.Session
 	history        replay.History
 	model, account string
+	lastResponse   [sha256.Size]byte
 	recoveryModel  string
 	incoming       chan []byte
 }
@@ -133,10 +135,21 @@ func (c *conversation) fail(ctx context.Context, status int, code string) bool {
 type responseInterrupt struct {
 	Type string `json:"type"`
 	ID   string `json:"response_id,omitempty"`
+	Mode string `json:"mode,omitempty"`
 }
 
-func (i *responseInterrupt) valid(frame []byte, activeID string) bool {
-	return json.Unmarshal(frame, i) == nil && i.Type == "response.interrupt" && (i.ID == "" || i.ID == activeID)
+func (i *responseInterrupt) parse(frame []byte) bool {
+	if json.Unmarshal(frame, i) != nil || i.Type != "response.interrupt" {
+		return false
+	}
+	if i.Mode != "discard_partial_items" {
+		i.Mode = ""
+	}
+	return true
+}
+
+func (c *conversation) lateInterrupt(id string) bool {
+	return id != "" && sha256.Sum256([]byte(id)) == c.lastResponse
 }
 
 func (c *conversation) interrupted(activeID string) bool {
@@ -169,6 +182,7 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 		Type     string
 		Model    string
 		Previous string `json:"previous_response_id"`
+		ID       string `json:"response_id"`
 		Generate *bool
 	}
 	var model string
@@ -187,7 +201,13 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 		s.recordTelemetry(rec)
 		return c.fail(ctx, status, code)
 	}
-	if json.Unmarshal(frame, &msg) != nil || (msg.Type != "response.create" && msg.Type != "response.append") {
+	if json.Unmarshal(frame, &msg) != nil {
+		return refuse(400, "invalid_request_error", "policy")
+	}
+	if msg.Type == "response.interrupt" && c.lateInterrupt(msg.ID) {
+		return true
+	}
+	if msg.Type != "response.create" && msg.Type != "response.append" {
 		return refuse(400, "invalid_request_error", "policy")
 	}
 	rec.Continuation = msg.Previous != "" || msg.Type == "response.append"
@@ -226,18 +246,28 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	}
 	// An interrupt may have arrived while the first collection was running.
 	// Honor it before reserving a turn or sending anything to the provider.
-	select {
-	case next := <-c.incoming:
-		var interrupt responseInterrupt
-		if !interrupt.valid(next, "") {
-			return refuse(409, "turn_in_progress", "policy")
+pending:
+	for {
+		select {
+		case next := <-c.incoming:
+			var interrupt responseInterrupt
+			if !interrupt.parse(next) {
+				return refuse(409, "turn_in_progress", "policy")
+			}
+			if c.lateInterrupt(interrupt.ID) {
+				continue
+			}
+			if interrupt.ID != "" {
+				return refuse(409, "turn_in_progress", "policy")
+			}
+			rec.Device, rec.ThreadKey = extractDevice(c.request, c.client), extractThreadKey(c.request, c.client)
+			rec.Model, rec.Status, rec.Reason, rec.ErrorCode = model, "aborted", "aborted", "interrupted"
+			rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
+			s.recordTelemetry(rec)
+			return c.interrupted("")
+		default:
+			break pending
 		}
-		rec.Device, rec.ThreadKey = extractDevice(c.request, c.client), extractThreadKey(c.request, c.client)
-		rec.Model, rec.Status, rec.Reason, rec.ErrorCode = model, "aborted", "aborted", "interrupted"
-		rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
-		s.recordTelemetry(rec)
-		return c.interrupted("")
-	default:
 	}
 	if !ready {
 		rec.ErrorCode = poolStarting
@@ -341,23 +371,35 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	var activeID string
 	canRecover := !useHTTP && rec.Continuation
 	var eventSeen, outputSeen bool
+	var interruptSent, interruptAccepted bool
 	for {
 		select {
 		case <-ctx.Done():
 			return false
 		case next := <-c.incoming:
-			canRecover = false
 			var interrupt responseInterrupt
-			if !interrupt.valid(next, activeID) {
+			if !interrupt.parse(next) {
 				return c.fail(ctx, 409, "turn_in_progress")
 			}
+			if interrupt.ID != "" && interrupt.ID != activeID {
+				if c.lateInterrupt(interrupt.ID) {
+					continue
+				}
+				return c.fail(ctx, 409, "turn_in_progress")
+			}
+			canRecover = false
 			if !useHTTP {
+				if interruptSent {
+					continue
+				}
 				// Forward only the control fields we validated. The SDK and Go
 				// may disagree about duplicate keys on the original frame.
+				interrupt.ID = activeID
 				control, _ := json.Marshal(interrupt)
 				if c.native.Write(ctx, websocket.MessageText, control) != nil {
 					return false
 				}
+				interruptSent = true
 				continue
 			}
 			cancel()
@@ -383,9 +425,10 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 				s.eventCooldown(model, c.up.Name, result)
 			}
 			var env struct {
-				Type     string
-				Sequence *uint64 `json:"sequence_number"`
-				Response struct{ ID string }
+				Type       string
+				Sequence   *uint64 `json:"sequence_number"`
+				ResponseID string  `json:"response_id"`
+				Response   struct{ ID string }
 			}
 			if json.Unmarshal(event, &env) != nil {
 				return c.fail(ctx, 502, "invalid_upstream_event")
@@ -394,6 +437,10 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			switch env.Type {
 			case "response.created":
 				activeID = env.Response.ID
+			case "response.interrupt.accepted":
+				if interruptSent && activeID != "" && env.ResponseID == activeID {
+					interruptAccepted = true
+				}
 			case "response.output_item.added", "response.output_item.done", "response.output_text.delta", "response.function_call_arguments.delta":
 				outputSeen = true
 			}
@@ -411,6 +458,22 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			canRecover = false
 			if result.complete && useHTTP && c.history.Complete(event) != nil {
 				return c.fail(ctx, 409, "replay_required")
+			}
+			if result.complete || result.kind == "response.incomplete" {
+				if env.Response.ID != "" {
+					activeID = env.Response.ID
+				}
+				c.lastResponse = sha256.Sum256([]byte(activeID))
+				// Completion can overtake an interrupt rejection. Retire that
+				// socket before another create can inherit the delayed error.
+				// A delta will request full input before admission or dispatch.
+				if interruptSent && !interruptAccepted {
+					c.closeNative()
+					c.history.Reset()
+					if s.log != nil {
+						s.log.Info("responses_interrupt_unacknowledged", "terminal", env.Type)
+					}
+				}
 			}
 			if c.local.Write(ctx, websocket.MessageText, event) != nil {
 				rec.Status, rec.Reason = "aborted", "aborted"

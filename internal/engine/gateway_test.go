@@ -142,6 +142,7 @@ func TestEmbeddedGateway(t *testing.T) {
 		StateDir:  t.TempDir(),
 		Upstreams: map[string]config.UpstreamConfig{"pool": {Kind: "cliproxyapi", Embedded: true, PoolController: &config.PoolControllerConfig{Enabled: true}}},
 		Clients: map[string]config.ClientConfig{
+			"interrupt":  {Key: "interrupt-key", AllowWebSockets: true, RequestsPerDay: 6, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"continuity": {Key: "recovery-key", AllowWebSockets: true, RequestsPerDay: 12, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"caller":     {Key: callerKey, AllowThreadHeader: true, AllowWebSockets: true, MaxBodyBytes: 32 << 20, RequestsPerDay: 12, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"remote":     {Key: "remote-key", AllowWebSockets: true, Interactive: true, AllowDeviceHeader: true, AllowThreadHeader: true, TokensPerDay: 100_000, ProviderPins: map[string]string{"*": "openai-compatible-sample/"}},
@@ -220,6 +221,13 @@ func TestEmbeddedGateway(t *testing.T) {
 		_, _, ledger := pm.Snapshot()
 		if client := ledger.Clients["continuity"]; client.Requests != 10 || client.Active != 0 {
 			t.Fatalf("unexpected recovery accounting %+v", client)
+		}
+	})
+	t.Run("interrupt", func(t *testing.T) {
+		checkInterrupts(t, front.URL, seen, traffic)
+		_, _, ledger := pm.Snapshot()
+		if client := ledger.Clients["interrupt"]; client.Requests != 6 || client.Active != 0 {
+			t.Fatalf("unexpected interrupt accounting %+v", client)
 		}
 	})
 	t.Run("routes", func(t *testing.T) { routes.check(t, front.URL, traffic, pm, cooldowns) })

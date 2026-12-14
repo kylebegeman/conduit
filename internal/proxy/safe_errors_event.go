@@ -176,7 +176,7 @@ func refusalField(raw json.RawMessage) string {
 		name = name[:i]
 	}
 	switch name {
-	case "previous_response_id", "input", "tools", "tool_choice", "model", "instructions", "reasoning", "text", "service_tier", "max_output_tokens":
+	case "response_id", "previous_response_id", "input", "tools", "tool_choice", "model", "instructions", "reasoning", "text", "service_tier", "max_output_tokens":
 		return name
 	}
 	return "other"

@@ -6,7 +6,7 @@ COPY web ./
 RUN npm run build
 
 FROM golang:1.26.12-alpine AS builder
-ARG VERSION=0.3.0
+ARG VERSION=0.3.1
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

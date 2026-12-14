@@ -47,6 +47,7 @@ func TestContinuationRefusalRequiresUnambiguousEvidence(t *testing.T) {
 func TestGenericRefusalDiagnostics(t *testing.T) {
 	for _, tc := range []struct{ raw, field, source string }{
 		{`{"type":"error","status":400,"error":{"param":"input[47].private","code":"private-response"}}`, "input", "other"},
+		{`{"type":"response.error","status":400,"error":{"param":"response_id","code":"private-response"}}`, "response_id", "other"},
 		{`{"type":"response.error","status":400,"error":{"param":"tools.private","code":"invalid_request_error"}}`, "tools", "generic"},
 		{`{"type":"response.failed","response":{"error":{"type":"invalid_request_error","param":"previous_response_id"}}}`, "previous_response_id", "absent"},
 		{`{"type":"error","status":400,"param":"service_tier"}`, "service_tier", "absent"},
