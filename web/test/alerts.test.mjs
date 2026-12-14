@@ -20,7 +20,7 @@ test("rule defaults and condition changes respect scope, units and recovery", ()
   const kinds = {
     low_credits: ["codex", 1e9], depletion: ["codex", 1440],
     weekly_usage: ["account", 100], session_usage: ["account", 100],
-    reset_available: ["codex"], reset_expiring: ["codex", 8760], reset_confirmed: ["codex"],
+    reset_available: ["codex"], reset_expiring: ["codex", 8760], reset_confirmed: ["account"],
     account_unavailable: ["account"], pool_exhausted: ["provider"], credit_spend: ["codex"],
     stale_pool: ["global"], error_rate: ["global", 100],
   };
@@ -135,4 +135,11 @@ test("incomplete alert polls are rejected and both mutations surface stale revis
   await assert.rejects(fetchAlerts(), /incomplete alert settings/);
   await assert.rejects(saveAlerts("", alertUpdate(saved, { type: "rule", value: rule })), RevisionConflict);
   await assert.rejects(testWebhook("", hook.id, saved.revision), RevisionConflict);
+});
+
+test("quiet hours accept complete overnight and daytime ranges", () => {
+  const check = (quietStart, quietEnd) => alertErrors({ type: "rule", value: { ...rule, quietStart, quietEnd } }, false);
+  assert.deepEqual(check("22:00", "07:00"), {});
+  assert.deepEqual(check("08:00", "10:30"), {});
+  for (const end of ["22:00", "", "9:00", "24:00"]) assert.ok(check("22:00", end).quiet);
 });

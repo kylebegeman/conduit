@@ -28,7 +28,7 @@ func Run(ctx context.Context, ctrl *pool.Controller, stateDir string, logger *sl
 		logger.Warn("Desktop notifications are unavailable on this platform")
 		return
 	}
-	m := newMonitor(stateDir, logger, desktop)
+	m := newMonitor(stateDir, logger, SendDesktop)
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -104,7 +104,11 @@ func (m *monitor) poll(ctx context.Context, snap pool.PoolSnapshot, watches []po
 	}
 }
 
-func desktop(ctx context.Context, body string) error {
+// SendDesktop submits a fixed, non-sensitive message to the local desktop.
+func SendDesktop(ctx context.Context, body string) error {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		return os.ErrInvalid
+	}
 	return command(ctx, runtime.GOOS, body).Run()
 }
 

@@ -397,3 +397,21 @@ func TestEvaluateErrorRateCountsRecentCompletedUpstreamOutcomes(t *testing.T) {
 	r.Threshold = 21
 	checkObservations(t, eval(), Observation{Known: true, Value: new(20.0)})
 }
+
+func TestDepletionClearsAfterResetOrSustainedPause(t *testing.T) {
+	a := evalAccount(pool.ProviderCodex, "a")
+	r := Rule{Kind: "depletion", Threshold: 20}
+	for _, change := range []func([]pool.HistoryPoint){
+		func(points []pool.HistoryPoint) { points[1].CreditBal = new(15.0) },
+		func(points []pool.HistoryPoint) { points[0].CreditBal = new(20.0); points[1].CreditBal = new(20.0) },
+		func(points []pool.HistoryPoint) {
+			points[1].WeeklyUsed = new(100.0)
+			points[2].WeeklyUsed = new(0.0)
+			a.Usage.Weekly.UsedPercent = 0
+		},
+	} {
+		points := evalHistory()
+		change(points)
+		checkObservations(t, Evaluate(r, evalSnapshot(a), points, nil, evalNow), Observation{Provider: "codex", Account: "a", Known: true})
+	}
+}

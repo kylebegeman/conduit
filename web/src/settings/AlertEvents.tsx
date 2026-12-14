@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { formatWhen, plural, sentenceCase } from "../format";
-import { Button, SettingsRow, SettingsSection, StatusLabel } from "../iris/react";
+import { Button, SettingsRow, SettingsSection } from "../iris/react";
+import { StatusLabel } from "../iris/patterns";
 import { useConduit } from "../store";
 import type { AlertEvent } from "../types";
 import { alertDescription } from "./alerts";
 
 const tones = {
   firing: "warn", recovered: "ok", test: undefined,
-  pending: undefined, retrying: "warn", delivered: "ok", failed: "danger", canceled: undefined, simulated: undefined,
+  pending: undefined, retrying: "warn", delivered: "ok", failed: "danger", canceled: undefined, muted: undefined, simulated: undefined,
 } as const;
 
 export function AlertEvents({ events, active = false }: { events: AlertEvent[]; active?: boolean }) {
@@ -32,7 +33,10 @@ export function AlertEvents({ events, active = false }: { events: AlertEvent[]; 
           description={alertDescription(data, event)}
           control={
             <>
-              <StatusLabel word={active ? "Active" : sentenceCase(event.phase)} tone={tones[event.phase]} />
+              <StatusLabel
+                word={active ? "Active" : event.kind === "reset_confirmed" ? "Confirmed" : sentenceCase(event.phase)}
+                tone={event.kind === "reset_confirmed" || event.kind === "reset_available" ? undefined : tones[event.phase]}
+              />
               <time dateTime={event.at} className="cd-subtle cd-num">{formatWhen(event.at, now)}</time>
             </>
           }

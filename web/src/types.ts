@@ -266,6 +266,8 @@ export interface AlertRule {
   pinned: boolean;
   threshold: number;
   cooldownMinutes: number;
+  quietStart?: string;
+  quietEnd?: string;
   recovery: boolean;
   desktop: boolean;
   webhooks: string[];
@@ -287,7 +289,7 @@ export interface WebhookInput {
 
 export interface AlertDelivery {
   destination: string;
-  status: "pending" | "retrying" | "delivered" | "failed" | "canceled" | "simulated";
+  status: "pending" | "retrying" | "delivered" | "failed" | "canceled" | "muted" | "simulated";
   attempts: number;
   httpStatus?: number;
   nextAttemptAt?: string;
@@ -308,6 +310,7 @@ export interface AlertEvent {
 }
 
 export interface AlertsPayload {
+  timeZone?: string;
   revision: string;
   rules: AlertRule[];
   webhooks: AlertWebhook[];

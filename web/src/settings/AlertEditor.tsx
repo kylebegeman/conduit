@@ -151,7 +151,18 @@ function RuleFields({ base, rule, errors, change }: {
             })} />
         ))}
         {!base.webhooks.length && <p className="cd-subtle">Add a destination in Webhooks to send signed notifications.</p>}
+        <Checkbox label="Quiet hours" checked={rule.quietStart !== undefined}
+          description={`Skip deliveries during these hours on the gateway (${base.timeZone || "local time"}). History stays on.`}
+          onCheckedChange={(quiet) => patch({ quietStart: quiet ? "22:00" : undefined, quietEnd: quiet ? "07:00" : undefined })} />
       </ChoiceGroup>
+      {rule.quietStart !== undefined && (
+        <>
+          <Field label="Quiet from" type="time" required value={rule.quietStart}
+            onChange={(event) => patch({ quietStart: event.target.value })} />
+          <Field label="Until" type="time" required value={rule.quietEnd ?? ""} error={errors.quiet}
+            onChange={(event) => patch({ quietEnd: event.target.value })} />
+        </>
+      )}
     </>
   );
 }

@@ -19,13 +19,14 @@ export function AlertsSettings() {
 }
 
 function AlertsPanel() {
-  const { data, now, scenario, reload, notify } = useConduit();
+  const { data, now, scenario, reload } = useConduit();
   const [view, setView] = useState<View>("rules");
   const [alerts, setAlerts] = useState<AlertsPayload>();
   const [editor, setEditor] = useState<AlertSession>();
   const [stale, setStale] = useState(false);
   const [rejected, setRejected] = useState(false);
   const [failure, setFailure] = useState("");
+  const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState<Action>();
   useUnsavedChanges(false, !!busy && !editor);
 
@@ -69,6 +70,7 @@ function AlertsPanel() {
     if (!alerts || readOnly || disabled) return;
     setRejected(false);
     setFailure("");
+    setFeedback("");
     setEditor({ base: alerts, initial });
   }
 
@@ -79,13 +81,14 @@ function AlertsPanel() {
     request.current++;
     setBusy(action);
     setFailure("");
+    setFeedback("");
     try {
       const next = action.type === "test"
         ? await testWebhook(data.csrfToken, action.id, base.revision, scenario)
         : await saveAlerts(data.csrfToken, alertUpdate(base, action), scenario);
       setAlerts(next);
       if (action.type === "test") setView("history");
-      notify({ message, tone: "ok" });
+      setFeedback(message);
       void reload();
       return true;
     } catch (cause) {
@@ -124,18 +127,22 @@ function AlertsPanel() {
       {alerts.simulated && <p className="cd-subtle">Demo mode simulates deliveries. No notifications leave Conduit.</p>}
       {!editor && failure && <Notice tone="danger" role="alert">{failure}</Notice>}
       <AlertEvents active events={alerts.active} />
-      <SegmentedControl<View>
-        label="Alert settings" value={view} fit="content"
-        options={[
-          { value: "rules", label: "Rules" },
-          { value: "webhooks", label: "Webhooks" },
-          { value: "history", label: "History" },
-        ]}
-        onChange={(next) => {
-          setView(next);
-          if (next === "history") void refresh();
-        }}
-      />
+      <div className="cd-alert-controls">
+        <SegmentedControl<View>
+          label="Alert settings" value={view} fit="content"
+          options={[
+            { value: "rules", label: "Rules" },
+            { value: "webhooks", label: "Webhooks" },
+            { value: "history", label: "History" },
+          ]}
+          onChange={(next) => {
+            setFeedback("");
+            setView(next);
+            if (next === "history") void refresh();
+          }}
+        />
+        <span role="status" className="cd-subtle">{feedback}</span>
+      </div>
       {view === "rules" && (
         <SettingsSection
           title="Alert rules"
@@ -220,5 +227,6 @@ function ruleDelivery(rule: AlertRule, alerts: AlertsPayload) {
     destinations.length ? destinations.join(", ") : "Dashboard only",
     rule.cooldownMinutes ? `${plural(rule.cooldownMinutes, "minute")} between incidents` : "",
     rule.recovery ? "Notify on recovery" : "",
+    rule.quietStart ? `Quiet from ${rule.quietStart} to ${rule.quietEnd} ${alerts.timeZone ?? ""}` : "",
   ].filter(Boolean).join(" · ");
 }

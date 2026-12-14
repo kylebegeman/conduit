@@ -57,7 +57,7 @@ func TestWebhookRejectsSpecialAddresses(t *testing.T) {
 			t.Errorf("accepted unsafe address %s", address)
 		}
 	}
-	status, retry, err := postWebhook(t.Context(), "https://user:private@localhost/%zz", "private", "event", nil, time.Now())
+	status, retry, err := postWebhook(t.Context(), nil, "https://user:private@localhost/%zz", "private", "event", nil, time.Now())
 	if status != 0 || retry || err != errInvalidWebhookURL {
 		t.Fatalf("invalid endpoint returned (%d, %v, %v)", status, retry, err)
 	}
@@ -129,7 +129,7 @@ func TestWebhookSignedDelivery(t *testing.T) {
 				t.Fatal("webhook transport permits proxies")
 			}
 			transport.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
-			status, retry, err := postWebhookWithTransport(t.Context(), transport, endpoint, secret, "event-123", []byte(body), now)
+			status, retry, err := postWebhook(t.Context(), transport, endpoint, secret, "event-123", []byte(body), now)
 			if status != tc.code || retry != tc.retry || (err == nil) != tc.ok {
 				t.Fatalf("unexpected delivery result (%d, %v, %v)", status, retry, err)
 			}
@@ -171,7 +171,7 @@ func TestWebhookNetworkErrors(t *testing.T) {
 					return nil, rawErr
 				},
 			)
-			status, retry, err := postWebhookWithTransport(t.Context(), transport, "https://private.example.com/", "private", "id", nil, time.Now())
+			status, retry, err := postWebhook(t.Context(), transport, "https://private.example.com/", "private", "id", nil, time.Now())
 			if status != 0 || retry != tc.retry || err == nil || dialed.Load() != tc.wantDial {
 				t.Fatalf("unexpected result (%d, %v, %v), dialed %v", status, retry, err, dialed.Load())
 			}
@@ -202,7 +202,7 @@ func TestWebhookDeadlineAndCancellation(t *testing.T) {
 		}
 		return nil, r.Context().Err()
 	})
-	status, retry, err := postWebhookWithTransport(ctx, transport, "https://example.com/", "secret", "id", nil, time.Now())
+	status, retry, err := postWebhook(ctx, transport, "https://example.com/", "secret", "id", nil, time.Now())
 	if status != 0 || !retry || err == nil {
 		t.Fatalf("unexpected cancellation result (%d, %v, %v)", status, retry, err)
 	}

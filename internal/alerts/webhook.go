@@ -124,14 +124,12 @@ func newWebhookTransport(
 	}
 }
 
-func postWebhook(ctx context.Context, endpoint, secret, eventID string, body []byte, now time.Time) (status int, retry bool, err error) {
-	transport := newWebhookTransport(net.DefaultResolver.LookupNetIP, (&net.Dialer{}).DialContext)
-	return postWebhookWithTransport(ctx, transport, endpoint, secret, eventID, body, now)
-}
-
-func postWebhookWithTransport(ctx context.Context, transport http.RoundTripper, endpoint, secret, eventID string, body []byte, now time.Time) (int, bool, error) {
+func postWebhook(ctx context.Context, transport http.RoundTripper, endpoint, secret, eventID string, body []byte, now time.Time) (int, bool, error) {
 	if err := validateWebhookURL(endpoint); err != nil {
 		return 0, false, err
+	}
+	if transport == nil {
+		transport = newWebhookTransport(net.DefaultResolver.LookupNetIP, (&net.Dialer{}).DialContext)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

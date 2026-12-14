@@ -2119,8 +2119,14 @@ dialog.iris-dialog.cd-settings {
 .cd-alerts > .iris-settings-section {
   margin: 0;
 }
-.cd-alerts > .iris-seg {
-  justify-self: start;
+.cd-alert-controls {
+  display: flex;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.cd-alert-controls [role="status"]:empty {
+  display: none;
 }
 .cd-alerts .iris-settings-section > header {
   flex-wrap: wrap;
@@ -2169,6 +2175,9 @@ dialog.iris-dialog.cd-settings {
   }
   .cd-alerts .iris-settings-row-line {
     gap: 8px;
+  }
+  .cd-alerts .iris-settings-row-copy {
+    min-width: min(200px, 100%);
   }
   .cd-alerts :is(.iris-btn, .iris-icon-btn, .iris-seg button) {
     min-height: 40px;

@@ -36,7 +36,7 @@ export const CONDITIONS: Record<AlertKind, Condition> = {
     limit: { unit: "hours", initial: 24, max: 8_760, comparison: "≤" },
   },
   reset_confirmed: {
-    label: "Reset confirmed", scope: "codex", hint: "Conduit sees the weekly Codex allowance refill.",
+    label: "Reset confirmed", scope: "account", hint: "Weekly usage drops by at least 50 percentage points between readings.",
   },
   credit_spend: {
     label: "Credit spend", scope: "codex", hint: "The Codex credit balance drops.",
@@ -51,7 +51,7 @@ export const CONDITIONS: Record<AlertKind, Condition> = {
     label: "Stale pool", scope: "global", hint: "The controller’s usage readings are stale.",
   },
   error_rate: {
-    label: "Upstream error rate", scope: "global", hint: "Upstream errors reach this percentage over the last five minutes.",
+    label: "Upstream error rate", scope: "global", hint: "At least 10 recent requests finished in five minutes and failures reach this percentage.",
     limit: { ...usage, initial: 5 },
   },
 };
@@ -118,11 +118,16 @@ export function alertUpdate(base: AlertsPayload, change: AlertChange): AlertsUpd
 }
 
 export function alertErrors(edit: AlertEdit, adding: boolean) {
-  const errors: Partial<Record<"name" | "threshold" | "cooldown" | "url" | "secret", string>> = {};
+  const errors: Partial<Record<"name" | "threshold" | "cooldown" | "quiet" | "url" | "secret", string>> = {};
   const name = edit.value.name.trim();
   if (!name || [...name].length > 80) errors.name = "Enter a name between 1 and 80 characters.";
   if (edit.type === "rule") {
     const { kind, threshold, cooldownMinutes } = edit.value;
+    const { quietStart, quietEnd } = edit.value;
+    const time = /^([01]\d|2[0-3]):[0-5]\d$/;
+    if (quietStart !== undefined && (!time.test(quietStart) || !time.test(quietEnd ?? "") || quietStart === quietEnd)) {
+      errors.quiet = "Choose different start and end times.";
+    }
     const limit = CONDITIONS[kind].limit;
     if (limit && !(threshold > 0 && threshold <= limit.max)) {
       errors.threshold = `Enter a number above 0 and up to ${formatCount(limit.max)}.`;
@@ -145,8 +150,8 @@ export function alertErrors(edit: AlertEdit, adding: boolean) {
     }
     const bytes = new TextEncoder().encode(secret).length;
     if (url && !adding && !secret) errors.secret = "Enter a new signing secret when changing the URL.";
-    else if ((adding || secret) && (!secret.trim() || bytes < 16 || bytes > 256)) {
-      errors.secret = "Enter a signing secret between 16 and 256 bytes.";
+    else if ((adding || secret) && (secret.trim() !== secret || bytes < 16 || bytes > 256)) {
+      errors.secret = "Use 16 to 256 bytes with no leading or trailing spaces.";
     }
   }
   return errors;
@@ -165,6 +170,11 @@ export function alertDescription(data: DashboardPayload, item: AlertRule | Alert
     : [item.provider ? providerLabel(item.provider) : condition?.scope === "global" ? "" : "All providers",
       "pinned" in item && item.pinned ? "Pinned account" : ""].filter(Boolean).join(" · ");
   const threshold = limit ? ` ${limit.comparison} ${reading(item.threshold, limit.unit)}` : "";
-  const measured = "value" in item && item.value != null && limit ? `Observed ${reading(item.value, limit.unit)}` : "";
+  let measured = "";
+  if ("value" in item && item.value != null) {
+    if (limit) measured = `Observed ${reading(item.value, limit.unit)}`;
+    if (item.kind === "credit_spend" && item.value > 0) measured = `Down ${reading(item.value, "credits")}`;
+    if (item.kind === "reset_available") measured = `${formatCount(item.value)} available`;
+  }
   return [subject, (condition?.label ?? item.kind) + threshold, measured].filter(Boolean).join(" · ");
 }

@@ -23,6 +23,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/kylebegeman/conduit/internal/alerts"
 	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/engine"
 	"github.com/kylebegeman/conduit/internal/ingress"
@@ -454,6 +455,14 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 	if original.ConfigPath != "" {
 		reload = configReloader(original, polMgr, rtr, logger)
 	}
+	// All control listeners share a single alert evaluator and delivery queue.
+	var alertManager *alerts.Manager
+	if fc.StateDir != "" {
+		alertManager, err = alerts.Open(fc.StateDir)
+		if err != nil {
+			logger.Warn("Alert rules are unavailable. Check state/alerts.json and its permissions.")
+		}
+	}
 	uiByDir := make(map[string]*ui.Manager)
 	for i, c := range fc.Listeners.Controls() {
 		if c.Addr == "" {
@@ -476,14 +485,16 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 			}
 		}
 		opsSrv := ops.NewServer(ops.ServerOptions{
-			Config:    &localConfig,
-			Reload:    localReload,
-			Router:    rtr,
-			Policies:  polMgr,
-			Cooldowns: cdTracker,
-			Telemetry: telStore,
-			Pool:      poolCtrl,
-			UI:        uiMgr,
+			Config:            &localConfig,
+			Alerts:            alertManager,
+			AllowAlertChanges: i == 0 && control.IsLoopback() && control.CloudflareAccess == nil && !control.ReadOnly,
+			Reload:            localReload,
+			Router:            rtr,
+			Policies:          polMgr,
+			Cooldowns:         cdTracker,
+			Telemetry:         telStore,
+			Pool:              poolCtrl,
+			UI:                uiMgr,
 		})
 		ctrlHandler, err := ingress.ProtectControl(ctx, control, opsSrv)
 		if err != nil {
@@ -538,6 +549,9 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		listenReload(ctx, reload)
 	}
 	var background sync.WaitGroup
+	if alertManager != nil {
+		background.Go(func() { alertManager.Run(ctx, poolCtrl, telStore, logger) })
+	}
 	if poolCtrl != nil {
 		background.Add(1)
 		go func() { defer background.Done(); poolCtrl.Run(ctx) }()

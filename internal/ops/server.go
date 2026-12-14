@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kylebegeman/conduit/internal/alerts"
 	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/pool"
@@ -36,36 +37,40 @@ const (
 
 // ServerOptions configures the control-plane HTTP API and embedded minimalist dashboard.
 type ServerOptions struct {
-	Reload    func(context.Context) error
-	Config    *config.FileConfig
-	Router    *router.Router
-	Policies  *policy.Manager
-	Cooldowns *proxy.CooldownTracker
-	Telemetry *telemetry.Store
-	Pool      *pool.Controller
-	UI        *ui.Manager
-	Demo      bool
-	NowFn     func() time.Time
+	Alerts            *alerts.Manager
+	AllowAlertChanges bool
+	Reload            func(context.Context) error
+	Config            *config.FileConfig
+	Router            *router.Router
+	Policies          *policy.Manager
+	Cooldowns         *proxy.CooldownTracker
+	Telemetry         *telemetry.Store
+	Pool              *pool.Controller
+	UI                *ui.Manager
+	Demo              bool
+	NowFn             func() time.Time
 }
 
 // Server serves Conduit's cached operational API (/status, /api/v1/*), dashboard
 // control API (/api/*), live UI override files (/ui/overrides/*), and embedded SPA.
 type Server struct {
-	trafficCache   atomic.Pointer[trafficResponse]
-	fc             *config.FileConfig
-	router         *router.Router
-	policies       *policy.Manager
-	cooldowns      *proxy.CooldownTracker
-	telemetry      *telemetry.Store
-	pool           *pool.Controller
-	ui             *ui.Manager
-	demo           bool
-	nowFn          func() time.Time
-	csrfToken      string
-	serviceName    string
-	allowedHosts   map[string]struct{}
-	allowedOrigins map[config.HTTPOrigin]struct{}
-	handler        http.Handler
+	alerts            *alerts.Manager
+	allowAlertChanges bool
+	trafficCache      atomic.Pointer[trafficResponse]
+	fc                *config.FileConfig
+	router            *router.Router
+	policies          *policy.Manager
+	cooldowns         *proxy.CooldownTracker
+	telemetry         *telemetry.Store
+	pool              *pool.Controller
+	ui                *ui.Manager
+	demo              bool
+	nowFn             func() time.Time
+	csrfToken         string
+	serviceName       string
+	allowedHosts      map[string]struct{}
+	allowedOrigins    map[config.HTTPOrigin]struct{}
+	handler           http.Handler
 
 	demoMu                               sync.Mutex
 	demoAnchor                           time.Time
@@ -112,6 +117,8 @@ func NewServer(opts ServerOptions) *Server {
 	}
 
 	s := &Server{
+		alerts:            opts.Alerts,
+		allowAlertChanges: opts.AllowAlertChanges,
 		fc:                opts.Config,
 		router:            opts.Router,
 		policies:          opts.Policies,
@@ -129,6 +136,7 @@ func NewServer(opts ServerOptions) *Server {
 	}
 	if s.demo {
 		s.demoAnchor = nowFn().Truncate(time.Second)
+		s.alerts = alerts.NewDemo()
 	}
 	if s.pool != nil && s.telemetry != nil {
 		// A manual routing rule that ends by itself is written to the activity log.
@@ -155,15 +163,7 @@ func NewServer(opts ServerOptions) *Server {
 	mux.HandleFunc("GET /status", s.handleStatus)
 	if opts.Reload != nil {
 		mux.HandleFunc("POST /api/v1/reload", s.requireMutation(func(w http.ResponseWriter, r *http.Request) {
-			host, _, err := net.SplitHostPort(r.RemoteAddr)
-			forwarded := false
-			for h := range r.Header {
-				key := strings.ToLower(h)
-				if key == "forwarded" || strings.HasPrefix(key, "x-forwarded-") || key == "cf-connecting-ip" || key == "x-real-ip" {
-					forwarded = true
-				}
-			}
-			if err != nil || !net.ParseIP(host).IsLoopback() || forwarded {
+			if !directLoopback(r) {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "direct loopback access required"})
 				return
 			}
@@ -189,6 +189,9 @@ func NewServer(opts ServerOptions) *Server {
 
 	// Dashboard control-room API
 	mux.HandleFunc("GET /api/dashboard", s.handleDashboard)
+	mux.HandleFunc("GET /api/alerts", s.handleAlerts)
+	mux.HandleFunc("POST /api/alerts", s.requireMutation(s.handleAlerts))
+	mux.HandleFunc("POST /api/alerts/test", s.requireMutation(s.handleAlerts))
 	mux.HandleFunc("GET /api/traffic", s.handleTraffic)
 	mux.HandleFunc("GET /api/limits/history", s.handleLimitsHistory)
 	mux.HandleFunc("GET /api/snapshot", s.handleAnonymizedSnapshot)
@@ -618,6 +621,7 @@ type upstreamSummary struct {
 }
 
 type dashboardResponse struct {
+	AlertCount   int                        `json:"alertCount"`
 	Service      string                     `json:"service"`
 	Version      string                     `json:"version"`
 	Demo         bool                       `json:"demo"`
@@ -642,6 +646,7 @@ type dashboardResponse struct {
 }
 
 type dashboardLiveHeader struct {
+	AlertCount   int                        `json:"alertCount"`
 	ReadOnly     bool                       `json:"readOnly"`
 	Service      string                     `json:"service"`
 	Version      string                     `json:"version"`
@@ -678,6 +683,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	if s.demo {
 		d := s.demoFor(r)
 		writeJSONCompressed(w, r, http.StatusOK, &dashboardResponse{
+			AlertCount:   s.alerts.Count(),
 			Service:      s.serviceName,
 			Version:      proxy.Version,
 			Demo:         true,
@@ -773,6 +779,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	bp := dashBufPool.Get().(*[]byte)
 	buf := getPoolBuffer(&jsonBufPool, 32<<10)
 	_ = json.NewEncoder(buf).Encode(&dashboardLiveHeader{
+		AlertCount:   s.alerts.Count(),
 		Service:      s.serviceName,
 		Version:      proxy.Version,
 		Demo:         false,

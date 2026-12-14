@@ -28,6 +28,8 @@ type Rule struct {
 	Recovery        bool     `json:"recovery"`
 	Desktop         bool     `json:"desktop"`
 	Webhooks        []string `json:"webhooks"`
+	QuietStart      string   `json:"quietStart,omitempty"`
+	QuietEnd        string   `json:"quietEnd,omitempty"`
 }
 
 // Observation is one subject's current condition. An unknown observation
@@ -255,9 +257,31 @@ func accountCondition(r Rule, a *pool.AccountStatus, history []pool.HistoryPoint
 			spent := max(0, *prev.CreditBal-balance)
 			return Observation{Known: true, Active: spent > 0, Value: &spent}
 		}
+		// Positive evidence of a refill or a sustained pause in spending
+		// resolves the forecast. One flat reading can just be reporting lag.
+		if balance > *prev.CreditBal || (u.Weekly != nil && weeklyRefill(points, u.Weekly.UsedPercent).Active) || stoppedSpending(points, balance) {
+			return Observation{Known: true}
+		}
 		return depletion(points, r.Threshold)
 	}
 	return Observation{}
+}
+
+func stoppedSpending(points []*pool.HistoryPoint, balance float64) bool {
+	if balance == 0 || len(points) < 3 {
+		return false
+	}
+	end := points[len(points)-1].At
+	for i := len(points) - 2; i >= 0; i-- {
+		p := points[i]
+		if !validBalance(p.CreditBal) || *p.CreditBal != balance {
+			return false
+		}
+		if i <= len(points)-3 && end-p.At >= (5*time.Minute).Milliseconds() {
+			return true
+		}
+	}
+	return false
 }
 
 func validPercent(v float64) bool { return v >= 0 && v <= 100 }
