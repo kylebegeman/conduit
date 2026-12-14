@@ -74,12 +74,15 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if s.demo {
-		d := s.demoFor(r)
-		var history []pool.HistoryPoint
-		for _, h := range d.HistoryByAcct {
-			history = append(history, h...)
-		}
-		_ = s.alerts.Observe(d.Pool, history, d.Traffic, s.nowFn())
+		s.observeDemoAlerts(s.demoFor(r))
 	}
 	writeJSONCompressed(w, r, http.StatusOK, s.alerts.View(canEdit))
+}
+
+func (s *Server) observeDemoAlerts(d DemoData) {
+	var history []pool.HistoryPoint
+	for _, h := range d.HistoryByAcct {
+		history = append(history, h...)
+	}
+	_ = s.alerts.Observe(d.Pool, history, d.Traffic, s.nowFn())
 }

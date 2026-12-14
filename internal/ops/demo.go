@@ -369,6 +369,14 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 			for minutes := 167 * 60; minutes >= 0; {
 				at := usageAt.Add(-time.Duration(minutes) * time.Minute)
 				point := pool.HistoryPoint{Account: in.Name, Provider: in.Provider, At: at.UnixMilli()}
+				if u.Credits != nil && u.Credits.Balance != nil {
+					balance := *u.Credits.Balance
+					// Reserve has spent three credits a minute for the last hour.
+					if in.Name == "codex-credits.json" {
+						balance += 3 * float64(min(minutes, 60))
+					}
+					point.CreditBal = &balance
+				}
 				reading := func(current float64, reset *int64, period int) (float64, *int64) {
 					if minutes == 0 {
 						return current, reset

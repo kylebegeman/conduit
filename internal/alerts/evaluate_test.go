@@ -195,6 +195,30 @@ func TestEvaluateResetMetadata(t *testing.T) {
 		Observation{"codex", "a", true, false, new(0.0)})
 }
 
+func TestResetAlertsRequireExplicitZero(t *testing.T) {
+	a := evalAccount(pool.ProviderCodex, "a")
+	for _, tc := range []struct {
+		body  string
+		known bool
+	}{
+		{`{"rate_limit":{"allowed":true}}`, false},
+		{`{"rate_limit":{"allowed":true},"rate_limit_reset_credits":{"available_count":0}}`, true},
+	} {
+		u, err := pool.ParseCodexUsage([]byte(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Usage = u
+		a.ResetCredits = &pool.ResetCreditsInfo{CheckedAt: evalNow.Format(time.RFC3339)}
+		for _, rule := range []Rule{{Kind: "reset_available"}, {Kind: "reset_expiring", Threshold: 24}} {
+			got := Evaluate(rule, evalSnapshot(a), nil, nil, evalNow)
+			if len(got) != 1 || got[0].Known != tc.known || got[0].Active {
+				t.Fatalf("%s: unexpected reset observation %+v", rule.Kind, got)
+			}
+		}
+	}
+}
+
 func evalHistory() []pool.HistoryPoint {
 	var out []pool.HistoryPoint
 	for i, bal := range []float64{30, 25, 20} {
@@ -277,6 +301,30 @@ func TestEvaluateDepletionNeedsSustainedSpend(t *testing.T) {
 			checkObservations(t, got, Observation{Provider: "codex", Account: "a"})
 		})
 	}
+}
+
+func TestDepletionWhileWeeklyAllowanceIsExhausted(t *testing.T) {
+	a := evalAccount(pool.ProviderCodex, "a")
+	a.Usage.Weekly.UsedPercent = 100
+	points := evalHistory()
+	for i := range points {
+		points[i].WeeklyUsed = new(100.0)
+		points[i].WeeklyRst = new(evalNow.Add(24 * time.Hour).UnixMilli())
+		points[i].SessionRst = new(evalNow.Add(5 * time.Minute).UnixMilli())
+	}
+	eval := func() []Observation {
+		return Evaluate(Rule{Kind: "depletion", Threshold: 20}, evalSnapshot(a), points, nil, evalNow)
+	}
+	want := Observation{"codex", "a", true, true, new(20.0)}
+	checkObservations(t, eval(), want)
+	// A recent session refill between samples also leaves the week exhausted.
+	points[0].SessionRst = new(evalNow.Add(-7 * time.Minute).UnixMilli())
+	points[0].SessionUsed, points[1].SessionUsed = new(100.0), new(0.0)
+	checkObservations(t, eval(), want)
+	for i := range points {
+		points[i].WeeklyRst = new(evalNow.Add(10 * time.Minute).UnixMilli())
+	}
+	checkObservations(t, eval(), Observation{Provider: "codex", Account: "a"})
 }
 
 func TestEvaluateResetConfirmationIsAnEdge(t *testing.T) {

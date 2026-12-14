@@ -301,6 +301,7 @@ Use `./bin/conduit` if `conduit` isn’t on your `PATH`.
 | --- | --- |
 | Check a model | `conduit explain <model>` · `conduit preflight <model> --client personal` |
 | Watch for recovery | `conduit watch add <model>` · [Desktop notifications](./docs/operations.md#read-quota-and-traffic-evidence) |
+| Get a low-credit warning | **Settings > Alerts** · [Rules, desktop alerts and signed webhooks](./docs/alerts.md) |
 | Manage access | [Client profiles](./docs/operations.md#separate-tools-and-devices) · [Key rotation](./docs/operations.md#rotate-or-revoke) |
 | Change routing or budgets | [Preview, apply and reload](./docs/operations.md#reload-and-edit-safely) |
 | Move or update Conduit | [Offline migration](./docs/migration.md) · [Verified upgrades and rollback](./docs/upgrades.md) |

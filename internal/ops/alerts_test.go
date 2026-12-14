@@ -70,6 +70,25 @@ func TestDemoAlertsLifecycle(t *testing.T) {
 	}
 }
 
+func TestDemoDashboardUpdatesAlertsWithoutOpeningSettings(t *testing.T) {
+	s := NewServer(ServerOptions{Demo: true})
+	c := alertSettings(s.alerts.View(true))
+	c.Rules[0].Kind, c.Rules[0].Threshold = "depletion", 20
+	if err := s.alerts.Save(c); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		scenario string
+		count    int
+	}{{"healthy", 1}, {"empty", 0}} {
+		var dashboard dashboardResponse
+		body := sendControl(t, s, "GET", "/api/dashboard?scenario="+tc.scenario, nil, 200)
+		if err := json.Unmarshal(body, &dashboard); err != nil || dashboard.AlertCount != tc.count {
+			t.Fatalf("%s: dashboard count %d, want %d: %v", tc.scenario, dashboard.AlertCount, tc.count, err)
+		}
+	}
+}
+
 func TestAlertMutationsRequireLocalPrimaryAndCSRF(t *testing.T) {
 	m, err := alerts.Open(t.TempDir())
 	if err != nil {

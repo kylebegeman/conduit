@@ -44,8 +44,11 @@ export async function fetchTraffic(scenario?: string): Promise<TrafficPayload> {
 
 // A malformed poll must not unmount an editor or replace its base with empty lists.
 function alertSnapshot(payload: AlertsPayload) {
-  if (!payload || typeof payload.revision !== "string" ||
-      ![payload.rules, payload.webhooks, payload.active, payload.history].every(Array.isArray)) {
+  if (!payload || !payload.revision || typeof payload.revision !== "string" ||
+      ![payload.rules, payload.webhooks, payload.active, payload.history].every(Array.isArray) ||
+      payload.rules.some((rule) => !rule?.id || !Array.isArray(rule.webhooks)) ||
+      payload.webhooks.some((hook) => !hook?.id) ||
+      [...payload.active, ...payload.history].some((event) => !event?.id || !Array.isArray(event.deliveries))) {
     throw new Error("Conduit returned incomplete alert settings.");
   }
   return payload;
@@ -55,6 +58,9 @@ export async function fetchAlerts(scenario?: string): Promise<AlertsPayload> {
   const res = await fetch(`/api/alerts${scenarioQuery(scenario)}`, {
     cache: "no-store", signal: AbortSignal.timeout(10_000),
   });
+  if (res.status === 503) {
+    throw new Error("Alerts need a configuration file and a writable state directory. Check the gateway setup and restart Conduit.");
+  }
   return alertSnapshot(await parseJSON<AlertsPayload>(res));
 }
 

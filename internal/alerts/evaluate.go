@@ -214,6 +214,9 @@ func accountCondition(r Rule, a *pool.AccountStatus, history []pool.HistoryPoint
 		return Observation{}
 	}
 	u := a.Usage
+	if u.ResetCountUnknown && (r.Kind == "reset_available" || r.Kind == "reset_expiring") {
+		return Observation{}
+	}
 	switch r.Kind {
 	case "account_unavailable":
 		return Observation{Known: true}
@@ -413,6 +416,10 @@ func refilled(before, after *float64) bool {
 	return before != nil && after != nil && *before > *after
 }
 
+func fullWeek(p *pool.HistoryPoint) bool {
+	return p.WeeklyUsed != nil && *p.WeeklyUsed == pool.FullPercent
+}
+
 // Project from the most recent continuous decline only. A single charge,
 // even a large one, does not establish a sustained rate.
 func depletion(points []*pool.HistoryPoint, threshold float64) Observation {
@@ -421,9 +428,12 @@ func depletion(points []*pool.HistoryPoint, threshold float64) Observation {
 	drops := 0
 	for i := len(points) - 2; i >= 0; i-- {
 		p := points[i]
+		// When weekly allowance is exhausted a session reset can't return
+		// Codex to plan usage. Only a weekly refill breaks that trend.
+		sessionMatters := !fullWeek(p) || !fullWeek(first)
 		if !validBalance(p.CreditBal) || *p.CreditBal <= *first.CreditBal ||
-			!sameWindow(p.WeeklyRst, first.WeeklyRst, first.At) || !sameWindow(p.SessionRst, first.SessionRst, first.At) ||
-			refilled(p.WeeklyUsed, first.WeeklyUsed) || refilled(p.SessionUsed, first.SessionUsed) {
+			!sameWindow(p.WeeklyRst, first.WeeklyRst, first.At) || refilled(p.WeeklyUsed, first.WeeklyUsed) ||
+			sessionMatters && (!sameWindow(p.SessionRst, first.SessionRst, first.At) || refilled(p.SessionUsed, first.SessionUsed)) {
 			break
 		}
 		drops++
@@ -437,10 +447,11 @@ func depletion(points []*pool.HistoryPoint, threshold float64) Observation {
 	if math.IsInf(minutes, 0) {
 		return Observation{}
 	}
-	for _, reset := range []*int64{last.WeeklyRst, last.SessionRst} {
-		if reset != nil && minutes >= float64(*reset-last.At)/60_000 {
-			return Observation{}
-		}
+	beforeDepletion := func(reset *int64) bool {
+		return reset != nil && minutes >= float64(*reset-last.At)/60_000
+	}
+	if beforeDepletion(last.WeeklyRst) || (!fullWeek(last) && beforeDepletion(last.SessionRst)) {
+		return Observation{}
 	}
 	return Observation{Known: true, Active: minutes <= threshold, Value: &minutes}
 }

@@ -23,7 +23,7 @@ function AlertsPanel() {
   const [view, setView] = useState<View>("rules");
   const [alerts, setAlerts] = useState<AlertsPayload>();
   const [editor, setEditor] = useState<AlertSession>();
-  const [stale, setStale] = useState(false);
+  const [stale, setStale] = useState("");
   const [rejected, setRejected] = useState(false);
   const [failure, setFailure] = useState("");
   const [feedback, setFeedback] = useState("");
@@ -41,9 +41,9 @@ function AlertsPanel() {
       const next = await fetchAlerts(scenario);
       if (request.current !== ticket) return;
       setAlerts(next);
-      setStale(false);
-    } catch {
-      if (request.current === ticket) setStale(true);
+      setStale("");
+    } catch (cause) {
+      if (request.current === ticket) setStale(cause instanceof Error ? cause.message : "Alerts could not be loaded.");
     }
   }, [scenario]);
 
@@ -54,13 +54,13 @@ function AlertsPanel() {
 
   const warning = stale && (
     <Notice tone="warn" role="alert" action={<Button variant="outline" size="sm" onClick={() => void refresh()}>Try again</Button>}>
-      {alerts ? "Alerts could not refresh. Showing the last update." : "Alerts could not be loaded."}
+      {alerts ? "Alerts could not refresh. Showing the last update." : stale}
     </Notice>
   );
   if (!alerts) return warning || <Skeleton lines={5} height="24px" />;
 
   const readOnly = data.readOnly || !alerts.canEdit;
-  const disabled = !!busy || stale || !alerts.revision;
+  const disabled = !!busy || !!stale || !alerts.revision;
   const conflict = rejected || (editor && editor.base.revision !== alerts.revision);
   const blocked = conflict ? "Alerts changed elsewhere. Discard this draft to load the latest settings."
     : readOnly ? "Alerts are read only on this connection."
@@ -100,7 +100,7 @@ function AlertsPanel() {
         else setFailure("Alerts changed elsewhere. Review the latest settings and try again.");
       } else {
         // Never put submitted URLs or signing secrets in notices or toasts.
-        setFailure(action.type === "test" ? "Could not start the test. Check the destination and try again."
+        setFailure(action.type === "test" ? "Could not start the test. Check the destination and wait ten seconds before trying again."
           : action.type === "webhook" ? "Could not save the webhook. Check the public HTTPS URL and signing secret."
           : cause instanceof Error ? cause.message : "Could not save alert settings. Try again.");
       }

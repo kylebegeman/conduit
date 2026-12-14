@@ -137,6 +137,18 @@ test("incomplete alert polls are rejected and both mutations surface stale revis
   await assert.rejects(testWebhook("", hook.id, saved.revision), RevisionConflict);
 });
 
+test("partial alert rules and unavailable storage keep the editor from loading bad data", async (t) => {
+  const responses = [
+    Response.json({ ...saved, rules: [{ id: "bad" }] }),
+    Response.json({ ...saved, history: [null] }),
+    Response.json({}, { status: 503 }),
+  ];
+  t.mock.method(globalThis, "fetch", async () => responses.shift());
+  await assert.rejects(fetchAlerts(), /incomplete alert settings/);
+  await assert.rejects(fetchAlerts(), /incomplete alert settings/);
+  await assert.rejects(fetchAlerts(), /writable state directory/);
+});
+
 test("quiet hours accept complete overnight and daytime ranges", () => {
   const check = (quietStart, quietEnd) => alertErrors({ type: "rule", value: { ...rule, quietStart, quietEnd } }, false);
   assert.deepEqual(check("22:00", "07:00"), {});

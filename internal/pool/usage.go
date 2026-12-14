@@ -193,6 +193,8 @@ func ParseCodexUsage(raw []byte) (*Usage, error) {
 	if count == nil {
 		count = body.Resets.Available
 	}
+	// A partial usage response cannot confirm that a banked reset was spent.
+	u.ResetCountUnknown = count == nil
 	if count != nil {
 		n, err := count.Int64()
 		if err != nil || n < 0 || n > 1<<53-1 || int64(int(n)) != n {

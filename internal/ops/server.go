@@ -682,6 +682,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	if s.demo {
 		d := s.demoFor(r)
+		s.observeDemoAlerts(d)
 		writeJSONCompressed(w, r, http.StatusOK, &dashboardResponse{
 			AlertCount:   s.alerts.Count(),
 			Service:      s.serviceName,
@@ -731,6 +732,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	var resetWins []pool.ResetWindowNotice
 	if s.pool != nil {
 		poolSnap = s.pool.Snapshot()
+		if poolSnap.Accounts == nil {
+			poolSnap.Accounts = []pool.AccountStatus{}
+		}
 		resetWins = pool.ComputeResetWindows(poolSnap.Accounts, poolSnap.Settings, now)
 	} else {
 		poolSnap = pool.PoolSnapshot{

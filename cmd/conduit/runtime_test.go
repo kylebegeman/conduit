@@ -204,6 +204,13 @@ clients:
 	if body := request(local, "/api/dashboard", "", "", 200); !strings.Contains(body, `"readOnly":false`) {
 		t.Error("wrong access on primary dashboard")
 	}
+	if body := request(local, "/api/alerts", "", "", 200); !strings.Contains(body, `"canEdit":true`) || !strings.Contains(body, `"simulated":false`) {
+		t.Error("local alert settings unavailable")
+	}
+	if body := request(monitor, "/api/alerts", "monitor", "", 200); !strings.Contains(body, `"canEdit":false`) {
+		t.Error("monitor allowed alert changes")
+	}
+	request(restricted, "/api/alerts", "fixture-personal", "", 404)
 	request(monitor, "/api/v1/reload", "monitor", "{}", 403)
 	request(gw, "/healthz", "", "", 200)
 	request(restricted, "/healthz", "", "", 404)

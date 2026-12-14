@@ -75,6 +75,7 @@ Every view can be linked:
 | `/?tab=traffic` | A tab |
 | `/?provider=claude` | Every tab narrowed to one provider |
 | `/?settings=routing` | The Settings window at a section |
+| `/?settings=alerts` | [Alert rules, webhooks and history](../docs/alerts.md). Demo mode simulates all deliveries. |
 | `/?account=<id>` or `/?model=<id>` | An account or model detail |
 | `/?scenario=attention` | A demo scenario (`healthy`, `credits`, `attention`, `stale`, `empty`) |
 | `/?scenario=fleet` | A large demo pool: `many` (24 accounts), `fleet` (40), `swarm` (64) |
@@ -176,9 +177,8 @@ It appears in the switch beside the allowance, in Settings and in `Cmd+K`, and
 
 ## 6. Add a settings section
 
-1. Create `src/settings/AlertsSettings.tsx` using `SettingsSection` and `SettingsRow`.
-2. Add one line to `SETTINGS` in `src/settings/index.ts`, with an icon name from
-   `src/iris/icons.tsx`.
+1. Build the section with `SettingsSection` and `SettingsRow`, as in `src/settings/AlertsSettings.tsx`.
+2. Register its label, description and icon in `src/settings/meta.ts` and its component in `src/settings/index.ts`.
 
 Sections that change the layout call `saveLayout()` and save as you go. Sections that
 change routing or clients keep a draft and show a `ChangeBar` with Save.

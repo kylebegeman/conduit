@@ -83,6 +83,7 @@ type Usage struct {
 	LimitReached      bool                 `json:"limitReached,omitempty"`
 	Credits           *CreditInfo          `json:"credits,omitempty"`
 	BankedResets      int                  `json:"bankedResets,omitempty"`
+	ResetCountUnknown bool                 `json:"resetCountUnknown,omitempty"`
 	Windows           []SubscriptionWindow `json:"windows,omitempty"`
 	Scoped            []ScopedLimit        `json:"scoped,omitempty"`
 	SupportedModels   []string             `json:"supportedModels,omitempty"`

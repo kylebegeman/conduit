@@ -51,6 +51,7 @@ export interface Usage {
   limitReached?: boolean;
   credits?: CreditInfo | null;
   bankedResets?: number;
+  resetCountUnknown?: boolean;
   windows?: SubscriptionWindow[];
   scoped?: ScopedLimit[];
   supportedModels?: string[];
@@ -289,6 +290,7 @@ export interface WebhookInput {
 
 export interface AlertDelivery {
   destination: string;
+  webhookId?: string;
   status: "pending" | "retrying" | "delivered" | "failed" | "canceled" | "muted" | "simulated";
   attempts: number;
   httpStatus?: number;
@@ -297,6 +299,7 @@ export interface AlertDelivery {
 
 export interface AlertEvent {
   id: string;
+  incidentId?: string;
   at: string;
   ruleId: string;
   name: string;
