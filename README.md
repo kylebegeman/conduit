@@ -20,6 +20,7 @@
   <a href="#try-the-demo">Demo</a>&nbsp;·
   <a href="#before-you-connect-accounts">VPS&nbsp;&amp;&nbsp;safety</a>&nbsp;·
   <a href="#run-on-your-computer">Setup</a>&nbsp;·
+  <a href="#alerts-and-webhooks">Alerts</a>&nbsp;·
   <a href="#connect-t3-code">T3&nbsp;Code</a>&nbsp;·
   <a href="#use-conduit-in-your-own-app">Apps</a>&nbsp;·
   <a href="#agent-prompts">Agent&nbsp;prompts</a>&nbsp;·
@@ -40,6 +41,7 @@
 - See which account is next, how much quota remains and when it resets.
 - Check why a model is unavailable and get notified when it recovers.
 - Forecast usage and see when banked resets expire.
+- Get [desktop alerts or signed webhooks](#alerts-and-webhooks) when credits run low, an allowance refills or a provider runs out of capacity.
 - Inspect latency, token use, cache hits and failovers without logging prompts or replies.
 
 <a name="ask-your-agent"></a>
@@ -92,6 +94,8 @@ CONDUIT_STATE_DIR="$(mktemp -d)" ./bin/conduit serve --demo
 ```
 
 Open [the local dashboard](http://127.0.0.1:8318/). The demo uses eight sample accounts and temporary preferences. It requires no keys, starts no inference gateway and makes no provider requests. Press <kbd>Ctrl</kbd> + <kbd>C</kbd> to stop.
+
+**Try an alert.** Confirm the dashboard says **Demo data**. Open [Settings → Alerts](http://127.0.0.1:8318/?settings=alerts) and add a **Low credits** rule for **Codex · Reserve** with a threshold of **48**. Save it to see the alert fire at exactly 48 credits. Demo deliveries are simulated, so you can also test a webhook with a sample URL and secret.
 
 <details>
 <summary><strong>Pin an account for an hour from the CLI</strong></summary>
@@ -166,6 +170,28 @@ Complete sign-in in your browser. If the redirect fails, paste the callback URL 
 For each additional authorized account, repeat `login` with a distinct label. Check **Accounts** and **Models** in the [dashboard](http://127.0.0.1:8318/) after the first quota readings arrive. Conduit routes requests automatically across eligible accounts.
 
 For automatic startup on macOS or Linux, stop the foreground process and run `./bin/conduit service install`. Undo with `./bin/conduit service uninstall`.
+
+## Alerts and webhooks
+
+Open **Settings → Alerts** on the primary local dashboard. Rules are opt-in. Once saved, they run while Conduit is running, even with the dashboard closed.
+
+**Get a warning before credits run out**
+
+1. Choose **Rules → Add rule**, give it a name and select **Low credits**.
+2. Set the threshold to **10,000** and choose **Currently pinned account** under **Codex account**. The rule follows the pin. Choose a named account to keep watching it when the pin moves.
+3. Select **Desktop notification** and save. On macOS or Linux, the notification appears on the gateway host if the logged-in session allows it.
+
+For a time-based warning, choose **Credit depletion** and enter **20 minutes**. An estimate needs two consecutive balance drops across at least five minutes. Conduit checks cached readings every 15 seconds. Provider updates can take longer, so leave time to act. A weekly refill can leave the credit balance unchanged. Alerts never redeem resets, enable spending or change routing.
+
+| What to watch | Conditions |
+| --- | --- |
+| Codex credits | Low balance, projected depletion, spending starts |
+| Allowances and resets | Session or weekly usage, available or expiring banked resets, confirmed weekly refill |
+| Gateway and accounts | Account unavailable, provider pool exhausted, stale pool, elevated upstream error rate |
+
+Select the dashboard’s active alert count to see affected accounts. **History** includes recoveries, tests and delivery attempts. Each rule can have a cooldown, quiet hours and recovery notifications. Quiet hours keep events in history and skip delivery.
+
+**Send a signed webhook.** Under **Webhooks**, save a public HTTPS receiver and a unique signing secret, choose **Test**, then check **History**. Select the saved destination in a rule to send events. The receiver gets signed JSON that may include balances and thresholds. Account names, prompts and replies stay private. See [signature verification, retries and storage](./docs/alerts.md#verify-a-delivery) before connecting a receiver.
 
 ## Connect T3 Code
 
@@ -301,7 +327,7 @@ Use `./bin/conduit` if `conduit` isn’t on your `PATH`.
 | --- | --- |
 | Check a model | `conduit explain <model>` · `conduit preflight <model> --client personal` |
 | Watch for recovery | `conduit watch add <model>` · [Desktop notifications](./docs/operations.md#read-quota-and-traffic-evidence) |
-| Get a low-credit warning | **Settings > Alerts** · [Rules, desktop alerts and signed webhooks](./docs/alerts.md) |
+| Get a low-credit warning | [Settings → Alerts](#alerts-and-webhooks) · [Rule and delivery guide](./docs/alerts.md) |
 | Manage access | [Client profiles](./docs/operations.md#separate-tools-and-devices) · [Key rotation](./docs/operations.md#rotate-or-revoke) |
 | Change routing or budgets | [Preview, apply and reload](./docs/operations.md#reload-and-edit-safely) |
 | Move or update Conduit | [Offline migration](./docs/migration.md) · [Verified upgrades and rollback](./docs/upgrades.md) |
@@ -328,6 +354,7 @@ The [Docker Compose setup](./docker-compose.yml) also runs just the gateway. Use
 
 - External and supervised CLIProxyAPI pools remain supported. Check listener authentication before upgrading. Restricted listeners require keys. Reference legacy keys explicitly.
 - Use one controller per pool. Give each installation separate state and account directories. Accounts default to `accounts/` under `state_dir`. Set `auth_dir` to change it. Keep keys, credentials, client rules, usage and snapshots outside the checkout. Back them up securely.
+- Protect `state/alerts.json` and its backups. The file contains webhook URLs and signing secrets in plaintext, plus alert rules, account identifiers and delivery history.
 - Embedded mode accepts one pool and rejects external engine URLs, keys, binaries, arguments and SDK config files. The SDK uses a temporary loopback listener and requires private in-process context for HTTP requests. Conduit generates separate inference and management credentials at startup.
 - [Rehearse migration](./docs/migration.md) with a fresh `CONDUIT_STATE_DIR` and unused ports. Verify identity, allowance, models and client policies before switching. Keep the old installation for rollback.
 
@@ -398,6 +425,7 @@ Select a file with `--config` or `CONDUIT_CONFIG`. See [all fields](./internal/c
 - `clients` and `resources` control model and route permissions, provider pins, daily request and token budgets and reserved capacity for interactive work. Saved dashboard routing settings override starter defaults across restarts.
 - **Gateway** routes include `/v1/models`, `/v1/responses` (HTTP and WebSocket), `/v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens` and Gemini `/v1beta/models/*`.
 - The [control API](./internal/ops/server.go) serves `health`, `availability`, `usage`, `readiness`, `service-tier`, `watches` and `overrides` under `/api/v1/`. Send the `csrfToken` from `GET /api/dashboard` as `X-Conduit-CSRF` on `POST /api/v1/overrides`.
+- Read rules and history with `GET /api/alerts`. [Saving rules and testing webhooks](./docs/alerts.md#storage-and-access) require the current revision, CSRF header and a direct connection to the writable primary loopback listener.
 
 </details>
 
