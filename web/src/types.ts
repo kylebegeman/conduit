@@ -250,6 +250,80 @@ export interface ActivityEvent {
   client?: string;
 }
 
+export type AlertKind =
+  | "low_credits" | "depletion" | "weekly_usage" | "session_usage"
+  | "reset_available" | "reset_expiring" | "reset_confirmed" | "credit_spend"
+  | "account_unavailable" | "pool_exhausted" | "stale_pool" | "error_rate";
+
+export interface AlertRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  kind: AlertKind;
+  provider: Provider | "";
+  /** AccountStatus.name, or empty for all matching accounts. */
+  account: string;
+  pinned: boolean;
+  threshold: number;
+  cooldownMinutes: number;
+  recovery: boolean;
+  desktop: boolean;
+  webhooks: string[];
+}
+
+export interface AlertWebhook {
+  id: string;
+  name: string;
+  host: string;
+}
+
+/** URL and signing secret are write-only. Omit to retain the stored values. */
+export interface WebhookInput {
+  id: string;
+  name: string;
+  url?: string;
+  secret?: string;
+}
+
+export interface AlertDelivery {
+  destination: string;
+  status: "pending" | "retrying" | "delivered" | "failed" | "canceled" | "simulated";
+  attempts: number;
+  httpStatus?: number;
+  nextAttemptAt?: string;
+}
+
+export interface AlertEvent {
+  id: string;
+  at: string;
+  ruleId: string;
+  name: string;
+  kind: string;
+  phase: "firing" | "recovered" | "test";
+  provider: string;
+  account: string;
+  value?: number;
+  threshold: number;
+  deliveries: AlertDelivery[];
+}
+
+export interface AlertsPayload {
+  revision: string;
+  rules: AlertRule[];
+  webhooks: AlertWebhook[];
+  active: AlertEvent[];
+  history: AlertEvent[];
+  desktopAvailable: boolean;
+  canEdit: boolean;
+  simulated: boolean;
+}
+
+export interface AlertsUpdate {
+  revision: string;
+  rules: AlertRule[];
+  webhooks: WebhookInput[];
+}
+
 export type Appearance = "system" | "light" | "dark";
 export type Density = "comfortable" | "compact";
 /** How the allowance is drawn at the top of the page. */
@@ -306,6 +380,7 @@ export interface DashboardPayload {
   overrides?: Override[];
   availability: ModelAvailability[];
   resetWindows: ResetWindowNotice[];
+  alertCount: number;
   cooldowns: CooldownInfo[];
   clients: ClientSummary[];
   clientPolicy: MutablePoliciesFile;

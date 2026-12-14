@@ -1,4 +1,6 @@
 import type {
+  AlertsPayload,
+  AlertsUpdate,
   DashboardPayload,
   HistoryPoint,
   LayoutConfig,
@@ -38,6 +40,30 @@ export async function fetchDashboard(scenario?: string): Promise<DashboardPayloa
 export async function fetchTraffic(scenario?: string): Promise<TrafficPayload> {
   const res = await fetch(`/api/traffic${scenarioQuery(scenario)}`, { cache: "no-store" });
   return parseJSON<TrafficPayload>(res);
+}
+
+// A malformed poll must not unmount an editor or replace its base with empty lists.
+function alertSnapshot(payload: AlertsPayload) {
+  if (!payload || typeof payload.revision !== "string" ||
+      ![payload.rules, payload.webhooks, payload.active, payload.history].every(Array.isArray)) {
+    throw new Error("Conduit returned incomplete alert settings.");
+  }
+  return payload;
+}
+
+export async function fetchAlerts(scenario?: string): Promise<AlertsPayload> {
+  const res = await fetch(`/api/alerts${scenarioQuery(scenario)}`, {
+    cache: "no-store", signal: AbortSignal.timeout(10_000),
+  });
+  return alertSnapshot(await parseJSON<AlertsPayload>(res));
+}
+
+export function saveAlerts(csrf: string, update: AlertsUpdate, scenario?: string) {
+  return postMutation<AlertsPayload>("/api/alerts", csrf, update, scenario).then(alertSnapshot);
+}
+
+export function testWebhook(csrf: string, webhookId: string, revision: string, scenario?: string) {
+  return postMutation<AlertsPayload>("/api/alerts/test", csrf, { revision, webhookId }, scenario).then(alertSnapshot);
 }
 
 export async function fetchLimitsHistory(
