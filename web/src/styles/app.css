@@ -217,6 +217,15 @@ body {
   line-height: 1.55;
   text-wrap: pretty;
 }
+.cd-verdict p:has(.cd-active-alerts) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.cd-active-alerts svg {
+  color: var(--iris-ui-warn);
+}
 
 /* Four headline figures, set large, parted by hairlines rather than boxed. */
 .cd-kpis {
@@ -2100,9 +2109,69 @@ dialog.iris-dialog.cd-settings {
   bottom: 0;
   margin-top: 4px;
 }
+.cd-alerts,
+.cd-alert-deliveries {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.cd-alerts > .iris-settings-section {
+  margin: 0;
+}
+.cd-alerts > .iris-seg {
+  justify-self: start;
+}
+.cd-alerts .iris-settings-section > header {
+  flex-wrap: wrap;
+}
+.cd-alerts .iris-settings-section > header > div {
+  min-width: min(160px, 100%);
+}
+.cd-alerts .iris-settings-row {
+  padding-block: 14px;
+}
+.cd-alert-deliveries {
+  margin: 8px 0 0;
+  padding: 0;
+  gap: 6px;
+  list-style: none;
+  font-size: var(--iris-t-caption);
+}
+.cd-alert-deliveries li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.cd-alert-form {
+  align-items: start;
+  overflow-wrap: anywhere;
+}
+.cd-alert-form > * {
+  min-width: 0;
+}
+.cd-alert-error {
+  flex-basis: 100%;
+  color: var(--iris-ui-danger);
+  font-size: var(--iris-t-small);
+  overflow-wrap: anywhere;
+}
 @media (max-width: 600px) {
   .cd-form {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .cd-alert-form .iris-field {
+    font-size: 16px;
+  }
+  .cd-alerts .iris-seg button {
+    padding-inline: 10px;
+  }
+  .cd-alerts .iris-settings-row-line {
+    gap: 8px;
+  }
+  .cd-alerts :is(.iris-btn, .iris-icon-btn, .iris-seg button) {
+    min-height: 40px;
   }
 }
 

@@ -13,6 +13,7 @@ export interface SettingsSpec extends SettingsMeta {
 const COMPONENTS: Record<string, ComponentType> = {
   general: GeneralSettings,
   routing: lazy(() => import("./RoutingSettings").then((m) => ({ default: m.RoutingSettings }))),
+  alerts: lazy(() => import("./AlertsSettings").then((m) => ({ default: m.AlertsSettings }))),
   clients: lazy(() => import("./ClientsSettings").then((m) => ({ default: m.ClientsSettings }))),
   connect: lazy(() => import("./ConnectSettings").then((m) => ({ default: m.ConnectSettings }))),
   customize: lazy(() => import("./CustomizeSettings").then((m) => ({ default: m.CustomizeSettings }))),
