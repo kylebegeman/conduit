@@ -196,6 +196,15 @@ body {
 .cd-verdict:only-child {
   grid-column: 1 / -1;
 }
+.cd-verdict,
+.cd-routing-text,
+.cd-routing-say,
+.cd-who,
+.iris-dialog-title,
+.iris-settings-row-copy,
+.cd-panel .iris-data-table td {
+  overflow-wrap: anywhere;
+}
 .cd-verdict h1 {
   font-size: var(--cd-t-verdict);
   font-weight: 650;
@@ -217,7 +226,7 @@ body {
   line-height: 1.55;
   text-wrap: pretty;
 }
-.cd-verdict p:has(.cd-active-alerts) {
+.cd-verdict p:has(.iris-btn) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -234,6 +243,7 @@ body {
 }
 .cd-kpi {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 6px;
   min-width: 0;
@@ -266,7 +276,11 @@ body {
   font-weight: 600;
 }
 .cd-kpi .cd-kpi-caption {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
   color: var(--iris-ui-text-2);
   font-size: var(--iris-t-caption-sm);
   line-height: 1.4;
@@ -385,11 +399,18 @@ body {
 }
 .cd-phead-name strong {
   display: inline-flex;
+  min-width: 0;
   align-items: center;
   gap: 6px;
   font-size: var(--cd-t-name);
   font-weight: 650;
   letter-spacing: -0.01em;
+}
+.cd-phead-name strong > span,
+.cd-scope > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cd-phead-name small {
   color: var(--iris-ui-text-2);
@@ -1599,13 +1620,14 @@ body {
   color: var(--iris-ui-text-2);
   font-size: var(--iris-t-caption);
 }
-@media (min-width: 761px) {
+@media (min-width: 940px) {
   .cd-scope {
     position: absolute;
     top: 0;
     right: 0;
     z-index: 1;
     height: 38px;
+    max-width: 42%;
   }
 }
 
@@ -1651,6 +1673,36 @@ body {
 }
 .cd-panel-tools .iris-search-field {
   width: 220px;
+}
+.cd-archive-row {
+  display: flex;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.cd-archive-row .cd-who {
+  flex: 1 1 140px;
+}
+.cd-archive-row time {
+  white-space: nowrap;
+}
+.cd-archive-row .cd-alert-error {
+  order: 1;
+}
+.cd-settings .cd-rows {
+  border-top: 0;
+}
+.cd-settings .iris-settings-rows:has(.cd-archive-row) {
+  overflow: visible;
+}
+@container cd-panel (max-width: 620px) {
+  .cd-accounts-head .cd-panel-tools {
+    width: 100%;
+  }
+  .cd-accounts-head .iris-search-field {
+    flex: 1 1 130px;
+    min-width: 0;
+  }
 }
 .cd-panel-notice {
   margin: 0 0 14px;
@@ -2167,7 +2219,8 @@ dialog.iris-dialog.cd-settings {
   .cd-form {
     grid-template-columns: minmax(0, 1fr);
   }
-  .cd-alert-form .iris-field {
+  .cd-alert-form .iris-field,
+  .cd-name-form .iris-field {
     font-size: 16px;
   }
   .cd-alerts .iris-seg button {
@@ -2277,6 +2330,19 @@ dialog.iris-dialog.cd-settings {
   .cd-bar-settings {
     min-width: var(--iris-ui-control-h);
     padding-inline: 0;
+  }
+}
+
+@media (max-width: 370px) {
+  .cd-window-unit {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .cd-accounts-head .cd-panel-tools > .iris-btn {
+    flex-grow: 1;
   }
 }
 

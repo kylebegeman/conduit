@@ -13,7 +13,7 @@ import {
   providerLabel,
 } from "./format.ts";
 import { currentLimit, hasFreshUsage, limitsFor, planLimit, sharedLimit, validPercent, type Limit } from "./limits.ts";
-import type { AccountStatus, DashboardPayload, ModelAvailability, Provider, RequestRecord, ThreadSummary, TrafficInsights } from "./types";
+import type { AccountStatus, DashboardPayload, ModelAvailability, Provider, ProviderNames, RequestRecord, ThreadSummary, TrafficInsights } from "./types";
 
 /** At or below this much left, an allowance reads as running low. */
 export const LOW_PERCENT = 15;
@@ -137,7 +137,7 @@ function cellTone(account: AccountStatus, weeklyLeft: number | null): CellTone {
 const collator = new Intl.Collator();
 
 /** Accounts grouped by provider, each group in the order Conduit will burn them. */
-export function buildPools(accounts: readonly AccountStatus[], now = Date.now(), poolStale = false): ProviderPool[] {
+export function buildPools(accounts: readonly AccountStatus[], now = Date.now(), poolStale = false, names?: ProviderNames): ProviderPool[] {
   const byProvider = new Map<Provider, AccountStatus[]>();
   for (let i = 0; i < accounts.length; i += 1) {
     const account = accounts[i]!;
@@ -288,7 +288,7 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now(),
 
     pools[p] = {
       provider,
-      label: providerLabel(provider),
+      label: providerLabel(provider, names),
       cells,
       burning: burningCell,
       onCredits: creditCell,
@@ -344,6 +344,15 @@ export function upcomingResets(
 export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPool[], now = Date.now()): Verdict {
   const accounts = data.pool.accounts;
   if (accounts.length === 0) {
+    if (data.pool.archivedAccounts?.length) {
+      return {
+        tone: "unknown",
+        headline: "All accounts are archived",
+        detail: data.readOnly
+          ? "Restore an account from a writable dashboard to resume routing."
+          : "Restore an account to resume usage checks and routing.",
+      };
+    }
     return {
       tone: "unknown",
       headline: "No accounts connected yet",
@@ -366,7 +375,7 @@ export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPoo
     return best;
   };
   const nextWindow = (reset: UpcomingReset | undefined) =>
-    reset ? `The next ${providerLabel(reset.account.provider)} window resets in ${formatDuration(reset.at, now)}. ` : "";
+    reset ? `The next ${providerLabel(reset.account.provider, data.pool.providerNames)} window resets in ${formatDuration(reset.at, now)}. ` : "";
 
   // Old readings come first: they explain every provider a guard is holding back.
   let held: ProviderPool[] | null = null;
@@ -531,8 +540,21 @@ export function findAccount(data: DashboardPayload, idOrName: string | undefined
   return data.pool.accounts.find((account) => account.id === idOrName || account.name === idOrName);
 }
 
+/** History and saved rules keep their labels even while an account is out of the pool. */
+export function accountDetails(data: DashboardPayload, idOrName: string | undefined) {
+  return findAccount(data, idOrName) ??
+    data.pool.archivedAccounts?.find((account) => account.id === idOrName || account.name === idOrName);
+}
+
+export function archiveRestriction(data: DashboardPayload, account?: AccountStatus): string | undefined {
+  if (account?.runtimeOnly) return "Only accounts with a saved sign-in can be archived. Use Pause to stop routing.";
+  if (!data.demo && data.pool.settings.dryRun && !data.upstreams.some((up) => up.origin === "embedded")) {
+    return "Turn off dry run in Settings under Routing to archive or restore accounts.";
+  }
+}
+
 export function accountLabel(data: DashboardPayload, idOrName: string | undefined, short = false): string {
-  const account = findAccount(data, idOrName);
+  const account = accountDetails(data, idOrName);
   if (!account) return idOrName ? idOrName.replace(/\.json$/, "") : "None";
   return short ? accountShortName(account) : accountTitle(account);
 }
@@ -642,8 +664,7 @@ export function buildKpis(data: DashboardPayload, _pools: readonly ProviderPool[
 export function initials(name: string): string {
   const words = name.replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
   if (words.length === 0) return "?";
-  if (words.length === 1) return words[0]![0]!.toUpperCase();
-  return (words[0]![0]! + words[1]![0]!).toUpperCase();
+  return words.slice(0, 2).map((word) => [...word][0]).join("").toUpperCase();
 }
 
 /** Where a provider sits in the fixed provider order, for its identity color. */

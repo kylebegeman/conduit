@@ -91,7 +91,7 @@ function DataTabs() {
     <section className="cd-data" aria-label="Details" ref={strip}>
       {scope ? (
         <p className="cd-scope">
-          <span>Showing {providerLabel(scope)} only</span>
+          <span>Showing {providerLabel(scope, data.pool.providerNames)} only</span>
           <Button size="sm" variant="outline" onClick={() => setScope(null)}>
             Show every provider
           </Button>

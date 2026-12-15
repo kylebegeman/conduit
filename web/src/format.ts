@@ -1,5 +1,5 @@
 import type { Forecast, ResetAdvice } from "./capacity";
-import type { AccountStatus, ModelAvailability, Provider, RequestRecord } from "./types";
+import type { AccountStatus, ModelAvailability, Provider, ProviderNames, RequestRecord } from "./types";
 
 export type Tone = "ok" | "warn" | "danger" | "accent";
 
@@ -13,8 +13,18 @@ export const PROVIDER_NAMES: Record<Provider, string> = {
 /** Providers always list in this order, so a row never moves when the data changes. */
 export const PROVIDER_ORDER: Provider[] = ["claude", "codex", "antigravity", "xai"];
 
-export function providerLabel(provider: Provider | string): string {
-  return (PROVIDER_NAMES as Record<string, string>)[provider] ?? provider;
+export function providerLabel(provider: Provider | string, names?: ProviderNames): string {
+  return names?.[provider as Provider] || PROVIDER_NAMES[provider as Provider] || provider;
+}
+
+/** A custom label should never make a provider harder to find by its original name or ID. */
+export function providerKeywords(provider: Provider, names?: ProviderNames): string[] {
+  return [provider, providerLabel(provider), providerLabel(provider, names)];
+}
+
+/** Provider choices remain distinct even if two display names are identical. */
+export function providerChoice(provider: Provider, names?: ProviderNames): string {
+  return names?.[provider] ? `${names[provider]} (${provider})` : providerLabel(provider);
 }
 
 /** The account's full name: "Claude · Studio". */
@@ -22,6 +32,12 @@ export function accountTitle(account: Pick<AccountStatus, "name" | "displayName"
   const display = account.displayName?.trim();
   if (display) return display;
   return account.name.endsWith(".json") ? account.name.slice(0, -5) : account.name;
+}
+
+/** Avoid repeating the provider on accounts already named "Claude · Studio". */
+export function accountProvider(account: Pick<AccountStatus, "name" | "displayName" | "provider">, names?: ProviderNames) {
+  const label = providerLabel(account.provider, names);
+  return accountTitle(account).startsWith(`${label} · `) ? "" : label;
 }
 
 /** The name without its provider, for places that already show the provider: "Studio". */

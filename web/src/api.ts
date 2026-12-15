@@ -9,6 +9,7 @@ import type {
   OverrideRequest,
   PolicyPreview,
   PolicySettings,
+  Provider,
   TrafficPayload,
   UIOverrideBundle,
 } from "./types";
@@ -118,6 +119,17 @@ export async function requestRefresh(
 
 export function requestRecheck(csrf: string, account: string, scenario?: string) {
   return postMutation<{ accepted: boolean }>("/api/v1/recheck", csrf, { account }, scenario);
+}
+
+export type NameTarget = { provider: Provider } | { account: string };
+
+export function rename(csrf: string, target: NameTarget, displayName: string, scenario?: string) {
+  const path = "provider" in target ? "/api/providers/name" : "/api/accounts/name";
+  return postMutation<{ accepted: boolean }>(path, csrf, { ...target, displayName }, scenario);
+}
+
+export function changeArchive(csrf: string, account: string, action: "archive" | "restore", scenario?: string) {
+  return postMutation<{ accepted: boolean }>("/api/accounts/connect", csrf, { action, account }, scenario);
 }
 
 /** Sets or removes a manual routing rule. The server answers with the rules now in force. */

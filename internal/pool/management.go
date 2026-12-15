@@ -49,6 +49,7 @@ type Credential struct {
 	Email            string
 	Priority         int
 	Disabled         bool
+	RuntimeOnly      bool
 	WebSockets       bool
 	ProxyUnavailable bool
 	Cooldowns        []ProxyCooldown
@@ -231,6 +232,7 @@ func (m *ManagementClient) Credentials(ctx context.Context) ([]Credential, error
 			Email:            f.Email,
 			Priority:         f.Priority,
 			Disabled:         f.Disabled,
+			RuntimeOnly:      f.RuntimeOnly || (f.Source != "" && f.Source != "file"),
 			WebSockets:       f.WebSockets,
 			ProxyUnavailable: f.Unavailable,
 			Cooldowns:        cds,
@@ -275,6 +277,25 @@ func (m *ManagementClient) Patch(ctx context.Context, patch CredentialPatch) err
 	}
 	_, err := m.doJSON(ctx, http.MethodPatch, "/credentials/fields", patch)
 	return err
+}
+
+// setDisabled changes the stored credential as well as the running SDK's
+// scheduler. Supply both identifiers so a stale selection cannot toggle a
+// different credential with a similar name.
+func (m *ManagementClient) setDisabled(ctx context.Context, cred Credential, disabled bool) error {
+	if !validCredentialName(cred.Name) || cred.AuthIndex == "" || cred.RuntimeOnly {
+		return errors.New("a stored subscription credential is required")
+	}
+	raw, err := m.doJSON(ctx, http.MethodPatch, "/credentials/status", map[string]any{
+		"name": cred.Name, "auth_index": cred.AuthIndex, "disabled": disabled,
+	})
+	var result struct {
+		Disabled *bool `json:"disabled"`
+	}
+	if err != nil || json.Unmarshal(raw, &result) != nil || result.Disabled == nil || *result.Disabled != disabled {
+		return errors.New("could not confirm the credential status change")
+	}
+	return nil
 }
 
 // RemoveCredential removes a stored OAuth credential by exact filename.

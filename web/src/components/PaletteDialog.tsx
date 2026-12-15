@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { accountTitle, providerLabel } from "../format";
+import { accountTitle, providerKeywords, providerLabel } from "../format";
 import { CommandPalette, Icon, useMediaQuery, type CommandPaletteItem } from "../iris/react";
-import { isBlocked } from "../model";
+import { archiveRestriction, isBlocked } from "../model";
 import { VIEWS, visibleTabs } from "../prefs";
 import { SETTINGS_META } from "../settings/meta";
 import { useConduit } from "../store";
@@ -36,6 +36,7 @@ export function PaletteDialog() {
   const items = useMemo<CommandPaletteItem[]>(() => {
     if (!paletteOpen) return [];
     const shown = visibleTabs(layout, TAB_META.map((tab) => tab.id));
+    const canArchive = !data.readOnly && !archiveRestriction(data);
     const providerCounts = new Map(pools.map((pool) => [pool.provider, pool.cells.length]));
     return [
       ...shown.map((id) => TAB_META.find((tab) => tab.id === id)!).map((tab) => ({
@@ -111,7 +112,7 @@ export function PaletteDialog() {
                     id: `route:pin:${account.id}`,
                     group: "Routing",
                     label: `Use only ${accountTitle(account)}`,
-                    description: `Move the ${providerLabel(account.provider)} pin to this account`,
+                    description: `Move the ${providerLabel(account.provider, data.pool.providerNames)} pin to this account`,
                     keywords: ["pin", "route", account.email ?? ""],
                     onSelect: () => void route({ op: "pin", account: account.id }),
                   },
@@ -126,7 +127,7 @@ export function PaletteDialog() {
                     id: `route:pin:${account.id}`,
                     group: "Routing",
                     label: `Use only ${accountTitle(account)}`,
-                    description: `Set every other ${providerLabel(account.provider)} account aside until you turn it off`,
+                    description: `Set every other ${providerLabel(account.provider, data.pool.providerNames)} account aside until you turn it off`,
                     keywords: ["pin", "route", account.email ?? ""],
                     onSelect: () => void route({ op: "pin", account: account.id }),
                   },
@@ -150,28 +151,35 @@ export function PaletteDialog() {
           id: `scope:${pool.provider}`,
           group: "Providers",
           label: `Show only ${pool.label}`,
+          keywords: providerKeywords(pool.provider, data.pool.providerNames),
           onSelect: () => setScope(pool.provider),
         })),
       ...SETTINGS_META.map((section) => ({
         id: `settings:${section.id}`,
         group: "Settings",
         label: section.label,
-        description: section.description,
+        description: data.readOnly && section.id === "providers" ? "Provider names and archived accounts" : section.description,
+        keywords: section.id === "providers" ? ["names", "labels", "aliases", "archived", ...(data.readOnly ? [] : ["rename", "restore"])] : [],
         icon: <Icon name={section.icon} size={16} />,
         onSelect: () => openSettings(section.id),
       })),
-      ...data.pool.accounts.map((account) => ({
+      ...[...data.pool.accounts, ...(data.pool.archivedAccounts ?? [])].map((account) => ({
         id: `account:${account.id}`,
-        group: "Accounts",
+        group: "archivedAt" in account ? "Archived accounts" : "Accounts",
         label: accountTitle(account),
-        keywords: [providerLabel(account.provider), account.email ?? ""],
+        description: "archivedAt" in account ? `${providerLabel(account.provider, data.pool.providerNames)} · Archived` : undefined,
+        keywords: [
+          ...providerKeywords(account.provider, data.pool.providerNames), account.name, account.email ?? "",
+          ...(data.readOnly ? [] : ["rename"]),
+          ...(canArchive && !("runtimeOnly" in account && account.runtimeOnly) ? ["archivedAt" in account ? "restore" : "archive"] : []),
+        ],
         onSelect: () => openAccount(account.id),
       })),
       ...data.availability.map((model) => ({
         id: `model:${model.id}`,
         group: "Models",
         label: model.id,
-        keywords: [providerLabel(model.provider)],
+        keywords: providerKeywords(model.provider, data.pool.providerNames),
         onSelect: () => openModel(model.id),
       })),
     ];

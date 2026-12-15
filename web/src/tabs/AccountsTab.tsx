@@ -1,11 +1,13 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
+import { ArchivedAccounts } from "../components/ArchivedAccounts";
 import { AccountDisc } from "../components/Identity";
 import { Figure, RowLine, RowList, useNarrow } from "../components/RowList";
-import { accountState, accountTitle, formatPercent, formatUntil, plural, providerLabel, sentenceCase, shownPercent } from "../format";
-import { Badge, Button, DataTable, EmptyState, Icon, StatusLabel, type DataColumn } from "../iris/react";
+import { accountProvider, accountState, accountTitle, formatPercent, formatUntil, plural, providerKeywords, providerLabel, sentenceCase, shownPercent } from "../format";
+import { SearchField } from "../iris/patterns";
+import { Badge, Button, DataTable, EmptyState, Icon, SegmentedControl, StatusLabel, type DataColumn } from "../iris/react";
 import { isNotable, type PoolCell } from "../model";
 import { useConduit } from "../store";
-import type { AccountStatus, Provider } from "../types";
+import type { AccountStatus, ArchivedAccount, Provider } from "../types";
 
 interface Row extends PoolCell {
   position: number;
@@ -18,6 +20,8 @@ interface Row extends PoolCell {
 export function AccountsTab() {
   const { data, pools, scope, layout, now, openAccount, openSettings, route } = useConduit();
   const narrow = useNarrow();
+  const [view, setView] = useState<"pool" | "archived">("pool");
+  const [query, setQuery] = useState("");
 
   const accountById = useMemo(() => {
     const map = new Map<string, AccountStatus>();
@@ -36,7 +40,7 @@ export function AccountsTab() {
     return map;
   }, [pools]);
 
-  const rows = useMemo(() => {
+  const active = useMemo(() => {
     const list: Row[] = [];
     for (const pool of pools) {
       if (scope && pool.provider !== scope) continue;
@@ -45,7 +49,8 @@ export function AccountsTab() {
     return list;
   }, [pools, scope]);
 
-  if (data.pool.accounts.length === 0) {
+  const archived = (data.pool.archivedAccounts ?? []).filter((account) => !scope || account.provider === scope);
+  if (data.pool.accounts.length === 0 && !archived.length) {
     return (
       <div className="cd-panel">
         <EmptyState
@@ -64,6 +69,14 @@ export function AccountsTab() {
     );
   }
 
+  const showArchive = archived.length > 0 && (!active.length || view === "archived");
+  const needle = query.trim().toLowerCase();
+  const matches = (a: AccountStatus | ArchivedAccount) => !needle ||
+    [accountTitle(a), a.id, a.name, a.email, ...providerKeywords(a.provider, data.pool.providerNames)]
+      .some((value) => value?.toLowerCase().includes(needle));
+  // Filter after assigning positions so a search never changes the burn order.
+  const rows = active.filter((row) => matches(row.account));
+  const saved = archived.filter(matches);
   const side = layout.showRemaining ? "left" : "used";
   const percent = (used: number | null | undefined): ReactNode => {
     const value = shownPercent(used, layout.showRemaining);
@@ -82,7 +95,7 @@ export function AccountsTab() {
   const steer = (row: Row) => {
     const account = row.account;
     if (data.readOnly || row.tone === "blocked") return null;
-    const provider = providerLabel(account.provider);
+    const provider = providerLabel(account.provider, data.pool.providerNames);
     const alone = (providerCounts.get(account.provider) ?? 1) < 2;
     const pin = (
       <Button size="sm" variant="outline" aria-label={`Pin ${provider} to ${accountTitle(account)}`} onClick={() => void route({ op: "pin", account: account.id })}>
@@ -93,8 +106,8 @@ export function AccountsTab() {
     return (
       <span className="cd-steer">
         {row.pinned ? (
-          <Button size="sm" variant="outline" onClick={() => void route({ op: "unpin", provider: account.provider })}>
-            Back to automatic for {provider}
+          <Button size="sm" variant="outline" aria-label={`Back to automatic for ${provider}`} onClick={() => void route({ op: "unpin", provider: account.provider })}>
+            Back to automatic
           </Button>
         ) : account.manual?.kind === "sidelined" ? (
           pin
@@ -113,11 +126,17 @@ export function AccountsTab() {
       </span>
     );
   };
-  const name = (row: Row) => (
-    <button type="button" className="cd-rowlink" onClick={() => openAccount(row.account.id)}>
-      {accountTitle(row.account)}
-    </button>
-  );
+  const name = ({ account }: Row) => {
+    const label = accountProvider(account, data.pool.providerNames);
+    return (
+      <span className="cd-cellstack">
+        <button type="button" className="cd-rowlink" onClick={() => openAccount(account.id)}>
+          {accountTitle(account)}
+        </button>
+        {!scope && label ? <span className="cd-subtle">{label}</span> : null}
+      </span>
+    );
+  };
   const note = (row: Row) => {
     const manual = row.account.manual;
     // A manual rule is explained in the reader's own terms, with names rather than file ids.
@@ -199,13 +218,37 @@ export function AccountsTab() {
 
   return (
     <div className="cd-panel">
-      <div className="cd-panel-head">
-        <p>
-          {plural(rows.length, "account")}
-          {scope ? " in burn order." : ", each provider in burn order."}
-        </p>
+      <div className="cd-panel-head cd-accounts-head">
+        {archived.length && active.length ? (
+          <SegmentedControl
+            label="Accounts shown" fit="content" value={view} onChange={setView}
+            options={[
+              { value: "pool", label: `In pool (${active.length})` },
+              { value: "archived", label: `Archived (${archived.length})` },
+            ]}
+          />
+        ) : (
+          <p>{showArchive ? plural(saved.length, "archived account") :
+            plural(rows.length, "account") + (scope ? " in burn order." : ", each provider in burn order.")}</p>
+        )}
+        <div className="cd-panel-tools">
+          <SearchField label="Filter accounts" placeholder="Filter accounts" value={query}
+            onChange={(event) => setQuery(event.target.value)} onClear={() => setQuery("")} />
+          {!data.readOnly && (
+            <Button variant="outline" onClick={() => openSettings("providers")}>
+              <Icon name="pencil-line" size={15} /> Rename providers
+            </Button>
+          )}
+        </div>
       </div>
-      {narrow ? (
+      {!(showArchive ? saved.length : rows.length) ? (
+        <EmptyState icon={<Icon name="users" size={22} />} title="No accounts match" heading="h3"
+          action={<Button variant="outline" onClick={() => setQuery("")}>Clear filter</Button>}>
+          Try an account name, email, provider or ID.
+        </EmptyState>
+      ) : showArchive ? (
+        <ArchivedAccounts accounts={saved} />
+      ) : narrow ? (
         <RowList label="Accounts in burn order" rows={rows} rowKey={(row) => row.account.id} empty={null}>
           {(row) => {
             const rowNote = note(row);

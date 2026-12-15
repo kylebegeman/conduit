@@ -35,16 +35,6 @@ type overrideRequest struct {
 	UntilReset bool `json:"untilReset"`
 }
 
-func (s *Server) currentAccounts(r *http.Request) []pool.AccountStatus {
-	if s.demo {
-		return s.demoFor(r).Pool.Accounts
-	}
-	if s.pool != nil {
-		return s.pool.Snapshot().Accounts
-	}
-	return nil
-}
-
 func (s *Server) currentOverrides() []pool.Override {
 	if s.demo {
 		s.demoMu.Lock()
@@ -64,57 +54,15 @@ func (s *Server) storeOverrides(previous, next []pool.Override) error {
 		if !slices.Equal(previous, pool.ActiveOverrides(s.demoOverrides, s.nowFn())) {
 			return pool.ErrOverridesChanged
 		}
+		for _, rule := range next {
+			if s.demoArchives[rule.Account] != "" {
+				return pool.ErrOverridesChanged
+			}
+		}
 		s.demoOverrides = next
 		return nil
 	}
 	return s.pool.CompareAndSetOverrides(previous, next)
-}
-
-// findAccount resolves what a person or an agent would type: the account's id, its
-// email or its display name, in any case. Two accounts that match are an error, never a guess.
-func findAccount(accounts []pool.AccountStatus, query string) (pool.AccountStatus, error) {
-	want := strings.ToLower(strings.TrimSpace(query))
-	if want == "" {
-		return pool.AccountStatus{}, fmt.Errorf("account is required")
-	}
-	var found []pool.AccountStatus
-	for _, a := range accounts {
-		names := []string{a.ID, a.Name, strings.TrimSuffix(a.Name, ".json"), a.Email, a.DisplayName}
-		for _, name := range names {
-			if name != "" && strings.ToLower(name) == want {
-				found = append(found, a)
-				break
-			}
-		}
-	}
-	switch len(found) {
-	case 0:
-		return pool.AccountStatus{}, fmt.Errorf("no account matches %q", query)
-	case 1:
-		return found[0], nil
-	default:
-		ids := make([]string, 0, len(found))
-		for _, a := range found {
-			ids = append(ids, a.ID)
-		}
-		return pool.AccountStatus{}, fmt.Errorf("%q matches more than one account (%s); use the account id", query, strings.Join(ids, ", "))
-	}
-}
-
-// providerName is the name people use for a provider.
-func providerName(p pool.Provider) string {
-	switch p {
-	case pool.ProviderClaude:
-		return "Claude"
-	case pool.ProviderCodex:
-		return "Codex"
-	case pool.ProviderAntigravity:
-		return "Google"
-	case pool.ProviderXAI:
-		return "xAI"
-	default:
-		return string(p)
-	}
 }
 
 func accountLabel(a pool.AccountStatus) string {
@@ -155,10 +103,11 @@ func overrideEnd(req overrideRequest, account pool.AccountStatus, now time.Time)
 
 func (s *Server) handleOverridesGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":     1,
-		"service":     s.serviceName,
-		"evaluatedAt": s.nowFn().UTC().Format(time.RFC3339),
-		"overrides":   s.currentOverrides(),
+		"version":       1,
+		"service":       s.serviceName,
+		"evaluatedAt":   s.nowFn().UTC().Format(time.RFC3339),
+		"overrides":     s.currentOverrides(),
+		"providerNames": s.providerNames(),
 	})
 }
 
@@ -173,7 +122,8 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.nowFn()
-	accounts := s.currentAccounts(r)
+	accounts := s.accountSnapshot(r)
+	names := accounts.ProviderNames
 	current := s.currentOverrides()
 	fail := func(status int, err error) {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
@@ -184,7 +134,7 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 	req.Op = strings.ToLower(strings.TrimSpace(req.Op))
 	switch req.Op {
 	case "credits":
-		account, err := findAccount(accounts, req.Account)
+		account, err := accounts.FindActiveAccount(req.Account)
 		if err != nil {
 			fail(http.StatusNotFound, err)
 			return
@@ -209,7 +159,7 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 			title = "Allowed credits on every model for " + accountLabel(account)
 		}
 	case "pin", "pause":
-		account, err := findAccount(accounts, req.Account)
+		account, err := accounts.FindActiveAccount(req.Account)
 		if err != nil {
 			fail(http.StatusNotFound, err)
 			return
@@ -233,8 +183,8 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 		if req.Op == "pin" {
 			rule.Kind = pool.OverridePin
 			rule.AllowCredits = req.AllowCredits
-			title = fmt.Sprintf("%s is the only %s account in use", accountLabel(account), providerName(account.Provider))
-			detail = "Every other " + providerName(account.Provider) + " account is set aside " + ends + "."
+			title = fmt.Sprintf("%s is the only %s account in use", accountLabel(account), names.Label(account.Provider))
+			detail = "Every other " + names.Label(account.Provider) + " account is set aside " + ends + "."
 			if rule.AllowCredits {
 				detail += " Credits are allowed on every model for this account."
 			}
@@ -244,7 +194,7 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 		}
 		next = pool.SetOverride(current, rule)
 	case "resume":
-		account, err := findAccount(accounts, req.Account)
+		account, err := accounts.FindActiveAccount(req.Account)
 		if err != nil {
 			fail(http.StatusNotFound, err)
 			return
@@ -257,7 +207,7 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 			// Say why, when the account is out of rotation for another reason.
 			for _, o := range current {
 				if o.Kind == pool.OverridePin && o.Provider == account.Provider && o.Account != account.Name {
-					fail(http.StatusConflict, fmt.Errorf("%s is set aside while %s is pinned; unpin %s to bring it back", accountLabel(account), o.Account, providerName(account.Provider)))
+					fail(http.StatusConflict, fmt.Errorf("%s is set aside while %s is pinned; unpin %s to bring it back", accountLabel(account), o.Account, names.Label(account.Provider)))
 					return
 				}
 			}
@@ -268,7 +218,7 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 	case "unpin", "clear":
 		provider := pool.Provider(strings.ToLower(strings.TrimSpace(req.Provider)))
 		if provider == "" && strings.TrimSpace(req.Account) != "" {
-			account, err := findAccount(accounts, req.Account)
+			account, err := accounts.FindActiveAccount(req.Account)
 			if err != nil {
 				fail(http.StatusNotFound, err)
 				return
@@ -284,12 +234,12 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 			return !pinsOnly || o.Kind == pool.OverridePin
 		})
 		if len(dropped) == 0 {
-			writeJSON(w, http.StatusOK, map[string]any{"accepted": true, "changed": false, "overrides": current})
+			writeJSON(w, http.StatusOK, map[string]any{"accepted": true, "changed": false, "overrides": current, "providerNames": names})
 			return
 		}
 		scope := "Routing"
 		if provider != "" {
-			scope = providerName(provider)
+			scope = names.Label(provider)
 		}
 		title = scope + " is back to the automatic order"
 		detail = fmt.Sprintf("%d manual rule(s) removed.", len(dropped))
@@ -309,7 +259,7 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 	if s.telemetry != nil && !s.demo {
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{Severity: "info", Category: "policy", Title: title, Detail: detail})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"accepted": true, "changed": true, "overrides": pool.ActiveOverrides(next, now), "summary": title})
+	writeJSON(w, http.StatusOK, map[string]any{"accepted": true, "changed": true, "overrides": pool.ActiveOverrides(next, now), "summary": title, "providerNames": names})
 }
 
 // overlayOverrides lays the manual rules over a set of accounts that carry only their

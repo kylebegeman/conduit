@@ -167,7 +167,7 @@ export function alertDescription(data: DashboardPayload, item: AlertRule | Alert
   const condition = CONDITIONS[item.kind as AlertKind];
   const limit = condition?.limit;
   const subject = item.account ? accountLabel(data, item.account)
-    : [item.provider ? providerLabel(item.provider) : condition?.scope === "global" ? "" : "All providers",
+    : [item.provider ? providerLabel(item.provider, data.pool.providerNames) : condition?.scope === "global" ? "" : "All providers",
       "pinned" in item && item.pinned ? "Pinned account" : ""].filter(Boolean).join(" · ");
   const threshold = limit ? ` ${limit.comparison} ${reading(item.threshold, limit.unit)}` : "";
   let measured = "";

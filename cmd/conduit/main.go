@@ -73,6 +73,10 @@ func main() {
 		runWatch(args[1:])
 	case "accounts":
 		runAccounts(args[1:])
+	case "providers":
+		runProviders(args[1:])
+	case "archive", "restore":
+		runAccounts(args)
 	case "login":
 		runLogin(args[1:])
 	case "migrate":
@@ -140,8 +144,15 @@ Usage:
                                   View recent request telemetry and latency percentiles
   conduit watch [list|add <model>|remove <model>]
                                   Manage one-shot model recovery watches
-  conduit accounts [list|rename <acct> <name>|remove <acct>]
-                                  List, label, or remove connected subscription accounts
+  conduit providers [list|rename <provider> <name>|reset <provider>]
+                                  Set display names without changing provider IDs
+  conduit accounts list [--archived]
+                                  List accounts in the pool or in the archive
+  conduit accounts rename <account> <name>
+                                  Label a subscription account
+  conduit accounts archive <account>   Take it out of the pool and keep the sign-in
+  conduit accounts restore <account>   Return an archived account to the pool
+  conduit accounts remove <account>    Permanently delete the saved sign-in
   conduit login <claude|codex|antigravity|xai> [--name label]
                                   Start OAuth sign-in via CLIProxyAPI
   conduit migrate --source DIR [--personal-client NAME] [--accounts DIR] [--stage NEW_DIR]
@@ -1024,7 +1035,8 @@ func runBurn(args []string) {
 		return
 	}
 	var resp struct {
-		Accounts []pool.AccountStatus `json:"accounts"`
+		ProviderNames pool.ProviderNames   `json:"providerNames"`
+		Accounts      []pool.AccountStatus `json:"accounts"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		fatalf("decode usage: %v", err)
@@ -1048,7 +1060,7 @@ func runBurn(args []string) {
 		if label == "" {
 			label = a.Name
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\tP%d\t%s\t%s\t%s\n", a.Provider, label, a.State, a.Priority, s5, wk, a.Reason)
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\tP%d\t%s\t%s\t%s\n", providerText(resp.ProviderNames, a.Provider), label, a.State, a.Priority, s5, wk, a.Reason)
 	}
 	_ = tw.Flush()
 }
@@ -1066,7 +1078,8 @@ func runExplain(args []string) {
 
 	raw := mustGET(strings.TrimRight(*ctrl, "/") + "/api/v1/availability")
 	var resp struct {
-		Models []pool.ModelAvailability `json:"models"`
+		ProviderNames pool.ProviderNames       `json:"providerNames"`
+		Models        []pool.ModelAvailability `json:"models"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		fatalf("decode availability: %v", err)
@@ -1078,9 +1091,9 @@ func runExplain(args []string) {
 				fmt.Println(string(b))
 				return
 			}
-			fmt.Printf("%s (%s): %s. %s\n", m.ID, m.Provider, strings.ToUpper(m.State), m.Reason)
+			fmt.Printf("%s (%s): %s. %s\n", m.ID, providerText(resp.ProviderNames, m.Provider), strings.ToUpper(m.State), m.Reason)
 			for _, a := range m.Accounts {
-				fmt.Printf("  P%-4d %-24s eligible=%-5v (%s) %s\n", a.Priority, a.Account, a.Eligible, a.ReasonCode, a.Explanation)
+				fmt.Printf("  P%-4d %-24s eligible=%-5v (%s) %s\n", a.Priority, firstNonEmpty(a.DisplayName, a.Account), a.Eligible, a.ReasonCode, a.Explanation)
 			}
 			if len(m.Alternatives) > 0 {
 				fmt.Printf("Alternatives: %s\n", strings.Join(m.Alternatives, ", "))

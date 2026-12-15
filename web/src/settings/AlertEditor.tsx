@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react";
-import { accountTitle, providerLabel, PROVIDER_ORDER } from "../format";
+import { accountTitle, providerChoice, PROVIDER_ORDER } from "../format";
 import { Button, Checkbox, ChoiceGroup, Dialog, Field, Notice, Select } from "../iris/react";
 import { useConduit } from "../store";
 import type { AlertKind, AlertRule, AlertsPayload, WebhookInput } from "../types";
@@ -99,6 +99,7 @@ function RuleFields({ base, rule, errors, change }: {
   const { scope, hint, limit } = CONDITIONS[rule.kind];
   const accounts = data.pool.accounts.filter((account) => !rule.provider || account.provider === rule.provider);
   const missing = rule.account && !accounts.some(({ name }) => name === rule.account);
+  const archived = missing && data.pool.archivedAccounts?.find(({ name }) => name === rule.account);
   return (
     <>
       <Select
@@ -114,7 +115,7 @@ function RuleFields({ base, rule, errors, change }: {
       {(scope === "account" || scope === "provider") && (
         <Select
           label="Provider" value={rule.provider}
-          options={[{ value: "", label: "All providers" }, ...PROVIDER_ORDER.map((value) => ({ value, label: providerLabel(value) }))]}
+          options={[{ value: "", label: "All providers" }, ...PROVIDER_ORDER.map((value) => ({ value, label: providerChoice(value, data.pool.providerNames) }))]}
           onChange={(provider) => patch({ provider, account: "" })}
         />
       )}
@@ -126,7 +127,10 @@ function RuleFields({ base, rule, errors, change }: {
             { value: "", label: "All accounts" },
             { value: "pinned", label: "Currently pinned account" },
             ...accounts.map((account) => ({ value: `account:${account.name}`, label: accountTitle(account) })),
-            ...(missing ? [{ value: `account:${rule.account}`, label: `${accountTitle({ name: rule.account })} (unavailable)` }] : []),
+            ...(missing ? [{
+              value: `account:${rule.account}`,
+              label: archived ? `${accountTitle(archived)} (archived)` : `${accountTitle({ name: rule.account })} (unavailable)`,
+            }] : []),
           ]}
           onChange={(value) => patch({ pinned: value === "pinned", account: value.startsWith("account:") ? value.slice(8) : "" })}
         />

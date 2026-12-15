@@ -17,9 +17,9 @@ export function Kpis() {
           <dt>{item.label}</dt>
           <dd>
             <strong>{item.value}</strong>
-            {item.unit ? <span>{item.unit}</span> : null}
+            {item.unit ? <span className={item.id === "expiring" ? "cd-window-unit" : undefined}>{item.unit}</span> : null}
           </dd>
-          <dd className="cd-kpi-caption">{item.caption}</dd>
+          <dd className="cd-kpi-caption" title={item.caption}>{item.caption}</dd>
         </div>
       ))}
     </dl>

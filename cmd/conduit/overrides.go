@@ -99,10 +99,11 @@ func runOverride(op string, args []string) {
 		return
 	}
 	var result struct {
-		Error     string          `json:"error"`
-		Changed   bool            `json:"changed"`
-		Summary   string          `json:"summary"`
-		Overrides []pool.Override `json:"overrides"`
+		Error         string             `json:"error"`
+		Changed       bool               `json:"changed"`
+		Summary       string             `json:"summary"`
+		ProviderNames pool.ProviderNames `json:"providerNames"`
+		Overrides     []pool.Override    `json:"overrides"`
 	}
 	_ = json.Unmarshal(out, &result)
 	if status >= 300 {
@@ -114,7 +115,7 @@ func runOverride(op string, args []string) {
 	case !result.Changed:
 		fmt.Println("Routing is already automatic: no manual rules to remove.")
 	}
-	printOverrides(result.Overrides)
+	printOverrides(result.Overrides, result.ProviderNames)
 }
 
 func firstNonEmpty(values ...string) string {
@@ -126,7 +127,7 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func printOverrides(rules []pool.Override) {
+func printOverrides(rules []pool.Override, names pool.ProviderNames) {
 	if len(rules) == 0 {
 		fmt.Println("No manual rules: every provider follows the automatic burn order.")
 		return
@@ -142,7 +143,7 @@ func printOverrides(rules []pool.Override) {
 		if until, err := time.Parse(time.RFC3339, o.Until); err == nil {
 			ends = until.Local().Format("Mon Jan 2 15:04")
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", o.Kind, o.Provider, o.Account, credits, ends)
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", o.Kind, providerText(names, o.Provider), o.Account, credits, ends)
 	}
 	_ = tw.Flush()
 	fmt.Println("Go back with: conduit auto")

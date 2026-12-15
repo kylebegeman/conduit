@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -33,6 +34,10 @@ type quotaScope struct {
 	authIndex, project, workspace string
 }
 
+func (c Credential) quotaScope() quotaScope {
+	return quotaScope{c.Provider, c.AuthIndex, c.ProjectID, c.ChatGPTAccountID}
+}
+
 type accountRuntimeState struct {
 	scope         quotaScope
 	ResetCredits  *ResetCreditsInfo
@@ -51,14 +56,18 @@ type accountRuntimeState struct {
 // Controller is the single-owner scheduled pool collector and burn-order
 // reconciler for a CLIProxyAPI upstream.
 type Controller struct {
-	mu          sync.Mutex
-	mgmt        *ManagementClient
-	serviceName string // "conduit" or "switchboard" in compat mode
-	settings    PolicySettings
-	settingsRev string
-	stateDir    string
-	log         *slog.Logger
-	nowFn       func() time.Time
+	mu sync.Mutex
+	// Serialize credential mutations with external policy writes. Never hold
+	// mu while waiting for accountMu or for a management request.
+	accountMu     sync.Mutex
+	membershipRev uint64
+	mgmt          *ManagementClient
+	serviceName   string // "conduit" or "switchboard" in compat mode
+	settings      PolicySettings
+	settingsRev   string
+	stateDir      string
+	log           *slog.Logger
+	nowFn         func() time.Time
 
 	snapshot       PoolSnapshot
 	snapshotAt     time.Time
@@ -84,7 +93,7 @@ type Controller struct {
 	overrides []Override
 	// overrideEnded, when set, is told about each rule that ends by itself.
 	overrideEnded func(Override)
-	// metadata stores friendly account display names and one-shot model watches.
+	// Durable labels, archive ownership and one-shot model watches.
 	metadata       AccountMetadata
 	watchCompleted func(WatchCompletion)
 	desktopAlerts  bool
@@ -277,19 +286,9 @@ func (c *Controller) RecheckAccount(name string) (status int, nextAllowed time.T
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.nowFn()
-	var found *AccountStatus
-	target, resolveErr := c.resolveAccountNameLocked(name)
+	found, resolveErr := c.snapshot.FindActiveAccount(name)
 	if resolveErr != nil {
 		return 404, time.Time{}, resolveErr
-	}
-	for i := range c.snapshot.Accounts {
-		if c.snapshot.Accounts[i].Name == target {
-			found = &c.snapshot.Accounts[i]
-			break
-		}
-	}
-	if found == nil {
-		return 404, time.Time{}, fmt.Errorf("unknown account %q", name)
 	}
 	if found.State != StateSignedOut {
 		return 409, time.Time{}, fmt.Errorf("account %q is %s, not signed-out", found.Name, found.State)
@@ -328,6 +327,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	c.snapshot.Health.LastAttemptAt = now.UTC().Format(time.RFC3339)
 	settings := c.settings
 	settingsRev := c.settingsRev
+	membershipRev := c.membershipRev
 	c.mu.Unlock()
 
 	defer func() {
@@ -368,8 +368,12 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			return ctx.Err()
 		}
 		c.mu.Lock()
+		if c.membershipRev != membershipRev {
+			c.mu.Unlock()
+			return nil // The membership change has already queued a fresh pass.
+		}
 		rt := c.ensureRuntimeLocked(cred.Name)
-		scope := quotaScope{cred.Provider, cred.AuthIndex, cred.ProjectID, cred.ChatGPTAccountID}
+		scope := cred.quotaScope()
 		if rt.scope != scope {
 			// A saved reading cannot prove the current workspace or project.
 			rt.LastUsage, rt.LastUsageAt, rt.ResetCredits = nil, nil, nil
@@ -447,6 +451,10 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				resetCredits[cred.Name] = c.mgmt.collectResetCredits(ctx, cred, now, u.BankedResets, previousCredits)
 			}
 			c.mu.Lock()
+			if c.membershipRev != membershipRev {
+				c.mu.Unlock()
+				return nil
+			}
 			rt := c.ensureRuntimeLocked(cred.Name)
 			if uErr == nil && u != nil {
 				t := now
@@ -517,7 +525,14 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		if mErr != nil {
 			mErrStr = mErr.Error()
 		} else if len(models) == 0 && len(effectiveModels) > 0 {
-			mErrStr = "current model catalog is empty"
+			// CLIProxyAPI hides the entire catalog when we block "*" for a
+			// pause or restore. Use the known IDs to compute the next policy
+			// from fresh quota evidence, then confirm the unblocked catalog
+			// below. An unexpected empty list or failed read stays unknown.
+			hidden := !embedded && previousPolicy != nil && slices.Contains(previousPolicy.ExcludedModels, "*")
+			if !hidden || usage == nil || !freshReading(usageAt, now) {
+				mErrStr = "current model catalog is empty"
+			}
 		}
 		inputs = append(inputs, AccountInput{
 			Name:          cred.Name,
@@ -567,7 +582,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				prio := dec.Priority
 				excl := make([]string, len(dec.ExcludedModels))
 				copy(excl, dec.ExcludedModels)
-				if err := c.mgmt.Patch(ctx, CredentialPatch{
+				if err := c.applyPolicy(ctx, membershipRev, CredentialPatch{
 					Name:           cred.Name,
 					Priority:       &prio,
 					ExcludedModels: &excl,
@@ -580,6 +595,10 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 						AppliedAt:      now.UTC().Format(time.RFC3339),
 					}
 					c.mu.Lock()
+					if c.membershipRev != membershipRev {
+						c.mu.Unlock()
+						return nil
+					}
 					c.ensureRuntimeLocked(in.Name).Applied = applied
 					c.mu.Unlock()
 					// Re-read the credential's local catalog immediately when exclusions
@@ -587,10 +606,17 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 					if prevApplied != nil && !reflect.DeepEqual(prevApplied.ExcludedModels, dec.ExcludedModels) {
 						if refreshed, rErr := c.mgmt.Models(ctx, cred.Name); rErr == nil && len(refreshed) > 0 {
 							c.mu.Lock()
+							if c.membershipRev != membershipRev {
+								c.mu.Unlock()
+								return nil
+							}
 							rt := c.ensureRuntimeLocked(in.Name)
 							rt.KnownModels = mergeModelLists(rt.KnownModels, refreshed)
 							in.Models = append([]string(nil), rt.KnownModels...)
+							in.ModelsError = ""
 							c.mu.Unlock()
+						} else if slices.Contains(prevApplied.ExcludedModels, "*") {
+							in.ModelsError = "waiting for the restored model catalog"
 						}
 					}
 				}
@@ -612,6 +638,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			ID:               cred.Name,
 			Name:             cred.Name,
 			AuthIndex:        cred.AuthIndex,
+			RuntimeOnly:      cred.RuntimeOnly,
 			Provider:         cred.Provider,
 			Email:            cred.Email,
 			Models:           in.Models,
@@ -636,7 +663,13 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	c.accountMu.Lock()
 	c.mu.Lock()
+	if c.membershipRev != membershipRev {
+		c.mu.Unlock()
+		c.accountMu.Unlock()
+		return nil
+	}
 	// Prune runtime entries for credentials removed from CLIProxyAPI.
 	seenCreds := make(map[string]struct{}, len(creds))
 	for _, cred := range creds {
@@ -666,7 +699,8 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			ConsecutiveFailures: 0,
 			Stale:               false,
 		},
-		Accounts: statuses,
+		Accounts:         statuses,
+		ArchivedAccounts: c.archivesLocked(creds),
 	}
 	c.snapshotAt = now
 	// An account may have been replaced while a usage request was in flight.
@@ -693,6 +727,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	completedWatches := c.evaluateWatchesLocked(statuses, completedAt)
 	watchCb := c.watchCompleted
 	c.mu.Unlock()
+	c.accountMu.Unlock()
 	if settingsChangedMidPass {
 		c.TriggerSync()
 	}
@@ -712,7 +747,9 @@ func (c *Controller) Snapshot() PoolSnapshot {
 	c.refreshOverridesLocked(now)
 	cp := c.snapshot
 	cp.Settings = clonePolicySettings(c.snapshot.Settings)
-	cp.Accounts = append([]AccountStatus(nil), c.snapshot.Accounts...)
+	cp.Accounts = append([]AccountStatus{}, c.snapshot.Accounts...)
+	cp.ArchivedAccounts = slices.Clone(c.snapshot.ArchivedAccounts)
+	cp.ProviderNames = maps.Clone(c.metadata.ProviderNames)
 	for i := range cp.Accounts {
 		a := &cp.Accounts[i]
 		if a.Usage != nil {
@@ -1099,7 +1136,7 @@ func (c *Controller) loadStateLocked() {
 	dir := filepath.Join(c.stateDir, "state")
 	if raw, err := os.ReadFile(filepath.Join(dir, "status.json")); err == nil {
 		var saved PoolSnapshot
-		if err := json.Unmarshal(raw, &saved); err == nil && len(saved.Accounts) > 0 {
+		if err := json.Unmarshal(raw, &saved); err == nil && (len(saved.Accounts) > 0 || len(saved.ArchivedAccounts) > 0) {
 			saved.Service = c.serviceName
 			// Never inherit a stuck InFlight flag from a prior crash, and keep
 			// current config settings until settings.json explicitly overrides them.
@@ -1211,6 +1248,11 @@ func (c *Controller) replaceOverrides(previous, next []Override, compare bool) e
 	now := c.nowFn()
 	if compare && !slices.Equal(previous, ActiveOverrides(c.overrides, now)) {
 		return ErrOverridesChanged
+	}
+	for _, rule := range next {
+		if _, archived := c.metadata.Archives[rule.Account]; archived {
+			return ErrOverridesChanged
+		}
 	}
 	old := c.overrides
 	c.overrides = ActiveOverrides(next, now)

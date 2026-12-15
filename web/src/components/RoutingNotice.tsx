@@ -22,8 +22,8 @@ export function RoutingNotice() {
   const ends = (rule: Override) => (rule.until ? `, ends ${formatUntil(Date.parse(rule.until), now)}` : "");
   const sentence = (rule: Override) =>
     rule.kind === "pin"
-      ? `${providerLabel(rule.provider)} is pinned to ${name(rule.account)} and uses no other account${rule.allowCredits ? ", credits allowed" : ""}${ends(rule)}`
-      : `${providerLabel(rule.provider)} · ${name(rule.account)} is paused${ends(rule)}`;
+      ? `${providerLabel(rule.provider, data.pool.providerNames)} is pinned to ${name(rule.account)} and uses no other account${rule.allowCredits ? ", credits allowed" : ""}${ends(rule)}`
+      : `${providerLabel(rule.provider, data.pool.providerNames)} · ${name(rule.account)} is paused${ends(rule)}`;
 
   return (
     <section className="cd-routing" aria-label="Manual routing">

@@ -41,7 +41,7 @@ function PoolRow({ pool }: { pool: ProviderPool }) {
           <ProviderDisc provider={pool.provider} />
           <span>
             <strong>
-              {pool.label}
+              <span>{pool.label}</span>
               <Icon name={selected ? "x" : "list-filter"} size={13} />
             </strong>
             <small>{pool.inPlay < pool.cells.length ? `${pool.inPlay} of ${pool.cells.length} in use` : plural(pool.cells.length, "account")}</small>

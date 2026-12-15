@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { fetchLimitsHistory, requestRecheck } from "../api";
 import { endpoint, loginCommand } from "../connection";
 import { bankedResetAdvice } from "../capacity";
+import { RestoreButton } from "../components/ArchivedAccounts";
 import { AccountDisc } from "../components/Identity";
 import { accountState, accountTitle, formatAgo, formatUntil, formatWhen, plural, providerLabel, sentenceCase, shownPercent } from "../format";
 import { CapacityMeter } from "../iris/dashboard";
@@ -19,28 +20,106 @@ import {
   type TimeSeriesPoint,
 } from "../iris/react";
 import { currentLimit, hasFreshUsage, historyValue, limitsFor, planLimit, sharedLimit, type Limit } from "../limits";
-import { LOW_PERCENT, burnPosition, findAccount, isBlocked } from "../model";
+import { LOW_PERCENT, accountDetails, archiveRestriction, burnPosition, isBlocked } from "../model";
 import { useConduit } from "../store";
-import type { AccountStatus, HistoryPoint } from "../types";
+import type { AccountStatus, ArchivedAccount, HistoryPoint } from "../types";
 import { AccountRouting } from "./AccountRouting";
+import { RenameDialog } from "./RenameDialog";
 
 /** One account in full: its windows, its recent history, and why Conduit ranks it where it does. */
 export function AccountDialog() {
   const { data, accountId, openAccount } = useConduit();
-  const account = findAccount(data, accountId ?? undefined) ?? null;
+  const account = accountDetails(data, accountId ?? undefined);
   const shown = useRetained(account);
+  const archived = shown && "archivedAt" in shown;
   return (
     <Dialog
       open={Boolean(account)}
-      size="lg"
+      size={archived ? "md" : "lg"}
       marker={shown ? <AccountDisc account={shown} /> : undefined}
       title={shown ? accountTitle(shown) : "Account"}
-      description={sentenceCase(shown?.reason) || undefined}
+      description={archived
+        ? "Archived accounts keep their sign-in and history. Conduit skips them for routing and usage checks."
+        : sentenceCase(shown?.reason) || undefined}
       closeLabel="Close account"
       onClose={() => openAccount(null)}
+      footer={shown && !data.readOnly ? <AccountActions key={shown.id} account={shown} /> : undefined}
     >
-      {shown ? <AccountDetail key={shown.id} account={shown} /> : null}
+      {archived ? (
+        <DescriptionList>
+          <dt>Archived</dt>
+          <dd>{formatWhen(shown.archivedAt)}</dd>
+          <dt>Provider</dt>
+          <dd>{providerLabel(shown.provider, data.pool.providerNames)}</dd>
+          <dt>Account ID</dt>
+          <dd>{shown.id}</dd>
+          {shown.email ? <><dt>Signed in as</dt><dd>{shown.email}</dd></> : null}
+        </DescriptionList>
+      ) : shown ? <AccountDetail key={shown.id} account={shown} /> : null}
     </Dialog>
+  );
+}
+
+function AccountActions({ account }: { account: AccountStatus | ArchivedAccount }) {
+  const { data, changeArchive } = useConduit();
+  const [renaming, setRenaming] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const archived = "archivedAt" in account;
+  const restriction = archiveRestriction(data, archived ? undefined : account);
+  const last = !data.pool.accounts.some((other) => other.id !== account.id && other.provider === account.provider);
+  const provider = providerLabel(account.provider, data.pool.providerNames);
+
+  async function archive() {
+    setBusy(true);
+    setError("");
+    try {
+      await changeArchive(account.id, "archive");
+      setConfirm(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not archive this account. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <Button variant="outline" aria-label="Rename account" onClick={() => setRenaming(true)}>
+        <Icon name="pencil-line" size={15} /> Rename
+      </Button>
+      {restriction ? <p className="cd-subtle">{restriction}</p> : archived ? <RestoreButton account={account} /> : (
+        <Button variant="outline" aria-label="Archive account" onClick={() => { setError(""); setConfirm(true); }}>
+          <Icon name="archive" size={15} /> Archive
+        </Button>
+      )}
+      {renaming ? (
+        <RenameDialog target={{ account: account.id }} displayName={account.displayName} close={() => setRenaming(false)} />
+      ) : null}
+      <Dialog
+        open={confirm && !archived}
+        size="sm"
+        title={`Archive ${accountTitle(account)}?`}
+        description="This stops routing and usage checks. Your sign-in and history stay saved."
+        onClose={() => { if (!busy) setConfirm(false); }}
+        onAfterClose={() => setConfirm(false)}
+        footer={
+          <>
+            {error ? <p className="cd-alert-error" role="alert">{error}</p> : null}
+            <Button disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
+            <Button variant="primary" pending={busy} pendingLabel="Archiving" onClick={() => void archive()}>Archive account</Button>
+          </>
+        }
+      >
+        <p className="cd-routing-say">
+          {last ? `This is the last ${provider} account in the pool. ` : ""}
+          {!archived && account.manual?.kind === "pinned" ? "Archiving ends the pin and any credit exception. " : ""}
+          {!archived && account.manual?.kind === "paused" ? "Archiving clears the pause. " : ""}
+          You can restore this account from Accounts or Settings under Providers.
+        </p>
+      </Dialog>
+    </>
   );
 }
 
@@ -219,9 +298,11 @@ function AccountDetail({ account }: { account: AccountStatus }) {
       <DescriptionList>
         <dt>Provider</dt>
         <dd>
-          {providerLabel(account.provider)}
+          {providerLabel(account.provider, data.pool.providerNames)}
           {usage?.plan ? `, ${usage.plan} plan` : ""}
         </dd>
+        <dt>Account ID</dt>
+        <dd>{account.id}</dd>
         {account.email ? (
           <>
             <dt>Signed in as</dt>
@@ -238,8 +319,8 @@ function AccountDetail({ account }: { account: AccountStatus }) {
         ) : null}
         <dt>Models</dt>
         <dd>
-          {plural(account.models.length, "model")}
-          {account.excludedModels.length ? `, not serving ${account.excludedModels.join(", ")}` : ""}
+          {plural(account.models?.length ?? 0, "model")}
+          {account.excludedModels?.length ? `, not serving ${account.excludedModels.join(", ")}` : ""}
         </dd>
         {usage?.credits ? (
           <>

@@ -21,6 +21,28 @@ func IsValidProvider(s string) bool {
 	}
 }
 
+// ProviderNames are local display labels. Protocols, policy and credential
+// lookups always use the original provider ID.
+type ProviderNames map[Provider]string
+
+func (names ProviderNames) Label(p Provider) string {
+	if name := names[p]; name != "" {
+		return name
+	}
+	switch p {
+	case ProviderClaude:
+		return "Claude"
+	case ProviderCodex:
+		return "Codex"
+	case ProviderAntigravity:
+		return "Google"
+	case ProviderXAI:
+		return "xAI"
+	default:
+		return string(p)
+	}
+}
+
 // AccountState describes the operational routing tier of a pooled account.
 type AccountState string
 
@@ -111,6 +133,7 @@ type AccountStatus struct {
 	Name             string            `json:"name"`
 	DisplayName      string            `json:"displayName,omitempty"`
 	AuthIndex        string            `json:"authIndex,omitempty"`
+	RuntimeOnly      bool              `json:"runtimeOnly,omitempty"`
 	Provider         Provider          `json:"provider"`
 	Email            string            `json:"email,omitempty"`
 	State            AccountState      `json:"state"`
@@ -135,6 +158,17 @@ type AccountStatus struct {
 	ResetCredits     *ResetCreditsInfo `json:"resetCredits,omitempty"`
 	// Manual is set when a manual routing rule bears on this account (see override.go).
 	Manual *ManualRule `json:"manual,omitempty"`
+}
+
+// ArchivedAccount deliberately has no readings, models or routing state.
+// Restoring a credential requires a new decision from the collector.
+type ArchivedAccount struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Provider    Provider `json:"provider"`
+	Email       string   `json:"email,omitempty"`
+	DisplayName string   `json:"displayName,omitempty"`
+	ArchivedAt  string   `json:"archivedAt"`
 }
 
 // Decision is the pure output of the burn-order policy engine for one account.
@@ -188,13 +222,15 @@ type PoolHealth struct {
 
 // PoolSnapshot is the cached pool state persisted to state/status.json and served via /status.
 type PoolSnapshot struct {
-	Version          int             `json:"version"`
-	Service          string          `json:"service"`
-	UpdatedAt        string          `json:"updatedAt"`
-	SettingsRevision string          `json:"settingsRevision"`
-	Settings         PolicySettings  `json:"settings"`
-	Health           PoolHealth      `json:"health"`
-	Accounts         []AccountStatus `json:"accounts"`
+	Version          int               `json:"version"`
+	Service          string            `json:"service"`
+	UpdatedAt        string            `json:"updatedAt"`
+	SettingsRevision string            `json:"settingsRevision"`
+	Settings         PolicySettings    `json:"settings"`
+	Health           PoolHealth        `json:"health"`
+	Accounts         []AccountStatus   `json:"accounts"`
+	ArchivedAccounts []ArchivedAccount `json:"archivedAccounts,omitempty"`
+	ProviderNames    ProviderNames     `json:"providerNames,omitempty"`
 }
 
 // HistoryPoint records one fresh successful usage observation for 7-day timeline/capacity views.

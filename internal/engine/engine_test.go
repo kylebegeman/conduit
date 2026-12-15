@@ -69,6 +69,10 @@ func TestRefreshRequiresFreshPermission(t *testing.T) {
 }
 
 func TestNoPublicEngineAccess(t *testing.T) {
+	change, _ := http.NewRequest(http.MethodPatch, "http://localhost/v8/management/credentials/status", nil)
+	if permitted(change) || permitted(change.WithContext(WithSession(t.Context(), &Session{}))) {
+		t.Fatal("credential status can be changed outside the private management transport")
+	}
 	for _, path := range []string{"/v1/models", "/v1/responses", "/v8/management/credentials", "/v8/management/requests/api-call", "/v8/management/oauth/callback"} {
 		req, _ := http.NewRequest("GET", "http://localhost"+path, nil)
 		req.Header.Set("Authorization", "Bearer synthetic")

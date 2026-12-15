@@ -17,7 +17,7 @@ export function ModelDialog() {
       open={Boolean(model)}
       size="lg"
       title={shown?.id ?? "Model"}
-      description={shown ? `${providerLabel(shown.provider)}. ${sentence(shown.reason)}` : undefined}
+      description={shown ? `${providerLabel(shown.provider, data.pool.providerNames)}. ${sentence(shown.reason)}` : undefined}
       closeLabel="Close model"
       onClose={() => openModel(null)}
     >

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -34,13 +35,15 @@ type WatchCompletion struct {
 	Provider       Provider `json:"provider,omitempty"`
 }
 
-// AccountMetadata stores non-secret local labels and model recovery watches in
+// AccountMetadata stores local labels, archived credential identities and watches in
 // state/account-metadata.json.
 type AccountMetadata struct {
-	Recoveries   []RecoveryNotice  `json:"recoveries,omitempty"`
-	Version      int               `json:"version"`
-	DisplayNames map[string]string `json:"displayNames"`
-	Watches      []ModelWatch      `json:"watches"`
+	Recoveries    []RecoveryNotice         `json:"recoveries,omitempty"`
+	Version       int                      `json:"version"`
+	DisplayNames  map[string]string        `json:"displayNames"`
+	ProviderNames ProviderNames            `json:"providerNames,omitempty"`
+	Archives      map[string]archiveMarker `json:"archives,omitempty"`
+	Watches       []ModelWatch             `json:"watches"`
 }
 
 // persistedRuntimeState saves applied policies and rate-limit backoffs across restarts.
@@ -267,7 +270,7 @@ func (c *Controller) loadDurableExtensionsLocked() {
 		}
 	}
 
-	// 2. Load account friendly names and model recovery watches.
+	// 2. Load local names, archive markers and model recovery watches.
 	c.metadata = AccountMetadata{Version: 1, DisplayNames: map[string]string{}, Watches: []ModelWatch{}}
 	if raw, err := os.ReadFile(filepath.Join(dir, "account-metadata.json")); err == nil {
 		var meta AccountMetadata
@@ -283,6 +286,22 @@ func (c *Controller) loadDurableExtensionsLocked() {
 		}
 	}
 
+	// An archive may have committed just before the last cached status write.
+	// Never revive its pin (including the permission to spend credits).
+	c.snapshot.Accounts = slices.DeleteFunc(c.snapshot.Accounts, func(a AccountStatus) bool {
+		marker, archived := c.metadata.Archives[a.Name]
+		return archived && marker.Provider == a.Provider && marker.AuthIndex == a.AuthIndex
+	})
+	c.snapshot.ArchivedAccounts = slices.DeleteFunc(c.snapshot.ArchivedAccounts, func(a ArchivedAccount) bool {
+		return c.metadata.Archives[a.Name].Provider != a.Provider
+	})
+	for i := range c.snapshot.ArchivedAccounts {
+		a := &c.snapshot.ArchivedAccounts[i]
+		a.DisplayName = c.metadata.DisplayNames[a.Name]
+	}
+	if err := c.dropArchivedRulesLocked(); err != nil {
+		c.log.Warn("could not clear archived routing rules")
+	}
 	// Apply saved display names onto any loaded snapshot accounts.
 	for i := range c.snapshot.Accounts {
 		if dn, ok := c.metadata.DisplayNames[c.snapshot.Accounts[i].Name]; ok && dn != "" {
@@ -339,7 +358,7 @@ func (c *Controller) persistSettingsLocked(settings PolicySettings) error {
 	return writePoolAtomic(filepath.Join(dir, "settings.json"), b)
 }
 
-var ErrSaveMetadata = errors.New("unable to save account labels and watches")
+var ErrSaveMetadata = errors.New("unable to save account settings")
 
 func (c *Controller) persistMetadataLocked() error {
 	if c.stateDir == "" {
@@ -392,6 +411,40 @@ func (c *Controller) OnWatchCompleted(fn func(WatchCompletion)) {
 	c.mu.Unlock()
 }
 
+// ProviderNames returns the overrides only, preserving canonical provider IDs.
+func (c *Controller) ProviderNames() ProviderNames {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maps.Clone(c.metadata.ProviderNames)
+}
+
+// SetProviderName sets a display label, or reverts to the built-in name when empty.
+func (c *Controller) SetProviderName(provider Provider, name string) error {
+	if !IsValidProvider(string(provider)) {
+		return errors.New("unknown provider")
+	}
+	clean, err := ValidateDisplayName(name)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	old := c.metadata.ProviderNames
+	next := make(ProviderNames, len(old)+1)
+	maps.Copy(next, old)
+	if clean == "" {
+		delete(next, provider)
+	} else {
+		next[provider] = clean
+	}
+	c.metadata.ProviderNames = next
+	if err := c.persistMetadataLocked(); err != nil {
+		c.metadata.ProviderNames = old
+		return err
+	}
+	return nil
+}
+
 // SetDisplayName sets (or clears when empty) an account's friendly display name.
 func (c *Controller) SetDisplayName(accountQuery, displayName string) (string, error) {
 	clean, err := ValidateDisplayName(displayName)
@@ -427,38 +480,24 @@ func (c *Controller) SetDisplayName(accountQuery, displayName string) (string, e
 			c.snapshot.Accounts[i].DisplayName = clean
 		}
 	}
+	for i := range c.snapshot.ArchivedAccounts {
+		if c.snapshot.ArchivedAccounts[i].Name == targetName {
+			c.snapshot.ArchivedAccounts[i].DisplayName = clean
+		}
+	}
 	c.rebuildAvailIndexLocked()
 	c.persistStateLocked()
 	return targetName, nil
 }
 
 func (c *Controller) resolveAccountNameLocked(query string) (string, error) {
-	want := strings.ToLower(strings.TrimSpace(query))
-	if want == "" {
-		return "", errors.New("account is required")
+	// Preserve pre-collection labeling by exact filename.
+	if c.snapshot.UpdatedAt == "" && len(c.snapshot.Accounts) == 0 && len(c.snapshot.ArchivedAccounts) == 0 &&
+		strings.HasSuffix(strings.TrimSpace(query), ".json") && validCredentialName(strings.TrimSpace(query)) {
+		return strings.TrimSpace(query), nil
 	}
-	var matched []string
-	for _, a := range c.snapshot.Accounts {
-		candidates := []string{a.ID, a.Name, strings.TrimSuffix(a.Name, ".json"), a.Email, a.DisplayName}
-		for _, cand := range candidates {
-			if cand != "" && strings.ToLower(cand) == want {
-				matched = append(matched, a.Name)
-				break
-			}
-		}
-	}
-	switch len(matched) {
-	case 0:
-		// If no pass has run yet, allow direct exact filename naming.
-		if len(c.snapshot.Accounts) == 0 {
-			return strings.TrimSpace(query), nil
-		}
-		return "", fmt.Errorf("no account matches %q", query)
-	case 1:
-		return matched[0], nil
-	default:
-		return "", fmt.Errorf("%q matches multiple accounts (%s); specify exact account ID", query, strings.Join(matched, ", "))
-	}
+	a, err := c.snapshot.FindAccount(query)
+	return a.Name, err
 }
 
 // Watches returns a copy of active model recovery watches.
@@ -600,6 +639,10 @@ func (c *Controller) Management() *ManagementClient {
 func (c *Controller) RemoveAccount(name string) {
 	c.mu.Lock()
 	delete(c.metadata.DisplayNames, name)
+	delete(c.metadata.Archives, name)
+	c.snapshot.ArchivedAccounts = slices.DeleteFunc(c.snapshot.ArchivedAccounts, func(a ArchivedAccount) bool {
+		return a.Name == name
+	})
 	if c.inFlight {
 		if c.invalidated == nil {
 			c.invalidated = make(map[string]bool)

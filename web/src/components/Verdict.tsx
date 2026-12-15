@@ -15,6 +15,11 @@ export function Verdict() {
       </h1>
       <p>
         {verdict.detail}
+        {!data.pool.accounts.length && !!data.pool.archivedAccounts?.length && (
+          <Button size="sm" variant="outline" onClick={() => openSettings("providers")}>
+            View archived accounts
+          </Button>
+        )}
         {data.alertCount > 0 && (
           <Button className="cd-active-alerts" size="sm" variant="outline" onClick={() => openSettings("alerts")}>
             <Icon name="bell" size={15} />

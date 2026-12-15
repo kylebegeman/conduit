@@ -124,7 +124,7 @@ export function ProviderHead({ pool, narrow = false }: { pool: ProviderPool; nar
           <ProviderDisc provider={pool.provider} />
           <span>
             <strong>
-              {pool.label}
+              <span>{pool.label}</span>
               <Icon name={selected ? "x" : "list-filter"} size={13} />
             </strong>
             <small>

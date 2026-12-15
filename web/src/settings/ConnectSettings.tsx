@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
 import { checkConnection } from "../api";
 import { endpoint, loginCommand } from "../connection";
-import { plural, providerLabel, PROVIDER_ORDER } from "../format";
+import { plural, providerChoice, PROVIDER_ORDER } from "../format";
 import { CopyBlock } from "../iris/dashboard";
 import { DescriptionList, StatusLabel } from "../iris/patterns";
 import { Button, Icon, Select, SettingsRow, SettingsSection } from "../iris/react";
@@ -119,7 +119,7 @@ env_key = "CONDUIT_API_KEY"`],
       }>
         <SettingsRow title="Sign in" description="Use only accounts authorized for this integration. Paste a callback URL only into the waiting CLI."
           control={<Select label="Provider" value={provider} onChange={setProvider}
-            options={PROVIDER_ORDER.map((value) => ({ value, label: providerLabel(value) }))} />}>
+            options={PROVIDER_ORDER.map((value) => ({ value, label: providerChoice(value, data.pool.providerNames) }))} />}>
           {block("Terminal", loginCommand(provider, control))}
         </SettingsRow>
       </SettingsSection>}

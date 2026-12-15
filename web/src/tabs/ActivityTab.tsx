@@ -33,7 +33,7 @@ export function ActivityTab() {
       <div className="cd-panel-head">
         <p>
           {plural(items.length, "event")}
-          {scope ? ` for ${providerLabel(scope)} and Conduit itself` : ""}, newest first.
+          {scope ? ` for ${providerLabel(scope, data.pool.providerNames)} and Conduit itself` : ""}, newest first.
         </p>
         <div className="cd-panel-tools">
           <SegmentedControl

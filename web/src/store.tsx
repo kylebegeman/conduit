@@ -49,6 +49,8 @@ export interface Conduit {
   overrides: Override[];
   /** Sets or removes a manual routing rule, then says what changed. Resolves true when it took. */
   route: (request: OverrideRequest) => Promise<boolean>;
+  rename: (target: api.NameTarget, displayName: string) => Promise<void>;
+  changeArchive: (account: string, action: "archive" | "restore") => Promise<void>;
   notify: (options: ToastOptions) => void;
   copy: (text: string, what: string) => Promise<boolean>;
 }
@@ -150,7 +152,15 @@ export function ConduitProvider({
   const rememberAppearance = data != null && !data.readOnly && draftLayout == null;
   useEffect(() => applyLayout(layout, rememberAppearance), [layout, rememberAppearance]);
 
-  const pools = useMemo(() => (data ? buildPools(data.pool.accounts, now, offline || data.pool.health.stale) : []), [data, now, offline]);
+  const pools = useMemo(() => (data ? buildPools(data.pool.accounts, now, offline || data.pool.health.stale, data.pool.providerNames) : []), [data, now, offline]);
+  useEffect(() => {
+    // Drop an empty filter after archiving the provider's last account. A
+    // first check with no results yet should leave bookmarked filters intact.
+    if (scope && data?.pool.archivedAccounts?.some((a) => a.provider === scope) && !pools.some((pool) => pool.provider === scope)) {
+      writeParams({ provider: null });
+      setScopeState(null);
+    }
+  }, [scope, data, pools]);
   const verdict = useMemo<Verdict>(
     () => (data ? buildVerdict(data, pools, now) : { tone: "unknown", headline: "", detail: "" }),
     [data, pools, now],
@@ -262,6 +272,23 @@ export function ConduitProvider({
         return write;
       },
       overrides: data.overrides ?? [],
+      rename: async (target, displayName) => {
+        if (data.readOnly) throw new Error("This dashboard is read only.");
+        await api.rename(data.csrfToken, target, displayName, scenario);
+        await load();
+        const subject = "provider" in target ? "Provider" : "Account";
+        notify({ message: displayName ? `${subject} renamed` : `${subject} name reset`, tone: "ok", duration: 2200 });
+      },
+      changeArchive: async (account, action) => {
+        if (data.readOnly) throw new Error("This dashboard is read only.");
+        try {
+          await api.changeArchive(data.csrfToken, account, action, scenario);
+        } finally {
+          // A concurrent CLI change or a lost reply can also change membership.
+          await load();
+        }
+        notify({ message: action === "archive" ? "Account archived" : "Account restored", tone: "ok", duration: 2200 });
+      },
       route: async (request) => {
         if (data.readOnly) return false;
         try {

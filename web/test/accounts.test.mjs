@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { changeArchive, rename } from "../src/api.ts";
+import { loginCommand } from "../src/connection.ts";
+import { providerChoice, providerKeywords, providerLabel } from "../src/format.ts";
+import { accountDetails, accountLabel, archiveRestriction, buildPools, buildVerdict, findAccount, initials } from "../src/model.ts";
+import { alertDescription } from "../src/settings/alerts.ts";
+
+test("a display name changes presentation but retains the provider ID and search terms", () => {
+  const names = { antigravity: "Engineering" };
+  assert.equal(providerLabel("antigravity"), "Google");
+  assert.equal(providerLabel("antigravity", names), "Engineering");
+  assert.equal(providerChoice("antigravity", names), "Engineering (antigravity)");
+  assert.equal(providerLabel("claude", names), "Claude");
+  assert.deepEqual(providerKeywords("antigravity", names), ["antigravity", "Google", "Engineering"]);
+  assert.equal(initials("𐐀 Team"), "𐐀T");
+  const account = { id: "work.json", name: "work.json", provider: "antigravity", state: "unknown", models: [], excludedModels: [] };
+  const data = { pool: { accounts: [account], providerNames: names } };
+  const [row] = buildPools(data.pool.accounts, Date.now(), false, names);
+  assert.equal(row.provider, "antigravity");
+  assert.equal(row.label, "Engineering");
+  assert.equal(row.cells[0].account, account);
+  assert.match(loginCommand(row.provider, "http://localhost:8318"), /login antigravity/);
+  assert.match(alertDescription(data, { kind: "pool_exhausted", provider: "antigravity" }), /Engineering/);
+});
+
+test("archived names remain available to details and history only", () => {
+  const archived = { id: "one.json", name: "one.json", provider: "codex", displayName: "Former team", archivedAt: "2026-12-14T00:00:00Z" };
+  const data = { pool: { accounts: [], archivedAccounts: [archived], health: { enabled: true } } };
+  assert.equal(findAccount(data, archived.id), undefined);
+  assert.equal(accountDetails(data, archived.id), archived);
+  assert.equal(accountLabel(data, archived.id), archived.displayName);
+  assert.equal(accountLabel(data, "missing.json"), "missing");
+  assert.match(alertDescription(data, { kind: "account_unavailable", account: archived.id }), /Former team/);
+  assert.equal(buildVerdict(data, []).headline, "All accounts are archived");
+  assert.match(buildVerdict({ ...data, readOnly: true }, []).detail, /writable dashboard/);
+  delete data.pool.archivedAccounts;
+  assert.equal(buildVerdict(data, []).headline, "No accounts connected yet");
+});
+
+test("archive actions require a saved sign-in and a writable pool", () => {
+  const data = { pool: { settings: { dryRun: true } }, upstreams: [{ origin: "embedded" }] };
+  assert.equal(archiveRestriction(data), undefined);
+  assert.match(archiveRestriction(data, { runtimeOnly: true }), /saved sign-in/);
+  data.upstreams = [{ origin: "http://localhost" }];
+  assert.match(archiveRestriction(data), /dry run/);
+  data.pool.settings.dryRun = false;
+  assert.equal(archiveRestriction(data), undefined);
+});
+
+test("name and membership changes use the selected demo, exact IDs and CSRF protection", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(init.method, "POST");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.headers["X-Conduit-CSRF"], "token");
+    calls.push([url, JSON.parse(init.body)]);
+    return Response.json({ accepted: true });
+  });
+  await rename("token", { provider: "codex" }, "Team", "swarm");
+  await rename("token", { account: "one.json" }, "");
+  await changeArchive("token", "one.json", "archive", "swarm");
+  await changeArchive("token", "one.json", "restore");
+  assert.deepEqual(calls, [
+    ["/api/providers/name?scenario=swarm", { provider: "codex", displayName: "Team" }],
+    ["/api/accounts/name", { account: "one.json", displayName: "" }],
+    ["/api/accounts/connect?scenario=swarm", { account: "one.json", action: "archive" }],
+    ["/api/accounts/connect", { account: "one.json", action: "restore" }],
+  ]);
+});

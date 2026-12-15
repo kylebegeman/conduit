@@ -21,6 +21,7 @@ import (
 	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/engine"
 	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/proxy"
 	"github.com/kylebegeman/conduit/internal/router"
 	"github.com/kylebegeman/conduit/internal/telemetry"
@@ -233,6 +234,64 @@ func TestEmbeddedGateway(t *testing.T) {
 	t.Run("routes", func(t *testing.T) { routes.check(t, front.URL, traffic, pm, cooldowns) })
 	t.Run("file-account", func(t *testing.T) {
 		checkFileAccount(t, e, front.URL, accounts[1], catalog, pm, traffic, rt, configFile.Routes)
+	})
+	t.Run("archive", func(t *testing.T) {
+		// Seed the cached identity only. The real SDK manages the temporary
+		// file and catalog, and no usage request leaves the fixture.
+		state := t.TempDir()
+		if err := os.Mkdir(filepath.Join(state, "state"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(pool.PoolSnapshot{Accounts: []pool.AccountStatus{{
+			ID: "free.json", Name: "free.json", Provider: pool.ProviderCodex, AuthIndex: accounts[1].AuthIndex,
+		}}})
+		if err := os.WriteFile(filepath.Join(state, "state", "status.json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		c := pool.NewController(e.Management, pool.DefaultPolicySettings(), state, false, nil, nil)
+		e.BindPool(c)
+		for _, archive := range []bool{true, false} {
+			if _, err := c.SetArchived(t.Context(), "free.json", archive); err != nil {
+				t.Fatalf("archive=%t: %v", archive, err)
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, "free.json"))
+			var stored struct {
+				Disabled bool
+				Token    string `json:"access_token"`
+			}
+			if err != nil || json.Unmarshal(raw, &stored) != nil || stored.Disabled != archive || stored.Token == "" {
+				t.Fatalf("archive=%t did not preserve the sign-in and persist its status", archive)
+			}
+			if archive {
+				if err := c.RunPass(t.Context(), true); err != nil {
+					t.Fatal(err)
+				}
+				snap := c.Snapshot()
+				if len(snap.Accounts) != 0 || len(snap.ArchivedAccounts) != 1 || snap.ArchivedAccounts[0].Name != "free.json" {
+					t.Fatal("unrelated disabled credential was adopted or the archive was lost")
+				}
+			} else if models, err := e.Management.Models(t.Context(), "free.json"); err != nil || len(models) == 0 {
+				t.Fatal("restored credential did not regain its model catalog")
+			}
+		}
+		// An external controller must replace the old routing policy before
+		// enabling a sign-in. Exercise that sequence on the actual v8 handlers.
+		external := pool.NewController(e.Management, pool.DefaultPolicySettings(), state, false, nil, nil)
+		for _, archive := range []bool{true, false} {
+			if _, err := external.SetArchived(t.Context(), "free.json", archive); err != nil {
+				t.Fatalf("external archive=%t: %v", archive, err)
+			}
+		}
+		if models, err := e.Management.Models(t.Context(), "free.json"); err != nil || len(models) != 0 {
+			t.Fatalf("restored credential not held before policy reconciliation: %d models, %v", len(models), err)
+		}
+		clear := []string{}
+		if err := e.Management.Patch(t.Context(), pool.CredentialPatch{Name: "free.json", ExcludedModels: &clear}); err != nil {
+			t.Fatal(err)
+		}
+		if models, err := e.Management.Models(t.Context(), "free.json"); err != nil || len(models) == 0 {
+			t.Fatal("clearing restore exclusions did not republish the catalog")
+		}
 	})
 	if err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {

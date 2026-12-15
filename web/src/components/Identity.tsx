@@ -1,6 +1,7 @@
 import { PROVIDER_ORDER, accountShortName, providerLabel } from "../format";
 import { Avatar, spectrumColor } from "../iris/react";
 import { initials, providerIndex } from "../model";
+import { useConduit } from "../store";
 import type { AccountStatus, Provider } from "../types";
 
 // Each provider keeps one color from the Iris identity ramp (purple, red, orange, gold),
@@ -10,7 +11,8 @@ const hue = (provider: Provider) => spectrumColor(providerIndex(provider), PROVI
 
 /** A provider's identity disc. */
 export function ProviderDisc({ provider, size }: { provider: Provider; size?: "sm" | "lg" }) {
-  const name = providerLabel(provider);
+  const { data } = useConduit();
+  const name = providerLabel(provider, data.pool.providerNames);
   return <Avatar name={name} initials={initials(name)} background={hue(provider)} size={size} />;
 }
 

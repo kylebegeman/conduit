@@ -11,6 +11,7 @@ export interface SettingsMeta {
 
 export const SETTINGS_META: SettingsMeta[] = [
   { id: "general", label: "General", icon: "sliders-horizontal", description: "Theme, accent color, density and tabs" },
+  { id: "providers", label: "Providers", icon: "layers", description: "Rename providers and restore archived accounts" },
   { id: "routing", label: "Routing", icon: "arrow-down-up", description: "Burn order rules and paid usage" },
   { id: "alerts", label: "Alerts", icon: "bell", description: "Active alerts, rules, webhooks and delivery history" },
   { id: "clients", label: "Clients", icon: "shield-check", description: "Keys, models and daily budgets" },

@@ -187,6 +187,20 @@ Use an ID from `conduit accounts list` with `conduit pin <account> --for 1h` or 
 - Each embedded HTTP request or Responses WebSocket turn gets one admission. Retries recheck live policy. Conduit reserves estimated tokens before dispatch and reconciles completed usage. Missing usage, cancellations and interruptions retain a conservative charge. Daily budgets reset at midnight UTC.
 - A complete Responses WebSocket turn of 16 MiB or larger switches that connection to streaming HTTP. Conduit holds bounded history in memory for the next turn. The smaller of the listener and client `max_body_bytes` limits applies, with a 32 MiB ceiling for frames. Reconstructed history is limited to 64 MiB. If earlier history is unavailable, start a new conversation with the complete transcript.
 
+## Provider names and archived accounts
+
+Use **Settings > Providers** or `conduit providers list` to see each provider ID and display name. Set a name with `conduit providers rename codex "Engineering"` and clear it with `conduit providers reset codex`. Login, routing, alert rules and API fields continue to use the original IDs. Google’s provider ID is `antigravity`.
+
+Open an account for **Rename** or run `conduit accounts rename <account> "Work"`. A blank name restores the default. Names accept up to 60 characters. Account commands accept exact IDs, filenames without the `.json` suffix, emails or names. An exact ID wins. If a name matches several accounts, use the ID from `conduit accounts list` or `conduit accounts list --archived`.
+
+Use **Pause** to stop routing temporarily while keeping usage checks. Use **Archive** to take the account out of the pool until you restore it.
+
+1. Run `conduit accounts archive <account>` or open the account and choose **Archive**. Conduit disables the saved credential and clears that account’s pin, pause and any pin-specific credit permission. The sign-in, display name, retained usage history and provider backoff stay in place. Existing requests may finish. Archiving does not revoke credentials with the provider.
+2. Find saved accounts under **Accounts > Archived** or **Settings > Providers**. The latter works even if the Accounts tab is hidden. `conduit auto` and `conduit resume` leave the archive alone.
+3. Choose **Restore** or run `conduit accounts restore <account>`. Conduit requests a fresh check and applies current routing rules. An expired login still needs sign-in. You can also use `conduit archive <account>` and `conduit restore <account>`.
+
+Only file-backed accounts archived by this installation appear in the archive. Conduit leaves credentials disabled elsewhere alone. Back up the account directory and `state/account-metadata.json` under the state directory together. External CLIProxyAPI pools need credential status and policy writes enabled. Changing archive membership is unavailable during external dry runs. Demo changes last until the demo stops.
+
 ## Protected dashboard access
 
 Keep the default control listener local. The following additional listener belongs under `listeners` in the same YAML file.
@@ -287,6 +301,8 @@ Run `conduit help` for the command list and `conduit <command> --help` for optio
 
 - The gateway serves `/v1/models`, `/v1/responses` over HTTP and WebSocket, `/v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens` and Gemini `/v1beta/models/*` routes.
 - The [control API](../internal/ops/server.go) exposes `health`, `availability`, `usage`, `readiness`, `service-tier`, `watches` and `overrides` under `/api/v1/`. For routing changes, send the `csrfToken` from `GET /api/dashboard` as the `X-Conduit-CSRF` header on `POST /api/v1/overrides`.
+- Read display names with `GET /api/providers` and archived accounts with `GET /api/accounts/archived`. The dashboard includes optional `pool.providerNames` and `pool.archivedAccounts`. Usage, availability and anonymous snapshots cover the active pool.
+- Send the same CSRF header for name and membership changes. Use `POST /api/providers/name` with `{"provider":"codex","displayName":"Engineering"}`, `POST /api/accounts/name` with `{"account":"work.json","displayName":"Work"}`, or `POST /api/accounts/connect` with `{"action":"archive","account":"work.json"}`. Use `"restore"` to reverse an archive, or an empty `displayName` to reset a name.
 
 ## Verify before changing traffic
 
@@ -307,7 +323,7 @@ mkdir -p bin
 CGO_ENABLED=0 go build -trimpath -o bin/conduit-check ./cmd/conduit
 export CONDUIT_TEST_BINARY="$PWD/bin/conduit-check"
 test "$("$CONDUIT_TEST_BINARY" version)" = "conduit $(node scripts/version.mjs source)"
-go test -count=1 -run '^TestGatewayRuntime$' ./cmd/conduit
+go test -count=1 -run '^(TestGatewayRuntime|TestAccountCommands)$' ./cmd/conduit
 ./web/node_modules/.bin/playwright install chromium
 npm --prefix web run test:browser
 ```

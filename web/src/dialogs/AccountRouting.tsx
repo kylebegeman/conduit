@@ -18,7 +18,7 @@ export function AccountRouting({ account }: { account: AccountStatus }) {
   const [credits, setCredits] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
 
-  const provider = providerLabel(account.provider);
+  const provider = providerLabel(account.provider, data.pool.providerNames);
   const manual = account.manual ?? null;
   const alone = (pools.find((pool) => pool.provider === account.provider)?.cells.length ?? 1) < 2;
   const resetAt = account.usage?.weekly?.resetsAt ?? null;
@@ -63,8 +63,8 @@ export function AccountRouting({ account }: { account: AccountStatus }) {
               )
             : null}
           {!data.readOnly && <div className="cd-routing-actions">
-            <Button variant="primary" pending={busy === "unpin"} pendingLabel="Going back" onClick={() => void run("unpin", { op: "unpin", provider: account.provider })}>
-              Back to automatic for {provider}
+            <Button variant="primary" aria-label={`Back to automatic for ${provider}`} pending={busy === "unpin"} pendingLabel="Going back" onClick={() => void run("unpin", { op: "unpin", provider: account.provider })}>
+              Back to automatic
             </Button>
           </div>}
         </>
@@ -86,8 +86,8 @@ export function AccountRouting({ account }: { account: AccountStatus }) {
             {accountShortName(findAccount(data, manual.by) ?? { name: manual.by ?? "another account", provider: account.provider })}.{until}
           </p>
           {!data.readOnly && <div className="cd-routing-actions">
-            <Button variant="primary" pending={busy === "unpin"} pendingLabel="Going back" onClick={() => void run("unpin", { op: "unpin", provider: account.provider })}>
-              Back to automatic for {provider}
+            <Button variant="primary" aria-label={`Back to automatic for ${provider}`} pending={busy === "unpin"} pendingLabel="Going back" onClick={() => void run("unpin", { op: "unpin", provider: account.provider })}>
+              Back to automatic
             </Button>
             <Button variant="outline" pending={busy === "pin"} pendingLabel="Switching" onClick={() => void run("pin", { op: "pin", account: account.id })}>
               Pin this account instead
@@ -99,8 +99,9 @@ export function AccountRouting({ account }: { account: AccountStatus }) {
       ) : (
         <>
           <p className="cd-routing-say">
-            Conduit picks this account by its place in the burn order. You can pin {provider} to it, so no other {provider} account is
-            used, or pause it.
+            {alone
+              ? `This is the only ${provider} account. Pausing it stops routing until the pause ends.`
+              : `Conduit follows the burn order. Pin ${provider} to use only this account, or pause it to use the others.`}
           </p>
           <p className="cd-routing-label" aria-hidden="true">
             How long

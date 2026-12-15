@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -241,6 +242,7 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if qProvider != "" {
+		label := s.providerNames().Label(pool.Provider(qProvider))
 		creditOnly := false
 		for _, m := range models {
 			if string(m.Provider) != qProvider || !eligible(m) {
@@ -263,7 +265,7 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if m.State == "available" {
-				reply(true, "ready", fmt.Sprintf("%s has eligible capacity.", qProvider), false, nil)
+				reply(true, "ready", fmt.Sprintf("%s has eligible capacity.", label), false, nil)
 				return
 			}
 			if m.State == "restricted" && !preserveCredits {
@@ -271,9 +273,9 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if creditOnly {
-			reply(true, "ready_credits", fmt.Sprintf("%s has credit-backed capacity.", qProvider), true, nil)
+			reply(true, "ready_credits", fmt.Sprintf("%s has credit-backed capacity.", label), true, nil)
 		} else {
-			reply(false, "provider_unavailable", fmt.Sprintf("No %s models are currently eligible.", qProvider), false, nil)
+			reply(false, "provider_unavailable", fmt.Sprintf("No %s models are currently eligible.", label), false, nil)
 		}
 		return
 	}
@@ -448,7 +450,7 @@ func (s *Server) handleAccountName(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.demo {
-		acct, err := findAccount(s.demoFor(r).Pool.Accounts, body.Account)
+		acct, err := s.demoFor(r).Pool.FindAccount(body.Account)
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 			return
@@ -480,7 +482,7 @@ func (s *Server) handleAccountName(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusBadRequest
 		if err == pool.ErrSaveMetadata {
 			status = http.StatusInternalServerError
-		} else if strings.Contains(err.Error(), "no account matches") {
+		} else if errors.Is(err, pool.ErrAccountNotFound) {
 			status = http.StatusNotFound
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error()})
@@ -507,7 +509,7 @@ func (s *Server) handleAccountName(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var body struct {
-		Action      string `json:"action"` // start | status | callback | cancel | remove
+		Action      string `json:"action"` // start | status | callback | cancel | remove | archive | restore
 		Provider    string `json:"provider"`
 		Name        string `json:"name"`
 		State       string `json:"state"`
@@ -516,6 +518,11 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := readJSONBody(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(body.Action))
+	if action == "archive" || action == "restore" {
+		s.changeArchive(w, r, body.Account, action == "archive")
 		return
 	}
 	if s.demo {
@@ -528,7 +535,7 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	mgmt := s.pool.Management()
 
-	switch strings.ToLower(strings.TrimSpace(body.Action)) {
+	switch action {
 	case "start":
 		prov := strings.ToLower(strings.TrimSpace(body.Provider))
 		if !pool.IsValidProvider(prov) {
@@ -601,17 +608,17 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "account is required"})
 			return
 		}
-		found, err := findAccount(s.currentAccounts(r), target)
+		target, err := s.pool.DeleteAccount(r.Context(), target)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			status := http.StatusBadRequest
+			if err == pool.ErrRemoveCredential || err == pool.ErrAccountManagement {
+				status = http.StatusBadGateway
+			} else if err == pool.ErrAccountChanged {
+				status = http.StatusConflict
+			}
+			writeJSON(w, status, map[string]any{"error": err.Error()})
 			return
 		}
-		target = found.Name
-		if err := mgmt.RemoveCredential(r.Context(), target); err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "credential could not be removed"})
-			return
-		}
-		s.pool.RemoveAccount(target)
 		if s.telemetry != nil {
 			s.telemetry.RecordActivity(telemetry.ActivityEvent{
 				Severity: "warn",
@@ -621,6 +628,6 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"accepted": true, "account": target})
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "action must be start, status, callback, cancel, or remove"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "action must be start, status, callback, cancel, archive, restore, or remove"})
 	}
 }

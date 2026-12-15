@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { ProviderDisc } from "../components/Identity";
 import { RowLine, RowList, useNarrow } from "../components/RowList";
-import { PROVIDER_ORDER, formatUntil, modelState, plural, providerLabel } from "../format";
+import { PROVIDER_ORDER, formatUntil, modelState, plural, providerKeywords, providerLabel } from "../format";
 import { DataTable, type DataColumn } from "../iris/dashboard";
 import { SearchField, StatusLabel } from "../iris/patterns";
 import { EmptyState, Icon } from "../iris/react";
@@ -19,12 +19,13 @@ export function ModelsTab() {
     const needle = query.trim().toLowerCase();
     return data.availability
       .filter((model) => !scope || model.provider === scope)
-      .filter((model) => !needle || model.id.toLowerCase().includes(needle) || providerLabel(model.provider).toLowerCase().includes(needle))
+      .filter((model) => !needle || [model.id, ...providerKeywords(model.provider, data.pool.providerNames)]
+        .some((value) => value.toLowerCase().includes(needle)))
       .sort(
         (a, b) =>
           PROVIDER_ORDER.indexOf(a.provider) - PROVIDER_ORDER.indexOf(b.provider) || a.id.localeCompare(b.id),
       );
-  }, [data.availability, scope, query]);
+  }, [data.availability, data.pool.providerNames, scope, query]);
 
   const blocked = rows.filter((model) => model.state === "unavailable").length;
 
@@ -44,7 +45,7 @@ export function ModelsTab() {
       render: (model) => (
         <span className="cd-who">
           <ProviderDisc provider={model.provider} size="sm" />
-          {providerLabel(model.provider)}
+          {providerLabel(model.provider, data.pool.providerNames)}
         </span>
       ),
     },

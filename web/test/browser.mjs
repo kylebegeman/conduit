@@ -402,6 +402,169 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
     await cleanup.close();
   });
 
+  await t.test("provider names, account names and reversible archive across dashboard views", async () => {
+    const page = await open("tab=accounts");
+    await button(page, "Rename providers").click();
+    await button(page, "Rename Codex (codex)").click();
+    const field = page.getByLabel("Display name", { exact: true });
+    await field.fill("a".repeat(61));
+    assert.ok(await button(page, "Save name").isDisabled());
+    await field.fill("Engineering");
+    await capture(page, "rename-provider");
+    await field.press("Enter");
+    await button(page, "Rename Engineering (codex)").waitFor();
+    await capture(page, "providers");
+    await button(page, "Close settings").click();
+    await page.locator(".cd-phead-name").filter({ hasText: "Engineering" }).click();
+    assert.equal(new URL(page.url()).searchParams.get("provider"), "codex");
+    await page.getByText("Showing Engineering only").waitFor();
+    const search = page.getByLabel("Filter accounts", { exact: true });
+    await search.fill("pro2@example.test");
+    await page.locator(".cd-rowlink").click();
+    await button(page, "Rename account").click();
+    await field.fill("Release testing");
+    await button(page, "Save name").click();
+    await page.getByRole("heading", { name: "Release testing" }).waitFor();
+    await button(page, "Pin: use only this account").click();
+    await button(page.getByRole("dialog"), "Back to automatic for Engineering").waitFor();
+    await capture(page, "account-actions");
+    await button(page, "Archive account").click();
+    const confirmation = page.getByRole("dialog", { name: "Archive Release testing?" });
+    await confirmation.getByText(/ends the pin/).waitFor();
+    await button(confirmation, "Cancel").click();
+    await button(page, "Archive account").click();
+    await button(confirmation, "Archive account").click();
+    await button(page, "Restore account").waitFor();
+    await page.reload();
+    await button(page, "Restore account").waitFor();
+    assert.equal(await page.locator(".cd-account-routing").count(), 0);
+    assert.equal(await page.getByRole("region", { name: "Manual routing" }).count(), 0);
+    await button(page, "Close account").click();
+    await search.fill("Engineering");
+    assert.equal(await button(page, "Release testing").count(), 0);
+    await button(page, "Archived (1)").click();
+    await button(page, "Restore Release testing").waitFor();
+    await fits(page);
+    await capture(page, "archived-accounts");
+    const readOnly = await open("account=codex-pro.json", true, true);
+    await readOnly.getByRole("heading", { name: "Release testing" }).waitFor();
+    assert.equal(await readOnly.getByRole("button", { name: /^(Restore |Rename |Archive )/ }).count(), 0);
+    await readOnly.close();
+    await button(page, "Restore Release testing").click();
+    await button(page, "Release testing").waitFor();
+    await search.fill("codex-pro.json");
+    await button(page, "Release testing").click();
+    await button(page, "Rename account").click();
+    await field.fill("");
+    await button(page, "Reset name").click();
+    await page.getByRole("heading", { name: "Codex · Pro #2" }).waitFor();
+    await button(page, "Close account").click();
+    await button(page, "Rename providers").click();
+    await button(page, "Rename Engineering (codex)").click();
+    await field.fill("");
+    await button(page, "Reset name").click();
+    await button(page, "Rename Codex (codex)").waitFor();
+    await page.close();
+  });
+
+  await t.test("archive the last account of a provider on a phone and recover from Settings", async () => {
+    const page = await open("tab=accounts&provider=xai&account=xai-main.json", true);
+    await button(page, "Archive account").click();
+    const confirm = page.getByRole("dialog", { name: /Archive xAI/ });
+    await confirm.getByText(/last xAI account/).waitFor();
+    await capture(page, "archive-confirm-phone");
+    await button(confirm, "Archive account").click();
+    await button(page, "Restore account").waitFor();
+    assert.equal(new URL(page.url()).searchParams.has("provider"), false);
+    await capture(page, "archived-phone");
+    await button(page, "Close account").click();
+    await button(page, "Archived (1)").click();
+    await button(page, "Restore xAI · Grok").scrollIntoViewIfNeeded();
+    await fits(page);
+    await capture(page, "archive-list-phone");
+    await button(page, "Rename providers").click();
+    await page.getByRole("heading", { name: "Archived accounts" }).waitFor();
+    await page.getByRole("dialog").getByText("xAI · Grok", { exact: true }).scrollIntoViewIfNeeded();
+    await fits(page);
+    await capture(page, "providers-phone");
+    await button(page.getByRole("dialog"), "Restore xAI · Grok").click();
+    await page.getByRole("heading", { name: "Archived accounts" }).waitFor({ state: "hidden" });
+    await button(page, "Close settings").click();
+    await button(page, "xAI · Grok").waitFor();
+    await page.close();
+  });
+
+  await t.test("keyboard navigation, save errors and dry-run guidance", async () => {
+    const page = await open("tab=accounts");
+    await page.keyboard.press("Control+k");
+    const search = page.getByRole("combobox", { name: "Search tabs, settings, accounts and models" });
+    await search.fill("rename providers");
+    await search.press("Enter");
+    await button(page, "Rename Google (antigravity)").click();
+    const field = page.getByLabel("Display name", { exact: true });
+    await field.waitFor();
+    assert.ok(await field.evaluate((el) => el === document.activeElement));
+    await page.route("**/api/providers/name", (route) => route.fulfill({
+      status: 500, json: { error: "Unable to save account settings" },
+    }));
+    await field.fill("Design");
+    await field.press("Enter");
+    await page.getByRole("alert").filter({ hasText: "Unable to save account settings" }).waitFor();
+    assert.equal(await field.inputValue(), "Design");
+    await page.keyboard.press("Escape");
+    await button(page, "Rename Google (antigravity)").waitFor();
+    await button(page, "Close settings").click();
+    await page.route("**/api/dashboard*", async (route) => {
+      const data = await (await route.fetch()).json();
+      data.demo = false;
+      data.pool.settings.dryRun = true;
+      return route.fulfill({ json: data });
+    });
+    await page.goto(origin + "/?account=codex-pro.json");
+    await page.getByText(/Turn off dry run/).waitFor();
+    assert.equal(await button(page, "Archive account").count(), 0);
+    await button(page, "Rename account").waitFor();
+    await page.close();
+  });
+
+  await t.test("long labels fit smaller screens and an archived-only pool offers recovery", async () => {
+    const page = await open("tab=accounts&provider=codex");
+    const long = "Engineering".repeat(5);
+    await page.route("**/api/dashboard*", async (route) => {
+      const data = await (await route.fetch()).json();
+      data.pool.providerNames = { codex: long };
+      data.pool.accounts.find((a) => a.name === "codex-pro.json").displayName = long;
+      return route.fulfill({ json: data });
+    });
+    await page.reload();
+    await page.locator(".cd-phead-name").filter({ hasText: long }).waitFor();
+    for (const width of [1024, 768, 390, 320]) {
+      await page.setViewportSize({ width, height: 820 });
+      await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth);
+      assert.ok(await page.locator(".cd-kpi-caption").evaluateAll((els) => els.every((el) => el.scrollWidth <= el.clientWidth)));
+      await fits(page);
+      if (width === 768) await capture(page, "long-names-tablet");
+    }
+    await button(page, "Rename providers").click();
+    await page.getByRole("heading", { name: long }).waitFor();
+    assert.ok(await page.locator(".cd-settings .iris-tab-panel:visible").evaluate((el) => el.scrollWidth <= el.clientWidth));
+    await page.unroute("**/api/dashboard*");
+    await page.route("**/api/dashboard*", async (route) => {
+      const data = await (await route.fetch()).json();
+      data.pool.archivedAccounts = [{ ...data.pool.accounts[0], archivedAt: data.evaluatedAt }];
+      data.pool.accounts = data.availability = data.resetWindows = [];
+      return route.fulfill({ json: data });
+    });
+    await page.goto(origin + "/?tab=accounts");
+    await page.getByRole("heading", { name: "All accounts are archived" }).waitFor();
+    await page.getByRole("list", { name: "Archived accounts" }).waitFor();
+    await fits(page);
+    await capture(page, "all-archived-phone");
+    await button(page, "View archived accounts").click();
+    await page.getByRole("heading", { name: "Archived accounts" }).waitFor();
+    await page.close();
+  });
+
   await t.test("layout and theme overrides", async () => {
     await writeFile(join(ui, "layout.json"), JSON.stringify({ appearance:"dark" }));
     await writeFile(join(ui, "theme.css"), ":root { --conduit-fixture: ok; }");

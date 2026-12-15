@@ -75,8 +75,9 @@ Every view can be linked:
 | `/?tab=traffic` | A tab |
 | `/?provider=claude` | Every tab narrowed to one provider |
 | `/?settings=routing` | The Settings window at a section |
+| `/?settings=providers` | Provider names and archived accounts |
 | `/?settings=alerts` | [Alert rules, webhooks and history](../docs/alerts.md). Demo mode simulates all deliveries. |
-| `/?account=<id>` or `/?model=<id>` | An account or model detail |
+| `/?account=<id>` or `/?model=<id>` | An active or archived account, or a model detail |
 | `/?scenario=attention` | A demo scenario (`healthy`, `credits`, `attention`, `stale`, `empty`) |
 | `/?scenario=fleet` | A large demo pool: `many` (24 accounts), `fleet` (40), `swarm` (64) |
 
@@ -131,6 +132,8 @@ Rules of the road:
   is drawn in neutral (`--cd-parked`) with a plain word, never in a warning color.
 - Manual routing goes through `route()` from `useConduit()`, which posts to
   `/api/v1/overrides`, reloads and says what changed. `overrides` lists the rules in force.
+- Use `providerLabel(id, data.pool.providerNames)` for display and keep the original ID in URLs, login commands and API requests. Search includes both names and IDs.
+- `pool.accounts` drives routing, meters and forecasts. Only account details, history and recovery views should look up `pool.archivedAccounts`. The store exposes `rename()` and `changeArchive()` for edits.
 - The top band follows the theme by default. Set to stay dark, it is a nested Iris dark
   theme (`.iris-theme[data-theme="dark"]`). A color
   built from Iris tokens must be declared on `:root, .iris-theme` in `theme.css`, or the

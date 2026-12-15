@@ -37,6 +37,7 @@
 - Connect coding tools, apps and background jobs to one endpoint.
 - Retry eligible requests on another account if the first hits a rate limit.
 - Pin requests to one account, pause an account or resume automatic routing.
+- Rename providers and accounts, or archive a sign-in for later.
 - Give each client its own key, model access, concurrency limit and daily budget.
 - See which account is next, how much quota remains and when it resets.
 - Check why a model is unavailable and get notified when it recovers.
@@ -94,6 +95,8 @@ CONDUIT_STATE_DIR="$(mktemp -d)" ./bin/conduit serve --demo
 ```
 
 Open [the local dashboard](http://127.0.0.1:8318/). The demo uses eight sample accounts and temporary preferences. It requires no keys, starts no inference gateway and makes no provider requests. Press <kbd>Ctrl</kbd> + <kbd>C</kbd> to stop.
+
+**Try the archive.** Open [Settings → Providers](http://127.0.0.1:8318/?settings=providers) and rename Codex to Engineering. Open **Accounts**, select **Codex · Pro #2** and choose **Archive**. Its allowance disappears from the dashboard. Select **Archived → Restore** to bring it back. You can also rename an individual account in its detail window.
 
 **Try an alert.** Confirm the dashboard says **Demo data**. Open [Settings → Alerts](http://127.0.0.1:8318/?settings=alerts) and add a **Low credits** rule for **Codex · Reserve** with a threshold of **48**. Save it to see the alert fire at exactly 48 credits. Demo deliveries are simulated, so you can also test a webhook with a sample URL and secret.
 
@@ -168,6 +171,27 @@ Keep Conduit running and the host awake. In a second terminal, check the setup a
 Complete sign-in in your browser. If the redirect fails, paste the callback URL only into the waiting CLI. Treat it as a secret.
 
 For each additional authorized account, repeat `login` with a distinct label. Check **Accounts** and **Models** in the [dashboard](http://127.0.0.1:8318/) after the first quota readings arrive. Conduit routes requests automatically across eligible accounts.
+
+### Name and archive accounts
+
+Open **Accounts → Rename providers** to set the names shown in the dashboard and CLI. The provider IDs `claude`, `codex`, `antigravity` and `xai` stay the same in commands, rules and URLs. Select an account to rename or archive it.
+
+| Action | What happens | How to undo it |
+| --- | --- | --- |
+| Pause | Stops routing while usage checks and the account row remain active | Resume, wait for the pause to expire or run `conduit auto` |
+| Archive | Stops routing and usage checks, ends that account’s manual rule and keeps the saved sign-in and history | Choose **Accounts → Archived → Restore** or restore from **Settings → Providers** |
+| Remove | Deletes the stored sign-in | Sign in again |
+
+For example, these commands use the demo account ID. On a live pool, use the ID from `conduit accounts list`.
+
+```sh
+conduit providers rename codex "Engineering"
+conduit accounts rename codex-pro.json "Builds"
+conduit accounts archive codex-pro.json
+conduit accounts list --archived
+conduit accounts restore codex-pro.json
+conduit providers reset codex
+```
 
 For automatic startup on macOS or Linux, stop the foreground process and run `./bin/conduit service install`. Undo with `./bin/conduit service uninstall`.
 
@@ -326,6 +350,7 @@ Use `./bin/conduit` if `conduit` isn’t on your `PATH`.
 | Task | Command or guide |
 | --- | --- |
 | Check a model | `conduit explain <model>` · `conduit preflight <model> --client personal` |
+| Manage providers and accounts | `conduit providers list` · [Rename, archive and restore](./docs/operations.md#provider-names-and-archived-accounts) |
 | Watch for recovery | `conduit watch add <model>` · [Desktop notifications](./docs/operations.md#read-quota-and-traffic-evidence) |
 | Get a low-credit warning | [Settings → Alerts](#alerts-and-webhooks) · [Rule and delivery guide](./docs/alerts.md) |
 | Manage access | [Client profiles](./docs/operations.md#separate-tools-and-devices) · [Key rotation](./docs/operations.md#rotate-or-revoke) |
@@ -395,7 +420,10 @@ conduit auto [provider]
 conduit watch [list|add <model> [--credits] [--note "..."]|remove <model>] [--json]
 
 conduit clients [show|preview <file>|apply <file> [--revision <hash>]] [--json]
-conduit accounts [list|rename <account> <name>|remove <account>] [--json]
+conduit providers [list|rename <provider> <name>|reset <provider>] [--json]
+conduit accounts list [--archived] [--json]
+conduit accounts rename <account> <name> [--json]
+conduit accounts archive|restore|remove <account> [--json]
 conduit login <provider> [--name <label>] [--no-open]
 conduit key <account> [--service conduit] [--copy]
 conduit key --client <name> [--device <name>] [--copy]

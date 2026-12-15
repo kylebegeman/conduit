@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"reflect"
@@ -78,9 +79,11 @@ type Server struct {
 	demoSettings                         *pool.PolicySettings
 	demoClients                          *policy.MutablePoliciesFile
 	// demoOverrides holds the manual routing rules set while running with --demo.
-	demoOverrides    []pool.Override
-	demoWatches      []pool.ModelWatch
-	demoDisplayNames map[string]string
+	demoOverrides     []pool.Override
+	demoWatches       []pool.ModelWatch
+	demoDisplayNames  map[string]string
+	demoProviderNames pool.ProviderNames
+	demoArchives      map[string]string
 }
 
 func NewServer(opts ServerOptions) *Server {
@@ -143,7 +146,7 @@ func NewServer(opts ServerOptions) *Server {
 		s.pool.OnOverrideEnded(func(o pool.Override) {
 			title := fmt.Sprintf("Pause on %s ended", o.Account)
 			if o.Kind == pool.OverridePin {
-				title = fmt.Sprintf("Pin on %s ended; %s is back to the automatic order", o.Account, providerName(o.Provider))
+				title = fmt.Sprintf("Pin on %s ended; %s is back to the automatic order", o.Account, s.providerNames().Label(o.Provider))
 			}
 			s.telemetry.RecordActivity(telemetry.ActivityEvent{Severity: "info", Category: "policy", Title: title})
 		})
@@ -197,6 +200,9 @@ func NewServer(opts ServerOptions) *Server {
 	mux.HandleFunc("GET /api/snapshot", s.handleAnonymizedSnapshot)
 	mux.HandleFunc("POST /api/policy/preview", s.requireMutation(s.handlePolicyPreview))
 	mux.HandleFunc("POST /api/policy", s.requireMutation(s.handlePolicySave))
+	mux.HandleFunc("GET /api/providers", s.handleProviders)
+	mux.HandleFunc("POST /api/providers/name", s.requireMutation(s.handleProviderName))
+	mux.HandleFunc("GET /api/accounts/archived", s.handleArchivedAccounts)
 	mux.HandleFunc("POST /api/accounts/name", s.requireMutation(s.handleAccountName))
 	mux.HandleFunc("POST /api/accounts/connect", s.requireMutation(s.handleAccountConnect))
 	mux.HandleFunc("GET /api/clients", s.handleClientsGet)
@@ -353,14 +359,21 @@ func (s *Server) demoFor(r *http.Request) DemoData {
 			}
 		}
 	}
-	if len(s.demoDisplayNames) > 0 {
-		for i := range data.Pool.Accounts {
-			if dn, ok := s.demoDisplayNames[data.Pool.Accounts[i].Name]; ok {
-				data.Pool.Accounts[i].DisplayName = dn
-			}
+	data.Pool.ProviderNames = maps.Clone(s.demoProviderNames)
+	active := data.Pool.Accounts[:0]
+	for _, a := range data.Pool.Accounts {
+		if dn, ok := s.demoDisplayNames[a.Name]; ok {
+			a.DisplayName = dn
+		}
+		if at := s.demoArchives[a.Name]; at != "" {
+			data.Pool.ArchivedAccounts = append(data.Pool.ArchivedAccounts, a.Archived(at))
+		} else {
+			active = append(active, a)
 		}
 	}
-	if settingsChanged && len(data.Pool.Accounts) > 0 {
+	data.Pool.Accounts = active
+	changed := settingsChanged || len(data.Pool.ArchivedAccounts) != 0
+	if changed && len(active) > 0 {
 		decisions := pool.Decide(demoAccountInputs(data.Pool.Accounts), data.Pool.Settings, now)
 		byName := make(map[string]pool.Decision, len(decisions))
 		for _, d := range decisions {
@@ -378,12 +391,14 @@ func (s *Server) demoFor(r *http.Request) DemoData {
 				}
 			}
 		}
-		data.Availability = pool.ComputeAvailability(data.Pool.Accounts, now)
-		data.ResetWindows = pool.ComputeResetWindows(data.Pool.Accounts, data.Pool.Settings, now)
 	}
-	if active := pool.ActiveOverrides(s.demoOverrides, now); len(active) > 0 {
-		overlayOverrides(data.Pool.Accounts, active, now)
-		data.Availability = pool.ComputeAvailability(data.Pool.Accounts, now)
+	rules := pool.ActiveOverrides(s.demoOverrides, now)
+	if len(rules) > 0 {
+		overlayOverrides(active, rules, now)
+	}
+	if changed || len(rules) > 0 || len(s.demoDisplayNames) > 0 {
+		data.Availability = pool.ComputeAvailability(active, now)
+		data.ResetWindows = pool.ComputeResetWindows(active, data.Pool.Settings, now)
 	}
 	return data
 }
@@ -492,11 +507,12 @@ func (s *Server) handleV1Availability(w http.ResponseWriter, r *http.Request) {
 	if s.demo {
 		d := s.demoFor(r)
 		writeJSONCompressed(w, r, http.StatusOK, map[string]any{
-			"version":     1,
-			"service":     s.serviceName,
-			"evaluatedAt": now.UTC().Format(time.RFC3339),
-			"models":      d.Availability,
-			"cooldowns":   d.Cooldowns,
+			"version":       1,
+			"service":       s.serviceName,
+			"evaluatedAt":   now.UTC().Format(time.RFC3339),
+			"models":        d.Availability,
+			"providerNames": d.Pool.ProviderNames,
+			"cooldowns":     d.Cooldowns,
 		})
 		return
 	}
@@ -507,18 +523,20 @@ func (s *Server) handleV1Availability(w http.ResponseWriter, r *http.Request) {
 		cds = []proxy.CooldownInfo{}
 	}
 	type availHeader struct {
-		Version     int                  `json:"version"`
-		Service     string               `json:"service"`
-		EvaluatedAt string               `json:"evaluatedAt"`
-		Cooldowns   []proxy.CooldownInfo `json:"cooldowns"`
+		ProviderNames pool.ProviderNames   `json:"providerNames,omitempty"`
+		Version       int                  `json:"version"`
+		Service       string               `json:"service"`
+		EvaluatedAt   string               `json:"evaluatedAt"`
+		Cooldowns     []proxy.CooldownInfo `json:"cooldowns"`
 	}
 	buf := getPoolBuffer(&jsonBufPool, 16<<10)
 	defer putPoolBuffer(&jsonBufPool, buf)
 	_ = json.NewEncoder(buf).Encode(&availHeader{
-		Version:     1,
-		Service:     s.serviceName,
-		EvaluatedAt: now.UTC().Format(time.RFC3339),
-		Cooldowns:   cds,
+		ProviderNames: s.providerNames(),
+		Version:       1,
+		Service:       s.serviceName,
+		EvaluatedAt:   now.UTC().Format(time.RFC3339),
+		Cooldowns:     cds,
 	})
 	raw := bytes.TrimSuffix(buf.Bytes(), []byte("}\n"))
 	raw = append(raw, `,"models":`...)
@@ -540,11 +558,12 @@ func (s *Server) handleV1Usage(w http.ResponseWriter, r *http.Request) {
 	if s.demo {
 		d := s.demoFor(r)
 		writeJSONCompressed(w, r, http.StatusOK, map[string]any{
-			"version":     1,
-			"service":     s.serviceName,
-			"evaluatedAt": now.UTC().Format(time.RFC3339),
-			"health":      d.Pool.Health,
-			"accounts":    d.Pool.Accounts,
+			"version":       1,
+			"service":       s.serviceName,
+			"evaluatedAt":   now.UTC().Format(time.RFC3339),
+			"health":        d.Pool.Health,
+			"accounts":      d.Pool.Accounts,
+			"providerNames": d.Pool.ProviderNames,
 		})
 		return
 	}
@@ -555,11 +574,12 @@ func (s *Server) handleV1Usage(w http.ResponseWriter, r *http.Request) {
 		snap = pool.PoolSnapshot{Accounts: []pool.AccountStatus{}}
 	}
 	writeJSONCompressed(w, r, http.StatusOK, map[string]any{
-		"version":     1,
-		"service":     s.serviceName,
-		"evaluatedAt": now.UTC().Format(time.RFC3339),
-		"health":      snap.Health,
-		"accounts":    snap.Accounts,
+		"version":       1,
+		"service":       s.serviceName,
+		"evaluatedAt":   now.UTC().Format(time.RFC3339),
+		"health":        snap.Health,
+		"accounts":      snap.Accounts,
+		"providerNames": snap.ProviderNames,
 	})
 }
 
@@ -595,7 +615,12 @@ func (s *Server) handleV1Recheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.demo {
-		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "account": body.Account, "demo": true})
+		a, err := s.demoFor(r).Pool.FindActiveAccount(body.Account)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "account": a.Name, "demo": true})
 		return
 	}
 	if s.pool == nil {
@@ -622,6 +647,7 @@ type upstreamSummary struct {
 
 type dashboardResponse struct {
 	AlertCount   int                        `json:"alertCount"`
+	ReadOnly     bool                       `json:"readOnly"`
 	Service      string                     `json:"service"`
 	Version      string                     `json:"version"`
 	Demo         bool                       `json:"demo"`
@@ -688,6 +714,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			Service:      s.serviceName,
 			Version:      proxy.Version,
 			Demo:         true,
+			ReadOnly:     s.fc != nil && s.fc.Listeners.Control.ReadOnly,
 			DemoScenario: d.Scenario,
 			CSRFToken:    s.csrfToken,
 			EvaluatedAt:  nowISO,
@@ -896,17 +923,22 @@ func (s *Server) handleLimitsHistory(w http.ResponseWriter, r *http.Request) {
 		d := s.demoFor(r)
 		cutoff := s.demoAnchor.Add(-time.Duration(hours) * time.Hour).UnixMilli()
 		pts := []pool.HistoryPoint{}
-		for _, a := range d.Pool.Accounts {
-			if account != "" && a.Name != account {
+		for name, history := range d.HistoryByAcct {
+			if account != "" && name != account {
 				continue
 			}
-			for _, point := range d.HistoryByAcct[a.Name] {
+			for _, point := range history {
 				if point.At >= cutoff {
 					pts = append(pts, point)
 				}
 			}
 		}
-		sort.SliceStable(pts, func(i, j int) bool { return pts[i].At < pts[j].At })
+		sort.SliceStable(pts, func(i, j int) bool {
+			if pts[i].At == pts[j].At {
+				return pts[i].Account < pts[j].Account
+			}
+			return pts[i].At < pts[j].At
+		})
 		writeJSONCompressed(w, r, http.StatusOK, map[string]any{"account": account, "hours": hours, "points": pts})
 		return
 	}
@@ -919,12 +951,7 @@ func (s *Server) handleLimitsHistory(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAnonymizedSnapshot(w http.ResponseWriter, r *http.Request) {
 	now := s.nowFn()
-	var snap pool.PoolSnapshot
-	if s.demo {
-		snap = s.demoFor(r).Pool
-	} else if s.pool != nil {
-		snap = s.pool.Snapshot()
-	}
+	snap := s.accountSnapshot(r)
 	// Pseudonymize emails, account IDs, display names, and any references inside
 	// reasons/errors for safe bug-report sharing.
 	type scrubPair struct{ raw, repl string }

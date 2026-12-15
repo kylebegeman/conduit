@@ -1,4 +1,5 @@
 export type Provider = "claude" | "codex" | "antigravity" | "xai";
+export type ProviderNames = Partial<Record<Provider, string>>;
 export type ProviderScope = "all" | Provider;
 
 export type AccountState =
@@ -60,6 +61,7 @@ export interface Usage {
 export interface AccountStatus {
   id: string;
   name: string;
+  runtimeOnly?: boolean;
   displayName?: string;
   provider: Provider;
   email?: string;
@@ -79,6 +81,10 @@ export interface AccountStatus {
   /** Set when a manual routing rule bears on this account. */
   manual?: ManualRule | null;
 }
+
+export type ArchivedAccount = Pick<AccountStatus, "id" | "name" | "displayName" | "provider" | "email"> & {
+  archivedAt: string;
+};
 
 /**
  * How a manual routing rule bears on one account: it is the pinned account, it is paused,
@@ -146,6 +152,8 @@ export interface PoolSnapshot {
   settings: PolicySettings;
   health: PoolHealth;
   accounts: AccountStatus[];
+  archivedAccounts?: ArchivedAccount[];
+  providerNames?: ProviderNames;
 }
 
 export interface ModelAccountDecision {
