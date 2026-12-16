@@ -753,7 +753,7 @@ listeners:
   local:
     addr: "127.0.0.1:8317"
     require_auth: true
-    max_body_bytes: 33554432
+    max_body_bytes: 134217728
     cors:
       allowed_origins:
         - "http://localhost:3000"
@@ -794,6 +794,7 @@ clients:
     key: %q
     interactive: true
     allow_websockets: true
+    compress_tool_images: true
     allow_device_header: true
     allow_thread_header: true
     credits: inherit

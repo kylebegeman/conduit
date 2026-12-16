@@ -143,6 +143,7 @@ func TestEmbeddedGateway(t *testing.T) {
 		StateDir:  t.TempDir(),
 		Upstreams: map[string]config.UpstreamConfig{"pool": {Kind: "cliproxyapi", Embedded: true, PoolController: &config.PoolControllerConfig{Enabled: true}}},
 		Clients: map[string]config.ClientConfig{
+			"previews":   {Key: "preview-key", AllowWebSockets: true, CompressToolImages: true, MaxBodyBytes: 128 << 20, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"interrupt":  {Key: "interrupt-key", AllowWebSockets: true, RequestsPerDay: 6, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"continuity": {Key: "recovery-key", AllowWebSockets: true, RequestsPerDay: 12, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"caller":     {Key: callerKey, AllowThreadHeader: true, AllowWebSockets: true, MaxBodyBytes: 32 << 20, RequestsPerDay: 12, ProviderPins: map[string]string{"gpt-*": "codex/"}},
@@ -153,7 +154,7 @@ func TestEmbeddedGateway(t *testing.T) {
 	}
 	configFile.Upstreams["local"] = config.UpstreamConfig{Kind: "openai", URL: sink.URL + "/v1", StaticModels: []string{"local-model"}}
 	configFile.Routes = []config.RouteRule{{Match: []string{"local-*"}, Upstream: "local"}, {Match: []string{"*"}, Upstream: "pool"}}
-	configFile.Listeners.Local.MaxBodyBytes = 32 << 20
+	configFile.Listeners.Local.MaxBodyBytes = 128 << 20
 	configFile.ApplyDefaults()
 	if err := configFile.Validate(); err != nil {
 		t.Fatal(err)
@@ -232,6 +233,7 @@ func TestEmbeddedGateway(t *testing.T) {
 		}
 	})
 	t.Run("routes", func(t *testing.T) { routes.check(t, front.URL, traffic, pm, cooldowns) })
+	t.Run("previews", func(t *testing.T) { checkPreviews(t, front.URL, seen) })
 	t.Run("file-account", func(t *testing.T) {
 		checkFileAccount(t, e, front.URL, accounts[1], catalog, pm, traffic, rt, configFile.Routes)
 	})

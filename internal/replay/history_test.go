@@ -204,13 +204,13 @@ func TestBounds(t *testing.T) {
 	if _, _, err := h.Prepare(append(keys, '}')); err != errTooLarge {
 		t.Fatalf("excessive field count, err=%v", err)
 	}
-	large := make([]byte, maxBytes+1)
+	large := make([]byte, MaxBytes+1)
 	if _, _, err := h.Prepare(large); err != errTooLarge {
 		t.Fatalf("oversized frame, err=%v", err)
 	}
 	// Seed the retained byte count directly to avoid encoding multiple
-	// 64 MiB fixtures. Each individual part fits but their sum does not.
-	h = History{state: pending, model: json.RawMessage(`"example"`), input: large[:maxBytes-16]}
+	// large fixtures. Each individual part fits but their sum does not.
+	h = History{state: pending, model: json.RawMessage(`"example"`), input: large[:MaxBytes-16]}
 	if err := h.Complete(large); err != errTooLarge {
 		t.Fatalf("oversized completion, err=%v", err)
 	}

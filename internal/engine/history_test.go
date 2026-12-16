@@ -3,8 +3,11 @@ package engine_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +29,7 @@ type turn struct {
 	answer     bool
 	followup   bool
 	previousID bool
+	previews   int
 }
 
 func codexFixture(t *testing.T, model string) ([]sdk.CodexKey, <-chan turn) {
@@ -40,6 +44,7 @@ func codexFixture(t *testing.T, model string) ([]sdk.CodexKey, <-chan turn) {
 			history:    len(body) >= 16<<20 && bytes.Contains(body, []byte("history-end")),
 			answer:     bytes.Contains(body, []byte("first-answer")),
 			followup:   bytes.Contains(body, []byte("follow-up")),
+			previews:   bytes.Count(body, []byte("data:image/jpeg;base64,")),
 			previousID: bytes.Contains(body, []byte(`"previous_response_id"`)),
 		}
 		select {
@@ -125,7 +130,7 @@ func codexFixture(t *testing.T, model string) ([]sdk.CodexKey, <-chan turn) {
 			return
 		}
 		capture(data, false, alternate)
-		if !alternate {
+		if !alternate && !bytes.Contains(data, []byte("preview-fixture")) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			fmt.Fprint(w, `{"error":{"message":"secret-provider-marker"}}`)
 			return
@@ -367,4 +372,32 @@ func checkContinuation(t *testing.T, base string, seen <-chan turn, traffic *tel
 		}
 		ws.CloseNow()
 	}
+}
+
+func checkPreviews(t *testing.T, base string, seen <-chan turn) {
+	t.Helper()
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := enc.Encode(&buf, image.NewGray(image.Rect(0, 0, 768, 768))); err != nil {
+		t.Fatal(err)
+	}
+	part := `{"type":"input_image","image_url":"data:image/png;base64,` + base64.StdEncoding.EncodeToString(buf.Bytes()) + `"}`
+	const count = 2
+	input := `"model":"gpt-5.4","input":[{"type":"custom_tool_call","name":"exec","input":"test","call_id":"preview-fixture"},{"type":"custom_tool_call_output","call_id":"preview-fixture","output":[` + strings.Repeat(part+",", count-1) + part + `]}]}`
+	check := func(ws bool) {
+		t.Helper()
+		select {
+		case got := <-seen:
+			if got.websocket != ws || got.previews != count {
+				t.Fatalf("wrong tool images or transport: %+v", got)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("no provider request")
+		}
+	}
+	ws := dialSocket(t, base, "preview-key", "preview-session")
+	sendTurn(t, ws, []byte(`{"type":"response.create",`+input))
+	check(true)
+	request(t, base, "/v1/responses", "preview-key", `{"stream":true,`+input, 200)
+	check(false)
 }

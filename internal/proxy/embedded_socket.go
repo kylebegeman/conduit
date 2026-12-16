@@ -35,7 +35,7 @@ type conversation struct {
 }
 
 func (s *Server) socketReadLimit(client *policy.Client) int64 {
-	limit := min(wsMaxMessageBytes, s.maxBodyBytes)
+	limit := min(replay.MaxBytes, s.maxBodyBytes)
 	if client != nil && client.MaxBodyBytes > 0 {
 		limit = min(limit, client.MaxBodyBytes)
 	}
@@ -281,6 +281,8 @@ pending:
 	}
 	rec.Device, rec.ThreadKey = extractDevice(c.request, c.client), extractThreadKey(c.request, c.client)
 	rec.Model, rec.Upstream, rec.Status, rec.Reason = model, c.up.Name, "failed", "upstream"
+	originalSize := len(body)
+	body = compressToolImages(ctx, c.client, body)
 	prepare := c.history.Prepare
 	if recovering {
 		if c.recoveryModel != model {
@@ -307,7 +309,7 @@ pending:
 	if rec.Continuation || recovering {
 		turn.Pinned = c.account
 	}
-	lease, refusal := s.policies.Admit(c.client, c.client.TokenReserve(len(payload)))
+	lease, refusal := s.policies.Admit(c.client, c.client.TokenReserve(len(payload)+originalSize-len(body)))
 	if refusal != nil {
 		return refuse(refusal.HTTPStatus, refusal.Type, refusal.Reason)
 	}
@@ -518,7 +520,7 @@ func (c *conversation) writeNative(ctx context.Context, payload []byte) error {
 		if err != nil {
 			return err
 		}
-		conn.SetReadLimit(wsMaxMessageBytes)
+		conn.SetReadLimit(wsMaxUpstreamMessageBytes)
 		c.native = conn
 	}
 	return c.native.Write(ctx, websocket.MessageText, payload)

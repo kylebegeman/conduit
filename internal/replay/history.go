@@ -16,8 +16,9 @@ import (
 const Threshold = 16 << 20
 
 const (
-	maxBytes  = 64 << 20 // Individual frames, reconstructed requests and retained history.
-	maxFields = 1024     // Top-level client fields.
+	// MaxBytes bounds client frames, reconstructed requests and retained history.
+	MaxBytes  = 128 << 20
+	maxFields = 1024 // Top-level client fields.
 )
 
 var (
@@ -156,7 +157,7 @@ func (h *History) prepare(frame []byte, replacement bool) (payload []byte, useHT
 // entries so that many tiny keys cannot amplify a bounded frame into a huge
 // map. Nested content remains opaque.
 func decodeFrame(frame []byte) (map[string]json.RawMessage, error) {
-	if len(frame) > maxBytes {
+	if len(frame) > MaxBytes {
 		return nil, errTooLarge
 	}
 	if !utf8.Valid(frame) {
@@ -255,7 +256,7 @@ func (h *History) Complete(event []byte) error {
 	if h.state != pending {
 		return errCompletion
 	}
-	if len(event) > maxBytes {
+	if len(event) > MaxBytes {
 		return errTooLarge
 	}
 	var e struct {
@@ -275,7 +276,7 @@ func (h *History) Complete(event []byte) error {
 		(r.Error != nil && string(r.Error) != "null") || !validItems(r.Output) {
 		return errCompletion
 	}
-	if len(h.model)+len(h.instructions)+len(h.input)+len(r.Output)+len(r.ID) > maxBytes {
+	if len(h.model)+len(h.instructions)+len(h.input)+len(r.Output)+len(r.ID) > MaxBytes {
 		return errTooLarge
 	}
 	h.id = r.ID
@@ -351,7 +352,7 @@ func request(fields map[string]json.RawMessage, groups ...[]byte) (body, input [
 			parts = append(parts, group)
 		}
 	}
-	if size > maxBytes {
+	if size > MaxBytes {
 		return nil, nil, errTooLarge
 	}
 	input = bytes.Join(parts, []byte(","))

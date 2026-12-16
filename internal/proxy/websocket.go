@@ -14,7 +14,7 @@ import (
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
 
-const wsMaxMessageBytes = 32 << 20 // 32 MiB accommodates large Codex histories
+const wsMaxUpstreamMessageBytes = 32 << 20
 
 var errWSPolicyViolation = errors.New("websocket policy violation")
 
@@ -119,7 +119,7 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 		return
 	}
 	defer func() { _ = upConn.CloseNow() }()
-	upConn.SetReadLimit(wsMaxMessageBytes)
+	upConn.SetReadLimit(wsMaxUpstreamMessageBytes)
 
 	if downConn == nil {
 		downConn, err = websocket.Accept(w, r, &websocket.AcceptOptions{

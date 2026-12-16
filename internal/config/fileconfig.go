@@ -221,6 +221,7 @@ type ClientConfig struct {
 	TokensPerDay         int64             `yaml:"tokens_per_day,omitempty" json:"tokensPerDay,omitempty"`
 	MaxOutputTokens      int               `yaml:"max_output_tokens,omitempty" json:"maxOutputTokens,omitempty"`
 	MaxBodyBytes         int64             `yaml:"max_body_bytes,omitempty" json:"maxBodyBytes,omitempty"`
+	CompressToolImages   bool              `yaml:"compress_tool_images,omitempty" json:"compressToolImages,omitempty"`
 	CanonicalizeJSON     bool              `yaml:"canonicalize_json,omitempty" json:"canonicalizeJson,omitempty"`
 	StrictRoutingFields  bool              `yaml:"strict_routing_fields,omitempty" json:"strictRoutingFields,omitempty"`
 	NativeIdentity       string            `yaml:"native_identity,omitempty" json:"nativeIdentity,omitempty"`

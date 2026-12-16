@@ -391,7 +391,7 @@ The [Docker Compose setup](./docker-compose.yml) also runs just the gateway. Use
 - Automatic routing favors eligible accounts with earlier weekly resets. Once an account uses 90% of its five-hour allowance, it moves behind accounts with more room.
 - `provider_pins: {"gpt-*": "codex/"}` restricts matching models to Codex. A stale reading or unavailable account can block dispatch.
 - Each embedded HTTP request or Responses WebSocket turn counts once. Retries recheck policy. Conduit reserves tokens up front and reconciles completed usage. Missing usage, cancellations and interruptions retain a conservative charge. Budgets reset at midnight UTC.
-- A Responses WebSocket turn of 16 MiB or more switches the connection to streaming HTTP. Conduit keeps up to 64 MiB of history in memory. Frames obey the smaller listener or client `max_body_bytes` limit and a 32 MiB ceiling. If history is missing, start a new conversation with the full transcript.
+- The subscription starter accepts up to 128 MiB and compresses large tool previews for the personal client. Smaller listener and client limits still apply to incoming requests. Embedded Responses WebSocket turns of 16 MiB or more after compression switch to streaming HTTP with up to 128 MiB of replay history in memory. If history is missing, start a new conversation with the full transcript.
 
 </details>
 

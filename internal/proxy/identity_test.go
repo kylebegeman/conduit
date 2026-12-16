@@ -136,7 +136,9 @@ func TestSocketRespectsListenerAndClientLimits(t *testing.T) {
 	for _, tc := range []struct{ listener, client, want int64 }{
 		{32 << 20, 8 << 20, 8 << 20},
 		{8 << 20, 32 << 20, 8 << 20},
-		{64 << 20, 64 << 20, 32 << 20},
+		{64 << 20, 64 << 20, 64 << 20},
+		{128 << 20, 128 << 20, 128 << 20},
+		{256 << 20, 256 << 20, 128 << 20},
 		{32 << 20, 0, 32 << 20},
 	} {
 		s := &Server{maxBodyBytes: tc.listener}

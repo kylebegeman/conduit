@@ -66,6 +66,7 @@ type Client struct {
 	TokensPerDay         int64
 	MaxOutputTokens      int
 	MaxBodyBytes         int64
+	CompressToolImages   bool
 	CanonicalizeJSON     bool
 	StrictRoutingFields  bool
 	NativeIdentity       string
@@ -962,6 +963,7 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 			TokensPerDay:         cc.TokensPerDay,
 			MaxOutputTokens:      cc.MaxOutputTokens,
 			MaxBodyBytes:         cc.MaxBodyBytes,
+			CompressToolImages:   cc.CompressToolImages,
 			CanonicalizeJSON:     cc.CanonicalizeJSON,
 			StrictRoutingFields:  cc.StrictRoutingFields,
 			NativeIdentity:       cc.NativeIdentity,

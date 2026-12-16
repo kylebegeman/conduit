@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/kylebegeman/conduit/internal/pool"
+	"github.com/kylebegeman/conduit/internal/replay"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
@@ -105,7 +106,7 @@ func start(ctx context.Context, dir string, timeout time.Duration, fixture func(
 		Transport: transport{service: e, management: true}, Timeout: 20 * time.Second, CheckRedirect: noRedirect,
 	})
 	cfg := &sdk.Config{
-		SDKConfig: sdk.SDKConfig{APIKeys: []string{e.key}, MaxRequestBodyBytes: 64 << 20},
+		SDKConfig: sdk.SDKConfig{APIKeys: []string{e.key}, MaxRequestBodyBytes: replay.MaxBytes},
 		Host:      "127.0.0.1", AuthDir: abs, CommercialMode: true, WebsocketAuth: true,
 		RemoteManagement: sdk.RemoteManagement{SecretKey: string(hash), DisableControlPanel: true, DisableAutoUpdatePanel: true},
 	}

@@ -595,7 +595,11 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		rc = http.NewResponseController(w)
 		_ = rc.SetReadDeadline(time.Now().Add(s.fc.Timeouts.BodyRead.Duration))
 	}
-	bodyBytes, err := readBoundedBody(r.Body, r.ContentLength, maxBody)
+	var bodyBytes []byte
+	var err error
+	if r.ContentLength <= maxBody {
+		bodyBytes, err = readBoundedBody(r.Body, r.ContentLength, maxBody)
+	}
 	if rc != nil {
 		_ = rc.SetReadDeadline(time.Time{})
 	}
@@ -613,7 +617,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		})
 		return
 	}
-	if int64(len(bodyBytes)) > maxBody {
+	if r.ContentLength > maxBody || int64(len(bodyBytes)) > maxBody {
 		s.recordRefusal(start, r, clientName, device, threadKey, "http", presetModel, http.StatusRequestEntityTooLarge, "policy")
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
 			"error": map[string]any{"message": "Request payload exceeds proxy size limit.", "type": "invalid_request_error"},
@@ -734,6 +738,9 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		}()
 	}
 
+	if up.Embedded && routeName == "responses" {
+		forwardBody = compressToolImages(r.Context(), client, forwardBody)
+	}
 	targetURL := up.V1URL(upstreamTarget)
 	if rootRelative {
 		targetURL = up.RootURL(upstreamTarget)
@@ -1063,6 +1070,10 @@ func readBoundedBody(r io.Reader, contentLength, maxBody int64) ([]byte, error) 
 			nextCap := cap(buf) * 2
 			if nextCap < 512 {
 				nextCap = 512
+			}
+			// Leave room for the final EOF probe without doubling a large known body.
+			if int64(len(buf)) <= contentLength && contentLength < int64(nextCap) {
+				nextCap = int(contentLength) + 1
 			}
 			if int64(nextCap) > limit {
 				nextCap = int(limit)

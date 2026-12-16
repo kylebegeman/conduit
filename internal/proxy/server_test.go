@@ -513,3 +513,22 @@ func TestOriginPolicyRequiresSingleOrigin(t *testing.T) {
 		t.Fatal("accepted ambiguous browser origin")
 	}
 }
+
+func TestOversizedRequestStoppedBeforeDispatch(t *testing.T) {
+	srv, err := NewServer(config.Config{
+		ListenAddr: "127.0.0.1:8317", UpstreamURL: "http://127.0.0.1:11434/v1", MaxBodyBytes: 1024,
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, length := range []int64{-1, 1025} {
+		body := bytes.NewReader(make([]byte, 1025))
+		req := httptest.NewRequest("POST", "/v1/responses", body)
+		req.ContentLength = length
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge || (length > 0 && body.Len() != 1025) {
+			t.Fatalf("length %d: code=%d unread=%d", length, rec.Code, body.Len())
+		}
+	}
+}

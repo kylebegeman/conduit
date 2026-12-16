@@ -185,7 +185,15 @@ Use an ID from `conduit accounts list` with `conduit pin <account> --for 1h` or 
 
 - A client setting such as `provider_pins: {"gpt-*": "codex/"}` restricts matching models to that provider. An unavailable account or stale reading can prevent dispatch.
 - Each embedded HTTP request or Responses WebSocket turn gets one admission. Retries recheck live policy. Conduit reserves estimated tokens before dispatch and reconciles completed usage. Missing usage, cancellations and interruptions retain a conservative charge. Daily budgets reset at midnight UTC.
-- A complete Responses WebSocket turn of 16 MiB or larger switches that connection to streaming HTTP. Conduit holds bounded history in memory for the next turn. The smaller of the listener and client `max_body_bytes` limits applies, with a 32 MiB ceiling for frames. Reconstructed history is limited to 64 MiB. If earlier history is unavailable, start a new conversation with the complete transcript.
+- A complete embedded Responses WebSocket turn of 16 MiB or larger after compression switches that connection to streaming HTTP. Conduit holds up to 128 MiB of reconstructed history in memory for the next turn. If earlier history is unavailable, start a new conversation with the complete transcript.
+
+### Image-heavy sessions
+
+When an agent resumes a conversation, it can send all previous tool images in one request. The subscription starter sets `listeners.local.max_body_bytes` to `134217728` (128 MiB) and enables `compress_tool_images: true` on the personal client. Existing configurations keep their settings.
+
+For an existing installation, set the limit on both the local listener and the trusted client. Set explicit smaller limits on other clients and restricted listeners before raising a local limit they inherit. Restart after changing the listener. The smaller of the listener and client limits applies **before** compression, and inbound WebSocket frames have a 128 MiB ceiling.
+
+Enable `compress_tool_images` on a client to shrink large inline PNGs in function and custom tool results on the embedded Responses route. Conduit tries a JPEG at the same dimensions for previews above 512 KiB of encoded data and keeps it only when it saves at least 10%. The conversion is lossy. Leave it disabled for pixel comparisons. User attachments, files on disk, transparent images and existing JPEGs stay untouched. Images outside the decode budget pass through unchanged. Compression cannot rescue a request that already exceeds the incoming limit.
 
 ## Provider names and archived accounts
 
