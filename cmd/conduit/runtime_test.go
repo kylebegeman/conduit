@@ -323,6 +323,89 @@ func TestOverrideCommandStopsAtRedirect(t *testing.T) {
 	}
 }
 
+func initCommand(t *testing.T, dir string, args ...string) *exec.Cmd {
+	t.Helper()
+	home := t.TempDir()
+	argv := []string{"-test.run=^TestCommandProcess$", "--", "init", "--state-dir", dir}
+	cmd := exec.Command(os.Args[0], append(argv, args...)...)
+	// An empty managed credentials directory prevents native store access
+	// and makes any attempt to provision a key fall back to client.key.
+	cmd.Env = []string{"HOME=" + home, "CREDENTIALS_DIRECTORY=" + home, "CONDUIT_TEST_CHILD=1", "GORACE=atexit_sleep_ms=0"}
+	return cmd
+}
+
+func TestInitRejectsInvalidArgumentsBeforeCreatingState(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"typo", []string{"--preset", "t3-cdoe"}, "unknown preset"},
+		{"empty", []string{"--preset="}, "unknown preset"},
+		{"positional", []string{"local"}, "unexpected positional"},
+		{"extra", []string{"--preset", "local", "--", "extra"}, "unexpected positional"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "conduit")
+			out, err := initCommand(t, dir, tc.args...).CombinedOutput()
+			if err == nil || !bytes.Contains(out, []byte(tc.want)) {
+				t.Errorf("expected %q, got %v: %s", tc.want, err, out)
+			}
+			if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+				t.Errorf("expected no state directory, got %v", err)
+			}
+		})
+	}
+}
+
+func TestInitLocalSkipsClientKey(t *testing.T) {
+	dir := t.TempDir()
+	out, err := initCommand(t, dir, "--preset", "local").CombinedOutput()
+	if err != nil {
+		t.Fatalf("init local: %v: %s", err, out)
+	}
+	keyPath := filepath.Join(dir, "client.key")
+	if _, err := os.Lstat(keyPath); !os.IsNotExist(err) {
+		t.Fatal("local preset created a client key")
+	}
+	if bytes.Contains(out, []byte("conduit key")) || bytes.Contains(out, []byte("secret store")) {
+		t.Errorf("unexpected key instructions: %s", out)
+	}
+	cfg, err := config.LoadFile(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Upstreams["ollama"].Kind != "ollama" || cfg.Listeners.Local.RequireAuth || len(cfg.Clients) != 0 {
+		t.Error("expected local Ollama configuration without client authentication")
+	}
+
+	// Even an unusable fallback key must be irrelevant when reinitializing.
+	if err := os.Mkdir(keyPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := initCommand(t, dir, "--preset", "local", "--force").CombinedOutput(); err != nil {
+		t.Fatalf("init local inspected the fallback key: %v: %s", err, out)
+	}
+}
+
+func TestInitDefaultsToT3Code(t *testing.T) {
+	dir := t.TempDir()
+	if out, err := initCommand(t, dir).CombinedOutput(); err != nil {
+		t.Fatalf("init: %v: %s", err, out)
+	}
+	cfg, err := config.LoadFile(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, "client.key")
+	if !cfg.Upstreams["cliproxy"].Embedded || !cfg.Listeners.Local.RequireAuth || cfg.Clients["personal"].Key != "file:"+keyPath {
+		t.Error("expected authenticated embedded gateway with a personal client key")
+	}
+	if info, err := os.Stat(keyPath); err != nil || info.Mode().Perm() != 0600 {
+		t.Error("expected a private fallback key")
+	}
+}
+
 func TestInitWritesPrivateConfigWithoutFollowingLinks(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

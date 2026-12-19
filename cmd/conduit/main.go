@@ -125,7 +125,8 @@ func printUsage() {
 Usage:
   conduit [serve] [flags]         Start the gateway, pool controller, and minimalist dashboard
   conduit serve --demo            Preview the dashboard with synthetic multi-provider pools
-  conduit init [--preset t3-code] Initialize ~/.config/conduit/config.yaml and secret store keys
+  conduit init [--preset t3-code|local]
+                                  Initialize ~/.config/conduit/config.yaml (default preset: t3-code)
   conduit doctor [--json]         Read-only health & configuration diagnostics
   conduit status [--json]         Show running gateway and subscription pool health
   conduit burn [--json]           Show automatic burn-order priorities, limits, and resets
@@ -670,6 +671,12 @@ func runInit(args []string) {
 	stateDir := fs.String("state-dir", config.DefaultStateDir(), "External state & configuration directory")
 	force := fs.Bool("force", false, "Overwrite existing config.yaml")
 	_ = fs.Parse(args)
+	if fs.NArg() != 0 {
+		fatalf("init: unexpected positional arguments (use --preset t3-code or --preset local)")
+	}
+	if *preset != "t3-code" && *preset != "local" {
+		fatalf("init: unknown preset %q (choose t3-code or local)", *preset)
+	}
 
 	dir := config.ExpandPath(*stateDir)
 	cfgPath := filepath.Join(dir, "config.yaml")
@@ -691,33 +698,6 @@ func runInit(args []string) {
 	}
 	if err := os.MkdirAll(uiDir, 0o700); err != nil {
 		fatalf("create ui dir: %v", err)
-	}
-
-	ctx := context.Background()
-	keyRef := "store:conduit/client-api-key"
-	if created, err := secrets.EnsureKey(ctx, "conduit", "client-api-key"); err == nil {
-		if created {
-			fmt.Println("Created OS secret store key: conduit/client-api-key")
-		}
-	} else {
-		// Fallback for headless environments without Keychain/Secret Service
-		keyFile := filepath.Join(dir, "client.key")
-		if info, statErr := os.Lstat(keyFile); errors.Is(statErr, os.ErrNotExist) {
-			k, err := secrets.GenerateHexKey()
-			if err != nil {
-				fatalf("generate client key: %v", err)
-			}
-			if err = writeExclusiveSnapshot(keyFile, []byte(k+"\n")); err != nil {
-				fatalf("save client key: %v", err)
-			}
-		} else if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-			fatalf("client.key must be a private regular file")
-		}
-		if _, err := secrets.Resolve(ctx, "file:"+keyFile); err != nil {
-			fatalf("client key unavailable")
-		}
-		keyRef = "file:" + keyFile
-		fmt.Printf("OS secret store unavailable; saved key to %s (mode 0600)\n", keyFile)
 	}
 
 	var yamlText string
@@ -746,6 +726,7 @@ routes:
     upstream: ollama
 `, dir)
 	} else {
+		keyRef := initClientKeyRef(dir)
 		yamlText = fmt.Sprintf(`version: 1
 state_dir: %q
 
@@ -806,7 +787,9 @@ clients:
 	}
 
 	fmt.Printf("Wrote starter config: %s\n", cfgPath)
-	if *preset != "local" {
+	if *preset == "local" {
+		fmt.Println("Using Ollama at http://127.0.0.1:11434/v1 without client authentication.")
+	} else {
 		fmt.Println("Using the embedded subscription engine. Run conduit login <provider> after starting Conduit.")
 		fmt.Println("To copy the gateway key, use conduit key --client personal --copy with this configuration.")
 	}
@@ -818,6 +801,36 @@ clients:
 	if *preset != "local" {
 		fmt.Println("  5. In T3 Code, add a Codex provider. See Settings > Connect in the Conduit dashboard.")
 	}
+}
+
+func initClientKeyRef(dir string) string {
+	ctx := context.Background()
+	keyRef := "store:conduit/client-api-key"
+	if created, err := secrets.EnsureKey(ctx, "conduit", "client-api-key"); err == nil {
+		if created {
+			fmt.Println("Created OS secret store key: conduit/client-api-key")
+		}
+	} else {
+		// Fallback for headless environments without Keychain/Secret Service
+		keyFile := filepath.Join(dir, "client.key")
+		if info, statErr := os.Lstat(keyFile); errors.Is(statErr, os.ErrNotExist) {
+			k, err := secrets.GenerateHexKey()
+			if err != nil {
+				fatalf("generate client key: %v", err)
+			}
+			if err = writeExclusiveSnapshot(keyFile, []byte(k+"\n")); err != nil {
+				fatalf("save client key: %v", err)
+			}
+		} else if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+			fatalf("client.key must be a private regular file")
+		}
+		if _, err := secrets.Resolve(ctx, "file:"+keyFile); err != nil {
+			fatalf("client key unavailable")
+		}
+		keyRef = "file:" + keyFile
+		fmt.Printf("OS secret store unavailable; saved key to %s (mode 0600)\n", keyFile)
+	}
+	return keyRef
 }
 
 func runDoctor(args []string) {
