@@ -961,11 +961,28 @@ func (s *Server) handleLimitsHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSONCompressed(w, r, http.StatusOK, map[string]any{"account": account, "hours": hours, "points": pts})
 		return
 	}
-	pts := []pool.HistoryPoint{}
-	if s.pool != nil {
-		pts = s.pool.History(account, hours)
+	bp := trafficBufPool.Get().(*[]byte)
+	b := (*bp)[:0]
+	b = append(b, `{"account":`...)
+	if acctJSON, err := json.Marshal(account); err == nil {
+		b = append(b, acctJSON...)
+	} else {
+		b = append(b, `""`...)
 	}
-	writeJSONCompressed(w, r, http.StatusOK, map[string]any{"account": account, "hours": hours, "points": pts})
+	b = append(b, `,"hours":`...)
+	b = strconv.AppendInt(b, int64(hours), 10)
+	b = append(b, `,"points":`...)
+	if s.pool != nil {
+		b = s.pool.AppendHistoryJSON(b, account, hours)
+	} else {
+		b = append(b, '[', ']')
+	}
+	b = append(b, "}\n"...)
+	writeJSONBytesCompressed(w, r, http.StatusOK, b)
+	if cap(b) <= maxPooledJSONBuf {
+		*bp = b[:0]
+		trafficBufPool.Put(bp)
+	}
 }
 
 func (s *Server) handleAnonymizedSnapshot(w http.ResponseWriter, r *http.Request) {

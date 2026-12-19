@@ -2,6 +2,8 @@ package pool
 
 import (
 	"encoding/json"
+	"math"
+	"sort"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -246,6 +248,176 @@ func (idx *availabilityIndex) availableModelsByProvider(nowMs int64) map[Provide
 		}
 	}
 	return out
+}
+
+// AppendHistoryJSON appends recorded usage history for account (or all accounts
+// when empty) within the last hours (1..168) as compact JSON matching
+// encoding/json.Marshal(c.History(account, hours)) byte-for-byte, without
+// allocating an intermediate []HistoryPoint copy or reflection overhead.
+func (c *Controller) AppendHistoryJSON(dst []byte, account string, hours int) []byte {
+	if hours < 1 {
+		hours = 24
+	}
+	if hours > 168 {
+		hours = 168
+	}
+	cutoff := c.nowFn().Add(-time.Duration(hours) * time.Hour).UnixMilli()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	dst = append(dst, '[')
+	if c.histCount == 0 {
+		return append(dst, ']')
+	}
+	bufLen := len(c.histBuf)
+	var s1, s2 []HistoryPoint
+	if c.histSorted {
+		start := sort.Search(c.histCount, func(i int) bool {
+			idx := c.histHead + i
+			if idx >= bufLen {
+				idx -= bufLen
+			}
+			return c.histBuf[idx].At >= cutoff
+		})
+		if start == c.histCount {
+			return append(dst, ']')
+		}
+		rem := c.histCount - start
+		p := c.histHead + start
+		if p >= bufLen {
+			p -= bufLen
+		}
+		first := rem
+		if p+first > bufLen {
+			first = bufLen - p
+		}
+		s1 = c.histBuf[p : p+first]
+		if rem > first {
+			s2 = c.histBuf[:rem-first]
+		}
+	} else {
+		first := c.histCount
+		if c.histHead+first > bufLen {
+			first = bufLen - c.histHead
+		}
+		s1 = c.histBuf[c.histHead : c.histHead+first]
+		if c.histCount > first {
+			s2 = c.histBuf[:c.histCount-first]
+		}
+	}
+
+	wrote := false
+	appendSlice := func(pts []HistoryPoint) {
+		for i := range pts {
+			p := &pts[i]
+			if !c.histSorted && p.At < cutoff {
+				continue
+			}
+			if account != "" && p.Account != account {
+				continue
+			}
+			if wrote {
+				dst = append(dst, ',')
+			}
+			wrote = true
+			dst = appendHistoryPointJSON(dst, p)
+		}
+	}
+	appendSlice(s1)
+	if len(s2) > 0 {
+		appendSlice(s2)
+	}
+	return append(dst, ']')
+}
+
+func appendHistoryPointJSON(dst []byte, p *HistoryPoint) []byte {
+	dst = append(dst, `{"account":`...)
+	dst = appendPoolJSONString(dst, p.Account)
+	dst = append(dst, `,"provider":`...)
+	dst = appendPoolJSONString(dst, string(p.Provider))
+	dst = append(dst, `,"at":`...)
+	dst = strconv.AppendInt(dst, p.At, 10)
+	if p.SessionUsed != nil {
+		dst = append(dst, `,"sessionUsed":`...)
+		dst = appendPoolJSONFloat(dst, *p.SessionUsed)
+	}
+	if p.SessionRst != nil {
+		dst = append(dst, `,"sessionResetsAt":`...)
+		dst = strconv.AppendInt(dst, *p.SessionRst, 10)
+	}
+	if p.WeeklyUsed != nil {
+		dst = append(dst, `,"weeklyUsed":`...)
+		dst = appendPoolJSONFloat(dst, *p.WeeklyUsed)
+	}
+	if p.WeeklyRst != nil {
+		dst = append(dst, `,"weeklyResetsAt":`...)
+		dst = strconv.AppendInt(dst, *p.WeeklyRst, 10)
+	}
+	if p.CreditBal != nil {
+		dst = append(dst, `,"creditBalance":`...)
+		dst = appendPoolJSONFloat(dst, *p.CreditBal)
+	}
+	if len(p.Scoped) > 0 {
+		dst = append(dst, `,"scoped":[`...)
+		for i := range p.Scoped {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			s := &p.Scoped[i]
+			dst = append(dst, `{"model":`...)
+			dst = appendPoolJSONString(dst, s.Model)
+			dst = append(dst, `,"usedPercent":`...)
+			dst = appendPoolJSONFloat(dst, s.UsedPercent)
+			dst = append(dst, `,"resetsAt":`...)
+			if s.ResetsAt != nil {
+				dst = strconv.AppendInt(dst, *s.ResetsAt, 10)
+			} else {
+				dst = append(dst, "null"...)
+			}
+			dst = append(dst, '}')
+		}
+		dst = append(dst, ']')
+	}
+	if len(p.Windows) > 0 {
+		dst = append(dst, `,"windows":[`...)
+		for i := range p.Windows {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			w := &p.Windows[i]
+			dst = append(dst, `{"id":`...)
+			dst = appendPoolJSONString(dst, w.ID)
+			dst = append(dst, `,"label":`...)
+			dst = appendPoolJSONString(dst, w.Label)
+			dst = append(dst, `,"kind":`...)
+			dst = appendPoolJSONString(dst, w.Kind)
+			if w.StartsAt != nil {
+				dst = append(dst, `,"startsAt":`...)
+				dst = strconv.AppendInt(dst, *w.StartsAt, 10)
+			}
+			dst = append(dst, `,"usedPercent":`...)
+			dst = appendPoolJSONFloat(dst, w.UsedPercent)
+			dst = append(dst, `,"resetsAt":`...)
+			if w.ResetsAt != nil {
+				dst = strconv.AppendInt(dst, *w.ResetsAt, 10)
+			} else {
+				dst = append(dst, "null"...)
+			}
+			dst = append(dst, '}')
+		}
+		dst = append(dst, ']')
+	}
+	return append(dst, '}')
+}
+
+func appendPoolJSONFloat(dst []byte, f float64) []byte {
+	abs := math.Abs(f)
+	if abs == 0 || (abs >= 1e-6 && abs < 1e21) {
+		return strconv.AppendFloat(dst, f, 'f', -1, 64)
+	}
+	if b, err := json.Marshal(f); err == nil {
+		return append(dst, b...)
+	}
+	return append(dst, '0')
 }
 
 func appendPoolJSONString(dst []byte, s string) []byte {

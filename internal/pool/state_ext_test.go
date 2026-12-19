@@ -605,3 +605,74 @@ func TestAccountLabelValidationMatchesImportedLabels(t *testing.T) {
 		t.Fatal("valid label rejected")
 	}
 }
+
+func TestAppendHistoryJSONParity(t *testing.T) {
+	now := time.Date(2030, 4, 1, 12, 0, 0, 0, time.UTC)
+	c := NewController(nil, DefaultPolicySettings(), "", false, nil, func() time.Time { return now })
+
+	f := func(v float64) *float64 { return &v }
+	i64 := func(v int64) *int64 { return &v }
+	pts := []HistoryPoint{
+		{
+			Account:     "codex-1.json",
+			Provider:    ProviderCodex,
+			At:          now.Add(-2 * time.Hour).UnixMilli(),
+			SessionUsed: f(12.5),
+			SessionRst:  i64(now.Add(2 * time.Hour).UnixMilli()),
+			WeeklyUsed:  f(0.0000001),
+			WeeklyRst:   i64(now.Add(48 * time.Hour).UnixMilli()),
+			CreditBal:   f(42.75),
+		},
+		{
+			Account:  "ag-\"<>&.json",
+			Provider: ProviderAntigravity,
+			At:       now.Add(-1 * time.Hour).UnixMilli(),
+			Scoped: []ScopedLimit{
+				{Model: "gemini-4-neon", UsedPercent: 33.33, ResetsAt: i64(now.Add(10 * time.Hour).UnixMilli())},
+				{Model: "gemini-4-flash", UsedPercent: 0, ResetsAt: nil},
+			},
+			Windows: []SubscriptionWindow{
+				{ID: "w1", Label: "5h <window>", Kind: "session", StartsAt: i64(now.Add(-3 * time.Hour).UnixMilli()), UsedPercent: 50, ResetsAt: i64(now.Add(2 * time.Hour).UnixMilli())},
+				{ID: "w2", Label: "Weekly", Kind: "weekly", UsedPercent: 100, ResetsAt: nil},
+			},
+		},
+		{
+			Account:  "old.json",
+			Provider: ProviderClaude,
+			At:       now.Add(-20 * time.Hour).UnixMilli(),
+		},
+	}
+
+	checkParity := func(label string, sorted bool, head int) {
+		t.Helper()
+		c.mu.Lock()
+		c.histBuf = make([]HistoryPoint, 4)
+		for idx, p := range pts {
+			c.histBuf[(head+idx)%4] = p
+		}
+		c.histHead = head
+		c.histCount = len(pts)
+		c.histSorted = sorted
+		c.mu.Unlock()
+
+		for _, acct := range []string{"", "codex-1.json", "ag-\"<>&.json", "missing.json"} {
+			for _, hrs := range []int{1, 6, 24} {
+				want, err := json.Marshal(c.History(acct, hrs))
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := c.AppendHistoryJSON(nil, acct, hrs)
+				if string(got) != string(want) {
+					t.Fatalf("%s acct=%q hrs=%d mismatch:\ngot:  %s\nwant: %s", label, acct, hrs, got, want)
+				}
+			}
+		}
+	}
+
+	// Sorted ring without wrap and with wraparound, plus unsorted fallback.
+	pts[0].At, pts[1].At, pts[2].At = now.Add(-20*time.Hour).UnixMilli(), now.Add(-2*time.Hour).UnixMilli(), now.Add(-1*time.Hour).UnixMilli()
+	checkParity("sorted-linear", true, 0)
+	checkParity("sorted-wrapped", true, 3)
+	pts[0].At, pts[1].At, pts[2].At = now.Add(-1*time.Hour).UnixMilli(), now.Add(-20*time.Hour).UnixMilli(), now.Add(-2*time.Hour).UnixMilli()
+	checkParity("unsorted-wrapped", false, 3)
+}
