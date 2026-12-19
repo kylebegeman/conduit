@@ -470,18 +470,20 @@ func trafficDetails(r telemetry.RequestRecord) string {
 // --- conduit preflight ---
 
 type preflightResult struct {
-	Version      int                     `json:"version"`
-	Service      string                  `json:"service,omitempty"`
-	EvaluatedAt  string                  `json:"evaluatedAt"`
-	Client       string                  `json:"client,omitempty"`
-	Provider     string                  `json:"provider,omitempty"`
-	Model        string                  `json:"model,omitempty"`
-	Ready        bool                    `json:"ready"`
-	ReasonCode   string                  `json:"reasonCode"`
-	Explanation  string                  `json:"explanation"`
-	CreditOnly   bool                    `json:"creditOnly"`
-	Alternatives []string                `json:"alternatives,omitempty"`
-	Detail       *pool.ModelAvailability `json:"detail,omitempty"`
+	Version           int                     `json:"version"`
+	Service           string                  `json:"service,omitempty"`
+	EvaluatedAt       string                  `json:"evaluatedAt"`
+	Client            string                  `json:"client,omitempty"`
+	Provider          string                  `json:"provider,omitempty"`
+	Model             string                  `json:"model,omitempty"`
+	Ready             bool                    `json:"ready"`
+	ReasonCode        string                  `json:"reasonCode"`
+	Explanation       string                  `json:"explanation"`
+	CreditOnly        bool                    `json:"creditOnly"`
+	Alternatives      []string                `json:"alternatives,omitempty"`
+	Detail            *pool.ModelAvailability `json:"detail,omitempty"`
+	RetryAfterSeconds int                     `json:"retryAfterSeconds,omitempty"`
+	CooldownUntil     string                  `json:"cooldownUntil,omitempty"`
 }
 
 func evaluateOfflinePreflight(snapBytes []byte, model, provider string) (preflightResult, error) {
@@ -559,6 +561,16 @@ func evaluateOfflinePreflight(snapBytes []byte, model, provider string) (preflig
 	return res, nil
 }
 
+func printRetryTime(seconds int, until string) {
+	if seconds > 0 {
+		fmt.Printf("  Retry after %ds", seconds)
+		if until != "" {
+			fmt.Printf(" (%s)", until)
+		}
+		fmt.Println()
+	}
+}
+
 func runPreflight(args []string) {
 	fs := flag.NewFlagSet("preflight", flag.ExitOnError)
 	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
@@ -621,6 +633,7 @@ func runPreflight(args []string) {
 		}
 		target := firstNonEmpty(res.Model, res.Provider, res.Client, "gateway")
 		fmt.Printf("%s: %s (%s). %s\n", target, verdict, res.ReasonCode, res.Explanation)
+		printRetryTime(res.RetryAfterSeconds, res.CooldownUntil)
 		if res.CreditOnly {
 			fmt.Println("  Note: credit-backed capacity only.")
 		}

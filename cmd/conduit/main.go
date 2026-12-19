@@ -408,6 +408,10 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 				mgmt = pool.NewManagementClient(up.RootURL(""), up.ManagementKey, nil)
 			}
 			poolCtrl = pool.NewController(mgmt, ps, fc.StateDir, fc.Compat.SwitchboardAPI, logger, nil)
+			poolCtrl.SetWatchCooldownCheck(func(model string) bool {
+				active, _, _, _ := cdTracker.Active(model)
+				return active
+			})
 			if embedded != nil {
 				embedded.BindPool(poolCtrl)
 			}
@@ -1092,37 +1096,72 @@ func runExplain(args []string) {
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	flagArgs, posArgs := splitOverrideArgs(args, map[string]bool{"control": true})
 	_ = fs.Parse(flagArgs)
-	if len(posArgs) < 1 {
+	if len(posArgs) != 1 || strings.TrimSpace(posArgs[0]) == "" {
 		fatalf("usage: conduit explain <model> [--json] [--control URL]")
 	}
-	targetModel := posArgs[0]
+	targetModel := strings.TrimSpace(posArgs[0])
 
 	raw := mustGET(strings.TrimRight(*ctrl, "/") + "/api/v1/availability")
 	var resp struct {
 		ProviderNames pool.ProviderNames       `json:"providerNames"`
 		Models        []pool.ModelAvailability `json:"models"`
+		Cooldowns     []proxy.CooldownInfo     `json:"cooldowns"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		fatalf("decode availability: %v", err)
 	}
-	for _, m := range resp.Models {
-		if m.ID == targetModel {
-			if *asJSON {
-				b, _ := json.MarshalIndent(m, "", "  ")
-				fmt.Println(string(b))
-				return
-			}
-			fmt.Printf("%s (%s): %s. %s\n", m.ID, providerText(resp.ProviderNames, m.Provider), strings.ToUpper(m.State), m.Reason)
-			for _, a := range m.Accounts {
-				fmt.Printf("  P%-4d %-24s eligible=%-5v (%s) %s\n", a.Priority, firstNonEmpty(a.DisplayName, a.Account), a.Eligible, a.ReasonCode, a.Explanation)
-			}
-			if len(m.Alternatives) > 0 {
-				fmt.Printf("Alternatives: %s\n", strings.Join(m.Alternatives, ", "))
-			}
-			return
+	holds := make(map[string]proxy.CooldownInfo, len(resp.Cooldowns))
+	for _, cd := range resp.Cooldowns {
+		holds[cd.Model] = cd
+	}
+	hold, cooling := holds[targetModel]
+	var m pool.ModelAvailability
+	for _, item := range resp.Models {
+		if item.ID == targetModel {
+			m = item
+			break
 		}
 	}
-	fatalf("model %q not found in cached availability catalog", targetModel)
+	if m.ID == "" {
+		if !cooling {
+			fatalf("model %q not found in cached availability catalog", targetModel)
+		}
+		// External routes can be held without a matching account catalog entry.
+		m.ID, m.Accounts = targetModel, []pool.ModelAccountDecision{}
+	}
+	if cooling {
+		m.State, m.ReasonCode = "unavailable", "cooldown"
+		m.Reason = fmt.Sprintf("Model is cooling down (%s).", hold.Reason)
+		m.PrimaryAccount = ""
+	}
+	alternatives := m.Alternatives[:0]
+	for _, id := range m.Alternatives {
+		if _, held := holds[id]; !held {
+			alternatives = append(alternatives, id)
+		}
+	}
+	m.Alternatives = alternatives
+	if *asJSON {
+		b, _ := json.MarshalIndent(struct {
+			pool.ModelAvailability
+			RetryAfterSeconds int    `json:"retryAfterSeconds,omitempty"`
+			CooldownUntil     string `json:"cooldownUntil,omitempty"`
+		}{m, hold.RetryAfterSec, hold.Until}, "", "  ")
+		fmt.Println(string(b))
+		return
+	}
+	label := firstNonEmpty(providerText(resp.ProviderNames, m.Provider), "gateway")
+	fmt.Printf("%s (%s): %s. %s\n", m.ID, label, strings.ToUpper(m.State), m.Reason)
+	printRetryTime(hold.RetryAfterSec, hold.Until)
+	if cooling && len(m.Accounts) != 0 {
+		fmt.Println("  Account eligibility after the gateway cooldown")
+	}
+	for _, a := range m.Accounts {
+		fmt.Printf("  P%-4d %-24s eligible=%-5v (%s) %s\n", a.Priority, firstNonEmpty(a.DisplayName, a.Account), a.Eligible, a.ReasonCode, a.Explanation)
+	}
+	if len(m.Alternatives) > 0 {
+		fmt.Printf("Alternatives: %s\n", strings.Join(m.Alternatives, ", "))
+	}
 }
 
 func runModels(args []string) {

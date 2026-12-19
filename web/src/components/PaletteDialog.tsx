@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { accountTitle, providerKeywords, providerLabel } from "../format";
+import { accountTitle, providerKeywords, providerLabel, retryTime } from "../format";
 import { CommandPalette, Icon, useMediaQuery, type CommandPaletteItem } from "../iris/react";
 import { archiveRestriction, isBlocked } from "../model";
 import { VIEWS, visibleTabs } from "../prefs";
@@ -11,6 +11,8 @@ export function PaletteDialog() {
   const {
     data,
     pools,
+    models,
+    cooldowns,
     layout,
     overrides,
     scope,
@@ -175,18 +177,24 @@ export function PaletteDialog() {
         ],
         onSelect: () => openAccount(account.id),
       })),
-      ...data.availability.map((model) => ({
-        id: `model:${model.id}`,
-        group: "Models",
-        label: model.id,
-        keywords: providerKeywords(model.provider, data.pool.providerNames),
-        onSelect: () => openModel(model.id),
-      })),
+      ...models.map((model) => {
+        const hold = cooldowns.get(model.id);
+        return {
+          id: `model:${model.id}`,
+          group: "Models",
+          label: model.id,
+          description: hold ? `Cooling down. Retry at ${retryTime(hold.until)}.` : undefined,
+          keywords: model.provider ? providerKeywords(model.provider, data.pool.providerNames) : [],
+          onSelect: () => openModel(model.id),
+        };
+      }),
     ];
   }, [
     paletteOpen,
     data,
     pools,
+    models,
+    cooldowns,
     layout,
     dark,
     overrides,

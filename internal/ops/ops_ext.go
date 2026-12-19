@@ -10,6 +10,7 @@ import (
 
 	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/pool"
+	"github.com/kylebegeman/conduit/internal/proxy"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
 
@@ -86,6 +87,14 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 		models = s.pool.Availability(now)
 	}
 
+	holds := demoData.Cooldowns
+	if !s.demo && s.cooldowns != nil {
+		holds = s.cooldowns.ListActive()
+	}
+	cooling := make(map[string]proxy.CooldownInfo, len(holds))
+	for _, cd := range holds {
+		cooling[cd.Model] = cd
+	}
 	var matched *pool.ModelAvailability
 	reply := func(ready bool, reasonCode, explanation string, creditOnly bool, extra map[string]any) {
 		payload := map[string]any{
@@ -116,27 +125,12 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. Active proxy cooldown check
-	if qModel != "" {
-		if s.demo {
-			for _, cd := range demoData.Cooldowns {
-				if cd.Model == qModel {
-					reply(false, "cooldown", fmt.Sprintf("Model %s is cooling down (%s).", qModel, cd.Reason), false, map[string]any{
-						"retryAfterSeconds": cd.RetryAfterSec,
-						"cooldownUntil":     cd.Until,
-					})
-					return
-				}
-			}
-		} else if s.cooldowns != nil {
-			if active, retrySec, until, reason := s.cooldowns.Active(qModel); active {
-				reply(false, "cooldown", fmt.Sprintf("Model %s is cooling down (%s).", qModel, reason), false, map[string]any{
-					"retryAfterSeconds": retrySec,
-					"cooldownUntil":     until.UTC().Format(time.RFC3339),
-				})
-				return
-			}
-		}
+	if cd, ok := cooling[qModel]; qModel != "" && ok {
+		reply(false, "cooldown", fmt.Sprintf("Model %s is cooling down (%s).", qModel, cd.Reason), false, map[string]any{
+			"retryAfterSeconds": cd.RetryAfterSec,
+			"cooldownUntil":     cd.Until,
+		})
+		return
 	}
 
 	// Check the minimum admission hold as well as the current ledger.
@@ -205,11 +199,20 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 	if qModel != "" {
-		for i, m := range models {
-			if m.ID == qModel && (qProvider == "" || string(m.Provider) == qProvider) && eligible(m) {
-				matched = &models[i]
-				break
+		for _, m := range models {
+			if m.ID != qModel || (qProvider != "" && string(m.Provider) != qProvider) || !eligible(m) {
+				continue
 			}
+			// Filter same-provider suggestions without changing the cached catalog.
+			alternatives := m.Alternatives
+			m.Alternatives = nil
+			for _, id := range alternatives {
+				if _, held := cooling[id]; !held && eligible(pool.ModelAvailability{ID: id, Provider: m.Provider}) {
+					m.Alternatives = append(m.Alternatives, id)
+				}
+			}
+			matched = &m
+			break
 		}
 	}
 
@@ -248,21 +251,8 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 			if string(m.Provider) != qProvider || !eligible(m) {
 				continue
 			}
-			if s.demo {
-				cooling := false
-				for _, cd := range demoData.Cooldowns {
-					if cd.Model == m.ID {
-						cooling = true
-						break
-					}
-				}
-				if cooling {
-					continue
-				}
-			} else if s.cooldowns != nil {
-				if active, _, _, _ := s.cooldowns.Active(m.ID); active {
-					continue
-				}
+			if _, held := cooling[m.ID]; held {
+				continue
 			}
 			if m.State == "available" {
 				reply(true, "ready", fmt.Sprintf("%s has eligible capacity.", label), false, nil)
@@ -310,8 +300,15 @@ func (s *Server) handleV1WatchesPost(w http.ResponseWriter, r *http.Request) {
 
 	if s.demo {
 		d := s.demoFor(r)
+		cooling := false
+		for _, cd := range d.Cooldowns {
+			if cd.Model == model {
+				cooling = true
+				break
+			}
+		}
 		for _, m := range d.Availability {
-			if m.ID == model {
+			if m.ID == model && !cooling {
 				if m.State == "available" || (body.AllowCredits && m.State == "restricted") {
 					writeJSON(w, http.StatusConflict, map[string]any{
 						"error": fmt.Sprintf("model %q is already %s (%s)", model, m.State, m.Reason),

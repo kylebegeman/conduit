@@ -525,3 +525,39 @@ func TestSnapshotOmitsDiagnosticsCopiedIntoAccountReasons(t *testing.T) {
 		t.Fatalf("missing replay status: %v", err)
 	}
 }
+
+func TestControlRetryTiming(t *testing.T) {
+	now := time.Date(2026, 12, 19, 14, 0, 0, 432100000, time.UTC)
+	clock := func() time.Time { return now }
+	cd := proxy.NewCooldownTracker(clock)
+	_, deadline := cd.Record("gemini-neon-high", "54", time.Minute, "HTTP 429")
+	ctrl := pool.NewController(nil, pool.DefaultPolicySettings(), "", false, nil, clock)
+	s := NewServer(ServerOptions{NowFn: clock, Cooldowns: cd, Pool: ctrl})
+	ctrl.RequestRefresh()
+	now = now.Add(47001 * time.Millisecond)
+	req := httptest.NewRequest("GET", "/api/v1/readiness?model=gemini-neon-high", nil)
+	w := httptest.NewRecorder()
+	s.handleV1Readiness(w, req)
+	var response struct {
+		RetryAfterSeconds int
+		CooldownUntil     time.Time
+	}
+	if json.Unmarshal(w.Body.Bytes(), &response) != nil || response.RetryAfterSeconds != 7 || !response.CooldownUntil.Equal(deadline) {
+		t.Fatalf("readiness: %s", w.Body)
+	}
+	w = httptest.NewRecorder()
+	s.handleV1Refresh(w, httptest.NewRequest("POST", "/api/v1/refresh", nil))
+	if w.Code != 429 || w.Header().Get("Retry-After") != "13" || !strings.Contains(w.Body.String(), "14:01:00.4321Z") {
+		t.Fatalf("refresh: %d %v %s", w.Code, w.Header(), w.Body)
+	}
+	demo := NewServer(ServerOptions{NowFn: clock, Demo: true})
+	req = httptest.NewRequest("GET", "/?scenario=attention", nil)
+	now = now.Add(3 * time.Minute)
+	if got := demo.demoFor(req).Cooldowns; len(got) != 1 || got[0].RetryAfterSec != 60 || got[0].Until != now.Add(time.Minute).Format(time.RFC3339Nano) {
+		t.Fatalf("demo countdown: %+v", got)
+	}
+	now = now.Add(time.Minute)
+	if len(demo.demoFor(req).Cooldowns) != 0 {
+		t.Fatal("demo cooldown remained after expiry")
+	}
+}

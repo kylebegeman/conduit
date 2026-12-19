@@ -1,5 +1,5 @@
 import type { Forecast, ResetAdvice } from "./capacity";
-import type { AccountStatus, ModelAvailability, Provider, ProviderNames, RequestRecord } from "./types";
+import type { AccountStatus, CooldownInfo, ModelAvailability, Provider, ProviderNames, RequestRecord } from "./types";
 
 export type Tone = "ok" | "warn" | "danger" | "accent";
 
@@ -69,7 +69,22 @@ export function accountState(
   }
 }
 
-export function modelState(model: Pick<ModelAvailability, "state">): { word: string; tone?: Tone } {
+const retryClock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
+
+/** Date.parse discards sub-millisecond digits from the gateway's UTC deadline. */
+export function retryDeadline(until: string): number {
+  const ms = Date.parse(until);
+  return /\.\d{3}\d*[1-9]\d*Z$/.test(until) ? ms + 1 : ms;
+}
+
+/** Round up so a displayed second never invites a premature retry. */
+export function retryTime(until: string): string {
+  const ms = retryDeadline(until);
+  return Number.isFinite(ms) ? retryClock.format(Math.ceil(ms / 1000) * 1000) : "Unknown";
+}
+
+export function modelState(model: Pick<ModelAvailability, "state">, hold?: CooldownInfo): { word: string; tone?: Tone } {
+  if (hold) return { word: "Cooling down", tone: "warn" };
   switch (model.state) {
     case "available":
       return { word: "Available", tone: "ok" };

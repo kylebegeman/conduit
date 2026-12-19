@@ -349,6 +349,8 @@ timeout with fixtures.
 
 Use `./bin/conduit` if `conduit` isn’t on your `PATH`.
 
+If a model returns 429 or 503, check **Models** or run `conduit explain <model>` for the retry time. An eligible account can still be waiting on a gateway cooldown. After a 502, timeout or broken stream, check for completed work before resubmitting. [Diagnose a failed turn](./docs/operations.md#diagnose-a-failed-turn).
+
 | Task | Command or guide |
 | --- | --- |
 | Check a model | `conduit explain <model>` · `conduit preflight <model> --client personal` |

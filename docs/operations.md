@@ -253,8 +253,17 @@ Start with `conduit traffic --limit 500` to see the entire retained window. The 
 | --- | --- |
 | Refused, HTTP 403, no upstream attempt | Conduit blocked the turn locally. Check the client’s routes and model permissions in **Settings > Clients**, then run `conduit explain <model>` to check eligible accounts and pins. |
 | Failed, HTTP 403 after an attempt | Check authorization for that provider account and model. |
+| Failed, HTTP 429 or 503 after an attempt | The provider reported a limit or temporary overload. Check `Retry-After` and the exact model ID in **Models**. |
+| Refused, HTTP 429, reason `cooldown` | The gateway is waiting for a prior limit or overload to clear. This turn made zero inference attempts. Other 429 refusals can indicate client budgets or credit policy. |
+| Failed, HTTP 502 or a timeout | The provider may have accepted the work. Check the conversation and any tool results before resubmitting, even when a retry time is present. |
 | Aborted, `interrupted` | The client requested a stop. Check for partial work before starting another turn. |
 | Failed, `upstream_websocket_lost` | The connection ended with an uncertain outcome. Check for completed work before retrying. |
+
+An explicit provider refusal can allow the embedded engine to try another eligible account under the same policy. Conduit stops automatic HTTP generation retries if the outcome is uncertain, including a lost response, a 502 or an accepted stream that fails before the first chunk. External engines and clients control their own retries.
+
+A final upstream HTTP 429 or 503 pauses the exact model ID across accounts. Conduit accepts a single `Retry-After` in seconds or HTTP-date format and uses `cooldowns.default` (30 seconds by default) when the hint is missing or invalid. The gateway limits model holds to one second through 15 minutes and keeps the later deadline if requests overlap. `Retry-After` rounds up to whole seconds. `X-Conduit-Cooldown-Until` gives the UTC deadline. A 502 alone creates no model hold. For Gemini, a local cooldown carries numeric `error.code` 429 and `error.status` of `RESOURCE_EXHAUSTED`. A gateway transport failure carries 502 and `UNAVAILABLE`.
+
+**Models** and `conduit explain <model>` separate the gateway hold from individual accounts’ quota resets. Live `conduit preflight <model> --client personal` reports the remaining wait and exits with status 2 during a cooldown. JSON output includes `retryAfterSeconds` and `cooldownUntil`. An offline snapshot only reflects captured pool capacity. A model recovery watch checks the hold on each collection pass and can fire once both the hold and account restrictions clear.
 
 Open the request in **Traffic** or run `conduit traffic --status failed`. Look for an error code alongside the HTTP status. A response can start with HTTP 200 and finish incomplete. `max_output_tokens` means the answer hit its output limit. Reduce the batch or adjust the output budget before trying again. `client_disconnected` means the caller went away. Check its deadline. A missing status means the gateway observed no HTTP response for that turn.
 

@@ -1,23 +1,24 @@
 import { useMemo } from "react";
-import { formatUntil, modelState, providerLabel, sentenceCase } from "../format";
+import { formatUntil, modelState, providerLabel, retryTime, sentenceCase } from "../format";
 import { DataTable, type DataColumn } from "../iris/dashboard";
 import { StatusLabel } from "../iris/patterns";
 import { Dialog, useRetained } from "../iris/react";
-import { accountLabel } from "../model";
+import { accountLabel, type ModelRow } from "../model";
 import { useConduit } from "../store";
-import type { ModelAccountDecision, ModelAvailability } from "../types";
+import type { ModelAccountDecision } from "../types";
 
 /** Why a model can or cannot run: one line per account, in burn order. */
 export function ModelDialog() {
-  const { data, modelId, openModel } = useConduit();
-  const model = data.availability.find((item) => item.id === modelId) ?? null;
+  const { data, modelId, openModel, models, cooldowns } = useConduit();
+  const model = models.find((item) => item.id === modelId) ?? null;
   const shown = useRetained(model);
+  const hold = shown && cooldowns.get(shown.id);
   return (
     <Dialog
       open={Boolean(model)}
       size="lg"
       title={shown?.id ?? "Model"}
-      description={shown ? `${providerLabel(shown.provider, data.pool.providerNames)}. ${sentence(shown.reason)}` : undefined}
+      description={shown ? `${shown.provider ? providerLabel(shown.provider, data.pool.providerNames) : "Gateway"}. ${sentence(hold?.reason ?? shown.reason)}` : undefined}
       closeLabel="Close model"
       onClose={() => openModel(null)}
     >
@@ -32,9 +33,10 @@ interface OrderedDecision extends ModelAccountDecision {
   order: number;
 }
 
-function ModelDetail({ model }: { model: ModelAvailability }) {
-  const { data, now, openAccount, openModel } = useConduit();
-  const state = modelState(model);
+function ModelDetail({ model }: { model: ModelRow }) {
+  const { data, now, openAccount, openModel, cooldowns } = useConduit();
+  const hold = cooldowns.get(model.id);
+  const state = modelState(model, hold);
   const decisions = useMemo<OrderedDecision[]>(
     () =>
       [...model.accounts]
@@ -63,7 +65,7 @@ function ModelDetail({ model }: { model: ModelAvailability }) {
     },
     {
       id: "decision",
-      label: "Can serve it",
+      label: hold ? "Account eligibility" : "Can serve it",
       render: (decision) => (
         <div className="cd-cellstack">
           <StatusLabel
@@ -76,12 +78,12 @@ function ModelDetail({ model }: { model: ModelAvailability }) {
     },
     {
       id: "reset",
-      label: "Frees up",
+      label: "Next reset",
       render: (decision) =>
         decision.resetsAt ? (
           <span className="cd-num cd-nowrap">{formatUntil(decision.resetsAt, now)}</span>
         ) : (
-          <span className="cd-subtle cd-nowrap">{decision.eligible ? "Ready now" : "Unknown"}</span>
+          <span className="cd-subtle cd-nowrap">Unknown</span>
         ),
     },
   ];
@@ -91,7 +93,8 @@ function ModelDetail({ model }: { model: ModelAvailability }) {
       <div className="cd-dialog-status">
         <StatusLabel word={state.word} tone={state.tone} />
         <span className="cd-subtle">
-          {model.primaryAccount ? `Served by ${accountLabel(data, model.primaryAccount)}` : "No account is serving it"}
+          {hold ? `Retry at ${retryTime(hold.until)}. The gateway has paused this model for all accounts.`
+            : model.primaryAccount ? `Served by ${accountLabel(data, model.primaryAccount)}` : "No account is serving it"}
         </span>
       </div>
       <DataTable
@@ -101,7 +104,7 @@ function ModelDetail({ model }: { model: ModelAvailability }) {
         rowKey={(decision) => decision.account}
         responsive="stack"
         stackBelow={620}
-        empty="No account offers this model."
+        empty={model.provider ? "No account offers this model." : "No account information is available for this model."}
       />
     </>
   );

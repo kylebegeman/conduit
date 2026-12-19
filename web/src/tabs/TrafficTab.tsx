@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { RowLine, RowList, useNarrow } from "../components/RowList";
 import { fetchTraffic } from "../api";
-import { formatAgo, formatCount, formatLatency, formatTokens, formatWhen, plural, requestState } from "../format";
+import { formatAgo, formatCount, formatLatency, formatTokens, formatWhen, plural, requestState, retryTime } from "../format";
 import { DataTable, type DataColumn } from "../iris/dashboard";
 import { DescriptionList, SearchField, StatusLabel } from "../iris/patterns";
 import {
@@ -311,6 +311,8 @@ const tokens = (count: number | null) =>
 
 function RequestDetail({ record }: { record: RequestRecord }) {
   const state = requestState(record);
+  const { cooldowns } = useConduit();
+  const hold = record.model ? cooldowns.get(record.model) : undefined;
   const refusedLocally = record.status === "refused" && record.attempts === 0;
   return (
     <>
@@ -323,9 +325,20 @@ function RequestDetail({ record }: { record: RequestRecord }) {
           <>
             <dt>Reason</dt>
             <dd>
-              {refusedLocally && record.reason === "policy" && record.httpStatus === 403
+              {refusedLocally && record.reason === "cooldown"
+                ? "Conduit received this request during a model cooldown."
+                : refusedLocally && record.reason === "policy" && record.httpStatus === 403
                 ? "Conduit blocked this request. Check client permissions in Settings and eligible accounts in Models."
                 : record.reason}
+            </dd>
+          </>
+        ) : null}
+        {record.httpStatus === 502 || hold ? (
+          <>
+            <dt>Retry</dt>
+            <dd>
+              {record.httpStatus === 502 && "The request may have run. Check for completed work before retrying. "}
+              {hold && `This model is cooling down until ${retryTime(hold.until)}.`}
             </dd>
           </>
         ) : null}

@@ -84,7 +84,43 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "page overflows viewport");
   };
 
+  await t.test("Models shows a held external route without inventing an account", async () => {
+    const page = await open("tab=models", false);
+    await page.route("**/api/dashboard*", async (route) => {
+      const data = await (await route.fetch()).json();
+      data.cooldowns = [{ model: "external-demo", reason: "Upstream returned HTTP 503", until: new Date(Date.now() + 60_000).toISOString(), retryAfterSec: 60 }];
+      return route.fulfill({ json: data });
+    });
+    await page.reload();
+    await button(page, "external-demo").click();
+    const dialog = page.getByRole("dialog", { name: "external-demo" });
+    await dialog.getByText(/Upstream returned HTTP 503/).waitFor();
+    await dialog.getByText("No account information is available for this model.").waitFor();
+    await page.close();
+  });
+
   for (const mobile of [false, true]) {
+    await t.test(`model cooldown and account eligibility on ${mobile ? "phone" : "desktop"}`, async () => {
+      const page = await open("tab=models&scenario=attention", mobile);
+      const model = button(page, "claude-fable-5-2");
+      await model.waitFor();
+      await page.getByText("Cooling down", { exact: true }).waitFor();
+      await page.getByText(/^Retry at /).waitFor();
+      await fits(page);
+      await model.focus();
+      await page.keyboard.press("Enter");
+      const dialog = page.getByRole("dialog", { name: "claude-fable-5-2" });
+      await dialog.getByText(/Upstream returned HTTP 429/).waitFor();
+      await dialog.getByText(/Retry at .*paused this model for all accounts/).waitFor();
+      assert.equal(await dialog.getByText("Ready now", { exact: true }).count(), 0);
+      await fits(page);
+      await capture(page, mobile ? "cooldown-phone" : "cooldown-desktop");
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      assert.ok(await model.evaluate((button) => button === document.activeElement));
+      await page.close();
+    });
+
     await t.test(`Claude sessions and Fable limits on ${mobile ? "phone" : "desktop"}`, async () => {
       const page = await open("tab=accounts", mobile);
       await page.route("**/api/dashboard*", async (route) => {

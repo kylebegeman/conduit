@@ -68,3 +68,25 @@ test("name and membership changes use the selected demo, exact IDs and CSRF prot
     ["/api/accounts/connect", { account: "one.json", action: "restore" }],
   ]);
 });
+
+test("a gateway cooldown expires independently of account eligibility", async () => {
+  const { activeCooldowns, modelRows } = await import("../src/model.ts");
+  const { modelState, retryTime } = await import("../src/format.ts");
+  const now = Date.parse("2026-12-19T14:00:00Z");
+  const model = { id: "gemini-neon-high", state: "available" };
+  const hold = { model: model.id, until: "2026-12-19T14:00:07.800Z" };
+  const data = { cooldowns: [hold], pool: { health: {}, accounts: [{ state: "ready" }] } };
+  const active = activeCooldowns(data.cooldowns, now);
+  assert.equal(modelState(model, active.get(model.id)).word, "Cooling down");
+  assert.equal(modelState(model, active.get("gemini-neon-xhigh")).word, "Available");
+  assert.equal(retryTime(hold.until), retryTime("2026-12-19T14:00:08Z"));
+  assert.equal(retryTime("2026-12-19T14:00:07.000000001Z"), retryTime("2026-12-19T14:00:08Z"));
+  assert.deepEqual(modelRows([model], active), [model]);
+  const [external] = modelRows([], active);
+  assert.equal(external.id, model.id);
+  assert.deepEqual(external.accounts, []);
+  assert.equal(external.provider, undefined);
+  assert.match(buildVerdict(data, [], now).headline, /cooling down/);
+  assert.equal(activeCooldowns(data.cooldowns, now + 7800).size, 0);
+  assert.equal(buildVerdict(data, [], now + 7800).tone, "ok");
+});

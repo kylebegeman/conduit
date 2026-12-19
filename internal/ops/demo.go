@@ -180,7 +180,7 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 	if scenario == "stale" {
 		usageAt = now.Add(-46 * time.Minute)
 	}
-	usageAtISO := usageAt.UTC().Format(time.RFC3339)
+	usageAtISO := usageAt.UTC().Format(time.RFC3339Nano)
 
 	balPrimary := 142.50
 	balReserve := 48.00
@@ -489,7 +489,7 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 	cooldowns := []proxy.CooldownInfo{}
 	if scenario == "attention" {
 		cooldowns = append(cooldowns, proxy.CooldownInfo{
-			Model: "claude-fable-5-2", Until: now.Add(4 * time.Minute).UTC().Format(time.RFC3339), RetryAfterSec: 240, Reason: "Upstream returned HTTP 429",
+			Model: "claude-fable-5-2", Until: now.Add(4 * time.Minute).UTC().Format(time.RFC3339Nano), RetryAfterSec: 240, Reason: "Upstream returned HTTP 429",
 		})
 	}
 

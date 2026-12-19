@@ -2,11 +2,11 @@
 // the latest payload, the derived pools and verdict, and the actions that change the page.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as api from "./api";
-import { formatWhen } from "./format";
+import { retryDeadline, retryTime } from "./format";
 import { ToastRegion, useToast, type ToastOptions } from "./iris/react";
-import { buildPools, buildVerdict, type ProviderPool, type Verdict } from "./model";
+import { activeCooldowns, buildPools, buildVerdict, modelRows, type ModelRow, type ProviderPool, type Verdict } from "./model";
 import { applyLayout, normalizeLayout } from "./prefs";
-import type { DashboardPayload, LayoutConfig, Override, OverrideRequest, Provider } from "./types";
+import type { CooldownInfo, DashboardPayload, LayoutConfig, Override, OverrideRequest, Provider } from "./types";
 
 /** How often the page re-reads Conduit's cached state. This never contacts a provider. */
 const POLL_MS = 15_000;
@@ -16,6 +16,8 @@ type SettingsState = "clean" | "dirty" | "saving";
 export interface Conduit {
   data: DashboardPayload;
   pools: ProviderPool[];
+  models: readonly ModelRow[];
+  cooldowns: ReadonlyMap<string, CooldownInfo>;
   verdict: Verdict;
   layout: LayoutConfig;
   now: number;
@@ -152,6 +154,17 @@ export function ConduitProvider({
   const rememberAppearance = data != null && !data.readOnly && draftLayout == null;
   useEffect(() => applyLayout(layout, rememberAppearance), [layout, rememberAppearance]);
 
+  const cooldowns = useMemo(() => activeCooldowns(data?.cooldowns, now), [data?.cooldowns, now]);
+  useEffect(() => {
+    // Retire short holds between cached polls without polling the provider.
+    if (!cooldowns.size) return;
+    let first = Infinity;
+    for (const hold of cooldowns.values()) first = Math.min(first, retryDeadline(hold.until));
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.min(2_147_483_647, Math.max(1, first - Date.now())));
+    return () => window.clearTimeout(timer);
+  }, [cooldowns]);
+
+  const models = useMemo(() => modelRows(data?.availability ?? [], cooldowns), [data?.availability, cooldowns]);
   const pools = useMemo(() => (data ? buildPools(data.pool.accounts, now, offline || data.pool.health.stale, data.pool.providerNames) : []), [data, now, offline]);
   useEffect(() => {
     // Drop an empty filter after archiving the provider's last account. A
@@ -162,8 +175,8 @@ export function ConduitProvider({
     }
   }, [scope, data, pools]);
   const verdict = useMemo<Verdict>(
-    () => (data ? buildVerdict(data, pools, now) : { tone: "unknown", headline: "", detail: "" }),
-    [data, pools, now],
+    () => (data ? buildVerdict(data, pools, now, cooldowns.size) : { tone: "unknown", headline: "", detail: "" }),
+    [data, pools, now, cooldowns.size],
   );
 
   const notify = toasts.show;
@@ -184,6 +197,8 @@ export function ConduitProvider({
     return {
       data,
       pools,
+      models,
+      cooldowns,
       verdict,
       layout,
       now,
@@ -235,7 +250,7 @@ export function ConduitProvider({
             notify({
               message: "Usage was checked a moment ago",
               description: result.nextAllowedAt
-                ? `Conduit spaces out checks. The next one is allowed at ${formatWhen(result.nextAllowedAt)}.`
+                ? `Conduit spaces out checks. The next one is allowed at ${retryTime(result.nextAllowedAt)}.`
                 : "Conduit spaces out checks so providers are not asked too often.",
             });
           }
@@ -321,7 +336,7 @@ export function ConduitProvider({
       },
     };
   }, [
-    data, pools, verdict, layout, now, offline, scenario, tab, scope, accountId, modelId, settings,
+    data, pools, models, cooldowns, verdict, layout, now, offline, scenario, tab, scope, accountId, modelId, settings,
     paletteOpen, checking, load, notify,
   ]);
 

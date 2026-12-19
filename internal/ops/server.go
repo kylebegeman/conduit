@@ -138,7 +138,7 @@ func NewServer(opts ServerOptions) *Server {
 		allowedOrigins: allowedOrigins,
 	}
 	if s.demo {
-		s.demoAnchor = nowFn().Truncate(time.Second)
+		s.demoAnchor = nowFn()
 		s.alerts = alerts.NewDemo()
 	}
 	if s.pool != nil && s.telemetry != nil {
@@ -341,6 +341,16 @@ func (s *Server) demoFor(r *http.Request) DemoData {
 	now := s.nowFn()
 	scenario := strings.TrimSpace(r.URL.Query().Get("scenario"))
 	data := BuildDemoData(scenario, s.demoAnchor)
+	if len(data.Cooldowns) > 0 {
+		active := data.Cooldowns[:0]
+		for _, cd := range data.Cooldowns {
+			if until, err := time.Parse(time.RFC3339, cd.Until); err == nil && until.After(now) {
+				cd.RetryAfterSec = int((until.Sub(now) + time.Second - 1) / time.Second)
+				active = append(active, cd)
+			}
+		}
+		data.Cooldowns = active
+	}
 	s.demoMu.Lock()
 	defer s.demoMu.Unlock()
 	data.Pool.SettingsRevision = fmt.Sprintf("demo-policy-v%d", s.demoPolicyVersion)
@@ -583,6 +593,11 @@ func (s *Server) handleV1Usage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func setRetryAfter(w http.ResponseWriter, remaining time.Duration) {
+	seconds := max(1, int((remaining+time.Second-1)/time.Second))
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+}
+
 func (s *Server) handleV1Refresh(w http.ResponseWriter, _ *http.Request) {
 	if s.demo {
 		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "demo": true})
@@ -594,15 +609,16 @@ func (s *Server) handleV1Refresh(w http.ResponseWriter, _ *http.Request) {
 	}
 	accepted, nextAt := s.pool.RequestRefresh()
 	if !accepted {
+		setRetryAfter(w, nextAt.Sub(s.nowFn()))
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{
 			"accepted":      false,
-			"nextAllowedAt": nextAt.UTC().Format(time.RFC3339),
+			"nextAllowedAt": nextAt.UTC().Format(time.RFC3339Nano),
 		})
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"accepted":      true,
-		"nextAllowedAt": nextAt.UTC().Format(time.RFC3339),
+		"nextAllowedAt": nextAt.UTC().Format(time.RFC3339Nano),
 	})
 }
 
@@ -631,12 +647,15 @@ func (s *Server) handleV1Recheck(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		resp := map[string]any{"error": err.Error()}
 		if !nextAt.IsZero() {
-			resp["nextAllowedAt"] = nextAt.UTC().Format(time.RFC3339)
+			resp["nextAllowedAt"] = nextAt.UTC().Format(time.RFC3339Nano)
+			if code == http.StatusTooManyRequests {
+				setRetryAfter(w, nextAt.Sub(s.nowFn()))
+			}
 		}
 		writeJSON(w, code, resp)
 		return
 	}
-	writeJSON(w, code, map[string]any{"accepted": true, "nextAllowedAt": nextAt.UTC().Format(time.RFC3339)})
+	writeJSON(w, code, map[string]any{"accepted": true, "nextAllowedAt": nextAt.UTC().Format(time.RFC3339Nano)})
 }
 
 type upstreamSummary struct {

@@ -11,9 +11,10 @@ import {
   formatTokens,
   plural,
   providerLabel,
+  retryDeadline,
 } from "./format.ts";
 import { currentLimit, hasFreshUsage, limitsFor, planLimit, sharedLimit, validPercent, type Limit } from "./limits.ts";
-import type { AccountStatus, DashboardPayload, ModelAvailability, Provider, ProviderNames, RequestRecord, ThreadSummary, TrafficInsights } from "./types";
+import type { AccountStatus, CooldownInfo, DashboardPayload, ModelAvailability, Provider, ProviderNames, RequestRecord, ThreadSummary, TrafficInsights } from "./types";
 
 /** At or below this much left, an allowance reads as running low. */
 export const LOW_PERCENT = 15;
@@ -340,8 +341,36 @@ export function upcomingResets(
   return out;
 }
 
+/** Gateway holds apply to the exact public ID, independently of account quota. */
+export function activeCooldowns(cooldowns: readonly CooldownInfo[] = [], now = Date.now()) {
+  const active = new Map<string, CooldownInfo>();
+  for (const hold of cooldowns) {
+    if (retryDeadline(hold.until) > now) active.set(hold.model, hold);
+  }
+  return active;
+}
+
+export type ModelRow = Omit<ModelAvailability, "provider"> & { provider?: Provider };
+
+/** External routes and new model IDs can have a hold without a pool reading. */
+export function modelRows(catalog: readonly ModelAvailability[], cooldowns: ReadonlyMap<string, CooldownInfo>): readonly ModelRow[] {
+  if (!cooldowns.size) return catalog;
+  const missing = new Map(cooldowns);
+  for (const { id } of catalog) missing.delete(id);
+  if (!missing.size) return catalog;
+  const rows: ModelRow[] = [...catalog];
+  for (const [id, hold] of missing) {
+    if (!id) continue;
+    rows.push({
+      id, state: "unknown", reasonCode: "cooldown", reason: hold.reason,
+      eligibleCount: 0, creditCount: 0, nextResetAt: null, accounts: [],
+    });
+  }
+  return rows;
+}
+
 /** The page's one-line answer, worst news first. */
-export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPool[], now = Date.now()): Verdict {
+export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPool[], now = Date.now(), cooling = activeCooldowns(data.cooldowns, now).size): Verdict {
   const accounts = data.pool.accounts;
   if (accounts.length === 0) {
     if (data.pool.archivedAccounts?.length) {
@@ -365,7 +394,6 @@ export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPoo
   }
   // The next reset is one of the headline figures beside the verdict, so it is not said twice.
   const counts = `${plural(accounts.length, "account")} across ${plural(pools.length, "provider")}.`;
-  const summary = counts;
   const soonestReset = (group: readonly ProviderPool[]) => {
     let best: UpcomingReset | undefined;
     for (let i = 0; i < group.length; i += 1) {
@@ -397,7 +425,7 @@ export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPoo
       headline: "Usage readings are out of date",
       detail: held
         ? `${listWords(held.map((pool) => pool.label))} ${held.length === 1 ? "is" : "are"} held back until a fresh reading confirms it is safe to use. Check usage to refresh. ${counts}`
-        : `Conduit is routing on its last reading. Check usage to refresh it. ${summary}`,
+        : `Conduit is routing on its last reading. Check usage to refresh it. ${counts}`,
     };
   }
   if (held) {
@@ -469,7 +497,7 @@ export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPoo
         blockedCount === 1
           ? `${accountTitle(firstBlocked!)} needs you to sign in again`
           : `${blockedCount} accounts need you to sign in again`,
-      detail: `Everything else is ready. ${summary}`,
+      detail: cooling ? counts : `Everything else is ready. ${counts}`,
     };
   }
   let low: ProviderPool[] | null = null;
@@ -482,10 +510,17 @@ export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPoo
     return {
       tone: "warn",
       headline: `${listWords(low.map((pool) => pool.label))} ${low.length === 1 ? "is" : "are"} running low`,
-      detail: `${formatPercent(first.weeklyLeft)} of the ${first.label} allowance is left. ${summary}`,
+      detail: `${formatPercent(first.weeklyLeft)} of the ${first.label} allowance is left. ${counts}`,
     };
   }
-  return { tone: "ok", headline: "Everything is ready", detail: summary };
+  if (cooling) {
+    return {
+      tone: "warn",
+      headline: `${plural(cooling, "model")} cooling down`,
+      detail: `Check Models for retry times. ${counts}`,
+    };
+  }
+  return { tone: "ok", headline: "Everything is ready", detail: counts };
 }
 
 function listWords(words: string[]): string {

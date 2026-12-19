@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -34,6 +35,43 @@ func TestAccountCommands(t *testing.T) {
 		}
 		return string(out)
 	}
+	// The attention fixture offers this model on an eligible account while
+	// a separate gateway hold blocks dispatch.
+	fixture := ops.NewServer(ops.ServerOptions{Demo: true})
+	attention := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		q.Set("scenario", "attention")
+		r.URL.RawQuery = q.Encode()
+		fixture.ServeHTTP(w, r)
+	}))
+	defer attention.Close()
+	for _, command := range []string{"explain", "preflight"} {
+		args := []string{command, "claude-fable-5-2", "--control", attention.URL}
+		out := run(command == "explain", args...)
+		if !strings.Contains(out, "Retry after ") || !strings.Contains(out, "HTTP 429") || !strings.Contains(out, "Z)") {
+			t.Fatalf("%s lost retry timing: %s", command, out)
+		}
+		raw := run(command == "explain", append(args, "--json")...)
+		var v struct {
+			ReasonCode, CooldownUntil, State string
+			RetryAfterSeconds                int
+			Accounts                         []struct{ Eligible bool }
+		}
+		if json.Unmarshal([]byte(raw), &v) != nil || v.ReasonCode != "cooldown" || v.CooldownUntil == "" || v.RetryAfterSeconds <= 0 || command == "explain" && (v.State != "unavailable" || len(v.Accounts) != 3) {
+			t.Fatalf("%s lost cooldown details: %s", command, raw)
+		}
+	}
+	if out := run(true, "explain", "claude-sonnet-5-5", "--control", attention.URL); strings.Contains(out, "Retry after") {
+		t.Fatal("cooldown changed an unrelated model")
+	}
+	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"models":[],"cooldowns":[{"model":"external-demo","until":"2030-12-12T00:00:00.123456Z","retryAfterSec":7,"reason":"Upstream returned HTTP 503"}]}`))
+	}))
+	defer external.Close()
+	if out := run(true, "explain", "external-demo", "--control", external.URL); !strings.Contains(out, "Retry after 7s") || !strings.Contains(out, "HTTP 503") {
+		t.Fatalf("missing external cooldown: %s", out)
+	}
+	run(false, "explain", "one", "extra")
 	if raw := run(true, "providers", "rename", "codex", "Team", "models", "--json"); !json.Valid([]byte(raw)) || !strings.Contains(raw, `"displayName":"Team models"`) {
 		t.Fatalf("provider mutation: %s", raw)
 	}
