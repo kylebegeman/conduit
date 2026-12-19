@@ -151,16 +151,32 @@ type evaluation struct {
 	observations []Observation
 }
 
+func hasPendingRecovery(history []Event) bool {
+	for _, e := range history {
+		if e.Phase == "recovered" && slices.ContainsFunc(e.Deliveries, Delivery.pending) {
+			return true
+		}
+	}
+	return false
+}
+
 // Observe consumes only the cached pool, usage history and completed traffic.
 // Unknown readings leave an open incident intact and cannot report recovery.
 func (m *Manager) Observe(snap pool.PoolSnapshot, history []pool.HistoryPoint, traffic []telemetry.RequestRecord, now time.Time) error {
 	m.mu.Lock()
 	c := m.state.Config
 	m.mu.Unlock()
-	var results []evaluation
+	if len(c.Rules) == 0 {
+		return nil
+	}
+	evalCtx := newEvalContext(snap, history, traffic, now)
+	results := make([]evaluation, 0, len(c.Rules))
+	totalObs := 0
 	for _, r := range c.Rules {
 		if r.Enabled {
-			results = append(results, evaluation{r, Evaluate(r, snap, history, traffic, now)})
+			obs := evalCtx.evaluate(r)
+			totalObs += len(obs)
+			results = append(results, evaluation{r, obs})
 		}
 	}
 	m.mu.Lock()
@@ -168,66 +184,91 @@ func (m *Manager) Observe(snap pool.PoolSnapshot, history []pool.HistoryPoint, t
 	if c.Revision != m.state.Revision || len(results) == 0 {
 		return nil
 	}
-	next := m.state.clone()
-	seen := map[string]Observation{}
+	// A controller restart can temporarily expose an empty snapshot. Only a
+	// completed healthy pass can remove subjects that are no longer in scope.
+	healthy := snap.Health.Enabled && !snap.Health.Stale && snap.Health.Error == "" && snap.Health.ConsecutiveFailures == 0 && snap.UpdatedAt != ""
+	hadPreexistingIncidents := len(m.state.Incidents) > 0
+	hadPendingRecovery := hasPendingRecovery(m.state.History)
+	needSeen := (healthy && hadPreexistingIncidents) || hadPendingRecovery
+	var seen map[string]Observation
+	if needSeen {
+		seen = make(map[string]Observation, totalObs)
+	}
+
+	var next state
+	cur := &m.state
 	changed := false
+	ensureCloned := func() {
+		if !changed {
+			next = m.state.clone()
+			cur = &next
+			changed = true
+		}
+	}
+
 	for _, result := range results {
 		r := result.rule
 		for _, o := range result.observations {
+			// Steady-state fast path: no preexisting incidents, inactive reading,
+			// and no cleanup/recovery scan needs a subject key allocation.
+			if !needSeen && len(cur.Incidents) == 0 && (!o.Known || !o.Active) {
+				continue
+			}
 			key := subject(r.ID, o.Provider, o.Account)
-			seen[key] = o
+			if needSeen {
+				seen[key] = o
+			}
 			if !o.Known {
 				continue
 			}
-			i, present := next.Incidents[key]
+			i, present := cur.Incidents[key]
 			if i.Active && o.Active {
 				continue
 			}
 			if i.Active {
+				ensureCloned()
 				if r.Kind != "reset_confirmed" {
-					next.cancelEvent(i.Event.ID)
-					next.record(r, o, "recovered", now, m.demo)
+					cur.cancelEvent(i.Event.ID)
+					cur.record(r, o, "recovered", now, m.demo)
 				}
 				i.Active = false
-				next.Incidents[key] = i
-				changed = true
+				cur.Incidents[key] = i
 			}
 			if present && now.Before(i.Event.At.Add(time.Duration(r.CooldownMinutes)*time.Minute)) {
 				continue
 			}
 			if o.Active {
-				if !present && len(next.Incidents) >= maxIncidents {
+				if !present && len(cur.Incidents) >= maxIncidents {
 					continue
 				}
-				event := next.record(r, o, "firing", now, m.demo)
-				next.Incidents[key] = incident{Event: event, Active: true}
-				changed = true
+				ensureCloned()
+				event := cur.record(r, o, "firing", now, m.demo)
+				cur.Incidents[key] = incident{Event: event, Active: true}
 			} else if present {
-				delete(next.Incidents, key)
-				changed = true
+				ensureCloned()
+				delete(cur.Incidents, key)
 			}
 		}
 	}
-	// A controller restart can temporarily expose an empty snapshot. Only a
-	// completed healthy pass can remove subjects that are no longer in scope.
-	healthy := snap.Health.Enabled && !snap.Health.Stale && snap.Health.Error == "" && snap.Health.ConsecutiveFailures == 0 && snap.UpdatedAt != ""
 	// A delayed all-clear is misleading after a new breach, even during cooldown.
-	for _, e := range next.History {
-		if e.Phase != "recovered" || !slices.ContainsFunc(e.Deliveries, Delivery.pending) {
-			continue
-		}
-		o, ok := seen[subject(e.RuleID, e.Provider, e.Account)]
-		if (!ok && healthy) || (o.Known && o.Active) {
-			next.cancelEvent(e.ID)
-			changed = true
+	if hadPendingRecovery {
+		for _, e := range m.state.History {
+			if e.Phase != "recovered" || !slices.ContainsFunc(e.Deliveries, Delivery.pending) {
+				continue
+			}
+			o, ok := seen[subject(e.RuleID, e.Provider, e.Account)]
+			if (!ok && healthy) || (o.Known && o.Active) {
+				ensureCloned()
+				cur.cancelEvent(e.ID)
+			}
 		}
 	}
-	if healthy {
-		for key, i := range next.Incidents {
+	if healthy && hadPreexistingIncidents {
+		for key, i := range m.state.Incidents {
 			if _, ok := seen[key]; !ok {
-				next.cancelEvent(i.Event.ID)
-				delete(next.Incidents, key)
-				changed = true
+				ensureCloned()
+				cur.cancelEvent(i.Event.ID)
+				delete(cur.Incidents, key)
 			}
 		}
 	}

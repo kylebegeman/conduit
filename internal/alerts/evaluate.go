@@ -110,35 +110,175 @@ func validateCondition(r Rule) error {
 // Evaluate reads only its arguments. The caller controls which rules are
 // enabled and tracks transitions, cooldowns and delivery.
 func Evaluate(r Rule, snap pool.PoolSnapshot, history []pool.HistoryPoint, traffic []telemetry.RequestRecord, now time.Time) []Observation {
+	ctx := newEvalContext(snap, history, traffic, now)
+	return ctx.evaluate(r)
+}
+
+type accountHistoryKey struct {
+	provider pool.Provider
+	account  string
+}
+
+type cachedUsageTime struct {
+	at time.Time
+	ok bool
+}
+
+// evalContext shares parsed timestamps, 1h history slices, pool availability,
+// and traffic error counts across all enabled rules evaluated in one Observe pass.
+type evalContext struct {
+	snap    pool.PoolSnapshot
+	history []pool.HistoryPoint
+	traffic []telemetry.RequestRecord
+	now     time.Time
+
+	healthChecked bool
+	health        Observation
+
+	usageReady bool
+	usageTimes []cachedUsageTime
+
+	recentReady   bool
+	recentByAcct  map[accountHistoryKey][]*pool.HistoryPoint
+	tailReady     []bool
+	tailByAcctIdx [][]*pool.HistoryPoint
+
+	availReady bool
+	availByID  map[string]pool.ModelAvailability
+
+	errRateReady bool
+	errTotal     int
+	errFailed    int
+}
+
+func newEvalContext(snap pool.PoolSnapshot, history []pool.HistoryPoint, traffic []telemetry.RequestRecord, now time.Time) *evalContext {
+	return &evalContext{
+		snap:    snap,
+		history: history,
+		traffic: traffic,
+		now:     now,
+	}
+}
+
+func (c *evalContext) staleHealth() Observation {
+	if !c.healthChecked {
+		c.health = stalePool(c.snap, c.now)
+		c.healthChecked = true
+	}
+	return c.health
+}
+
+func (c *evalContext) accountUsageTime(idx int) (time.Time, bool) {
+	if !c.usageReady {
+		c.usageTimes = make([]cachedUsageTime, len(c.snap.Accounts))
+		for i := range c.snap.Accounts {
+			at, ok := usageTime(&c.snap.Accounts[i], c.now)
+			c.usageTimes[i] = cachedUsageTime{at: at, ok: ok}
+		}
+		c.usageReady = true
+	}
+	u := c.usageTimes[idx]
+	return u.at, u.ok
+}
+
+func (c *evalContext) recentPointsFor(idx int, a *pool.AccountStatus, at time.Time) []*pool.HistoryPoint {
+	if !c.recentReady {
+		c.recentReady = true
+		c.tailReady = make([]bool, len(c.snap.Accounts))
+		c.tailByAcctIdx = make([][]*pool.HistoryPoint, len(c.snap.Accounts))
+		start, end := c.now.Add(-time.Hour).UnixMilli(), c.now.UnixMilli()
+		c.recentByAcct = make(map[accountHistoryKey][]*pool.HistoryPoint, len(c.snap.Accounts))
+		for i := range c.history {
+			p := &c.history[i]
+			if p.At >= start && p.At <= end {
+				key := accountHistoryKey{provider: p.Provider, account: p.Account}
+				c.recentByAcct[key] = append(c.recentByAcct[key], p)
+			}
+		}
+	}
+	if c.tailReady[idx] {
+		return c.tailByAcctIdx[idx]
+	}
+	c.tailReady[idx] = true
+	raw := c.recentByAcct[accountHistoryKey{provider: a.Provider, account: a.Name}]
+	tail := recentTail(raw, at, c.now)
+	c.tailByAcctIdx[idx] = tail
+	return tail
+}
+
+func (c *evalContext) availabilityMap() map[string]pool.ModelAvailability {
+	if !c.availReady {
+		c.availReady = true
+		avail := pool.ComputeAvailability(c.snap.Accounts, c.now)
+		c.availByID = make(map[string]pool.ModelAvailability, len(avail))
+		for _, m := range avail {
+			c.availByID[m.ID] = m
+		}
+	}
+	return c.availByID
+}
+
+func (c *evalContext) errorCounts() (total, failed int) {
+	if !c.errRateReady {
+		c.errRateReady = true
+		for i := range c.traffic {
+			rec := &c.traffic[i]
+			// Count final upstream outcomes once, excluding local refusals and
+			// client disconnects even if the request had one or more attempts.
+			if rec.Status != "success" && rec.Status != "failed" {
+				continue
+			}
+			at, err := time.Parse(time.RFC3339, rec.CompletedAt)
+			if err != nil || at.After(c.now) || c.now.Sub(at) > 5*time.Minute {
+				continue
+			}
+			c.errTotal++
+			if rec.Status == "failed" {
+				c.errFailed++
+			}
+		}
+	}
+	return c.errTotal, c.errFailed
+}
+
+func (c *evalContext) evaluate(r Rule) []Observation {
 	if validateCondition(r) != nil {
 		return nil
 	}
 	if r.Kind == "error_rate" {
-		return []Observation{errorRate(traffic, now, r.Threshold)}
+		total, failed := c.errorCounts()
+		if total < 10 {
+			return []Observation{{}}
+		}
+		rate := 100 * float64(failed) / float64(total)
+		return []Observation{{Known: true, Active: rate >= r.Threshold, Value: &rate}}
 	}
-	health := stalePool(snap, now)
+	health := c.staleHealth()
 	if r.Kind == "stale_pool" {
 		return []Observation{health}
 	}
 	fresh := health.Known && !health.Active
 	if r.Kind == "pool_exhausted" {
-		return poolExhaustion(snap.Accounts, r.Provider, fresh, now)
+		return c.poolExhaustion(r.Provider, fresh)
 	}
 	if conditionSpecs[r.Kind].scope == codexAccount {
 		r.Provider = string(pool.ProviderCodex)
 	}
 	var out []Observation
-	for i := range snap.Accounts {
-		a := &snap.Accounts[i]
+	for i := range c.snap.Accounts {
+		a := &c.snap.Accounts[i]
 		if !pool.IsValidProvider(string(a.Provider)) || r.Provider != "" && r.Provider != string(a.Provider) ||
 			r.Account != "" && r.Account != a.Name || r.Pinned && (a.Manual == nil || a.Manual.Kind != "pinned") {
 			continue
 		}
 		var o Observation
 		if fresh && !a.Stale {
-			o = accountCondition(r, a, history, now)
+			o = c.accountCondition(r, i, a)
 		}
 		o.Provider, o.Account = string(a.Provider), a.Name
+		if out == nil {
+			out = make([]Observation, 0, len(c.snap.Accounts)-i)
+		}
 		out = append(out, o)
 	}
 	return out
@@ -161,31 +301,6 @@ func stalePool(snap pool.PoolSnapshot, now time.Time) Observation {
 	return Observation{Known: true, Active: now.Sub(at) > pool.StaleUsageMaxAge}
 }
 
-func errorRate(traffic []telemetry.RequestRecord, now time.Time, threshold float64) Observation {
-	var total, failed int
-	for i := range traffic {
-		rec := &traffic[i]
-		// Count final upstream outcomes once, excluding local refusals and
-		// client disconnects even if the request had one or more attempts.
-		if rec.Status != "success" && rec.Status != "failed" {
-			continue
-		}
-		at, err := time.Parse(time.RFC3339, rec.CompletedAt)
-		if err != nil || at.After(now) || now.Sub(at) > 5*time.Minute {
-			continue
-		}
-		total++
-		if rec.Status == "failed" {
-			failed++
-		}
-	}
-	if total < 10 {
-		return Observation{}
-	}
-	rate := 100 * float64(failed) / float64(total)
-	return Observation{Known: true, Active: rate >= threshold, Value: &rate}
-}
-
 // AccountStatus.UsageAt ages independently of the controller's last pass.
 func usageTime(a *pool.AccountStatus, now time.Time) (time.Time, bool) {
 	if a.Stale || a.Error != "" || a.LoginRejected || a.State == pool.StateSignedOut || a.State == pool.StateUnknown ||
@@ -204,12 +319,13 @@ func usageTime(a *pool.AccountStatus, now time.Time) (time.Time, bool) {
 	return at, true
 }
 
-func accountCondition(r Rule, a *pool.AccountStatus, history []pool.HistoryPoint, now time.Time) Observation {
+func (c *evalContext) accountCondition(r Rule, idx int, a *pool.AccountStatus) Observation {
+	now := c.now
 	// A rejected login usually has no usage reading at all.
 	if r.Kind == "account_unavailable" && (a.LoginRejected || a.State == pool.StateSignedOut || a.ProxyUnavailable) {
 		return Observation{Known: true, Active: true}
 	}
-	at, ok := usageTime(a, now)
+	at, ok := c.accountUsageTime(idx)
 	if !ok {
 		return Observation{}
 	}
@@ -239,7 +355,7 @@ func accountCondition(r Rule, a *pool.AccountStatus, history []pool.HistoryPoint
 		if !ok {
 			return Observation{}
 		}
-		return weeklyRefill(recentPoints(a, history, at, now), used)
+		return weeklyRefill(c.recentPointsFor(idx, a, at), used)
 	case "low_credits", "credit_spend", "depletion":
 		if u.Credits == nil || u.Credits.Unlimited || !validBalance(u.Credits.Balance) {
 			return Observation{}
@@ -248,7 +364,7 @@ func accountCondition(r Rule, a *pool.AccountStatus, history []pool.HistoryPoint
 		if r.Kind == "low_credits" {
 			return Observation{Known: true, Active: balance <= r.Threshold, Value: &balance}
 		}
-		points := recentPoints(a, history, at, now)
+		points := c.recentPointsFor(idx, a, at)
 		if len(points) < 2 {
 			return Observation{}
 		}
@@ -341,22 +457,16 @@ func resetExpiry(a *pool.AccountStatus, now time.Time, threshold float64) Observ
 
 const maxReadingGap = 15 * time.Minute
 
-// recentPoints returns the uninterrupted tail of this account's last hour.
-// Never sort the caller's history in place or skip a missing intermediate
-// balance. The snapshot rounds UsageAt down to seconds, history stores ms.
-func recentPoints(a *pool.AccountStatus, history []pool.HistoryPoint, at, now time.Time) []*pool.HistoryPoint {
-	var points []*pool.HistoryPoint
-	start, end := now.Add(-time.Hour).UnixMilli(), now.UnixMilli()
-	for i := range history {
-		p := &history[i]
-		if p.Account == a.Name && p.Provider == a.Provider && p.At >= start && p.At <= end {
-			points = append(points, p)
-		}
-	}
+// recentTail extracts the uninterrupted tail from an account's 1h history
+// points (never mutating caller's history slice). The snapshot rounds UsageAt
+// down to seconds, while history stores ms.
+func recentTail(points []*pool.HistoryPoint, at, now time.Time) []*pool.HistoryPoint {
 	if len(points) < 2 {
 		return nil
 	}
+	// Sort a local slice of pointers (caller's history slice is untouched).
 	slices.SortFunc(points, func(x, y *pool.HistoryPoint) int { return cmp.Compare(x.At, y.At) })
+	end := now.UnixMilli()
 	last := points[len(points)-1]
 	if last.At/1000 != at.Unix() || end-last.At > maxReadingGap.Milliseconds() {
 		return nil
@@ -456,21 +566,19 @@ func depletion(points []*pool.HistoryPoint, threshold float64) Observation {
 	return Observation{Known: true, Active: minutes <= threshold, Value: &minutes}
 }
 
-func poolExhaustion(accounts []pool.AccountStatus, provider string, fresh bool, now time.Time) []Observation {
+func (c *evalContext) poolExhaustion(provider string, fresh bool) []Observation {
 	// Use the routing engine's catalog, exclusions, cooldowns and credit
 	// eligibility. A confirmed route settles the question even when another
 	// account is stale. Without one, every potential route must be accounted for.
-	models := make(map[string]pool.ModelAvailability)
+	var models map[string]pool.ModelAvailability
 	if fresh {
-		for _, m := range pool.ComputeAvailability(accounts, now) {
-			models[m.ID] = m
-		}
+		models = c.availabilityMap()
 	}
 	type routes struct{ eligible, uncertain bool }
-	byProvider := make(map[pool.Provider]routes)
+	byProvider := make(map[pool.Provider]routes, 4)
 	var out []Observation
-	for i := range accounts {
-		a := &accounts[i]
+	for i := range c.snap.Accounts {
+		a := &c.snap.Accounts[i]
 		if !pool.IsValidProvider(string(a.Provider)) || provider != "" && provider != string(a.Provider) {
 			continue
 		}
@@ -481,7 +589,7 @@ func poolExhaustion(accounts []pool.AccountStatus, provider string, fresh bool, 
 		if a.Stale || !fresh {
 			state.uncertain = true
 		} else if a.State != pool.StateSignedOut && !a.LoginRejected {
-			_, current := usageTime(a, now)
+			_, current := c.accountUsageTime(i)
 			if !current || a.ModelsError != "" || a.ApplyError != "" || a.ProxyUnavailable ||
 				len(a.Models) == 0 && a.State != pool.StateExhausted && a.State != pool.StateSessionLimited {
 				state.uncertain = true
