@@ -885,29 +885,25 @@ func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var records []telemetry.RequestRecord
+	bp := trafficBufPool.Get().(*[]byte)
+	b := (*bp)[:0]
+	b = append(b, `{"records":`...)
 	var insights telemetry.TrafficInsights
 	if s.demo {
 		d := s.demoFor(r)
-		records = d.Traffic
-		insights = d.Insights
-	} else {
-		if s.telemetry != nil {
-			records = s.telemetry.Records()
-		} else {
-			records = []telemetry.RequestRecord{}
+		need := len(d.Traffic)*460 + 2048
+		if cap(b) < need {
+			b = make([]byte, 0, need)
+			b = append(b, `{"records":`...)
 		}
-		insights = telemetry.ComputeInsights(records)
+		b = telemetry.AppendRequestRecordsJSON(b, d.Traffic)
+		insights = d.Insights
+	} else if s.telemetry != nil {
+		b, insights, generation = s.telemetry.AppendTrafficJSON(b)
+	} else {
+		b = append(b, '[', ']')
+		insights = telemetry.ComputeInsights(nil)
 	}
-
-	bp := trafficBufPool.Get().(*[]byte)
-	b := (*bp)[:0]
-	need := len(records)*460 + 2048
-	if cap(b) < need {
-		b = make([]byte, 0, need)
-	}
-	b = append(b, `{"records":`...)
-	b = telemetry.AppendRequestRecordsJSON(b, records)
 	b = append(b, `,"insights":`...)
 	if insBytes, err := json.Marshal(insights); err == nil {
 		b = append(b, insBytes...)

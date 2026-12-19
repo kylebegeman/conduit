@@ -373,6 +373,41 @@ func (s *Store) Records() []RequestRecord {
 	return out
 }
 
+// AppendTrafficJSON appends the store's newest-first retained request records
+// as a compact JSON array matching AppendRequestRecordsJSON(dst, s.Records()),
+// computes matching TrafficInsights in the same pass without copying records or
+// RouteAttempts slices, and returns the exact traffic generation observed.
+func (s *Store) AppendTrafficJSON(dst []byte) ([]byte, TrafficInsights, uint64) {
+	s.mu.Lock()
+	n := s.recCount
+	gen := s.trafficGen
+	need := len(dst) + n*460 + 2
+	if cap(dst) < need {
+		grown := make([]byte, len(dst), need)
+		copy(grown, dst)
+		dst = grown
+	}
+	var acc insightsAccum
+	acc.init(n)
+	dst = append(dst, '[')
+	ringLen := len(s.records)
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		idx := s.recHead + n - 1 - i
+		if idx >= ringLen {
+			idx -= ringLen
+		}
+		r := &s.records[idx]
+		acc.add(r)
+		dst = AppendRequestRecordJSON(dst, r)
+	}
+	dst = append(dst, ']')
+	s.mu.Unlock()
+	return dst, acc.finish(), gen
+}
+
 // Activity returns a newest-first copy of retained activity events.
 func (s *Store) Activity() []ActivityEvent {
 	s.mu.Lock()
@@ -425,147 +460,160 @@ type TrafficInsights struct {
 
 // ComputeInsights derives aggregate metrics from a slice of RequestRecords.
 func ComputeInsights(records []RequestRecord) TrafficInsights {
-	ins := TrafficInsights{
-		TotalRequests: len(records),
+	var acc insightsAccum
+	acc.init(len(records))
+	for i := range records {
+		acc.add(&records[i])
+	}
+	return acc.finish()
+}
+
+type threadOwnerKey struct{ client, key string }
+
+type insightsAccum struct {
+	ins        TrafficInsights
+	samples    [MaxTrafficRecords]int64
+	latencies  []int64
+	first      map[string]int
+	shared     map[threadOwnerKey]int
+	cacheDenom int64
+	expected   int
+}
+
+func (a *insightsAccum) init(n int) {
+	a.ins = TrafficInsights{
+		TotalRequests: n,
 		Threads:       []ThreadSummary{},
 	}
-	if len(records) == 0 {
-		return ins
+	a.latencies = a.samples[:0]
+	a.expected = n
+}
+
+func (a *insightsAccum) add(r *RequestRecord) {
+	switch r.Status {
+	case "success":
+		a.ins.Succeeded++
+		a.latencies = append(a.latencies, r.LatencyMs)
+	case "failed":
+		a.ins.Failed++
+		a.latencies = append(a.latencies, r.LatencyMs)
+	case "refused":
+		a.ins.Refused++
+	case "aborted":
+		a.ins.Aborted++
 	}
-	var samples [MaxTrafficRecords]int64
-	latencies := samples[:0]
-	// A label usually belongs to just one client. Check that owner on
-	// every hit and index other clients separately only on a collision.
-	type threadID struct{ client, key string }
-	var first map[string]int
-	var shared map[threadID]int
-	var cacheDenom int64
+	a.ins.Failovers += r.Failovers
 
-	for i := range records {
-		r := &records[i]
-		switch r.Status {
-		case "success":
-			ins.Succeeded++
-			latencies = append(latencies, r.LatencyMs)
-		case "failed":
-			ins.Failed++
-			latencies = append(latencies, r.LatencyMs)
-		case "refused":
-			ins.Refused++
-		case "aborted":
-			ins.Aborted++
+	hasUsage := r.InputTokens != nil || r.OutputTokens != nil || r.CacheReadTokens != nil || r.CacheWriteTokens != nil
+	if hasUsage {
+		a.ins.UsageReported++
+	}
+	var recIn, recCacheRead, recCacheWrite int64
+	if r.InputTokens != nil {
+		recIn = *r.InputTokens
+		a.ins.InputTokens += recIn
+	}
+	if r.OutputTokens != nil {
+		a.ins.OutputTokens += *r.OutputTokens
+	}
+	if r.CacheReadTokens != nil {
+		recCacheRead = *r.CacheReadTokens
+		a.ins.CacheReadTokens += recCacheRead
+	}
+	if r.CacheWriteTokens != nil {
+		recCacheWrite = *r.CacheWriteTokens
+		a.ins.CacheWriteTokens += recCacheWrite
+	}
+	// Anthropic /v1/messages reports uncached input_tokens separately from cache read/write;
+	// OpenAI & Gemini input/prompt tokens already include cached tokens when input >= cacheRead.
+	if recIn > 0 || recCacheRead > 0 || recCacheWrite > 0 {
+		if strings.HasPrefix(r.Route, "/v1/messages") || recCacheWrite > 0 || recCacheRead > recIn {
+			a.cacheDenom += recIn + recCacheRead + recCacheWrite
+		} else {
+			a.cacheDenom += recIn
 		}
-		ins.Failovers += r.Failovers
+	}
 
-		hasUsage := r.InputTokens != nil || r.OutputTokens != nil || r.CacheReadTokens != nil || r.CacheWriteTokens != nil
+	if r.ThreadKey != "" {
+		if a.first == nil {
+			a.first = make(map[string]int, min(a.expected, 32))
+			a.ins.Threads = make([]ThreadSummary, 0, min(a.expected, 25))
+		}
+		idx, ok := a.first[r.ThreadKey]
+		other := ok && a.ins.Threads[idx].Client != r.Client
+		if other {
+			idx, ok = a.shared[threadOwnerKey{r.Client, r.ThreadKey}]
+		}
+		if !ok {
+			idx = len(a.ins.Threads)
+			if other {
+				if a.shared == nil {
+					a.shared = make(map[threadOwnerKey]int)
+				}
+				a.shared[threadOwnerKey{r.Client, r.ThreadKey}] = idx
+			} else {
+				a.first[r.ThreadKey] = idx
+			}
+			a.ins.Threads = append(a.ins.Threads, ThreadSummary{
+				ThreadKey:  r.ThreadKey,
+				Client:     r.Client,
+				LastSeenAt: r.CompletedAt,
+			})
+		}
+		ts := &a.ins.Threads[idx]
+		ts.Requests++
+		if r.CompletedAt > ts.LastSeenAt {
+			ts.LastSeenAt = r.CompletedAt
+		}
 		if hasUsage {
-			ins.UsageReported++
+			ts.ReportedCount++
 		}
-		var recIn, recCacheRead, recCacheWrite int64
 		if r.InputTokens != nil {
-			recIn = *r.InputTokens
-			ins.InputTokens += recIn
+			ts.InputTokens += recIn
 		}
 		if r.OutputTokens != nil {
-			ins.OutputTokens += *r.OutputTokens
+			ts.OutputTokens += *r.OutputTokens
 		}
 		if r.CacheReadTokens != nil {
-			recCacheRead = *r.CacheReadTokens
-			ins.CacheReadTokens += recCacheRead
+			ts.CacheReadTokens += recCacheRead
 		}
 		if r.CacheWriteTokens != nil {
-			recCacheWrite = *r.CacheWriteTokens
-			ins.CacheWriteTokens += recCacheWrite
-		}
-		// Anthropic /v1/messages reports uncached input_tokens separately from cache read/write;
-		// OpenAI & Gemini input/prompt tokens already include cached tokens when input >= cacheRead.
-		if recIn > 0 || recCacheRead > 0 || recCacheWrite > 0 {
-			if strings.HasPrefix(r.Route, "/v1/messages") || recCacheWrite > 0 || recCacheRead > recIn {
-				cacheDenom += recIn + recCacheRead + recCacheWrite
-			} else {
-				cacheDenom += recIn
-			}
-		}
-
-		if r.ThreadKey != "" {
-			if first == nil {
-				first = make(map[string]int, min(len(records), 32))
-				ins.Threads = make([]ThreadSummary, 0, min(len(records), 25))
-			}
-			idx, ok := first[r.ThreadKey]
-			other := ok && ins.Threads[idx].Client != r.Client
-			if other {
-				idx, ok = shared[threadID{r.Client, r.ThreadKey}]
-			}
-			if !ok {
-				idx = len(ins.Threads)
-				if other {
-					if shared == nil {
-						shared = make(map[threadID]int)
-					}
-					shared[threadID{r.Client, r.ThreadKey}] = idx
-				} else {
-					first[r.ThreadKey] = idx
-				}
-				ins.Threads = append(ins.Threads, ThreadSummary{
-					ThreadKey:  r.ThreadKey,
-					Client:     r.Client,
-					LastSeenAt: r.CompletedAt,
-				})
-			}
-			ts := &ins.Threads[idx]
-			ts.Requests++
-			if r.CompletedAt > ts.LastSeenAt {
-				ts.LastSeenAt = r.CompletedAt
-			}
-			if hasUsage {
-				ts.ReportedCount++
-			}
-			if r.InputTokens != nil {
-				ts.InputTokens += recIn
-			}
-			if r.OutputTokens != nil {
-				ts.OutputTokens += *r.OutputTokens
-			}
-			if r.CacheReadTokens != nil {
-				ts.CacheReadTokens += recCacheRead
-			}
-			if r.CacheWriteTokens != nil {
-				ts.CacheWriteTokens += recCacheWrite
-			}
+			ts.CacheWriteTokens += recCacheWrite
 		}
 	}
+}
 
-	if len(latencies) > 0 {
-		slices.Sort(latencies)
-		ins.MeasuredCount = len(latencies)
-		p50 := latencies[int(math.Floor(float64(len(latencies)-1)*0.50))]
-		p95 := latencies[int(math.Ceil(float64(len(latencies)-1)*0.95))]
-		ins.LatencyP50Ms = &p50
-		ins.LatencyP95Ms = &p95
+func (a *insightsAccum) finish() TrafficInsights {
+	if len(a.latencies) > 0 {
+		slices.Sort(a.latencies)
+		a.ins.MeasuredCount = len(a.latencies)
+		p50 := a.latencies[int(math.Floor(float64(len(a.latencies)-1)*0.50))]
+		p95 := a.latencies[int(math.Ceil(float64(len(a.latencies)-1)*0.95))]
+		a.ins.LatencyP50Ms = &p50
+		a.ins.LatencyP95Ms = &p95
 	}
 
-	if cacheDenom > 0 && ins.CacheReadTokens > 0 {
-		ratio := float64(ins.CacheReadTokens) / float64(cacheDenom)
+	if a.cacheDenom > 0 && a.ins.CacheReadTokens > 0 {
+		ratio := float64(a.ins.CacheReadTokens) / float64(a.cacheDenom)
 		if ratio > 1 {
 			ratio = 1
 		}
-		ins.CacheHitRatio = &ratio
+		a.ins.CacheHitRatio = &ratio
 	}
 
-	if len(ins.Threads) > 1 {
-		slices.SortFunc(ins.Threads, func(a, b ThreadSummary) int {
-			if a.Requests != b.Requests {
-				return cmp.Compare(b.Requests, a.Requests)
+	if len(a.ins.Threads) > 1 {
+		slices.SortFunc(a.ins.Threads, func(x, y ThreadSummary) int {
+			if x.Requests != y.Requests {
+				return cmp.Compare(y.Requests, x.Requests)
 			}
-			return cmp.Compare(b.LastSeenAt, a.LastSeenAt)
+			return cmp.Compare(y.LastSeenAt, x.LastSeenAt)
 		})
 	}
-	if len(ins.Threads) > 25 {
-		ins.Threads = ins.Threads[:25]
+	if len(a.ins.Threads) > 25 {
+		a.ins.Threads = a.ins.Threads[:25]
 	}
 
-	return ins
+	return a.ins
 }
 
 // ExtractUsageFromJSON inspects only numeric usage counters in an OpenAI,

@@ -365,3 +365,51 @@ func TestInsightsRepeatedThreadLabelsAcrossClients(t *testing.T) {
 		delete(want, key)
 	}
 }
+
+func TestAppendTrafficJSONParity(t *testing.T) {
+	store := NewStore("")
+	for i := 0; i < MaxTrafficRecords+25; i++ {
+		inTok, outTok := int64(100+i), int64(50+i)
+		store.RecordRequest(RequestRecord{
+			StartedAt:    "2030-04-01T12:00:00Z",
+			CompletedAt:  "2030-04-01T12:00:01Z",
+			LatencyMs:    int64(20 + i%100),
+			Client:       []string{"editor", "ci"}[i%2],
+			ThreadKey:    []string{"th_a", "th_b", ""}[i%3],
+			Method:       "POST",
+			Route:        "/v1/responses",
+			Transport:    "http",
+			Upstream:     "pool",
+			Model:        "gpt-6.2-sol",
+			Status:       []string{"success", "failed", "refused"}[i%3],
+			HTTPStatus:   200,
+			Reason:       "none",
+			Attempts:     1,
+			InputTokens:  &inTok,
+			OutputTokens: &outTok,
+			RouteAttempts: []RouteAttempt{{
+				Upstream:   "pool",
+				Status:     "success",
+				Transport:  "http",
+				Reason:     "none",
+				HTTPStatus: 200,
+				LatencyMs:  int64(20 + i%100),
+			}},
+		})
+	}
+
+	gotJSON, gotIns, gen := store.AppendTrafficJSON(nil)
+	if gen != uint64(MaxTrafficRecords+25) {
+		t.Fatalf("generation = %d, want %d", gen, MaxTrafficRecords+25)
+	}
+	records := store.Records()
+	wantJSON := AppendRequestRecordsJSON(nil, records)
+	if string(gotJSON) != string(wantJSON) {
+		t.Fatal("AppendTrafficJSON records mismatch")
+	}
+	wantInsJSON, _ := json.Marshal(ComputeInsights(records))
+	gotInsJSON, _ := json.Marshal(gotIns)
+	if string(gotInsJSON) != string(wantInsJSON) {
+		t.Fatalf("insights mismatch:\ngot:  %s\nwant: %s", gotInsJSON, wantInsJSON)
+	}
+}
