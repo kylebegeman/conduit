@@ -157,7 +157,10 @@ func replacePrivateFile(path string, original os.FileInfo, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if st, err := os.Lstat(path); err != nil || !os.SameFile(st, original) || st.Mode() != original.Mode() || !statefile.Private(st) {
+	// Rotation already requires a private key. Init --force can also repair
+	// a readable config. In either case reject a change since validation.
+	if st, err := os.Lstat(path); err != nil || !os.SameFile(st, original) ||
+		st.Mode() != original.Mode() || statefile.Private(st) != statefile.Private(original) {
 		return errors.New("file changed during replacement")
 	}
 	return os.Rename(tmp.Name(), path)
