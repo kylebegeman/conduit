@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -413,5 +414,143 @@ func TestGoogleUsageRetryAfterStartsAtReceipt(t *testing.T) {
 				t.Fatal("missed retry at deadline")
 			}
 		})
+	}
+}
+
+func TestRunPassSerializesPerProvider(t *testing.T) {
+	now := quotaNow
+	creds := strings.Join([]string{
+		`{"name":"ag-1.json","provider":"antigravity","auth_index":"ag-1"}`,
+		`{"name":"codex-1.json","provider":"codex","auth_index":"cx-1"}`,
+		`{"name":"ag-2.json","provider":"antigravity","auth_index":"ag-2"}`,
+		`{"name":"codex-2.json","provider":"codex","auth_index":"cx-2"}`,
+		`{"name":"ag-3.json","provider":"antigravity","auth_index":"ag-3"}`,
+	}, ",")
+
+	var mu sync.Mutex
+	inFlightByProv := map[string]int{}
+	maxByProv := map[string]int{}
+	totalInFlight, maxTotal := 0, 0
+	var provEntered sync.WaitGroup
+	provEntered.Add(2)
+	var agOnce, cxOnce sync.Once
+	barrierReady := make(chan struct{})
+	go func() {
+		provEntered.Wait()
+		close(barrierReady)
+	}()
+
+	newMultiCtrl := func(credList string, onCall func(quotaRequest) string) *Controller {
+		tr := quotaTransport(func(r *http.Request) string {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /v8/management/credentials":
+				return `{"files":[` + credList + `]}`
+			case "GET /v8/management/credentials/models":
+				return `{"models":[{"id":"gpt-test"},{"id":"gemini-flash"}]}`
+			case "POST /v8/management/requests/api-call":
+				var req quotaRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					return `{"status_code":500}`
+				}
+				return onCall(req)
+			default:
+				return `{}`
+			}
+		})
+		mgmt := NewManagementClient("http://engine.invalid", "fixture", &http.Client{Transport: tr})
+		c := NewController(mgmt, DefaultPolicySettings(), "", false, nil, func() time.Time { return now })
+		c.EnableEmbeddedDispatch()
+		return c
+	}
+
+	ctrl := newMultiCtrl(creds, func(req quotaRequest) string {
+		prov := "codex"
+		if strings.HasPrefix(req.AuthIndex, "ag-") {
+			prov = "antigravity"
+		}
+		mu.Lock()
+		inFlightByProv[prov]++
+		if inFlightByProv[prov] > maxByProv[prov] {
+			maxByProv[prov] = inFlightByProv[prov]
+		}
+		totalInFlight++
+		if totalInFlight > maxTotal {
+			maxTotal = totalInFlight
+		}
+		mu.Unlock()
+
+		if prov == "antigravity" {
+			agOnce.Do(func() { provEntered.Done() })
+		} else {
+			cxOnce.Do(func() { provEntered.Done() })
+		}
+		select {
+		case <-barrierReady:
+		case <-time.After(2 * time.Second):
+		}
+		time.Sleep(5 * time.Millisecond)
+
+		mu.Lock()
+		inFlightByProv[prov]--
+		totalInFlight--
+		mu.Unlock()
+
+		if req.AuthIndex == "ag-2" {
+			return `{"status_code":429,"header":{"retry-after":["600"]}}`
+		}
+		if prov == "antigravity" {
+			return `{"status_code":200,"body":{"models":{"gemini-flash":{"quotaInfo":{"remainingFraction":0.7,"resetTime":"2030-04-06T12:00:00Z"}}}}}`
+		}
+		return `{"status_code":200,"body":{"rate_limit":{"allowed":true,"primary_window":{"used_percent":20,"reset_at":1901534400,"limit_window_seconds":18000}}}}`
+	})
+
+	if err := ctrl.RunPass(t.Context(), true); err != nil {
+		t.Fatalf("RunPass: %v", err)
+	}
+	if maxByProv["antigravity"] != 1 || maxByProv["codex"] != 1 {
+		t.Fatalf("expected strict per-provider serialization, got max in-flight %v", maxByProv)
+	}
+	if maxTotal < 2 {
+		t.Fatalf("expected distinct providers to fetch concurrently, got maxTotal=%d", maxTotal)
+	}
+	snap := ctrl.Snapshot()
+	if len(snap.Accounts) != 5 {
+		t.Fatalf("got %d accounts, want 5", len(snap.Accounts))
+	}
+	var ag2 *AccountStatus
+	for i := range snap.Accounts {
+		if snap.Accounts[i].Name == "ag-2.json" {
+			ag2 = &snap.Accounts[i]
+		}
+	}
+	if ag2 == nil || !ag2.RateLimited || ag2.PausedUntil == nil {
+		t.Fatalf("expected ag-2 429 backoff, got %+v", ag2)
+	}
+
+	// Verify mid-pass membership changes abort remaining fetches without overwriting snapshot.
+	midCreds := strings.Join([]string{
+		`{"name":"ag-1.json","provider":"antigravity","auth_index":"ag-1"}`,
+		`{"name":"ag-2.json","provider":"antigravity","auth_index":"ag-2"}`,
+		`{"name":"codex-1.json","provider":"codex","auth_index":"cx-1"}`,
+	}, ",")
+	var calls int
+	var callMu sync.Mutex
+	var midCtrl *Controller
+	midCtrl = newMultiCtrl(midCreds, func(req quotaRequest) string {
+		callMu.Lock()
+		calls++
+		if calls == 1 {
+			midCtrl.mu.Lock()
+			midCtrl.membershipRev++
+			midCtrl.mu.Unlock()
+		}
+		callMu.Unlock()
+		return `{"status_code":200,"body":{"rate_limit":{"allowed":true,"primary_window":{"used_percent":10,"reset_at":1901534400,"limit_window_seconds":18000}}}}`
+	})
+	if err := midCtrl.RunPass(t.Context(), true); err != nil {
+		t.Fatalf("membership-aborted RunPass returned error: %v", err)
+	}
+	if len(midCtrl.Snapshot().Accounts) != 0 {
+		t.Fatalf("expected aborted pass to leave snapshot untouched, got %d accounts", len(midCtrl.Snapshot().Accounts))
 	}
 }

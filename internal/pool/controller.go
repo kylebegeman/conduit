@@ -351,94 +351,96 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		return err
 	}
 
-	inputs := make([]AccountInput, 0, len(creds))
-	metaByName := make(map[string]Credential, len(creds))
-	resetCredits := make(map[string]*ResetCreditsInfo, len(creds))
-	reusedFlags := make(map[string]bool, len(creds))
-	staleFlags := make(map[string]bool, len(creds))
-	rateLimFlags := make(map[string]bool, len(creds))
-
+	activeCreds := make([]Credential, 0, len(creds))
 	for _, cred := range creds {
-		if cred.Disabled {
-			continue
+		if !cred.Disabled {
+			activeCreds = append(activeCreds, cred)
 		}
-		metaByName[cred.Name] = cred
+	}
 
-		models, mErr := c.mgmt.Models(ctx, cred.Name)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		c.mu.Lock()
-		if c.membershipRev != membershipRev {
-			c.mu.Unlock()
-			return nil // The membership change has already queued a fresh pass.
-		}
+	type passFetchPlan struct {
+		scope             quotaScope
+		scopeChanged      bool
+		paused            bool
+		canReuse          bool
+		needUsage         bool
+		previousCredits   *ResetCreditsInfo
+		previousPolicy    *AppliedPolicy
+		lastUsage         *Usage
+		lastUsageAt       *time.Time
+		prevLoginRejected bool
+		prevRateLimited   bool
+		prevErr           string
+	}
+	type passFetchResult struct {
+		models       []string
+		modelsErr    error
+		usage        *Usage
+		usageErr     error
+		receiptAt    time.Time
+		resetCredits *ResetCreditsInfo
+	}
+
+	plans := make([]passFetchPlan, len(activeCreds))
+	c.mu.Lock()
+	if c.membershipRev != membershipRev {
+		c.mu.Unlock()
+		return nil // The membership change has already queued a fresh pass.
+	}
+	for i, cred := range activeCreds {
 		rt := c.ensureRuntimeLocked(cred.Name)
 		scope := cred.quotaScope()
-		if rt.scope != scope {
+		scopeChanged := rt.scope != scope
+		lastUsage, lastUsageAt, previousCredits := rt.LastUsage, rt.LastUsageAt, rt.ResetCredits
+		if scopeChanged {
 			// A saved reading cannot prove the current workspace or project.
-			rt.LastUsage, rt.LastUsageAt, rt.ResetCredits = nil, nil, nil
-			rt.scope = scope
+			lastUsage, lastUsageAt, previousCredits = nil, nil, nil
 		}
-		if embedded {
-			// Embedded exclusions are enforced in the scheduler. Only the
-			// current catalog can grant a model after a plan change.
-			rt.KnownModels = append([]string(nil), models...)
-		} else if mErr == nil && len(models) > 0 {
-			rt.KnownModels = mergeModelLists(rt.KnownModels, models)
-		}
-		effectiveModels := append([]string(nil), rt.KnownModels...)
 		paused := rt.PausedUntil != nil && rt.PausedUntil.After(now)
 		canReuse := !bypassReuse && !paused && !rt.LoginRejected && rt.LastError == "" &&
-			freshReading(rt.LastUsageAt, now) && now.Sub(*rt.LastUsageAt) < ReuseSampleMaxAge && !expiredUsage(rt.LastUsage, now.UnixMilli())
-		previousCredits := rt.ResetCredits
-		previousPolicy := rt.Applied
-		lastUsage := rt.LastUsage
-		lastUsageAt := rt.LastUsageAt
-		prevLoginRejected := rt.LoginRejected
-		prevRateLimited := rt.RateLimited
-		prevErr := rt.LastError
+			freshReading(lastUsageAt, now) && now.Sub(*lastUsageAt) < ReuseSampleMaxAge && !expiredUsage(lastUsage, now.UnixMilli())
+		plans[i] = passFetchPlan{
+			scope:             scope,
+			scopeChanged:      scopeChanged,
+			paused:            paused,
+			canReuse:          canReuse,
+			needUsage:         !canReuse && !paused,
+			previousCredits:   previousCredits,
+			previousPolicy:    rt.Applied,
+			lastUsage:         lastUsage,
+			lastUsageAt:       lastUsageAt,
+			prevLoginRejected: rt.LoginRejected,
+			prevRateLimited:   rt.RateLimited,
+			prevErr:           rt.LastError,
+		}
+	}
+	c.mu.Unlock()
+
+	results := make([]passFetchResult, len(activeCreds))
+	fetchOne := func(i int) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		c.mu.Lock()
+		sameMembership := c.membershipRev == membershipRev
 		c.mu.Unlock()
-
-		var usage *Usage
-		var usageAt *time.Time
-		var errText string
-		var loginRejected bool
-
-		switch {
-		case canReuse:
-			usage = lastUsage
-			usageAt = lastUsageAt
-			reusedFlags[cred.Name] = true
-			resetCredits[cred.Name] = previousCredits
-		case paused:
-			if prevLoginRejected {
-				loginRejected = true
-				errText = prevErr
-				if errText == "" {
-					errText = "login rejected; re-login required"
-				}
-			} else if lastUsage != nil && freshReading(lastUsageAt, now) {
-				usage = lastUsage
-				usageAt = lastUsageAt
-				reusedFlags[cred.Name] = true
-				rateLimFlags[cred.Name] = prevRateLimited
-				errText = prevErr
-			} else {
-				staleFlags[cred.Name] = true
-				rateLimFlags[cred.Name] = prevRateLimited
-				errText = prevErr
-				if errText == "" {
-					errText = "collection paused by provider backoff"
-				}
-			}
-		default:
+		if !sameMembership {
+			return false
+		}
+		cred := activeCreds[i]
+		models, mErr := c.mgmt.Models(ctx, cred.Name)
+		if ctx.Err() != nil {
+			return false
+		}
+		res := passFetchResult{models: models, modelsErr: mErr}
+		if plans[i].needUsage {
 			u, uErr := c.mgmt.Usage(ctx, cred)
 			// A local shutdown is not a provider failure. Do not persist a
 			// synthetic retry pause for this account or any remaining ones.
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return false
 			}
+			res.receiptAt = c.nowFn()
 			if uErr == nil && u == nil {
 				uErr = errors.New("empty usage response")
 			}
@@ -446,17 +448,118 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				uErr = errors.New("usage window has already reset")
 			}
 			if uErr == nil && cred.Provider == ProviderCodex {
-				if lastUsage == nil || lastUsage.BankedResets != u.BankedResets {
-					previousCredits = nil
+				prevCredits := plans[i].previousCredits
+				if plans[i].lastUsage == nil || plans[i].lastUsage.BankedResets != u.BankedResets {
+					prevCredits = nil
 				}
-				resetCredits[cred.Name] = c.mgmt.collectResetCredits(ctx, cred, now, u.BankedResets, previousCredits)
+				res.resetCredits = c.mgmt.collectResetCredits(ctx, cred, now, u.BankedResets, prevCredits)
 			}
-			c.mu.Lock()
-			if c.membershipRev != membershipRev {
-				c.mu.Unlock()
-				return nil
+			res.usage, res.usageErr = u, uErr
+		}
+		results[i] = res
+		return true
+	}
+	// Group credentials by provider so usage/reset calls to any single upstream
+	// provider stay strictly serialized while independent providers run together.
+	var providerOrder []Provider
+	byProvider := make(map[Provider][]int, 4)
+	for i, cred := range activeCreds {
+		if _, ok := byProvider[cred.Provider]; !ok {
+			providerOrder = append(providerOrder, cred.Provider)
+		}
+		byProvider[cred.Provider] = append(byProvider[cred.Provider], i)
+	}
+	if len(providerOrder) == 1 {
+		for _, idx := range byProvider[providerOrder[0]] {
+			if !fetchOne(idx) {
+				break
 			}
-			rt := c.ensureRuntimeLocked(cred.Name)
+		}
+	} else if len(providerOrder) > 1 {
+		var wg sync.WaitGroup
+		wg.Add(len(providerOrder))
+		for _, prov := range providerOrder {
+			indices := byProvider[prov]
+			go func(idxs []int) {
+				defer wg.Done()
+				for _, idx := range idxs {
+					if !fetchOne(idx) {
+						return
+					}
+				}
+			}(indices)
+		}
+		wg.Wait()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	inputs := make([]AccountInput, 0, len(activeCreds))
+	metaByName := make(map[string]Credential, len(activeCreds))
+	resetCredits := make(map[string]*ResetCreditsInfo, len(activeCreds))
+	reusedFlags := make(map[string]bool, len(activeCreds))
+	staleFlags := make(map[string]bool, len(activeCreds))
+	rateLimFlags := make(map[string]bool, len(activeCreds))
+
+	c.mu.Lock()
+	if c.membershipRev != membershipRev {
+		c.mu.Unlock()
+		return nil // The membership change has already queued a fresh pass.
+	}
+	for i, cred := range activeCreds {
+		metaByName[cred.Name] = cred
+		plan := &plans[i]
+		res := &results[i]
+		rt := c.ensureRuntimeLocked(cred.Name)
+		if plan.scopeChanged {
+			// A saved reading cannot prove the current workspace or project.
+			rt.LastUsage, rt.LastUsageAt, rt.ResetCredits = nil, nil, nil
+			rt.scope = plan.scope
+		}
+		if embedded {
+			// Embedded exclusions are enforced in the scheduler. Only the
+			// current catalog can grant a model after a plan change.
+			rt.KnownModels = append([]string(nil), res.models...)
+		} else if res.modelsErr == nil && len(res.models) > 0 {
+			rt.KnownModels = mergeModelLists(rt.KnownModels, res.models)
+		}
+		effectiveModels := append([]string(nil), rt.KnownModels...)
+
+		var usage *Usage
+		var usageAt *time.Time
+		var errText string
+		var loginRejected bool
+
+		switch {
+		case plan.canReuse:
+			usage = plan.lastUsage
+			usageAt = plan.lastUsageAt
+			reusedFlags[cred.Name] = true
+			resetCredits[cred.Name] = plan.previousCredits
+		case plan.paused:
+			if plan.prevLoginRejected {
+				loginRejected = true
+				errText = plan.prevErr
+				if errText == "" {
+					errText = "login rejected; re-login required"
+				}
+			} else if plan.lastUsage != nil && freshReading(plan.lastUsageAt, now) {
+				usage = plan.lastUsage
+				usageAt = plan.lastUsageAt
+				reusedFlags[cred.Name] = true
+				rateLimFlags[cred.Name] = plan.prevRateLimited
+				errText = plan.prevErr
+			} else {
+				staleFlags[cred.Name] = true
+				rateLimFlags[cred.Name] = plan.prevRateLimited
+				errText = plan.prevErr
+				if errText == "" {
+					errText = "collection paused by provider backoff"
+				}
+			}
+		default:
+			u, uErr := res.usage, res.usageErr
 			if uErr == nil && u != nil {
 				t := now
 				if embedded {
@@ -473,7 +576,8 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				rt.PausedUntil = nil
 				usage = u
 				usageAt = &t
-				rt.ResetCredits = resetCredits[cred.Name]
+				resetCredits[cred.Name] = res.resetCredits
+				rt.ResetCredits = res.resetCredits
 				if _, replaced := c.invalidated[cred.Name]; !replaced {
 					c.appendHistoryLocked(cred.Name, cred.Provider, u, now)
 				}
@@ -509,7 +613,11 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				}
 				// A pass may have spent minutes collecting earlier accounts.
 				// Start the backoff when this response actually arrived.
-				until := c.nowFn().Add(pause)
+				receipt := res.receiptAt
+				if receipt.IsZero() {
+					receipt = c.nowFn()
+				}
+				until := receipt.Add(pause)
 				rt.PausedUntil = &until
 				errText = uErr.Error()
 				rt.LastError = errText
@@ -522,18 +630,17 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 					staleFlags[cred.Name] = true
 				}
 			}
-			c.mu.Unlock()
 		}
 
 		mErrStr := ""
-		if mErr != nil {
-			mErrStr = mErr.Error()
-		} else if len(models) == 0 && len(effectiveModels) > 0 {
+		if res.modelsErr != nil {
+			mErrStr = res.modelsErr.Error()
+		} else if len(res.models) == 0 && len(effectiveModels) > 0 {
 			// CLIProxyAPI hides the entire catalog when we block "*" for a
 			// pause or restore. Use the known IDs to compute the next policy
 			// from fresh quota evidence, then confirm the unblocked catalog
 			// below. An unexpected empty list or failed read stays unknown.
-			hidden := !embedded && previousPolicy != nil && slices.Contains(previousPolicy.ExcludedModels, "*")
+			hidden := !embedded && plan.previousPolicy != nil && slices.Contains(plan.previousPolicy.ExcludedModels, "*")
 			if !hidden || usage == nil || !freshReading(usageAt, now) {
 				mErrStr = "current model catalog is empty"
 			}
@@ -544,13 +651,14 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			Email:         cred.Email,
 			Models:        effectiveModels,
 			ModelsError:   mErrStr,
-			Applied:       previousPolicy,
+			Applied:       plan.previousPolicy,
 			Usage:         usage,
 			UsageAt:       usageAt,
 			Error:         errText,
 			LoginRejected: loginRejected,
 		})
 	}
+	c.mu.Unlock()
 
 	decisionAt := c.nowFn()
 	rules := c.liveOverrides(decisionAt)
