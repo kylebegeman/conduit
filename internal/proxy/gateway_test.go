@@ -706,3 +706,60 @@ func TestGeminiPolicyAndStreamSettlement(t *testing.T) {
 		t.Fatal("accepted duplicate credentials")
 	}
 }
+
+func TestEveryInferenceRouteChecksCredentialsBeforeDispatch(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("denied request reached upstream")
+		w.WriteHeader(500)
+	}))
+	defer up.Close()
+	fc := config.FromSimpleConfig(config.Config{ListenAddr: "127.0.0.1:0", UpstreamURL: up.URL, ClientAPIKey: "fixture"})
+	rtr, err := router.New(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := policy.NewManager(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, restricted := range []bool{false, true} {
+		srv, err := NewGateway(GatewayOptions{Config: fc, Router: rtr, Policies: mgr, RequireAuth: !restricted, Restricted: restricted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, route := range []string{
+			"GET /v1/models", "GET /v1/responses", "POST /v1/responses", "POST /v1/chat/completions",
+			"POST /v1/messages", "POST /v1/messages/count_tokens", "POST /v1beta/models/gemini-test:generateContent",
+			"POST /v1beta/models/gemini-test:streamGenerateContent", "POST /v1beta/models/gemini-test:countTokens",
+		} {
+			method, path, _ := strings.Cut(route, " ")
+			alt := "X-Api-Key"
+			if strings.HasPrefix(path, "/v1beta/") {
+				alt = "X-Goog-Api-Key"
+			}
+			for _, headers := range []http.Header{
+				{}, {"Authorization": {"Bearer unknown"}},
+				{"Authorization": {"Bearer fixture", "Bearer unknown"}},
+				{alt: {"fixture", "unknown"}},
+				{"Authorization": {"Bearer fixture"}, alt: {"unknown"}},
+			} {
+				req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+				req.Header = headers
+				w := httptest.NewRecorder()
+				srv.ServeHTTP(w, req)
+				if w.Code != http.StatusUnauthorized {
+					t.Errorf("%s restricted=%v: got %d", route, restricted, w.Code)
+				}
+			}
+		}
+		for _, path := range []string{"/api/dashboard", "/api/v1/usage", "/v8/management/credentials"} {
+			req := httptest.NewRequest("GET", path, nil)
+			req.Header.Set("Authorization", "Bearer fixture")
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, req)
+			if w.Code != http.StatusNotFound {
+				t.Errorf("management route %s on inference listener", path)
+			}
+		}
+	}
+}

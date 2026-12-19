@@ -200,34 +200,23 @@ func TestCloudflareAccessVerifyAndStripHeaders(t *testing.T) {
 		}
 	}
 
-	// 3. Wrong subject -> 401
-	wrongSub := signTestJWT(t, priv, "k1", map[string]any{
-		"iss": jwks.URL,
-		"aud": []string{"aud-conduit-123"},
-		"sub": "other-user",
-		"exp": now.Add(time.Hour).Unix(),
-	})
-	req = httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Set("Cf-Access-Jwt-Assertion", wrongSub)
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != 401 {
-		t.Fatalf("wrong subject = %d, want 401", rec.Code)
-	}
-
-	// 4. Expired token -> 401
-	expired := signTestJWT(t, priv, "k1", map[string]any{
-		"iss": jwks.URL,
-		"aud": []string{"aud-conduit-123"},
-		"sub": "user-owner-sub",
-		"exp": now.Add(-time.Second).Unix(),
-	})
-	req = httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Set("Cf-Access-Jwt-Assertion", expired)
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != 401 {
-		t.Fatalf("expired token = %d, want 401", rec.Code)
+	// A valid signature alone does not establish the caller's identity.
+	for field, value := range map[string]any{
+		"iss": "https://different.example", "aud": []string{"other-audience"},
+		"sub": "other-user", "common_name": "service",
+		"exp": now.Unix(), "nbf": now.Add(time.Minute).Unix(), "iat": now.Add(time.Minute).Unix(),
+	} {
+		claims := map[string]any{
+			"iss": jwks.URL, "aud": "aud-conduit-123", "sub": "user-owner-sub", "exp": now.Add(time.Hour).Unix(),
+		}
+		claims[field] = value
+		req := httptest.NewRequest(http.MethodGet, "/api/dashboard", nil)
+		req.Header.Set("Cf-Access-Jwt-Assertion", signTestJWT(t, priv, "k1", claims))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("invalid %s claim: got %d", field, rec.Code)
+		}
 	}
 }
 

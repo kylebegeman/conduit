@@ -21,11 +21,17 @@ func TestAccessCoversDashboardAndAPIs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/", "/api/dashboard", "/status", "/ui/overrides/theme.css"} {
+	for _, path := range []string{
+		"/", "/status", "/ui/overrides/theme.css", "/ui/overrides/custom.css", "/assets/app.js",
+		"/api/v1/health", "/api/v1/availability", "/api/v1/usage", "/api/v1/readiness",
+		"/api/v1/service-tier", "/api/v1/watches", "/api/v1/overrides", "/api/dashboard",
+		"/api/alerts", "/api/traffic", "/api/limits/history", "/api/snapshot", "/api/providers",
+		"/api/accounts/archived", "/api/clients", "/api/ui/config",
+	} {
 		for _, tc := range []struct {
 			method, password string
 			code             int
-		}{{"GET", "", 401}, {"GET", "wrong", 401}, {"GET", pw, 200}, {"POST", pw, 403}, {"DELETE", pw, 403}} {
+		}{{"GET", "", 401}, {"GET", "wrong", 401}, {"GET", pw, 200}, {"HEAD", pw, 200}, {"HEAD", "", 401}, {"POST", pw, 403}, {"DELETE", pw, 403}} {
 			r := httptest.NewRequest(tc.method, path, nil)
 			if tc.password != "" {
 				r.SetBasicAuth("conduit", tc.password)
