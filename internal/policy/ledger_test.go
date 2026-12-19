@@ -162,7 +162,7 @@ func TestLedgerFailedCheckpointPreservesJournalAndBlocksRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(m.ledgerTmpPath, 0o700); err != nil {
+	if err := os.Mkdir(m.ledgerPath, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	m.Flush()
@@ -176,7 +176,7 @@ func TestLedgerFailedCheckpointPreservesJournalAndBlocksRecovery(t *testing.T) {
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("failed recovery damaged journal: %v", err)
 	}
-	if err := os.Remove(m.ledgerTmpPath); err != nil {
+	if err := os.Remove(m.ledgerPath); err != nil {
 		t.Fatal(err)
 	}
 	m, _ = openBudget(t, fc, &now)
@@ -200,4 +200,21 @@ func TestLedgerOverageCheckpointAfterInterruptedJournal(t *testing.T) {
 	if _, err := m.Admit(client, 1); err == nil || err.Reason != "tokens" {
 		t.Fatalf("overage not enforced: %v", err)
 	}
+}
+
+func TestLedgerCheckpointUsesFreshPrivateFile(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	fc := budgetConfig(t, 3, 40)
+	m, client := openBudget(t, fc, &now)
+	stale := m.ledgerPath + ".tmp"
+	if err := os.WriteFile(stale, []byte("unrelated"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mustAdmit(t, m, client, 10).Settle(nil, false)
+	m.Flush()
+	if raw, err := os.ReadFile(stale); err != nil || string(raw) != "unrelated" {
+		t.Error("checkpoint reused a pre-existing temporary file")
+	}
+	m, _ = openBudget(t, fc, &now)
+	checkCounter(t, m, ClientCounter{Requests: 1, Tokens: 10})
 }

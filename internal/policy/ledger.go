@@ -250,18 +250,18 @@ func (m *Manager) writeLedger(entry persistedLedger, checkpoint, create bool) er
 
 	// Persist the replacement and its directory entry before retiring the
 	// journal. A crash between these steps is resolved by the sequence number.
-	f, err := os.OpenFile(m.ledgerTmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	dir := filepath.Dir(m.ledgerPath)
+	f, err := os.CreateTemp(dir, ".ledger-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(m.ledgerTmpPath)
+	defer os.Remove(f.Name())
 	if err := writeSyncClose(f, data); err != nil {
 		return err
 	}
-	if err := os.Rename(m.ledgerTmpPath, m.ledgerPath); err != nil {
+	if err := os.Rename(f.Name(), m.ledgerPath); err != nil {
 		return err
 	}
-	dir := filepath.Dir(m.ledgerPath)
 	if err := syncDirectory(dir); err != nil {
 		return err
 	}

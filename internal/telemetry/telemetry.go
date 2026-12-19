@@ -205,10 +205,8 @@ type Store struct {
 	tierCount    int
 
 	trafficPath    string
-	trafficTmp     string
 	trafficJournal string
 	activityPath   string
-	activityTmp    string
 	seq            atomic.Uint64
 
 	trafficGen       uint64
@@ -243,10 +241,8 @@ func NewStore(stateDir string) *Store {
 		dir := filepath.Join(stateDir, "state")
 		if err := os.MkdirAll(dir, 0o700); err == nil {
 			s.trafficPath = filepath.Join(dir, "traffic.json")
-			s.trafficTmp = s.trafficPath + ".tmp"
 			s.trafficJournal = filepath.Join(dir, "traffic.journal")
 			s.activityPath = filepath.Join(dir, "activity.json")
-			s.activityTmp = s.activityPath + ".tmp"
 			s.loadLocked()
 		}
 	}
@@ -822,12 +818,11 @@ func (s *Store) Flush() {
 		s.trafficScratch[i] = s.recordJSON[idx]
 	}
 	path := s.trafficPath
-	tmpPath := s.trafficTmp
 	journalPath := s.trafficJournal
 	s.mu.Unlock()
 
 	s.trafficWriteBuf = assembleJSONArray(s.trafficWriteBuf[:0], s.trafficScratch)
-	if err := writeAtomicFast(path, tmpPath, s.trafficWriteBuf); err == nil {
+	if err := writeAtomicFast(path, s.trafficWriteBuf); err == nil {
 		_ = os.Remove(journalPath)
 	}
 
@@ -878,13 +873,12 @@ func (s *Store) flushTraffic(targetGen uint64) {
 			}
 		}
 		path := s.trafficPath
-		tmpPath := s.trafficTmp
 		journalPath := s.trafficJournal
 		s.mu.Unlock()
 
 		if compact {
 			s.trafficWriteBuf = assembleJSONArray(s.trafficWriteBuf[:0], s.trafficScratch)
-			if err := writeAtomicFast(path, tmpPath, s.trafficWriteBuf); err == nil {
+			if err := writeAtomicFast(path, s.trafficWriteBuf); err == nil {
 				_ = os.Remove(journalPath)
 			}
 		} else if len(batch) > 0 {
@@ -975,11 +969,10 @@ func (s *Store) flushActivity(targetGen uint64) {
 			s.activityScratch[i] = s.activityJSON[idx]
 		}
 		path := s.activityPath
-		tmpPath := s.activityTmp
 		s.mu.Unlock()
 
 		s.activityWriteBuf = assembleJSONArray(s.activityWriteBuf[:0], s.activityScratch)
-		_ = writeAtomicFast(path, tmpPath, s.activityWriteBuf)
+		_ = writeAtomicFast(path, s.activityWriteBuf)
 
 		s.mu.Lock()
 		if writeGen > s.activityPersisted {
@@ -1016,33 +1009,27 @@ func assembleJSONArray(dst []byte, items [][]byte) []byte {
 	return dst
 }
 
-func writeAtomicFast(target, tmpPath string, data []byte) error {
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		if os.IsNotExist(err) {
-			if mkErr := os.MkdirAll(filepath.Dir(target), 0o700); mkErr != nil {
-				return mkErr
-			}
-			f, err = os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-		}
-		if err != nil {
+func writeAtomicFast(target string, data []byte) error {
+	dir := filepath.Dir(target)
+	f, err := os.CreateTemp(dir, ".telemetry-*")
+	if os.IsNotExist(err) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
+		f, err = os.CreateTemp(dir, ".telemetry-*")
 	}
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		_ = os.Remove(tmpPath)
 		return err
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
 		return err
 	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
+	return os.Rename(f.Name(), target)
 }
 
 // AppendRequestRecordsJSON appends records as a compact JSON array matching encoding/json.Marshal.

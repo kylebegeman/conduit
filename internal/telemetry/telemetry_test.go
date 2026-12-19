@@ -413,3 +413,23 @@ func TestAppendTrafficJSONParity(t *testing.T) {
 		t.Fatalf("insights mismatch:\ngot:  %s\nwant: %s", gotInsJSON, wantInsJSON)
 	}
 }
+
+func TestTelemetryUsesFreshPrivateFiles(t *testing.T) {
+	s := NewStore(t.TempDir())
+	for _, path := range []string{s.trafficPath, s.activityPath} {
+		if err := os.WriteFile(path+".tmp", []byte("unrelated"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.RecordRequest(RequestRecord{Client: "fixture", Status: "success"})
+	s.RecordActivity(ActivityEvent{Title: "fixture"})
+	s.Flush()
+	for _, path := range []string{s.trafficPath, s.activityPath} {
+		if raw, err := os.ReadFile(path + ".tmp"); err != nil || string(raw) != "unrelated" {
+			t.Errorf("%s reused a pre-existing temporary file", filepath.Base(path))
+		}
+		if raw, err := os.ReadFile(path); err != nil || !bytes.Contains(raw, []byte("fixture")) {
+			t.Errorf("missing %s", filepath.Base(path))
+		}
+	}
+}

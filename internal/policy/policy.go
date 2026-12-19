@@ -887,7 +887,6 @@ type Manager struct {
 	lastUpdatedSec      int64
 	lastUpdatedISO      string
 	ledgerPath          string
-	ledgerTmpPath       string
 	ledgerJournalPath   string
 	ledgerGen           uint64
 	ledgerPersisted     uint64
@@ -1007,7 +1006,6 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 			return nil, fmt.Errorf("sync accounting directory: %w", err)
 		}
 		m.ledgerPath = filepath.Join(stateSubdir, "ledger.json")
-		m.ledgerTmpPath = m.ledgerPath + ".tmp"
 		m.ledgerJournalPath = filepath.Join(stateSubdir, "ledger.journal")
 		m.policiesPath = filepath.Join(fc.StateDir, "clients.json")
 		if err := m.loadMutablePoliciesLocked(); err != nil {
