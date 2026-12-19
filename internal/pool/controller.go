@@ -326,6 +326,31 @@ func (c *Controller) RecheckAccount(name string) (status int, nextAllowed time.T
 	return 202, now.Add(recheckCooldown), nil
 }
 
+// recordUsageFailure records a provider refusal as soon as the request
+// finishes. A later membership change can cancel publication of the snapshot,
+// but the replacement pass must still respect an unchanged account's backoff.
+func (rt *accountRuntimeState) recordUsageFailure(err error, receipt time.Time) {
+	rt.FailureCount++
+	var rlErr *RateLimitedError
+	var lrErr *LoginRejectedError
+	rt.LoginRejected = errors.As(err, &lrErr)
+	rt.RateLimited = errors.As(err, &rlErr) && rlErr.Status == 429
+	rt.LastError = err.Error()
+	base := time.Minute
+	if rt.LoginRejected || rt.RateLimited {
+		base = 10 * time.Minute
+	}
+	if rt.LoginRejected {
+		rt.LastUsage, rt.LastUsageAt = nil, nil
+	}
+	pause := expBackoff(base, rt.FailureCount)
+	if rlErr != nil {
+		pause = max(pause, rlErr.RetryAfter)
+	}
+	until := receipt.Add(min(pause, maxBackoff))
+	rt.PausedUntil = &until
+}
+
 // RunPass executes one complete usage collection, burn-order ranking, and
 // CLIProxyAPI reconciliation pass.
 func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
@@ -377,7 +402,6 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 
 	type passFetchPlan struct {
 		scope             quotaScope
-		scopeChanged      bool
 		paused            bool
 		canReuse          bool
 		needUsage         bool
@@ -394,7 +418,6 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		modelsErr    error
 		usage        *Usage
 		usageErr     error
-		receiptAt    time.Time
 		resetCredits *ResetCreditsInfo
 	}
 
@@ -407,18 +430,17 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	for i, cred := range activeCreds {
 		rt := c.ensureRuntimeLocked(cred.Name)
 		scope := cred.quotaScope()
-		scopeChanged := rt.scope != scope
-		lastUsage, lastUsageAt, previousCredits := rt.LastUsage, rt.LastUsageAt, rt.ResetCredits
-		if scopeChanged {
+		if rt.scope != scope {
 			// A saved reading cannot prove the current workspace or project.
-			lastUsage, lastUsageAt, previousCredits = nil, nil, nil
+			rt.LastUsage, rt.LastUsageAt, rt.ResetCredits = nil, nil, nil
+			rt.scope = scope
 		}
+		lastUsage, lastUsageAt, previousCredits := rt.LastUsage, rt.LastUsageAt, rt.ResetCredits
 		paused := rt.PausedUntil != nil && rt.PausedUntil.After(now)
 		canReuse := !bypassReuse && !paused && !rt.LoginRejected && rt.LastError == "" &&
 			freshReading(lastUsageAt, now) && now.Sub(*lastUsageAt) < ReuseSampleMaxAge && !expiredUsage(lastUsage, now.UnixMilli())
 		plans[i] = passFetchPlan{
 			scope:             scope,
-			scopeChanged:      scopeChanged,
 			paused:            paused,
 			canReuse:          canReuse,
 			needUsage:         !canReuse && !paused,
@@ -434,19 +456,18 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	c.mu.Unlock()
 
 	results := make([]passFetchResult, len(activeCreds))
-	fetchOne := func(i int) bool {
-		if ctx.Err() != nil {
-			return false
-		}
+	current := func() bool {
 		c.mu.Lock()
-		sameMembership := c.membershipRev == membershipRev
-		c.mu.Unlock()
-		if !sameMembership {
+		defer c.mu.Unlock()
+		return ctx.Err() == nil && c.membershipRev == membershipRev
+	}
+	fetchOne := func(i int) bool {
+		if !current() {
 			return false
 		}
 		cred := activeCreds[i]
 		models, mErr := c.mgmt.Models(ctx, cred.Name)
-		if ctx.Err() != nil {
+		if !current() {
 			return false
 		}
 		res := passFetchResult{models: models, modelsErr: mErr}
@@ -457,14 +478,24 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			if ctx.Err() != nil {
 				return false
 			}
-			res.receiptAt = c.nowFn()
+			receipt := c.nowFn()
 			if uErr == nil && u == nil {
 				uErr = errors.New("empty usage response")
 			}
 			if uErr == nil && expiredUsage(u, now.UnixMilli()) {
 				uErr = errors.New("usage window has already reset")
 			}
-			if uErr == nil && cred.Provider == ProviderCodex {
+			if uErr != nil {
+				c.mu.Lock()
+				rt := c.runtime[cred.Name]
+				if _, changed := c.invalidated[cred.Name]; !changed && rt != nil && rt.scope == plans[i].scope {
+					rt.recordUsageFailure(uErr, receipt)
+				}
+				c.mu.Unlock()
+			} else if cred.Provider == ProviderCodex {
+				if !current() {
+					return false
+				}
 				prevCredits := plans[i].previousCredits
 				if plans[i].lastUsage == nil || plans[i].lastUsage.BankedResets != u.BankedResets {
 					prevCredits = nil
@@ -529,11 +560,6 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		plan := &plans[i]
 		res := &results[i]
 		rt := c.ensureRuntimeLocked(cred.Name)
-		if plan.scopeChanged {
-			// A saved reading cannot prove the current workspace or project.
-			rt.LastUsage, rt.LastUsageAt, rt.ResetCredits = nil, nil, nil
-			rt.scope = plan.scope
-		}
 		if embedded {
 			// Embedded exclusions are enforced in the scheduler. Only the
 			// current catalog can grant a model after a plan change.
@@ -599,45 +625,9 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 					c.appendHistoryLocked(cred.Name, cred.Provider, u, now)
 				}
 			} else {
-				rt.FailureCount++
-				var rlErr *RateLimitedError
-				var lrErr *LoginRejectedError
-				var pause time.Duration
-				switch {
-				case errors.As(uErr, &lrErr):
-					loginRejected = true
-					rt.LoginRejected = true
-					rt.RateLimited = false
-					rt.LastUsage = nil
-					rt.LastUsageAt = nil
-					pause = expBackoff(10*time.Minute, rt.FailureCount)
-				case errors.As(uErr, &rlErr):
-					rt.LoginRejected = false
-					rt.RateLimited = rlErr.Status == 429
-					rateLimFlags[cred.Name] = rt.RateLimited
-					base := time.Minute
-					if rt.RateLimited {
-						base = 10 * time.Minute
-					}
-					pause = max(rlErr.RetryAfter, expBackoff(base, rt.FailureCount))
-				default:
-					rt.LoginRejected = false
-					rt.RateLimited = false
-					pause = expBackoff(time.Minute, rt.FailureCount)
-				}
-				if pause > maxBackoff {
-					pause = maxBackoff
-				}
-				// A pass may have spent minutes collecting earlier accounts.
-				// Start the backoff when this response actually arrived.
-				receipt := res.receiptAt
-				if receipt.IsZero() {
-					receipt = c.nowFn()
-				}
-				until := receipt.Add(pause)
-				rt.PausedUntil = &until
+				loginRejected = rt.LoginRejected
+				rateLimFlags[cred.Name] = rt.RateLimited
 				errText = uErr.Error()
-				rt.LastError = errText
 				// Carry forward recent reading up to 30m for transient failures.
 				if !loginRejected && rt.LastUsage != nil && freshReading(rt.LastUsageAt, now) {
 					usage = rt.LastUsage

@@ -583,3 +583,88 @@ func TestNewManagementClientTransportDefaultsAndPreservation(t *testing.T) {
 		t.Fatalf("explicit transport MaxIdleConnsPerHost mutated: got %d, want 1", explicitTr.MaxIdleConnsPerHost)
 	}
 }
+
+func TestMembershipChangeDuringModelReadKeepsOtherBackoff(t *testing.T) {
+	// A finishes with a 429 before B is archived during its model lookup.
+	// The follow-up pass must honor A's retry time without publishing the
+	// interrupted pass or making another provider request for B.
+	now := quotaNow
+	var c *Controller
+	var calls []string
+	archived := false
+	tr := quotaTransport(func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/v8/management/credentials":
+			return fmt.Sprintf(`{"files":[{"name":"a.json","provider":"codex","auth_index":"a"},{"name":"b.json","provider":"codex","auth_index":"b","disabled":%t}]}`, archived)
+		case "/v8/management/credentials/models":
+			if r.URL.Query().Get("name") == "b.json" {
+				c.mu.Lock()
+				archived = true
+				c.membershipRev++
+				c.mu.Unlock()
+			}
+			return `{"models":[{"id":"gpt-test"}]}`
+		case "/v8/management/requests/api-call":
+			var req quotaRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatal(err)
+			}
+			calls = append(calls, req.AuthIndex)
+			return `{"status_code":429,"header":{"Retry-After":["901"]}}`
+		default:
+			t.Fatalf("unexpected fixture path %s", r.URL.Path)
+			return ""
+		}
+	})
+	mgmt := NewManagementClient("http://engine.invalid", "fixture", &http.Client{Transport: tr})
+	c = NewController(mgmt, DefaultPolicySettings(), "", false, nil, func() time.Time { return now })
+	c.EnableEmbeddedDispatch()
+	if err := c.RunPass(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if !archived || len(c.Snapshot().Accounts) != 0 {
+		t.Fatal("interrupted pass published stale membership")
+	}
+	if !slices.Equal(calls, []string{"a"}) {
+		t.Errorf("usage dispatched after membership change: %v", calls)
+	}
+	now = now.Add(15 * time.Minute)
+	if err := c.RunPass(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(calls, []string{"a"}) {
+		t.Errorf("received backoff lost before deadline: %v", calls)
+	}
+	now = now.Add(time.Second)
+	if err := c.RunPass(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(calls, []string{"a", "a"}) {
+		t.Errorf("unexpected calls after deadline: %v", calls)
+	}
+}
+
+func TestMembershipChangeDuringUsageSkipsResetRead(t *testing.T) {
+	now := quotaNow
+	credential := `{"name":"codex","provider":"codex","auth_index":"test-index"}`
+	usage := string(quotaFixture(t, "codex-usage"))
+	var c *Controller
+	calls := 0
+	c = quotaController(t, &now, &credential, []string{"gpt-test"}, func(req quotaRequest) string {
+		calls++
+		if req.URL != codexUsageURL {
+			t.Error("started a reset credit read after membership changed")
+			return `{"status_code":500}`
+		}
+		c.mu.Lock()
+		c.membershipRev++
+		c.mu.Unlock()
+		return `{"status_code":200,"body":` + usage + `}`
+	})
+	if err := c.RunPass(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || len(c.Snapshot().Accounts) != 0 {
+		t.Fatalf("unexpected work after membership changed: %d calls", calls)
+	}
+}
