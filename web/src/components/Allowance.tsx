@@ -1,4 +1,4 @@
-import { Suspense, lazy, type ComponentType, type ReactNode } from "react";
+import { Suspense, lazy, useDeferredValue, type ComponentType, type ReactNode } from "react";
 import { SegmentedControl, useMediaQuery } from "../iris/react";
 import { VIEWS } from "../prefs";
 import { useConduitData } from "../store";
@@ -58,21 +58,22 @@ const ICONS: Record<AllowanceView, ReactNode> = {
 export function Allowance() {
   const { pools, layout, saveLayout } = useConduitData();
   const narrow = useMediaQuery("(width < 560px)");
+  const shownView = useDeferredValue(layout.view);
   if (pools.length === 0) return null;
-  const View = COMPONENTS[layout.view] ?? DialsView;
+  const View = COMPONENTS[shownView] ?? DialsView;
   const mixed = pools.some((pool) => pool.cells.some((cell) => cell.plan && cell.plan.kind !== "weekly"));
   const primary = mixed ? "Plan allowance" : "Weekly";
   const showSession = pools.some((pool) => pool.cells.some((cell) => cell.session));
   const showWeek = pools.some((pool) => pool.cells.some((cell) => cell.weeklyTimeLeft !== null));
   const side = layout.showRemaining ? "left" : "used";
   return (
-    <section className="cd-allowance" aria-labelledby="cd-allowance-title" data-view={layout.view}>
+    <section className="cd-allowance" aria-labelledby="cd-allowance-title" data-view={shownView}>
       <header className="cd-allowance-head">
         <div>
           <h2 id="cd-allowance-title">Allowance {side}</h2>
           {/* Each view names only what it draws. */}
           <ul className="cd-legend" aria-label="What the colors mean">
-            {layout.view === "timeline" ? (
+            {shownView === "timeline" ? (
               <li data-series="span">{primary}, each bar ending at its reset</li>
             ) : (
               <>
@@ -80,7 +81,7 @@ export function Allowance() {
                 {showSession ? <li data-series="session">5-hour window</li> : null}
               </>
             )}
-            {layout.view === "dials" && showWeek ? <li data-series="pace">Time {side} in the week</li> : null}
+            {shownView === "dials" && showWeek ? <li data-series="pace">Time {side} in the week</li> : null}
           </ul>
         </div>
         <SegmentedControl

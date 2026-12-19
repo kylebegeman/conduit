@@ -84,18 +84,73 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "page overflows viewport");
   };
 
+  // Hold just one lazy script so each interaction happens while it is loading.
+  async function delayChunk(page, name, start, during) {
+    const pending = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await page.route("**/assets/" + name + "-*.js", async (route) => {
+      pending.resolve();
+      await release.promise;
+      await route.continue();
+    });
+    try {
+      await start();
+      await pending.promise;
+      await during();
+    } finally {
+      release.resolve();
+    }
+  }
+
+  await t.test("a second preference change keeps the pending allowance view", { timeout: 12_000 }, async () => {
+    const page = await open("scenario=swarm", false, true);
+    await page.getByRole("group", { name: "Allowance dials by account" }).waitFor();
+    await delayChunk(page, "TimelineView", () => button(page, "Timeline").click(), async () => {
+      await button(page, "Switch to dark theme").click();
+      await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+    });
+    await page.getByRole("group", { name: "When each plan allowance resets" }).waitFor();
+    await page.close();
+  });
+
+  await t.test("switching settings retires the old editor before the next section loads", { timeout: 12_000 }, async () => {
+    const page = await open("settings=routing");
+    const poll = page.getByRole("spinbutton", { name: "Seconds between usage checks" });
+    await poll.waitFor();
+    const clients = page.getByRole("tab", { name: "Clients" });
+    await delayChunk(page, "ClientsSettings", () => clients.click(), async () => {
+      await poll.waitFor({ state: "hidden" });
+      assert.equal(await clients.getAttribute("aria-selected"), "true");
+    });
+    await page.getByRole("spinbutton", { name: "Requests at once" }).waitFor();
+    await page.close();
+  });
+
   await t.test("Models shows a held external route without inventing an account", async () => {
-    const page = await open("tab=models", false);
+    const page = await open("tab=models&scenario=empty", false);
+    let cooling = true;
     await page.route("**/api/dashboard*", async (route) => {
       const data = await (await route.fetch()).json();
-      data.cooldowns = [{ model: "external-demo", reason: "Upstream returned HTTP 503", until: new Date(Date.now() + 60_000).toISOString(), retryAfterSec: 60 }];
+      data.demo = false;
+      data.pool.health.enabled = false;
+      data.upstreams = [{ name: "local", kind: "openai", origin: "http://localhost" }];
+      data.cooldowns = cooling ? [{ model: "external-demo", reason: "Upstream returned HTTP 503", until: new Date(Date.now() + 60_000).toISOString(), retryAfterSec: 60 }] : [];
       return route.fulfill({ json: data });
     });
     await page.reload();
+    await page.getByRole("heading", { name: "1 model cooling down" }).waitFor();
     await button(page, "external-demo").click();
     const dialog = page.getByRole("dialog", { name: "external-demo" });
     await dialog.getByText(/Upstream returned HTTP 503/).waitFor();
     await dialog.getByText("No account information is available for this model.").waitFor();
+    await page.keyboard.press("Escape");
+    cooling = false;
+    await page.reload();
+    await page.getByRole("heading", { name: "1 upstream configured" }).waitFor();
+    await page.getByRole("heading", { name: "No active cooldowns" }).waitFor();
+    await page.getByRole("tab", { name: "Accounts" }).click();
+    await page.getByRole("heading", { name: "No subscription pool" }).waitFor();
+    await fits(page);
     await page.close();
   });
 

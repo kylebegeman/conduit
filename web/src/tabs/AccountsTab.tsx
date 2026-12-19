@@ -5,7 +5,7 @@ import { Figure, RowLine, RowList, useNarrow } from "../components/RowList";
 import { accountProvider, accountState, accountTitle, formatPercent, formatUntil, plural, providerKeywords, providerLabel, sentenceCase, shownPercent } from "../format";
 import { SearchField } from "../iris/patterns";
 import { Badge, Button, DataTable, EmptyState, Icon, SegmentedControl, StatusLabel, type DataColumn } from "../iris/react";
-import { isNotable, type PoolCell } from "../model";
+import { gatewayOnly, isNotable, type PoolCell } from "../model";
 import { useConduit } from "../store";
 import type { AccountStatus, ArchivedAccount, Provider } from "../types";
 
@@ -51,11 +51,12 @@ export function AccountsTab() {
 
   const archived = (data.pool.archivedAccounts ?? []).filter((account) => !scope || account.provider === scope);
   if (data.pool.accounts.length === 0 && !archived.length) {
+    const direct = gatewayOnly(data);
     return (
       <div className="cd-panel">
         <EmptyState
           icon={<Icon name="users" size={22} />}
-          title="Accounts will be listed here"
+          title={direct ? "No subscription pool" : "Accounts will be listed here"}
           heading="h3"
           action={
             <Button variant="outline" onClick={() => openSettings("connect")}>
@@ -63,7 +64,9 @@ export function AccountsTab() {
             </Button>
           }
         >
-          Open Connect for the conduit login command, client addresses and connection checks.
+          {direct
+            ? "This gateway routes requests directly to its upstreams. Open Connect for client addresses."
+            : "Open Connect for the conduit login command, client addresses and connection checks."}
         </EmptyState>
       </div>
     );

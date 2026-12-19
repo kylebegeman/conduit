@@ -5,7 +5,7 @@ import { PROVIDER_ORDER, formatUntil, modelState, plural, providerKeywords, prov
 import { DataTable, type DataColumn } from "../iris/dashboard";
 import { SearchField, StatusLabel } from "../iris/patterns";
 import { EmptyState, Icon } from "../iris/react";
-import { accountLabel, type ModelRow } from "../model";
+import { accountLabel, gatewayOnly, type ModelRow } from "../model";
 import { useConduit } from "../store";
 
 /** What can run right now, and which account will serve it. */
@@ -93,30 +93,39 @@ export function ModelsTab() {
     },
   ];
 
+  const direct = gatewayOnly(data);
   const empty = (
-    <EmptyState icon={<Icon name="layers" size={22} />} title={query ? "No model matches" : "No models yet"} heading="h3">
-      {query ? `Nothing here contains "${query}".` : "Models appear once an account is connected and read."}
+    <EmptyState icon={<Icon name="layers" size={22} />} title={query ? "No model matches" : direct ? "No active cooldowns" : "No models yet"} heading="h3">
+      {query ? `Nothing here contains "${query}".` : direct
+        ? "Models appear here while they cool down. Check Traffic for recent requests."
+        : "Models appear once an account is connected and read."}
     </EmptyState>
   );
 
   return (
     <div className="cd-panel">
-      <div className="cd-panel-head">
-        <p>
-          {plural(rows.length, "model")}
-          {cooling ? `, ${cooling} cooling down` : ""}
-          {blocked ? `, ${blocked} unavailable` : ""}. Choose a model to see why each account can or cannot serve it.
-        </p>
-        <div className="cd-panel-tools">
-          <SearchField
-            label="Filter models"
-            placeholder="Filter models"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onClear={() => setQuery("")}
-          />
+      {(!direct || models.length > 0 || query) && (
+        <div className="cd-panel-head">
+          {direct ? (
+            <p>Choose a model to see why it is cooling down.</p>
+          ) : (
+            <p>
+              {plural(rows.length, "model")}
+              {cooling ? `, ${cooling} cooling down` : ""}
+              {blocked ? `, ${blocked} unavailable` : ""}. Choose a model to see why each account can or cannot serve it.
+            </p>
+          )}
+          <div className="cd-panel-tools">
+            <SearchField
+              label="Filter models"
+              placeholder="Filter models"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onClear={() => setQuery("")}
+            />
+          </div>
         </div>
-      </div>
+      )}
       {narrow ? (
         <RowList label="Models and the accounts serving them" rows={rows} rowKey={(model) => model.id} empty={empty}>
           {(model) => {

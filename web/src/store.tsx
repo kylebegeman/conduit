@@ -110,7 +110,6 @@ export function ConduitProvider({
   const [scope, setScopeState] = useState<Provider | null>(() => param("provider") as Provider | null);
   const [settings, setSettings] = useState<string | null>(() => param("settings"));
   const settingsRef = useRef(settings);
-  settingsRef.current = settings;
   const settingsState = useRef<SettingsState>("clean");
   const setSettingsState = useCallback((state: SettingsState) => { settingsState.current = state; }, []);
   const [accountId, setAccountId] = useState<string | null>(() => param("account"));
@@ -220,7 +219,11 @@ export function ConduitProvider({
     }
     if (current && settingsState.current === "dirty" && !window.confirm("Discard your unsaved changes?")) return;
     writeParams({ settings: next });
-    startTransition(() => setSettings(next));
+    settingsRef.current = next;
+    // Retire an editor immediately after its discard guard. Leaving it usable
+    // while the next section loads could silently drop a subsequent edit.
+    if (current === null) startTransition(() => setSettings(next));
+    else setSettings(next);
   }, [notify]);
 
   const setScenario = useCallback((next: string | undefined) => {
@@ -309,7 +312,9 @@ export function ConduitProvider({
         }
       },
       saveLayout: (next) => {
-        startTransition(() => setDraftLayout(next));
+        // The next preference change must see this choice, even if a chart
+        // is still loading. Only the chart itself can lag behind.
+        setDraftLayout(next);
         if (data.readOnly) return Promise.resolve();
         const write = layoutSaves.current.then(async () => {
           try {

@@ -369,6 +369,12 @@ export function modelRows(catalog: readonly ModelAvailability[], cooldowns: Read
   return rows;
 }
 
+/** A local runner or direct upstream can serve requests without a subscription pool. */
+export function gatewayOnly(data: DashboardPayload): boolean {
+  return !data.demo && !data.pool.health.enabled && data.upstreams.length > 0
+    && data.upstreams.every((upstream) => upstream.origin !== "embedded");
+}
+
 /** The page's one-line answer, worst news first. */
 export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPool[], now = Date.now(), cooling = activeCooldowns(data.cooldowns, now).size): Verdict {
   const accounts = data.pool.accounts;
@@ -381,6 +387,11 @@ export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPoo
           ? "Restore an account from a writable dashboard to resume routing."
           : "Restore an account to resume usage checks and routing.",
       };
+    }
+    if (gatewayOnly(data)) {
+      return cooling
+        ? { tone: "warn", headline: `${plural(cooling, "model")} cooling down`, detail: "Check Models for retry times and Traffic for recent requests." }
+        : { tone: "unknown", headline: `${plural(data.upstreams.length, "upstream")} configured`, detail: "Check Traffic for recent requests or open Connect for client setup." };
     }
     return {
       tone: "unknown",
