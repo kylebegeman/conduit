@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/ingress"
@@ -109,5 +110,35 @@ func TestControlHostRequired(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("Host %q: got %d, want 403", host, rec.Code)
 		}
+	}
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (w *deadlineRecorder) SetReadDeadline(d time.Time) error {
+	w.deadline = d
+	return nil
+}
+
+func TestControlMutationReadDeadline(t *testing.T) {
+	for _, timeout := range []time.Duration{0, 5 * time.Second} {
+		cfg := &config.FileConfig{}
+		cfg.Timeouts.BodyRead.Duration = timeout
+		s := NewServer(ServerOptions{Config: cfg, Demo: true})
+		req := httptest.NewRequest("POST", "http://localhost/api/v1/watches", strings.NewReader("{}"))
+		req.Header.Set("X-Conduit-CSRF", s.csrfToken)
+		rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		if timeout == 0 {
+			timeout = 30 * time.Second
+		}
+		minDeadline := time.Now().Add(timeout)
+		s.requireMutation(func(_ http.ResponseWriter, _ *http.Request) {
+			if rec.deadline.Before(minDeadline) || rec.deadline.After(time.Now().Add(timeout)) {
+				t.Error("missing or incorrect body read deadline")
+			}
+		})(rec, req)
 	}
 }

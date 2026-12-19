@@ -332,6 +332,13 @@ func (s *Server) requireMutation(next http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "missing or invalid CSRF token"})
 			return
 		}
+		if r.Body != nil && r.Body != http.NoBody {
+			timeout := 30 * time.Second
+			if s.fc != nil && s.fc.Timeouts.BodyRead.Duration > 0 {
+				timeout = s.fc.Timeouts.BodyRead.Duration
+			}
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(timeout))
+		}
 		next(w, r)
 	}
 }
