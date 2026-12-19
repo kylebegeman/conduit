@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkConnection, fetchLimitsHistory, requestRefresh, RevisionConflict, saveClients, savePolicy } from "../src/api.ts";
+import { checkConnection, fetchDashboard, fetchLimitsHistory, fetchTraffic, requestRefresh, RevisionConflict, saveClients, savePolicy } from "../src/api.ts";
 import { endpoint, loginCommand } from "../src/connection.ts";
 import { clientDiff, draftConflict, editDraft, modelText } from "../src/settings/drafts.ts";
 
@@ -119,9 +119,27 @@ test("dashboard mutations do not follow redirects with a CSRF token", async (t) 
   const policies = [];
   t.mock.method(globalThis, "fetch", async (_url, init) => {
     policies.push(init.redirect);
-    return Response.json({ accepted: true });
+    return Response.json({ accepted: true, policies: policy, revision: "updated" });
   });
   await saveClients("fixture", policy, "revision");
   await requestRefresh("fixture");
   assert.deepEqual(policies, ["error", "error"]);
+});
+
+test("incomplete polls cannot replace the current dashboard or traffic", async (t) => {
+  let reply;
+  t.mock.method(globalThis, "fetch", async () => new Response(reply));
+  for (reply of ["", "null", "[]", "{}", '{"pool":{},"clients":[]}']) {
+    await assert.rejects(fetchDashboard());
+    await assert.rejects(fetchTraffic());
+  }
+});
+
+test("routing and client writes require a confirmed revision", async (t) => {
+  let reply;
+  t.mock.method(globalThis, "fetch", async () => new Response(reply));
+  for (reply of ["", "null", "{}", '{"revision":""}', '{"revision":"new"}', '{"settings":{},"policies":{}}']) {
+    await assert.rejects(saveClients("fixture", policy, "old"));
+    await assert.rejects(savePolicy("fixture", { intervalSeconds: 60 }, "old"));
+  }
 });

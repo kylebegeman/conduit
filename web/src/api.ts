@@ -30,17 +30,31 @@ async function parseJSON<T>(res: Response): Promise<T> {
     if (res.status === 409) throw new RevisionConflict(msg);
     throw new Error(msg);
   }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("Conduit returned an invalid response.");
+  }
   return data as T;
 }
 
 export async function fetchDashboard(scenario?: string): Promise<DashboardPayload> {
   const res = await fetch(`/api/dashboard${scenarioQuery(scenario)}`, { cache: "no-store" });
-  return parseJSON<DashboardPayload>(res);
+  const data = await parseJSON<DashboardPayload>(res);
+  if (typeof data.csrfToken !== "string" || !data.csrfToken ||
+      typeof data.gatewayAddr !== "string" || typeof data.controlAddr !== "string" ||
+      !data.pool?.settings || !data.pool.health || !data.ui?.layout ||
+      ![data.clients, data.pool.accounts, data.availability, data.upstreams, data.activity].every(Array.isArray)) {
+    throw new Error("Conduit returned incomplete dashboard data.");
+  }
+  return data;
 }
 
 export async function fetchTraffic(scenario?: string): Promise<TrafficPayload> {
   const res = await fetch(`/api/traffic${scenarioQuery(scenario)}`, { cache: "no-store" });
-  return parseJSON<TrafficPayload>(res);
+  const data = await parseJSON<TrafficPayload>(res);
+  if (!Array.isArray(data.records) || !data.insights || !data.retention) {
+    throw new Error("Conduit returned incomplete traffic data.");
+  }
+  return data;
 }
 
 // A malformed poll must not unmount an editor or replace its base with empty lists.
@@ -146,22 +160,30 @@ export function previewPolicy(csrf: string, settings: PolicySettings, scenario?:
   return postMutation<PolicyPreview>("/api/policy/preview", csrf, { settings }, scenario);
 }
 
-export function savePolicy(csrf: string, settings: PolicySettings, revision: string, scenario?: string) {
-  return postMutation<{ settings: PolicySettings; revision: string }>(
+export async function savePolicy(csrf: string, settings: PolicySettings, revision: string, scenario?: string) {
+  const saved = await postMutation<{ settings: PolicySettings; revision: string }>(
     "/api/policy",
     csrf,
     { settings, revision },
     scenario,
   );
+  if (typeof saved.revision !== "string" || !saved.revision.trim() || !saved.settings || typeof saved.settings !== "object" || Array.isArray(saved.settings)) {
+    throw new Error("Conduit did not confirm the saved settings. Reload to check the current rules.");
+  }
+  return saved;
 }
 
-export function saveClients(csrf: string, policies: MutablePoliciesFile, revision: string, scenario?: string) {
-  return postMutation<{ policies: MutablePoliciesFile; revision: string }>(
+export async function saveClients(csrf: string, policies: MutablePoliciesFile, revision: string, scenario?: string) {
+  const saved = await postMutation<{ policies: MutablePoliciesFile; revision: string }>(
     "/api/clients",
     csrf,
     { policies, revision },
     scenario,
   );
+  if (typeof saved.revision !== "string" || !saved.revision.trim() || !saved.policies || typeof saved.policies !== "object" || Array.isArray(saved.policies)) {
+    throw new Error("Conduit did not confirm the saved policies. Reload to check the current rules.");
+  }
+  return saved;
 }
 
 export function saveUIConfig(
