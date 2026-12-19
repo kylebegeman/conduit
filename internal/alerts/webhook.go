@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kylebegeman/conduit/internal/retryafter"
 )
 
 var errInvalidWebhookURL = errors.New("webhook requires a public HTTPS endpoint without credentials or fragments")
@@ -124,9 +126,9 @@ func newWebhookTransport(
 	}
 }
 
-func postWebhook(ctx context.Context, transport http.RoundTripper, endpoint, secret, eventID string, body []byte, now time.Time) (int, bool, error) {
+func postWebhook(ctx context.Context, transport http.RoundTripper, endpoint, secret, eventID string, body []byte, now time.Time) (int, bool, time.Duration, error) {
 	if err := validateWebhookURL(endpoint); err != nil {
-		return 0, false, err
+		return 0, false, 0, err
 	}
 	if transport == nil {
 		transport = newWebhookTransport(net.DefaultResolver.LookupNetIP, (&net.Dialer{}).DialContext)
@@ -135,7 +137,7 @@ func postWebhook(ctx context.Context, transport http.RoundTripper, endpoint, sec
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return 0, false, errInvalidWebhookURL
+		return 0, false, 0, errInvalidWebhookURL
 	}
 	timestamp := strconv.FormatInt(now.Unix(), 10)
 	mac := hmac.New(sha256.New, []byte(secret))
@@ -151,15 +153,16 @@ func postWebhook(ctx context.Context, transport http.RoundTripper, endpoint, sec
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		if errors.Is(err, errInvalidWebhookURL) {
-			return 0, false, errInvalidWebhookURL
+			return 0, false, 0, errInvalidWebhookURL
 		}
-		return 0, true, errors.New("webhook delivery failed")
+		return 0, true, 0, errors.New("webhook delivery failed")
 	}
 	resp.Body.Close()
 	status := resp.StatusCode
 	if status >= 200 && status < 300 {
-		return status, false, nil
+		return status, false, 0, nil
 	}
 	retry := status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || (status >= 500 && status < 600)
-	return status, retry, errors.New("webhook returned an unsuccessful status")
+	delay, _ := retryafter.Header(resp.Header, time.Now(), deliveryTTL)
+	return status, retry, delay, errors.New("webhook returned an unsuccessful status")
 }

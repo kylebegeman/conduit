@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kylebegeman/conduit/internal/retryafter"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
@@ -15,14 +16,22 @@ import (
 // All observations are guarded by the turn lock. Late events from a discarded
 // stream must never be attributed to its replacement.
 type attempt struct {
-	turn     *Turn
-	start    time.Time
-	sentHTTP bool
+	turn       *Turn
+	start      time.Time
+	sentHTTP   bool
+	countOnly  bool
+	httpStatus int
+	retryAt    time.Time
 }
 
 func (t *Turn) begin(account, tier, transport string) *attempt {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	// A stream can close before producing its first chunk without an
+	// executor error. Protect the next SDK selection under the same lock.
+	if t.current != nil && t.current.ambiguousLocked() {
+		return nil
+	}
 	if t.account != "" && account != t.account {
 		t.failovers++
 	}
@@ -61,7 +70,7 @@ func inferenceRequest(r *http.Request) bool {
 	return false
 }
 
-func (a *attempt) sendingHTTP() int {
+func (a *attempt) sendingHTTP(path string) int {
 	t := a.turn
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -69,9 +78,14 @@ func (a *attempt) sendingHTTP() int {
 		return 0
 	}
 	if a.sentHTTP {
+		if a.ambiguousLocked() {
+			return 0
+		}
 		a.nextLocked("http")
 	}
+	a.httpStatus, a.retryAt = 0, time.Time{}
 	a.sentHTTP = true
+	a.countOnly = strings.HasSuffix(path, "/messages/count_tokens") || strings.HasSuffix(path, ":countTokens")
 	t.routes[len(t.routes)-1].Transport = "http"
 	return t.attempts
 }
@@ -83,11 +97,51 @@ func (a *attempt) receivedHTTP(n int, resp *http.Response) {
 	if a != t.current || n != t.attempts || resp == nil {
 		return
 	}
+	a.httpStatus = resp.StatusCode
 	if status := resp.StatusCode; status >= 400 && status <= 599 {
+		now := time.Now()
+		if delay, ok := retryafter.Header(resp.Header, now, retryafter.MaxInferenceDelay); ok {
+			a.retryAt = now.Add(delay)
+		}
 		a.failLocked(status)
 	} else if status >= 200 && status < 300 {
 		t.routes[len(t.routes)-1].HTTPStatus = status
 	}
+}
+
+// RetryAfter returns a normalized hint only for the current failed
+// inference. Never carry a previous account's hint through a failover.
+func (t *Turn) RetryAfter(status int) (time.Duration, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a := t.current
+	if a == nil || a.httpStatus != status || a.retryAt.IsZero() {
+		return 0, false
+	}
+	return max(0, time.Until(a.retryAt)), true
+}
+
+// An HTTP generation that was accepted, lost in transit, or failed at a
+// gateway may already have incurred a charge. Explicit overload and quota
+// refusals still permit the SDK to select another authorized account.
+func (a *attempt) ambiguousLocked() bool {
+	status := a.httpStatus
+	return a.sentHTTP && !a.countOnly && (status < 400 || status == 408 || status >= 500 && status != 503 && status != 529)
+}
+
+func (a *attempt) executionError(err error) error {
+	a.failed(err)
+	t := a.turn
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if a == t.current && a.ambiguousLocked() {
+		status := a.httpStatus
+		if status < 400 || status > 599 {
+			status = http.StatusBadGateway
+		}
+		return &executor.RequestTerminatedError{HTTPStatus: status}
+	}
+	return err
 }
 
 func (a *attempt) failLocked(code int) {
@@ -133,8 +187,10 @@ func (a *attempt) observe(ctx context.Context, stream *executor.StreamResult) *e
 				if !ok {
 					return
 				}
-				if chunk.Err != nil || chunk.Incomplete {
-					a.failed(chunk.Err)
+				if chunk.Err != nil {
+					chunk.Err = a.executionError(chunk.Err)
+				} else if chunk.Incomplete {
+					a.failed(nil)
 				}
 				select {
 				case out <- chunk:

@@ -327,5 +327,9 @@ func (e *Engine) authorize(ctx context.Context, a *auth.Auth, r *executor.Reques
 	if executor.DownstreamWebsocket(ctx) && a.Provider == "codex" {
 		transport = "websocket"
 	}
-	return t.begin(a.ID, tier, transport), nil
+	next := t.begin(a.ID, tier, transport)
+	if next == nil {
+		return nil, &executor.RequestTerminatedError{HTTPStatus: http.StatusBadGateway}
+	}
+	return next, nil
 }

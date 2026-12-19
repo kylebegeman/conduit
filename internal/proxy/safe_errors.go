@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/kylebegeman/conduit/internal/engine"
+	"github.com/kylebegeman/conduit/internal/retryafter"
 )
 
 // Invoke before copying response headers. Never forward an upstream message.
@@ -17,10 +20,7 @@ func writeHTTPFailure(w http.ResponseWriter, status int, headers http.Header, ro
 	if status < 400 || status > 599 {
 		status = http.StatusBadGateway
 	}
-	var retry int
-	if values := headers.Values("Retry-After"); len(values) == 1 && retryableStatus(status) {
-		retry = retrySeconds(ParseRetryAfter(values[0], time.Now(), -1))
-	}
+	retry := headerRetrySeconds(headers, status)
 	if retry > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(retry))
 	}
@@ -87,6 +87,45 @@ func claudeRoute(route string) bool {
 	return route == "messages" || route == "messages_count"
 }
 
+// The embedded translator can replace the provider's headers. Retain a
+// longer, validated delay from the final matching inference attempt.
+func responseRetryDelay(resp *http.Response, turn *engine.Turn, now time.Time) time.Duration {
+	retry := headerRetryDelay(resp.Header, resp.StatusCode, now)
+	if turn != nil && retryableStatus(resp.StatusCode) {
+		if delay, ok := turn.RetryAfter(resp.StatusCode); ok {
+			retry = max(retry, delay)
+		}
+	}
+	return retry
+}
+
+func headerRetrySeconds(headers http.Header, status int) int {
+	return retrySeconds(headerRetryDelay(headers, status, time.Now()))
+}
+
+// A negative delay denotes a missing hint. A valid zero gets the minimum hold.
+func headerRetryDelay(headers http.Header, status int, now time.Time) time.Duration {
+	if retryableStatus(status) {
+		if delay, ok := retryafter.Header(headers, now, retryafter.MaxInferenceDelay); ok {
+			return delay
+		}
+	}
+	return -1
+}
+
+// Local refusals retain Conduit's machine-readable type and diagnostics.
+// Gemini clients also require a numeric code and a canonical RPC status.
+func writeLocalError(w http.ResponseWriter, route string, status int, kind, message string) {
+	writeLocalDetail(w, route, status, map[string]any{"type": kind, "message": message})
+}
+
+func writeLocalDetail(w http.ResponseWriter, route string, status int, detail map[string]any) {
+	if route == "gemini" {
+		detail["code"], detail["status"] = status, classifyError(status).rpcStatus
+	}
+	writeJSON(w, status, map[string]any{"error": detail})
+}
+
 func retryableStatus(status int) bool {
 	return status == http.StatusTooManyRequests || status == http.StatusRequestTimeout || status >= 500
 }
@@ -95,7 +134,7 @@ func retrySeconds(delay time.Duration) int {
 	if delay < 0 {
 		return 0
 	}
-	delay = min(max(delay, time.Second), maxCooldown)
+	delay = min(max(delay, time.Second), retryafter.MaxInferenceDelay)
 	return int((delay + time.Second - 1) / time.Second)
 }
 
@@ -114,7 +153,7 @@ func classifyError(status int) publicErrorClass {
 	case http.StatusNotFound:
 		return publicErrorClass{"not_found_error", "model_not_found", "NOT_FOUND", "The requested model is unavailable. Check the model name or choose another model."}
 	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
-		return publicErrorClass{"timeout_error", "request_timeout", "DEADLINE_EXCEEDED", "The model timed out. Try again with a shorter request."}
+		return publicErrorClass{"timeout_error", "request_timeout", "DEADLINE_EXCEEDED", "The model timed out. Check for completed work before retrying."}
 	case http.StatusConflict:
 		return publicErrorClass{"conflict_error", "conflict", "ABORTED", "The request conflicts with an active operation. Wait for it to finish and try again."}
 	case http.StatusRequestEntityTooLarge:
@@ -124,10 +163,10 @@ func classifyError(status int) publicErrorClass {
 	case http.StatusServiceUnavailable, 529:
 		return publicErrorClass{"overloaded_error", "service_unavailable", "UNAVAILABLE", "The model is temporarily unavailable. Try again later or choose another model."}
 	case http.StatusBadGateway:
-		return publicErrorClass{"server_error", "bad_gateway", "UNAVAILABLE", "The model did not return a usable response. Please try again."}
+		return publicErrorClass{"server_error", "bad_gateway", "UNAVAILABLE", "The model did not return a usable response. Check for completed work before retrying."}
 	}
 	if status >= 500 {
-		return publicErrorClass{"server_error", "internal_server_error", "INTERNAL", "The model could not complete this request. Please try again."}
+		return publicErrorClass{"server_error", "internal_server_error", "INTERNAL", "The model could not complete this request. Check for completed work before retrying."}
 	}
 	return publicErrorClass{"invalid_request_error", "invalid_request_error", "INVALID_ARGUMENT", "Check the model, input and request options, then try again."}
 }
@@ -144,10 +183,18 @@ func publicErrorFor(status, retry int, route, code string) map[string]any {
 	if status == http.StatusServiceUnavailable && code == poolStarting {
 		c.code, c.message = poolStarting, "The gateway is waiting for its initial account check. Try again shortly."
 	} else if retry > 0 {
-		c.message = fmt.Sprintf("The model is temporarily unavailable. Retry after %ds.", retry)
-		if claudeRoute(route) {
+		ambiguous := status == 408 || status >= 500 && status != 503 && status != 529
+		switch {
+		case claudeRoute(route):
 			// Older clients parse seconds, newer clients parse a Go duration.
-			c.message = fmt.Sprintf("The model is cooling down. The cooldown will reset after %ds (retry after %s).", retry, time.Duration(retry)*time.Second)
+			c.message = fmt.Sprintf("The cooldown will reset after %ds (retry after %s).", retry, time.Duration(retry)*time.Second)
+		case ambiguous:
+			c.message = fmt.Sprintf("Wait at least %ds.", retry)
+		default:
+			c.message = fmt.Sprintf("The model is temporarily unavailable. Retry after %ds.", retry)
+		}
+		if ambiguous {
+			c.message = "The request may have run. Check for completed work before retrying. " + c.message
 		}
 	}
 	detail := map[string]any{"message": c.message}

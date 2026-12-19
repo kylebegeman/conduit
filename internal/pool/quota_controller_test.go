@@ -378,3 +378,40 @@ func TestQuotaRepeatedWindowRetainsConservativeEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestGoogleUsageRetryAfterStartsAtReceipt(t *testing.T) {
+	for _, status := range []int{429, 502, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			now := quotaNow
+			credential := `{"name":"google","provider":"antigravity","auth_index":"test-index"}`
+			reads := 0
+			fixture := quotaController(t, &now, &credential, []string{"gemini-flash"}, func(quotaRequest) string {
+				reads++
+				now = now.Add(12345 * time.Millisecond)
+				return fmt.Sprintf(`{"status_code":%d,"header":{"retry-after":["720"]}}`, status)
+			})
+			dir := t.TempDir()
+			restart := func() *Controller {
+				c := NewController(fixture.mgmt, DefaultPolicySettings(), dir, false, nil, fixture.nowFn)
+				c.EnableEmbeddedDispatch()
+				return c
+			}
+			got := quotaPass(t, restart(), true)
+			until := now.Add(12 * time.Minute)
+			if reads != 1 || got.RateLimited != (status == 429) || got.PausedUntil == nil || *got.PausedUntil != until.Format(time.RFC3339Nano) {
+				t.Fatalf("wrong backoff or second host contacted: reads=%d %+v", reads, got)
+			}
+			now = until.Add(-time.Millisecond)
+			c := restart()
+			quotaPass(t, c, true)
+			if reads != 1 {
+				t.Fatal("early retry after restart")
+			}
+			now = until
+			quotaPass(t, c, true)
+			if reads != 2 {
+				t.Fatal("missed retry at deadline")
+			}
+		})
+	}
+}

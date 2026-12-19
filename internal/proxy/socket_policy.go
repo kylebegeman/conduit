@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/router"
@@ -23,6 +24,14 @@ type socketPolicy struct {
 	active, failed bool
 	usage, total   telemetry.TokenUsage
 }
+
+type socketCooldown struct {
+	model string
+	retry int
+	until time.Time
+}
+
+func (*socketCooldown) Error() string { return "model cooldown" }
 
 func (p *socketPolicy) prepare(frame []byte) ([]byte, string, error) {
 	s := p.gateway
@@ -76,11 +85,6 @@ func (p *socketPolicy) prepare(frame []byte) ([]byte, string, error) {
 	if up, err := s.router.Resolve(model); err != nil || up != p.upstream {
 		return nil, "", errWSPolicyViolation
 	}
-	if s.cooldowns != nil {
-		if active, _, _, _ := s.cooldowns.Active(model); active {
-			return nil, "", errWSPolicyViolation
-		}
-	}
 	if c != nil {
 		var obj map[string]json.RawMessage
 		if json.Unmarshal(frame, &obj) != nil {
@@ -107,6 +111,11 @@ func (p *socketPolicy) prepare(frame []byte) ([]byte, string, error) {
 	defer p.mu.Unlock()
 	if p.active {
 		return nil, "", errWSPolicyViolation
+	}
+	if s.cooldowns != nil {
+		if active, retry, until, _ := s.cooldowns.Active(model); active {
+			return nil, "", &socketCooldown{model, retry, until}
+		}
 	}
 	if s.policies != nil {
 		l, refusal := s.policies.Admit(c, c.TokenReserve(len(frame)))
@@ -152,11 +161,19 @@ func (p *socketPolicy) observe(msg []byte, usage telemetry.TokenUsage) {
 	}
 	switch event.Type {
 	case "response.completed", "response.done":
-		p.finishLocked(!event.eventOutcome.failed() && !event.Response.failed() &&
-			(event.Response.Status == nil || eventValue(event.Response.Status) == "completed"))
+		if !event.eventOutcome.failed() && !event.Response.failed() &&
+			(event.Response.Status == nil || eventValue(event.Response.Status) == "completed") {
+			p.finishLocked(true)
+			return
+		}
 	case "response.failed", "response.error", "response.incomplete", "response.cancelled", "response.canceled", "error":
-		p.finishLocked(false)
+	default:
+		return
 	}
+	if p.gateway.cooldowns != nil {
+		p.gateway.eventCooldown(p.model, p.upstream.Name, reportedFailure(msg, ""))
+	}
+	p.finishLocked(false)
 }
 
 func (p *socketPolicy) finish(success bool) (telemetry.TokenUsage, bool) {

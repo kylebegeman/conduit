@@ -66,8 +66,17 @@ func newRouteFixture(t *testing.T) *routeFixture {
 		case "error-model":
 			fmt.Fprint(w, `{"error":{"message":"secret-provider-marker"}}`)
 			return
+		case "empty-stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(200)
+			return
+		case "ambiguous-model", "ambiguous-stream":
+			w.Header().Set("Retry-After", "48")
+			w.WriteHeader(502)
+			fmt.Fprint(w, `{"error":{"message":"secret-provider-marker"}}`)
+			return
 		case "quota-model", "pinned-model":
-			w.Header().Set("Retry-After", "30")
+			w.Header().Set("Retry-After", "54")
 			w.WriteHeader(429)
 			fmt.Fprint(w, `{"error":{"message":"secret-provider-marker","type":"rate_limit_error"}}`)
 			return
@@ -89,7 +98,7 @@ func newRouteFixture(t *testing.T) *routeFixture {
 	t.Cleanup(backend.Close)
 	provider := sdk.OpenAICompatibility{Name: "sample", BaseURL: backend.URL + "/v1",
 		APIKeyEntries: []sdk.OpenAICompatibilityAPIKey{{APIKey: "fixture-attempt-a", ProxyURL: "direct"}, {APIKey: "fixture-attempt-b", ProxyURL: "direct"}}}
-	for _, model := range []string{"json-model", "sse-model", "socket-model", "pinned-model", "quota-model", "ci-model", "error-model"} {
+	for _, model := range []string{"json-model", "sse-model", "socket-model", "pinned-model", "quota-model", "ci-model", "error-model", "ambiguous-model", "ambiguous-stream", "empty-stream"} {
 		provider.Models = append(provider.Models, sdk.OpenAICompatibilityModel{Name: model, Alias: model})
 	}
 	f.config = []sdk.OpenAICompatibility{provider, {
@@ -169,13 +178,27 @@ func (f *routeFixture) check(t *testing.T, base string, traffic *telemetry.Store
 	if r := traffic.Records()[0]; r.Attempts != 1 || r.Status != "failed" || len(r.RouteAttempts) != 1 || r.RouteAttempts[0].Status != "failed" || bytes.Contains(data, []byte("secret-provider-marker")) {
 		t.Fatalf("provider error inside a 200 response was replayed or exposed: %+v", r)
 	}
+	for _, model := range []string{"ambiguous-model", "ambiguous-stream", "empty-stream"} {
+		body := fmt.Sprintf(`{"model":%q,"messages":[],"stream":%t}`, model, model != "ambiguous-model")
+		data := request(t, base, "/v1/chat/completions", "remote-key", body, 502)
+		if model != "empty-stream" && !bytes.Contains(data, []byte(`"retry_after_secs":48`)) {
+			t.Fatalf("lost explicit 502 delay: %s", data)
+		}
+		if r := traffic.Records()[0]; r.Attempts != 1 || r.Failovers != 0 || r.Status != "failed" || !bytes.Contains(data, []byte("Check for completed work")) || bytes.Contains(data, []byte("secret-provider-marker")) {
+			t.Fatalf("ambiguous request replayed or misreported: %+v %s", r, data)
+		}
+	}
 	request(t, base, "/v1/chat/completions", "remote-key", `{"model":"pinned-model","messages":[]}`, 429)
 	if r := traffic.Records()[0]; r.Attempts != 2 || r.Failovers != 1 || r.Status != "failed" {
 		t.Fatalf("unexpected pinned failure: %+v", r)
 	}
 	const quota = `{"model":"quota-model","messages":[]}`
-	request(t, base, "/v1/chat/completions", "remote-key", quota, 429)
-	request(t, base, "/v1/chat/completions", "remote-key", quota, 429)
+	for range 2 {
+		data := request(t, base, "/v1/chat/completions", "remote-key", quota, 429)
+		if !bytes.Contains(data, []byte(`"retry_after_secs":54`)) {
+			t.Fatalf("lost the provider's delay: %s", data)
+		}
+	}
 	if r := traffic.Records()[0]; r.Reason != "cooldown" || r.Attempts != 0 || len(r.RouteAttempts) != 0 {
 		t.Fatalf("cooldown reached the engine: %+v", r)
 	}
@@ -186,12 +209,12 @@ func (f *routeFixture) check(t *testing.T, base string, traffic *telemetry.Store
 		t.Fatal(err)
 	}
 	_, event, err := ws.Read(ctx)
-	if err != nil || !bytes.Contains(event, []byte("cooldown")) || bytes.Contains(event, []byte("secret-provider-marker")) {
+	if err != nil || !bytes.Contains(event, []byte("cooldown")) || !bytes.Contains(event, []byte(`"Retry-After":"54"`)) || !bytes.Contains(event, []byte(`"retry_after_secs":54`)) || bytes.Contains(event, []byte("secret-provider-marker")) {
 		t.Fatalf("socket cooldown: %s %v", event, err)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.calls["quota-model"] != 2 || f.calls["ci-model"] != 1 || f.calls["pinned-model"] != 2 {
+	if f.calls["empty-stream"] != 1 || f.calls["ambiguous-model"] != 1 || f.calls["ambiguous-stream"] != 1 || f.calls["quota-model"] != 2 || f.calls["ci-model"] != 1 || f.calls["pinned-model"] != 2 {
 		t.Fatalf("unexpected provider calls: %+v", f.calls)
 	}
 }

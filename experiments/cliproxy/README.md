@@ -60,7 +60,8 @@ Three results matter for production safety.
 | --- | --- |
 | Astra catalog | Restore the saved Codex plan at startup. The fixture verifies Free excludes Astra. Recheck membership and the minimum client version on upgrades. |
 | Interruption | Forward native interrupt and session capabilities. Cancel the replay request on an HTTP interrupt and require a new complete turn after interruption. |
-| Claude cooldown recovery | Bound trusted retry timing and include both retry message formats for Claude. |
+| Cooldown recovery | Preserve validated retry timing from the final matching inference, include both Claude message formats and provide numeric Gemini error codes with canonical RPC statuses. |
+| HTTP retry safety | [Loopback tests](../../internal/engine/routes_test.go) verify that explicit refusals allow an authorized alternate and an ambiguous 502 or empty accepted stream makes one provider call. |
 | Strict provider selection | Match the configured provider, model, account and current registration in the scheduler and executor. No client-supplied fallback list. |
 | Client budgets | [Leases and journal](../../internal/policy) reserve once per admission, revalidate without charging again and retain holds for unknown usage. |
 | Service tier | Normalize the requested tier and Claude speed before dispatch. Check both request copies on executor entry, reject SDK payload rules, and track requested, effective and observed tiers. |

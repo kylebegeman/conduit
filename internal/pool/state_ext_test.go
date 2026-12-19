@@ -98,6 +98,20 @@ func TestSettingsNamesAndWatchesSurviveRestart(t *testing.T) {
 		fired = append(fired, wc)
 	})
 	exhausted.Store(false)
+	c2.SetWatchCooldownCheck(func(model string) bool { return model == "gpt-6-astra" })
+	if err := c2.RunPass(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(fired) != 0 || len(c2.Watches()) != 1 {
+		t.Fatal("watch fired while the gateway was still cooling down")
+	}
+	if _, err := c2.AddWatch("gpt-6-astra", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c2.AddWatch("gpt-6-luna", false, ""); err == nil {
+		t.Fatal("sibling inherited the cooldown")
+	}
+	c2.SetWatchCooldownCheck(nil)
 	if err := c2.RunPass(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}

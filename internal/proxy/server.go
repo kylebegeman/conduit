@@ -185,9 +185,7 @@ func (s *Server) withAuth(route string, next authedHandler) http.HandlerFunc {
 		if s.restricted && r.URL.RawQuery != "" {
 			allowedQuery := (isClaude && r.URL.RawQuery == "beta=true") || (isGemini && r.URL.RawQuery == "alt=sse")
 			if !allowedQuery {
-				writeJSON(w, http.StatusNotFound, map[string]any{
-					"error": map[string]any{"message": "Route not found.", "type": "not_found"},
-				})
+				writeLocalError(w, route, http.StatusNotFound, "not_found", "Route not found.")
 				return
 			}
 		}
@@ -195,9 +193,7 @@ func (s *Server) withAuth(route string, next authedHandler) http.HandlerFunc {
 		needAuth := s.requireAuthFlag || s.restricted
 		token, conflict := extractClientToken(r, isGemini)
 		if conflict {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{
-				"error": map[string]any{"message": "Conflicting authentication headers.", "type": "authentication_error"},
-			})
+			writeLocalError(w, route, http.StatusUnauthorized, "authentication_error", "Conflicting authentication headers.")
 			return
 		}
 
@@ -208,7 +204,7 @@ func (s *Server) withAuth(route string, next authedHandler) http.HandlerFunc {
 		}
 		if !ok {
 			s.recordRefusal(time.Now(), r, "unknown", "", "", "http", "", http.StatusUnauthorized, "authentication")
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]any{"message": "Invalid or missing proxy API key.", "type": "authentication_error"}})
+			writeLocalError(w, route, http.StatusUnauthorized, "authentication_error", "Invalid or missing proxy API key.")
 			return
 		}
 
@@ -221,9 +217,7 @@ func (s *Server) withAuth(route string, next authedHandler) http.HandlerFunc {
 		}
 		if cl != nil && !cl.AllowsRoute(route) {
 			s.recordRefusal(time.Now(), r, cl.Name, extractDevice(r, cl), extractThreadKey(r, cl), "http", "", http.StatusNotFound, "policy")
-			writeJSON(w, http.StatusNotFound, map[string]any{
-				"error": map[string]any{"message": "Route is not permitted for this client.", "type": "not_found"},
-			})
+			writeLocalError(w, route, http.StatusNotFound, "not_found", "Route is not permitted for this client.")
 			return
 		}
 
@@ -549,18 +543,14 @@ func (s *Server) addUpstreamModels(r *http.Request, up *router.Upstream, client 
 func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request, client *policy.Client) {
 	matches := geminiPathRe.FindStringSubmatch(r.URL.Path)
 	if len(matches) != 3 {
-		writeJSON(w, http.StatusNotFound, map[string]any{
-			"error": map[string]any{"message": "Invalid Gemini model path.", "type": "not_found"},
-		})
+		writeLocalError(w, "gemini", http.StatusNotFound, "not_found", "Invalid Gemini model path.")
 		return
 	}
 	modelID := matches[1]
 	if client != nil {
 		if _, rErr := client.ValidateModel(modelID); rErr != nil {
 			s.recordRefusal(time.Now(), r, client.Name, extractDevice(r, client), extractThreadKey(r, client), "http", modelID, rErr.HTTPStatus, rErr.Reason)
-			writeJSON(w, rErr.HTTPStatus, map[string]any{
-				"error": map[string]any{"message": rErr.Message, "type": rErr.Type},
-			})
+			writeLocalError(w, "gemini", rErr.HTTPStatus, rErr.Type, rErr.Message)
 			return
 		}
 	}
@@ -607,21 +597,15 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		var netErr net.Error
 		if errors.As(err, &netErr) && netErr.Timeout() {
 			s.recordRefusal(start, r, clientName, device, threadKey, "http", presetModel, http.StatusRequestTimeout, "policy")
-			writeJSON(w, http.StatusRequestTimeout, map[string]any{
-				"error": map[string]any{"message": "Timed out reading request body.", "type": "request_timeout"},
-			})
+			writeLocalError(w, routeName, http.StatusRequestTimeout, "request_timeout", "Timed out reading request body.")
 			return
 		}
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": map[string]any{"message": "Could not read request body.", "type": "invalid_request_error"},
-		})
+		writeLocalError(w, routeName, http.StatusBadRequest, "invalid_request_error", "Could not read request body.")
 		return
 	}
 	if r.ContentLength > maxBody || int64(len(bodyBytes)) > maxBody {
 		s.recordRefusal(start, r, clientName, device, threadKey, "http", presetModel, http.StatusRequestEntityTooLarge, "policy")
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
-			"error": map[string]any{"message": "Request payload exceeds proxy size limit.", "type": "invalid_request_error"},
-		})
+		writeLocalError(w, routeName, http.StatusRequestEntityTooLarge, "invalid_request_error", "Request payload exceeds proxy size limit.")
 		return
 	}
 
@@ -633,9 +617,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		forwardBody, modelKey, rErr = client.ProcessJSONBody(bodyBytes, routeName)
 		if rErr != nil {
 			s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, rErr.HTTPStatus, rErr.Reason)
-			writeJSON(w, rErr.HTTPStatus, map[string]any{
-				"error": map[string]any{"message": rErr.Message, "type": rErr.Type},
-			})
+			writeLocalError(w, routeName, rErr.HTTPStatus, rErr.Type, rErr.Message)
 			return
 		}
 		if routeName == "responses" || routeName == "chat" {
@@ -645,9 +627,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 
 	up, err := s.router.Resolve(modelKey)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{
-			"error": map[string]any{"message": "No configured upstream matches the requested model.", "type": "proxy_error"},
-		})
+		writeLocalError(w, routeName, http.StatusBadGateway, "proxy_error", "No configured upstream matches the requested model.")
 		return
 	}
 
@@ -656,13 +636,13 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		// External Gemini paths cannot express a provider prefix.
 		if forwarded != modelKey && !up.Embedded {
 			s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, 403, "policy")
-			writeJSON(w, 403, map[string]any{"error": map[string]any{"type": "policy_denied", "message": "The required provider pin cannot be applied to this Gemini route."}})
+			writeLocalError(w, routeName, 403, "policy_denied", "The required provider pin cannot be applied to this Gemini route.")
 			return
 		}
 		forwardBody, err = geminiBody(bodyBytes, client.MaxOutputTokens, strings.HasSuffix(r.URL.Path, ":countTokens"))
 		if err != nil {
 			s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, 400, "policy")
-			writeJSON(w, 400, map[string]any{"error": map[string]any{"type": "invalid_request_error", "message": "Invalid Gemini request or conflicting generation settings."}})
+			writeLocalError(w, routeName, 400, "invalid_request_error", "Invalid Gemini request or conflicting generation settings.")
 			return
 		}
 	}
@@ -672,7 +652,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		forwardBody, turn, err = embeddedRequest(forwardBody, modelKey, routeName, client, false)
 		if err != nil {
 			s.recordRefusal(start, r, clientName, device, threadKey, "http", "", 400, "policy")
-			writeJSON(w, 400, map[string]any{"error": map[string]any{"type": "invalid_request_error", "message": "Invalid model, provider or billing tier."}})
+			writeLocalError(w, routeName, 400, "invalid_request_error", "Invalid model, provider or billing tier.")
 			return
 		}
 		requestedTier = turn.Tier
@@ -695,11 +675,12 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	if active, retrySec, until, reason := s.cooldowns.Active(modelKey); active {
 		s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, http.StatusTooManyRequests, "cooldown")
 		if up.Embedded && claudeRoute(routeName) {
+			w.Header().Set("X-Conduit-Cooldown-Until", until.UTC().Format(time.RFC3339Nano))
 			hdr := http.Header{"Retry-After": {strconv.Itoa(retrySec)}}
 			safeHTTPError(w, 429, hdr, routeName)
 			return
 		}
-		writeCooldownError(w, retrySec, until, reason)
+		writeCooldownError(w, routeName, retrySec, until, reason)
 		return
 	}
 
@@ -709,12 +690,8 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		if retrySec > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(retrySec))
 		}
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{
-			"error": map[string]any{
-				"message": fmt.Sprintf("Model %q currently requires paid credits, which client policy preserves.", modelKey),
-				"type":    "credits_preserve",
-			},
-		})
+		writeLocalError(w, routeName, http.StatusTooManyRequests, "credits_preserve",
+			fmt.Sprintf("Model %q currently requires paid credits, which client policy preserves.", modelKey))
 		return
 	}
 
@@ -726,9 +703,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		lease, rErr = s.policies.Admit(client, reserve)
 		if rErr != nil {
 			s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, rErr.HTTPStatus, rErr.Reason)
-			writeJSON(w, rErr.HTTPStatus, map[string]any{
-				"error": map[string]any{"message": rErr.Message, "type": rErr.Type},
-			})
+			writeLocalError(w, routeName, rErr.HTTPStatus, rErr.Type, rErr.Message)
 			return
 		}
 		defer func() {
@@ -758,21 +733,19 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	}
 	upReq, err := http.NewRequestWithContext(upCtx, http.MethodPost, targetURL, bytes.NewReader(forwardBody))
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{
-			"error": map[string]any{"message": "Could not construct upstream request.", "type": "proxy_error"},
-		})
+		writeLocalError(w, routeName, http.StatusBadGateway, "proxy_error", "Could not construct upstream request.")
 		return
 	}
 	if lease != nil {
 		if refusal := lease.Revalidate(modelKey); refusal != nil {
 			s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, refusal.HTTPStatus, refusal.Reason)
-			writeJSON(w, refusal.HTTPStatus, map[string]any{"error": map[string]any{"type": refusal.Type, "message": refusal.Message}})
+			writeLocalError(w, routeName, refusal.HTTPStatus, refusal.Type, refusal.Message)
 			return
 		}
 	}
 	if current, err := s.router.Resolve(modelKey); err != nil || current != up {
 		s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, 503, "maintenance")
-		writeJSON(w, 503, map[string]any{"error": map[string]any{"type": "route_changed", "message": "The model route changed. Retry the request."}})
+		writeLocalError(w, routeName, 503, "route_changed", "The model route changed. Retry the request.")
 		return
 	}
 	s.applyUpstreamHeaders(upReq, r, up, client, true, rootRelative)
@@ -798,20 +771,24 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		if rec.Status == "aborted" {
 			return
 		}
-		writeJSON(w, http.StatusBadGateway, map[string]any{
-			"error": map[string]any{
-				"message": "Upstream AI server is unreachable. Verify your model runner or proxy URL is online.",
-				"type":    "upstream_unreachable",
-			},
-		})
+		message := "The upstream did not respond. Check for completed work before retrying."
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			message = "Timed out waiting for the upstream. Check for completed work before retrying."
+		}
+		writeLocalError(w, routeName, http.StatusBadGateway, "upstream_unreachable", message)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	received := s.cooldowns.nowFn()
+	retryHint := responseRetryDelay(resp, turn, received)
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
-		retrySec, until := s.recordCooldown(modelKey, up.Name, resp.StatusCode, resp.Header.Get("Retry-After"))
+		retrySec, until := s.recordCooldown(modelKey, up.Name, resp.StatusCode, received, retryHint)
 		w.Header().Set("Retry-After", strconv.Itoa(retrySec))
-		w.Header().Set("X-Conduit-Cooldown-Until", until.UTC().Format(time.RFC3339))
+		w.Header().Set("X-Conduit-Cooldown-Until", until.UTC().Format(time.RFC3339Nano))
+	} else if retryHint >= 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(retrySeconds(retryHint)))
 	}
 
 	embeddedError := up.Embedded && resp.StatusCode >= 300
@@ -840,12 +817,8 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	var upstreamAborted, clientClosed bool
 	var outcome eventResult
 	if embeddedError {
-		headers := resp.Header
-		if w.Header().Get("Retry-After") != "" {
-			headers = w.Header()
-		}
 		rec.ErrorCode = httpFailureCode(resp.StatusCode, routeName, resp.Body)
-		writeHTTPFailure(w, resp.StatusCode, headers, routeName, rec.ErrorCode)
+		writeHTTPFailure(w, resp.StatusCode, w.Header(), routeName, rec.ErrorCode)
 	} else {
 		w.WriteHeader(resp.StatusCode)
 		if isSSE {
@@ -868,7 +841,9 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	case clientClosed || r.Context().Err() != nil:
 		rec.Status, rec.Reason = "aborted", "aborted"
 		rec.ErrorCode = "client_disconnected"
-	case outcome.status != 0:
+	// On external failures the HTTP status and its hint take precedence.
+	// An error body must not reset a short cooldown to the default.
+	case outcome.status != 0 && resp.StatusCode >= 200 && resp.StatusCode < 300:
 		rec.Status, rec.Reason = "failed", telemetry.FailureReason(outcome.status)
 		rec.ErrorCode = outcome.code
 		s.eventCooldown(modelKey, up.Name, outcome)
@@ -942,15 +917,18 @@ func (s *Server) eventCooldown(model, upstream string, result eventResult) {
 	if result.status != http.StatusTooManyRequests && result.status != http.StatusServiceUnavailable {
 		return
 	}
-	var retry string
+	delay := s.fc.Cooldowns.Default.Duration
 	if result.retry > 0 {
-		retry = strconv.Itoa(result.retry)
+		delay = time.Duration(result.retry) * time.Second
 	}
-	s.recordCooldown(model, upstream, result.status, retry)
+	s.recordCooldown(model, upstream, result.status, s.cooldowns.nowFn(), delay)
 }
 
-func (s *Server) recordCooldown(model, upstream string, status int, retry string) (int, time.Time) {
-	seconds, until := s.cooldowns.Record(model, retry, s.fc.Cooldowns.Default.Duration, fmt.Sprintf("Upstream returned HTTP %d", status))
+func (s *Server) recordCooldown(model, upstream string, status int, now time.Time, delay time.Duration) (int, time.Time) {
+	if delay < 0 {
+		delay = s.fc.Cooldowns.Default.Duration
+	}
+	seconds, until := s.cooldowns.record(model, now, delay, fmt.Sprintf("Upstream returned HTTP %d", status))
 	if s.telemetry != nil {
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{
 			Severity: "warn", Category: "cooldown",
@@ -1382,16 +1360,15 @@ func registeredRouteLabel(r *http.Request) string {
 	return "unmatched"
 }
 
-func writeCooldownError(w http.ResponseWriter, retryAfterSec int, until time.Time, reason string) {
+func writeCooldownError(w http.ResponseWriter, route string, retryAfterSec int, until time.Time, reason string) {
+	deadline := until.UTC().Format(time.RFC3339Nano)
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfterSec))
-	w.Header().Set("X-Conduit-Cooldown-Until", until.UTC().Format(time.RFC3339))
-	writeJSON(w, http.StatusTooManyRequests, map[string]any{
-		"error": map[string]any{
-			"message":          fmt.Sprintf("Model is cooling down (%s). Retry in %ds (resets %s). No silent fallback was triggered.", reason, retryAfterSec, until.UTC().Format(time.RFC3339)),
-			"type":             "rate_limit_cooldown",
-			"retry_after_secs": retryAfterSec,
-			"cooldown_until":   until.UTC().Format(time.RFC3339),
-		},
+	w.Header().Set("X-Conduit-Cooldown-Until", deadline)
+	writeLocalDetail(w, route, http.StatusTooManyRequests, map[string]any{
+		"message":          fmt.Sprintf("Model is cooling down (%s). Retry in %ds (resets %s). No silent fallback was triggered.", reason, retryAfterSec, deadline),
+		"type":             "rate_limit_cooldown",
+		"retry_after_secs": retryAfterSec,
+		"cooldown_until":   deadline,
 	})
 }
 

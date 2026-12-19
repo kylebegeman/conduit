@@ -72,7 +72,7 @@ Example opening event with synthetic data
 
 A `recovered` event has its own ID and carries the opening `incidentId`. A `test` event omits rule and incident IDs. Provider, threshold and value are included when applicable. Treat IDs, balances and timing as private. Account labels, rule names, destinations, credentials, request text and provider errors stay off the wire.
 
-Return a 2xx response promptly. Network failures, HTTP 408, 429 and 5xx responses allow up to three retries after 15 seconds, one minute and five minutes. Attempts time out after eight seconds. Pending work survives restarts for up to 30 minutes from the event. A replaced URL or signing secret cancels pending attempts for that destination. An in-flight request may still arrive. History holds 256 events, evicting completed work first. If every slot is pending, the oldest event loses its remaining attempts.
+Return a 2xx response promptly. Network failures, HTTP 408, 429 and 5xx responses allow up to three retries after 15 seconds, one minute and five minutes. A valid `Retry-After` value in seconds or HTTP-date format can extend those waits. Conduit drops a retry that would fall outside the 30-minute delivery window. Attempts time out after eight seconds. Pending work survives restarts for up to 30 minutes from the event. A replaced URL or signing secret cancels pending attempts for that destination. An in-flight request may still arrive. History holds 256 events, evicting completed work first. If every slot is pending, the oldest event loses its remaining attempts.
 
 ## Storage and access
 

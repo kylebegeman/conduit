@@ -9,9 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kylebegeman/conduit/internal/retryafter"
 )
 
 const (
@@ -24,12 +25,19 @@ const (
 	daySeconds       = 86400
 )
 
-// RateLimitedError signals an upstream 429 on a provider usage endpoint.
+// RateLimitedError requests a pause in quota collection. A 5xx with an
+// explicit retry interval is temporary unavailability, not quota exhaustion.
 type RateLimitedError struct {
 	RetryAfter time.Duration
+	Status     int
 }
 
-func (e *RateLimitedError) Error() string { return "usage: upstream HTTP 429 (rate limited)" }
+func (e *RateLimitedError) Error() string {
+	if e.Status >= 500 {
+		return fmt.Sprintf("usage: upstream HTTP %d (temporarily unavailable)", e.Status)
+	}
+	return "usage: upstream HTTP 429 (rate limited)"
+}
 
 // LoginRejectedError signals an upstream 401/403 requiring re-login.
 type LoginRejectedError struct {
@@ -415,8 +423,10 @@ func (m *ManagementClient) apiCall(ctx context.Context, cred Credential, method,
 	if resp.StatusCode == 401 || (resp.StatusCode == 403 && cred.Provider != ProviderAntigravity) {
 		return nil, &LoginRejectedError{Provider: cred.Provider, Status: resp.StatusCode}
 	}
-	if resp.StatusCode == 429 {
-		return nil, &RateLimitedError{RetryAfter: extractRetryAfter(resp.Header)}
+	if resp.StatusCode == 429 || resp.StatusCode == 502 || resp.StatusCode == 503 {
+		if delay := extractRetryAfter(resp.Header); resp.StatusCode == 429 || delay > 0 {
+			return nil, &RateLimitedError{RetryAfter: delay, Status: resp.StatusCode}
+		}
 	}
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("usage: upstream HTTP %d", resp.StatusCode)
@@ -430,28 +440,25 @@ func (m *ManagementClient) apiCall(ctx context.Context, cred Credential, method,
 }
 
 func extractRetryAfter(headers map[string]any) time.Duration {
+	var raw string
+	found := false
 	for k, v := range headers {
 		if !strings.EqualFold(k, "retry-after") {
 			continue
 		}
-		var raw string
+		if found {
+			return 0
+		}
+		found = true
 		switch val := v.(type) {
 		case string:
 			raw = val
 		case []any:
-			if len(val) > 0 {
+			if len(val) == 1 {
 				raw, _ = val[0].(string)
 			}
 		}
-		raw = strings.TrimSpace(raw)
-		if secs, err := strconv.ParseInt(raw, 10, 64); err == nil && secs > 0 {
-			return time.Duration(min(secs, int64(maxBackoff/time.Second))) * time.Second
-		}
-		if when, err := http.ParseTime(raw); err == nil {
-			if d := time.Until(when); d > 0 {
-				return d
-			}
-		}
 	}
-	return 0
+	delay, _ := retryafter.Parse(raw, time.Now(), maxBackoff)
+	return delay
 }

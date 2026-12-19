@@ -2,19 +2,15 @@ package proxy
 
 import (
 	"encoding/json"
-	"errors"
 	"math"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
-)
 
-const maxCooldown = 15 * time.Minute
+	"github.com/kylebegeman/conduit/internal/retryafter"
+)
 
 // CooldownInfo describes an active cooldown for health/dashboard inspection.
 type CooldownInfo struct {
@@ -90,13 +86,11 @@ func (t *CooldownTracker) Active(model string) (active bool, retryAfterSec int, 
 // Record stores a cooldown window derived from Retry-After or defaultDur.
 func (t *CooldownTracker) Record(model, retryAfterHeader string, defaultDur time.Duration, reason string) (int, time.Time) {
 	now := t.nowFn()
-	dur := ParseRetryAfter(retryAfterHeader, now, defaultDur)
-	if dur < time.Second {
-		dur = time.Second
-	}
-	if dur > maxCooldown {
-		dur = maxCooldown
-	}
+	return t.record(model, now, ParseRetryAfter(retryAfterHeader, now, defaultDur), reason)
+}
+
+func (t *CooldownTracker) record(model string, now time.Time, dur time.Duration, reason string) (int, time.Time) {
+	dur = min(max(dur, time.Second), retryafter.MaxInferenceDelay)
 	until := now.Add(dur)
 
 	t.mu.Lock()
@@ -150,7 +144,7 @@ func (t *CooldownTracker) ListActive() []CooldownInfo {
 		}
 		out = append(out, CooldownInfo{
 			Model:         model,
-			Until:         e.Until.UTC().Format(time.RFC3339),
+			Until:         e.Until.UTC().Format(time.RFC3339Nano),
 			RetryAfterSec: secs,
 			Reason:        e.Reason,
 		})
@@ -209,19 +203,8 @@ func (t *CooldownTracker) saveLocked() {
 
 // ParseRetryAfter parses an HTTP Retry-After header (delta-seconds or HTTP-date).
 func ParseRetryAfter(raw string, now time.Time, fallback time.Duration) time.Duration {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return fallback
-	}
-	secs, err := strconv.ParseUint(trimmed, 10, 64)
-	if err == nil || errors.Is(err, strconv.ErrRange) {
-		if secs > uint64(maxCooldown/time.Second) {
-			return maxCooldown
-		}
-		return time.Duration(secs) * time.Second
-	}
-	if when, err := http.ParseTime(trimmed); err == nil {
-		return max(0, when.Sub(now))
+	if delay, ok := retryafter.Parse(raw, now, retryafter.MaxInferenceDelay); ok {
+		return delay
 	}
 	return fallback
 }

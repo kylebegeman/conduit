@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -109,9 +110,19 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 			Reason:      "upstream",
 			Attempts:    1,
 		})
+		var retry int
+		if upResp != nil {
+			retry = headerRetrySeconds(upResp.Header, status)
+		}
 		if downConn != nil {
+			if retry > 0 {
+				_ = downConn.Write(r.Context(), websocket.MessageText, socketError(status, publicErrorFor(status, retry, "responses", ""), retry, time.Time{}))
+			}
 			_ = downConn.Close(websocket.StatusInternalError, "Upstream unavailable")
 			return
+		}
+		if retry > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(retry))
 		}
 		writeJSON(w, status, map[string]any{
 			"error": map[string]any{"message": "Could not connect upstream WebSocket.", "type": "upstream_unreachable"},
@@ -259,7 +270,11 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 	status := "success"
 	reason := "none"
 
-	if errors.Is(pumpErr, errWSPolicyViolation) {
+	var cooling *socketCooldown
+	if errors.As(pumpErr, &cooling) {
+		// Keep this refusal separate from earlier, billed turns in the session.
+		defer s.recordRefusal(time.Now(), r, clientName, device, threadKey, "websocket", cooling.model, 429, "cooldown")
+	} else if errors.Is(pumpErr, errWSPolicyViolation) {
 		status = "refused"
 		reason = "policy"
 
@@ -290,6 +305,9 @@ func (s *Server) externalSocket(w http.ResponseWriter, r *http.Request, client *
 		recordWSTier(unflushedModel, unflushedReq, unflushedObs)
 	}
 
+	if cooling != nil && lastModel == "" {
+		return
+	}
 	s.recordTelemetry(telemetry.RequestRecord{
 		StartedAt:        start.UTC().Format(time.RFC3339),
 		CompletedAt:      time.Now().UTC().Format(time.RFC3339),
@@ -334,6 +352,12 @@ func pumpWS(ctx context.Context, src, dst *websocket.Conn, first []byte, onActiv
 		if inspect != nil {
 			out, iErr := inspect(data)
 			if iErr != nil {
+				var cooling *socketCooldown
+				if errors.As(iErr, &cooling) {
+					detail := publicErrorFor(429, cooling.retry, "responses", "")
+					detail["type"] = "cooldown"
+					_ = src.Write(ctx, websocket.MessageText, socketError(429, detail, cooling.retry, cooling.until))
+				}
 				_ = src.Close(websocket.StatusPolicyViolation, iErr.Error())
 				return iErr
 			}

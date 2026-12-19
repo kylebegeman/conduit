@@ -63,12 +63,13 @@ type job struct {
 	muted bool
 }
 type result struct {
-	id      string
-	hookID  string
-	code    int
-	success bool
-	muted   bool
-	retry   bool
+	id         string
+	hookID     string
+	code       int
+	success    bool
+	muted      bool
+	retry      bool
+	retryAfter time.Duration
 }
 
 func (j job) send(ctx context.Context, transport http.RoundTripper) result {
@@ -79,8 +80,8 @@ func (j job) send(ctx context.Context, transport http.RoundTripper) result {
 		r.success = notify.SendDesktop(ctx, desktopMessage(j.event)) == nil
 		r.retry = !r.success
 	} else {
-		status, retry, err := postWebhook(ctx, transport, j.hook.URL, j.hook.Secret, j.event.ID, payload(j.event), time.Now())
-		r.code, r.retry, r.success = status, retry, err == nil
+		status, retry, delay, err := postWebhook(ctx, transport, j.hook.URL, j.hook.Secret, j.event.ID, payload(j.event), time.Now())
+		r.code, r.retry, r.retryAfter, r.success = status, retry, delay, err == nil
 	}
 	return r
 }
@@ -138,7 +139,7 @@ func (m *Manager) finish(r result, now time.Time) error {
 			} else if r.success {
 				d.Status = "delivered"
 			} else if r.retry && d.Attempts <= len(delays) {
-				at := now.UTC().Add(delays[d.Attempts-1])
+				at := now.UTC().Add(max(delays[d.Attempts-1], r.retryAfter))
 				if at.Before(e.At.Add(deliveryTTL)) {
 					d.Status = "retrying"
 					d.NextAttemptAt = &at

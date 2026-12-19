@@ -392,10 +392,10 @@ func (c *Controller) persistRuntimeLocked() {
 			Applied:       rt.Applied,
 		}
 		if rt.PausedUntil != nil {
-			entry.PausedUntil = rt.PausedUntil.UTC().Format(time.RFC3339)
+			entry.PausedUntil = rt.PausedUntil.UTC().Format(time.RFC3339Nano)
 		}
 		if rt.LastRecheckAt != nil {
-			entry.LastRecheckAt = rt.LastRecheckAt.UTC().Format(time.RFC3339)
+			entry.LastRecheckAt = rt.LastRecheckAt.UTC().Format(time.RFC3339Nano)
 		}
 		out.Entries[name] = entry
 	}
@@ -509,8 +509,20 @@ func (c *Controller) Watches() []ModelWatch {
 	return out
 }
 
-// AddWatch registers a one-shot model recovery watch for a model that is not
-// currently available.
+// SetWatchCooldownCheck applies gateway holds without changing the pool's
+// own account eligibility. The check must not call back into the controller.
+func (c *Controller) SetWatchCooldownCheck(check func(string) bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.watchCooling = check
+}
+
+func (c *Controller) watchReady(m ModelAvailability, allowCredits bool) bool {
+	return (m.State == "available" || allowCredits && m.State == "restricted") &&
+		(c.watchCooling == nil || !c.watchCooling(m.ID))
+}
+
+// AddWatch registers a one-shot recovery watch for an unavailable model.
 func (c *Controller) AddWatch(model string, allowCredits bool, note string) (ModelWatch, error) {
 	trimmed := strings.TrimSpace(model)
 	if trimmed == "" || len(trimmed) > 128 {
@@ -525,7 +537,7 @@ func (c *Controller) AddWatch(model string, allowCredits bool, note string) (Mod
 		avail := c.availabilityLocked(now)
 		for _, m := range avail {
 			if m.ID == trimmed {
-				if m.State == "available" || (allowCredits && m.State == "restricted") {
+				if c.watchReady(m, allowCredits) {
 					return ModelWatch{}, fmt.Errorf("model %q is already %s (%s)", trimmed, m.State, m.Reason)
 				}
 				break
@@ -600,8 +612,7 @@ func (c *Controller) evaluateWatchesLocked(accounts []AccountStatus, now time.Ti
 			kept = append(kept, w)
 			continue
 		}
-		ready := m.State == "available" || (w.AllowCredits && m.State == "restricted")
-		if ready {
+		if c.watchReady(m, w.AllowCredits) {
 			if c.desktopAlerts {
 				c.rememberRecoveryLocked(w, now)
 			}

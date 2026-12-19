@@ -96,6 +96,7 @@ type Controller struct {
 	// Durable labels, archive ownership and one-shot model watches.
 	metadata       AccountMetadata
 	watchCompleted func(WatchCompletion)
+	watchCooling   func(string) bool
 	desktopAlerts  bool
 }
 
@@ -490,13 +491,14 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 					rt.LastUsageAt = nil
 					pause = expBackoff(10*time.Minute, rt.FailureCount)
 				case errors.As(uErr, &rlErr):
-					rateLimFlags[cred.Name] = true
 					rt.LoginRejected = false
-					rt.RateLimited = true
-					pause = expBackoff(10*time.Minute, rt.FailureCount)
-					if rlErr.RetryAfter > pause {
-						pause = rlErr.RetryAfter
+					rt.RateLimited = rlErr.Status == 429
+					rateLimFlags[cred.Name] = rt.RateLimited
+					base := time.Minute
+					if rt.RateLimited {
+						base = 10 * time.Minute
 					}
+					pause = max(rlErr.RetryAfter, expBackoff(base, rt.FailureCount))
 				default:
 					rt.LoginRejected = false
 					rt.RateLimited = false
@@ -505,7 +507,9 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				if pause > maxBackoff {
 					pause = maxBackoff
 				}
-				until := now.Add(pause)
+				// A pass may have spent minutes collecting earlier accounts.
+				// Start the backoff when this response actually arrived.
+				until := c.nowFn().Add(pause)
 				rt.PausedUntil = &until
 				errText = uErr.Error()
 				rt.LastError = errText
@@ -630,7 +634,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		}
 		var pausedStr *string
 		if pausedUntil != nil && pausedUntil.After(now) {
-			s := pausedUntil.UTC().Format(time.RFC3339)
+			s := pausedUntil.UTC().Format(time.RFC3339Nano)
 			pausedStr = &s
 		}
 

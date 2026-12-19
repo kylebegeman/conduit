@@ -44,7 +44,7 @@ func (g *guarded) ExecuteStream(ctx context.Context, a *auth.Auth, r executor.Re
 	}
 	result, err := g.ProviderExecutor.ExecuteStream(g.dispatchContext(ctx, a, attempt), a, r, o)
 	if err != nil {
-		attempt.failed(err)
+		err = attempt.executionError(err)
 	} else if result != nil && result.Chunks != nil {
 		result = attempt.observe(ctx, result)
 	}
@@ -64,8 +64,7 @@ func (g *guarded) CountTokens(ctx context.Context, a *auth.Auth, r executor.Requ
 // replay an accepted generation or forward an embedded provider error.
 func (a *attempt) response(result executor.Response, err error) (executor.Response, error) {
 	if err != nil {
-		a.failed(err)
-		return result, err
+		return result, a.executionError(err)
 	}
 	failed, incomplete := inspectResponseEnvelope(result.Payload)
 	if failed {
@@ -265,7 +264,7 @@ func (d dispatchTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	permitted := d.allowed()
 	var n int
 	if permitted && inferenceRequest(r) {
-		n = d.attempt.sendingHTTP()
+		n = d.attempt.sendingHTTP(r.URL.Path)
 		permitted = n != 0
 	}
 	if !permitted {

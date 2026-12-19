@@ -123,13 +123,27 @@ func (c *conversation) closeNative() {
 	}
 }
 
+func socketError(status int, detail map[string]any, retry int, until time.Time) []byte {
+	out := map[string]any{"type": "error", "status": status, "error": detail}
+	if retry > 0 {
+		headers := map[string]string{"Retry-After": strconv.Itoa(retry)}
+		if !until.IsZero() {
+			headers["X-Conduit-Cooldown-Until"] = until.UTC().Format(time.RFC3339Nano)
+			detail["cooldown_until"] = headers["X-Conduit-Cooldown-Until"]
+		}
+		out["headers"] = headers
+		detail["retry_after_secs"] = retry
+	}
+	data, _ := json.Marshal(out)
+	return data
+}
+
 func (c *conversation) fail(ctx context.Context, status int, code string) bool {
 	detail := map[string]any{"type": code, "message": http.StatusText(status) + ". Start a new turn with a complete conversation."}
-	if code == poolStarting {
-		detail = publicErrorFor(status, 1, "responses", code)
+	if status >= 500 {
+		detail["message"] = "The response could not be verified. Check for completed work before retrying."
 	}
-	data, _ := json.Marshal(map[string]any{"type": "error", "status": status, "error": detail})
-	_ = c.local.Write(ctx, websocket.MessageText, data)
+	_ = c.local.Write(ctx, websocket.MessageText, socketError(status, detail, 0, time.Time{}))
 	return false
 }
 
@@ -231,6 +245,8 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 		StartedAt: start.UTC().Format(time.RFC3339), Client: clientLabel(c.client),
 		Method: "GET", Route: "/v1/responses", Transport: "websocket",
 	}
+	var retry int
+	var until time.Time
 	refuse := func(status int, code, reason string) bool {
 		rec.Device, rec.ThreadKey = extractDevice(c.request, c.client), extractThreadKey(c.request, c.client)
 		rec.Status, rec.Reason, rec.HTTPStatus, rec.Model = "refused", reason, status, model
@@ -239,6 +255,14 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			rec.ErrorCode, rec.Recovery = code, "failed"
 		}
 		s.recordTelemetry(rec)
+		if retry > 0 {
+			detail := publicErrorFor(status, retry, "responses", code)
+			if code != poolStarting {
+				detail["type"] = code
+			}
+			_ = c.local.Write(ctx, websocket.MessageText, socketError(status, detail, retry, until))
+			return false
+		}
 		return c.fail(ctx, status, code)
 	}
 	if json.Unmarshal(frame, &msg) != nil {
@@ -310,14 +334,16 @@ pending:
 		}
 	}
 	if !ready {
-		rec.ErrorCode = poolStarting
+		rec.ErrorCode, retry = poolStarting, 1
 		return refuse(503, poolStarting, "maintenance")
 	}
-	if blocked, _ := s.creditPreserveBlocked(c.client, model, c.up); blocked {
-		return refuse(429, "credits_preserve", "policy")
-	}
-	if active, _, _, _ := s.cooldowns.Active(model); active {
+	if active, seconds, deadline, _ := s.cooldowns.Active(model); active {
+		retry, until = seconds, deadline
 		return refuse(429, "cooldown", "cooldown")
+	}
+	if blocked, seconds := s.creditPreserveBlocked(c.client, model, c.up); blocked {
+		retry = seconds
+		return refuse(429, "credits_preserve", "policy")
 	}
 	rec.Device, rec.ThreadKey = extractDevice(c.request, c.client), extractThreadKey(c.request, c.client)
 	rec.Model, rec.Upstream, rec.Status, rec.Reason = model, c.up.Name, "failed", "upstream"
@@ -403,7 +429,7 @@ pending:
 			rec.Status, rec.Reason = "success", "none"
 			return true
 		}
-		go c.replayHTTP(ctx, payload, events)
+		go c.replayHTTP(ctx, payload, turn, events)
 	} else {
 		if err := c.writeNative(ctx, payload); err != nil {
 			return c.lost(ctx, &rec, true)
@@ -603,7 +629,7 @@ func readNative(ctx context.Context, conn *websocket.Conn, events chan<- socketE
 	}
 }
 
-func (c *conversation) replayHTTP(ctx context.Context, payload []byte, events chan<- socketEvent) {
+func (c *conversation) replayHTTP(ctx context.Context, payload []byte, turn *engine.Turn, events chan<- socketEvent) {
 	defer close(events)
 	req, err := http.NewRequestWithContext(ctx, "POST", c.up.V1URL("/responses"), bytes.NewReader(payload))
 	if err != nil {
@@ -621,16 +647,9 @@ func (c *conversation) replayHTTP(ctx context.Context, payload []byte, events ch
 		if status < 400 || status > 599 {
 			status = 502
 		}
-		retry := 0
-		if values := resp.Header.Values("Retry-After"); len(values) == 1 && retryableStatus(status) {
-			retry = retrySeconds(ParseRetryAfter(values[0], time.Now(), -1))
-		}
+		retry := retrySeconds(responseRetryDelay(resp, turn, time.Now()))
 		code := httpFailureCode(status, "responses", resp.Body)
-		data := map[string]any{"type": "error", "status": status, "error": publicErrorFor(status, retry, "responses", code)}
-		if retry > 0 {
-			data["headers"] = map[string]string{"Retry-After": strconv.Itoa(retry)}
-		}
-		event, _ := json.Marshal(data)
+		event := socketError(status, publicErrorFor(status, retry, "responses", code), retry, time.Time{})
 		select {
 		case events <- socketEvent{data: event}:
 		case <-ctx.Done():

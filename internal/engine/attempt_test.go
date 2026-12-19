@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -53,7 +54,7 @@ func TestStreamAttemptOutcome(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var turn Turn
 			a := turn.begin("private-account", "", "http")
-			a.receivedHTTP(a.sendingHTTP(), &http.Response{StatusCode: 200})
+			a.receivedHTTP(a.sendingHTTP("/v1internal:generateContent"), &http.Response{StatusCode: tc.want})
 			ch := make(chan executor.StreamChunk, 1)
 			ch <- tc.chunk
 			close(ch)
@@ -67,5 +68,63 @@ func TestStreamAttemptOutcome(t *testing.T) {
 				t.Fatalf("unexpected outcome: %+v", r)
 			}
 		})
+	}
+}
+
+func TestAmbiguousGenerationCannotRetry(t *testing.T) {
+	for _, status := range []int{0, 200, 408, 500, 502, 504} {
+		var turn Turn
+		a := turn.begin("a", "", "http")
+		n := a.sendingHTTP("/v1internal:generateContent")
+		if status != 0 {
+			a.receivedHTTP(n, &http.Response{StatusCode: status})
+		}
+		if retry := a.sendingHTTP("/v1internal:generateContent"); retry != 0 {
+			t.Fatalf("replayed HTTP %d", status)
+		}
+		if next := turn.begin("b", "", "http"); next != nil || turn.attempts != 1 || turn.failovers != 0 {
+			t.Fatalf("authorized a new executor after HTTP %d", status)
+		}
+		if _, ok := a.executionError(fmt.Errorf("private transport error")).(*executor.RequestTerminatedError); !ok {
+			t.Fatalf("did not stop after HTTP %d", status)
+		}
+	}
+}
+
+func TestAttemptRetryAfterIsolation(t *testing.T) {
+	var turn Turn
+	a := turn.begin("a", "", "http")
+	a.receivedHTTP(a.sendingHTTP("/v1internal:generateContent"), &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"54"}}})
+	if delay, ok := turn.RetryAfter(429); !ok || delay <= 53*time.Second || delay > 54*time.Second {
+		t.Fatalf("unexpected delay %s", delay)
+	}
+	if _, ok := turn.RetryAfter(503); ok {
+		t.Fatal("applied rate limit to unrelated failure")
+	}
+	turn.begin("b", "", "http")
+	if _, ok := turn.RetryAfter(429); ok {
+		t.Fatal("carried previous account's delay to replacement")
+	}
+}
+
+func TestAcceptedStreamAndTokenCounting(t *testing.T) {
+	var turn Turn
+	a := turn.begin("a", "", "http")
+	a.receivedHTTP(a.sendingHTTP("/v1internal:streamGenerateContent"), &http.Response{StatusCode: 200})
+	ch := make(chan executor.StreamChunk, 1)
+	ch <- executor.StreamChunk{Err: &auth.Error{HTTPStatus: 429}}
+	close(ch)
+	stream := a.observe(t.Context(), &executor.StreamResult{Chunks: ch})
+	if _, ok := (<-stream.Chunks).Err.(*executor.RequestTerminatedError); !ok {
+		t.Fatal("allowed a bootstrap error after HTTP 200 to replay a generation")
+	}
+
+	for _, path := range []string{"/v1/messages/count_tokens", "/v1internal:countTokens"} {
+		var count Turn
+		a := count.begin("a", "", "http")
+		a.receivedHTTP(a.sendingHTTP(path), &http.Response{StatusCode: 502})
+		if count.begin("b", "", "http") == nil {
+			t.Fatalf("blocked token counting for %s", path)
+		}
 	}
 }
