@@ -54,3 +54,19 @@ func TestMultiUpstreamRoutingAndURLBuilders(t *testing.T) {
 		t.Fatalf("ollama RootURL = %q", got)
 	}
 }
+
+func TestURLBuildersKeepEscapedPrefix(t *testing.T) {
+	const prefix = "https://localhost/tenant%2Fwest%3F1"
+	fc := &config.FileConfig{Upstreams: map[string]config.UpstreamConfig{"pool": {Kind: "cliproxyapi", URL: prefix + "/v1/"}}}
+	r, err := New(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := r.Default()
+	if got := up.RootURL("/v1beta/models/sample:generateContent"); got != prefix+"/v1beta/models/sample:generateContent" {
+		t.Fatalf("wrong Gemini base path: %s", got)
+	}
+	if got := up.V1URL("messages"); got != prefix+"/v1/messages" {
+		t.Fatalf("wrong Messages base path: %s", got)
+	}
+}

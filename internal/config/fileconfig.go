@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -450,8 +449,8 @@ func (fc *FileConfig) Validate() error {
 	if fc.Version != 1 {
 		return fmt.Errorf("unsupported config version %d (expected 1)", fc.Version)
 	}
-	if strings.TrimSpace(fc.Listeners.Local.Addr) == "" {
-		return errors.New("listeners.local.addr is required")
+	if !validListener(fc.Listeners.Local.Addr) {
+		return errors.New("listeners.local.addr requires host:port")
 	}
 	if fc.Listeners.Local.MaxBodyBytes < 0 {
 		return errors.New("listeners.local.max_body_bytes cannot be negative")
@@ -489,9 +488,8 @@ func (fc *FileConfig) Validate() error {
 		if up.AuthDir != "" {
 			return fmt.Errorf("auth_dir is only supported for embedded upstreams")
 		}
-		parsed, err := url.Parse(up.URL)
-		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-			return fmt.Errorf("upstream %q URL must be a valid http:// or https:// URL", name)
+		if _, err := ParseUpstreamURL(up.URL); err != nil {
+			return fmt.Errorf("upstream %q: %w", name, err)
 		}
 	}
 	if controllers > 1 {
@@ -533,7 +531,7 @@ func (fc *FileConfig) Validate() error {
 			}
 			return errors.New("additional control listener requires addr")
 		}
-		if _, _, err := net.SplitHostPort(ctrl.Addr); err != nil {
+		if !validListener(ctrl.Addr) {
 			return errors.New("control listener requires host:port")
 		}
 		if prev, dup := seenAddrs[ctrl.Addr]; dup {
@@ -569,6 +567,9 @@ func (fc *FileConfig) Validate() error {
 		name := strings.TrimSpace(rl.Name)
 		if name == "" || strings.TrimSpace(rl.Addr) == "" {
 			return fmt.Errorf("listeners.restricted[%d] requires name and addr", i)
+		}
+		if !validListener(rl.Addr) {
+			return fmt.Errorf("listeners.restricted[%d].addr requires host:port", i)
 		}
 		if _, dup := seenRestrictedNames[name]; dup {
 			return fmt.Errorf("duplicate restricted listener name %q", name)

@@ -453,3 +453,29 @@ func TestInitWritesPrivateConfigWithoutFollowingLinks(t *testing.T) {
 		t.Error("changed link target")
 	}
 }
+
+func TestRejectInvalidServeAndServiceCommands(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "bad.yaml"), []byte("version: private-fixture-value"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"serve", "--version", "ignored.yaml"}, "unexpected positional"},
+		{[]string{"service", "install", "ignored.yaml"}, "unexpected positional"},
+		{[]string{"service", "install", "--config", "~/bad.yaml"}, "cannot read or validate"},
+		{[]string{"service", "uninstall", "extra"}, "unexpected positional"},
+		{[]string{"service", "stop", "extra"}, "unexpected positional"},
+		{[]string{"service", "restart", "extra"}, "unexpected positional"},
+		{[]string{"service", "logs", "40", "extra"}, "unexpected positional"},
+	} {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-test.run=^TestCommandProcess$", "--"}, tc.args...)...)
+		cmd.Env = []string{"PATH=" + home, "HOME=" + home, "CONDUIT_TEST_CHILD=1", "GORACE=atexit_sleep_ms=0"}
+		out, err := cmd.CombinedOutput()
+		if err == nil || !bytes.Contains(out, []byte(tc.want)) || bytes.Contains(out, []byte("private-fixture-value")) {
+			t.Fatalf("%v: %v, %s", tc.args, err, out)
+		}
+	}
+}

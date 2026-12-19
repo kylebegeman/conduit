@@ -188,3 +188,35 @@ func TestUninstallKeepsDefinitionOnStopFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallSystemdActivatesReplacement(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".config", "systemd", "user", LinuxUnit)
+	want := []string{"systemctl --user daemon-reload", "systemctl --user enable conduit.service", "systemctl --user restart conduit.service"}
+	for _, failAt := range []int{0, 1, 2, 3} {
+		var calls []string
+		failure := errors.New("simulated failure")
+		run := func(_ context.Context, command string, args ...string) ([]byte, error) {
+			calls = append(calls, command+" "+strings.Join(args, " "))
+			if len(calls) == failAt {
+				return nil, failure
+			}
+			return nil, nil
+		}
+		cfg := fmt.Sprintf("/test/config %d.yaml", failAt)
+		got, err := installSystemdUser(t.Context(), "/test/conduit", cfg, "/test/state", run)
+		if got != path || failAt == 0 && err != nil || failAt != 0 && !errors.Is(err, failure) {
+			t.Fatalf("step %d returned %q, %v", failAt, got, err)
+		}
+		if failAt == 0 {
+			failAt = len(want)
+		}
+		if !slices.Equal(calls, want[:failAt]) {
+			t.Fatalf("unexpected service actions: %q", calls)
+		}
+		if body, err := os.ReadFile(path); err != nil || !strings.Contains(string(body), `--config "`+cfg+`"`) || !strings.Contains(string(body), "CONDUIT_STATE_DIR=/test/state") {
+			t.Fatalf("wrong replacement unit: %v %s", err, body)
+		}
+	}
+}

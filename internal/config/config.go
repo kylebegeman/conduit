@@ -2,6 +2,8 @@ package config
 
 import (
 	"errors"
+	"math"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -39,14 +41,6 @@ func LoadFromEnv() Config {
 	if len(origins) == 0 {
 		origins = append([]string(nil), DefaultAllowedOrigins...)
 	}
-	cooldownSec := envInt("CONDUIT_COOLDOWN_DEFAULT_SEC", 30)
-	if cooldownSec < 1 {
-		cooldownSec = 30
-	}
-	timeoutSec := envInt("CONDUIT_TIMEOUT_SEC", 300)
-	if timeoutSec < 5 {
-		timeoutSec = 300
-	}
 	return Config{
 		ListenAddr:      listen,
 		UpstreamURL:     strings.TrimRight(upstream, "/"),
@@ -54,25 +48,49 @@ func LoadFromEnv() Config {
 		ClientAPIKey:    strings.TrimSpace(os.Getenv("CONDUIT_API_KEY")),
 		AllowedOrigins:  origins,
 		StaticModels:    parseCSV(os.Getenv("CONDUIT_MODELS")),
-		DefaultCooldown: time.Duration(cooldownSec) * time.Second,
-		RequestTimeout:  time.Duration(timeoutSec) * time.Second,
+		DefaultCooldown: envSeconds("CONDUIT_COOLDOWN_DEFAULT_SEC", 1, 30*time.Second),
+		RequestTimeout:  envSeconds("CONDUIT_TIMEOUT_SEC", 5, 300*time.Second),
 		MaxBodyBytes:    16 << 20, // 16 MiB (accommodates image/multimodal payloads)
 	}
 }
 
 // Validate checks that ListenAddr and UpstreamURL are syntactically valid.
 func (c Config) Validate() error {
-	if strings.TrimSpace(c.ListenAddr) == "" {
-		return errors.New("listen address is required")
+	if !validListener(c.ListenAddr) {
+		return errors.New("listen address requires host:port")
 	}
-	if strings.TrimSpace(c.UpstreamURL) == "" {
-		return errors.New("upstream URL is required")
+	_, err := ParseUpstreamURL(c.UpstreamURL)
+	return err
+}
+
+// ParseUpstreamURL validates a base before route paths and queries are appended.
+func ParseUpstreamURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, errors.New("URL must be a valid http:// or https:// URL")
 	}
-	parsed, err := url.Parse(c.UpstreamURL)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return errors.New("upstream URL must be a valid http:// or https:// URL")
+	if u.ForceQuery || u.RawQuery != "" || strings.Contains(raw, "#") {
+		return nil, errors.New("base URL cannot contain a query or fragment")
 	}
-	return nil
+	if port := u.Port(); port != "" {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return nil, errors.New("URL port is out of range")
+		}
+	}
+	return u, nil
+}
+
+func validListener(addr string) bool {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return false
+	}
+	// net.Listen also accepts named TCP services.
+	if strings.Trim(port, "0123456789") != "" {
+		return port[0] != '-' && port[0] != '+'
+	}
+	_, err = strconv.ParseUint(port, 10, 16)
+	return err == nil
 }
 
 func envOr(key, fallback string) string {
@@ -82,16 +100,12 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-func envInt(key string, fallback int) int {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
+func envSeconds(key string, minimum int64, fallback time.Duration) time.Duration {
+	v, err := strconv.ParseInt(strings.TrimSpace(os.Getenv(key)), 10, 64)
+	if err != nil || v < minimum || v > math.MaxInt64/int64(time.Second) {
 		return fallback
 	}
-	v, err := strconv.Atoi(raw)
-	if err != nil {
-		return fallback
-	}
-	return v
+	return time.Duration(v) * time.Second
 }
 
 func parseCSV(raw string) []string {

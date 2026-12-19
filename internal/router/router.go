@@ -64,9 +64,9 @@ func New(ctx context.Context, fc *config.FileConfig, customClient *http.Client) 
 			// even if the embedded service has not been attached yet.
 			uc.URL = "http://engine.invalid/v1"
 		}
-		parsed, err := url.Parse(uc.URL)
-		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-			return nil, fmt.Errorf("upstream %q has invalid URL", name)
+		parsed, err := config.ParseUpstreamURL(uc.URL)
+		if err != nil {
+			return nil, fmt.Errorf("upstream %q: %w", name, err)
 		}
 		apiKey, err := secrets.Resolve(ctx, uc.APIKey)
 		if err != nil {
@@ -86,7 +86,7 @@ func New(ctx context.Context, fc *config.FileConfig, customClient *http.Client) 
 			Pooled:        uc.Embedded || (uc.PoolController != nil && uc.PoolController.Enabled),
 			Name:          name,
 			Kind:          uc.Kind,
-			RawURL:        strings.TrimRight(uc.URL, "/"),
+			RawURL:        strings.TrimRight(parsed.String(), "/"),
 			ParsedURL:     parsed,
 			APIKey:        apiKey,
 			ManagementKey: mgmtKey,
@@ -120,10 +120,6 @@ func buildUpstreamClient(upstream *url.URL, timeouts config.TimeoutsConfig, cust
 	var base http.Client
 	if custom != nil {
 		base = *custom
-		// Note: preserve custom client timeout only if caller provided custom client
-		// with an explicit timeout? No—clear Timeout on real streaming transports,
-		// unless a test passed a custom client without custom transport. Keep
-		// ResponseHeaderTimeout safe for streaming.
 	} else {
 		respHeaderTimeout := timeouts.ResponseHeader.Duration
 		if respHeaderTimeout <= 0 {
@@ -275,7 +271,7 @@ func (u *Upstream) RootURL(rawPath string) string {
 	if u.ParsedURL.User != nil {
 		base = u.ParsedURL.Scheme + "://" + u.ParsedURL.User.String() + "@" + u.ParsedURL.Host
 	}
-	trimmedPath := strings.TrimRight(u.ParsedURL.Path, "/")
+	trimmedPath := strings.TrimRight(u.ParsedURL.EscapedPath(), "/")
 	trimmedPath = strings.TrimSuffix(trimmedPath, "/v1")
 	return base + trimmedPath + p
 }

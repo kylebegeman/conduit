@@ -35,3 +35,35 @@ func TestLoadFromEnvDefaultsAndValidation(t *testing.T) {
 		t.Fatal("expected Validate error for non-http upstream URL")
 	}
 }
+
+func TestEnvSecondsRejectOverflow(t *testing.T) {
+	t.Setenv("CONDUIT_COOLDOWN_DEFAULT_SEC", "9223372037")
+	t.Setenv("CONDUIT_TIMEOUT_SEC", "18446744075")
+	cfg := LoadFromEnv()
+	if cfg.DefaultCooldown != 30*time.Second || cfg.RequestTimeout != 300*time.Second {
+		t.Fatalf("overflowed durations: %v, %v", cfg.DefaultCooldown, cfg.RequestTimeout)
+	}
+}
+
+func TestGatewayAddressValidation(t *testing.T) {
+	valid := Config{ListenAddr: "[::1]:0", UpstreamURL: "http://127.0.0.1:1234/v1"}
+	for _, raw := range []string{"https://:443/v1", "http://localhost:65536", "http://localhost/v1?version=2", "http://localhost/v1#fragment"} {
+		cfg := valid
+		cfg.UpstreamURL = raw
+		if cfg.Validate() == nil || FromSimpleConfig(cfg).Validate() == nil {
+			t.Errorf("accepted unusable base URL %q", raw)
+		}
+	}
+	for _, bad := range []string{"localhost", "127.0.0.1:", ":65536", "localhost:-1"} {
+		cfg := valid
+		cfg.ListenAddr = bad
+		if cfg.Validate() == nil || FromSimpleConfig(cfg).Validate() == nil {
+			t.Errorf("accepted invalid local address %q", bad)
+		}
+		fc := FromSimpleConfig(valid)
+		fc.Listeners.Restricted = []RestrictedListenerConfig{{Name: "team", Addr: bad}}
+		if fc.Validate() == nil {
+			t.Errorf("accepted invalid restricted address %q", bad)
+		}
+	}
+}

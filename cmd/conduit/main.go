@@ -199,6 +199,9 @@ func runServe(args []string) {
 	modelsFlag := fs.String("models", strings.Join(envCfg.StaticModels, ","), "Optional comma-separated extra model IDs")
 	showVersion := fs.Bool("version", false, "Print version and exit")
 	_ = fs.Parse(args)
+	if fs.NArg() != 0 {
+		fatalf("serve: unexpected positional argument. Use --config for a configuration file.")
+	}
 
 	if *showVersion {
 		fmt.Printf("conduit %s\n", proxy.Version)
@@ -1278,20 +1281,31 @@ func runService(args []string) {
 	if len(args) < 1 {
 		fatalf("usage: conduit service install|uninstall|stop|restart|logs [lines]|status")
 	}
+	if args[0] != "install" && (args[0] != "logs" && len(args) > 1 || len(args) > 2) {
+		fatalf("service: unexpected positional argument")
+	}
 	ctx := context.Background()
 	switch args[0] {
 	case "install":
 		fs := flag.NewFlagSet("service install", flag.ExitOnError)
 		cfgFlag := fs.String("config", config.DefaultConfigPath(), "Config file path")
 		_ = fs.Parse(args[1:])
-		if _, err := os.Stat(*cfgFlag); err != nil {
-			fatalf("config file %s not found; run `conduit init` first", *cfgFlag)
+		if fs.NArg() != 0 {
+			fatalf("service install: unexpected positional argument. Use --config for a configuration file.")
+		}
+		cfg, err := config.LoadFile(*cfgFlag)
+		if errors.Is(err, os.ErrNotExist) {
+			fatalf("config file %s not found. Run `conduit init` first.", *cfgFlag)
+		}
+		if err != nil {
+			// YAML decoder errors can contain values from the configuration.
+			fatalf("service install: cannot read or validate config %q. Check the file and its permissions.", *cfgFlag)
 		}
 		exe, err := os.Executable()
 		if err != nil {
 			fatalf("resolve executable: %v", err)
 		}
-		path, err := service.Install(ctx, exe, *cfgFlag, config.DefaultStateDir())
+		path, err := service.Install(ctx, exe, cfg.ConfigPath, cfg.StateDir)
 		if err != nil {
 			fatalf("service install: %v", err)
 		}

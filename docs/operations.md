@@ -25,11 +25,13 @@ The gateway defaults to loopback port 8317. The control API and dashboard use 83
 
 Keep both ports private. The local dashboard and control API have no login by default. Other software on the host can change routing. The engine can refresh tokens and model catalogs in the background, and Conduit checks usage on a schedule. If the host sleeps, clients lose access.
 
-To start at login on macOS or Linux, stop the foreground process and run `conduit service install`. Undo it with `conduit service uninstall`.
+To start at login on macOS or Linux, stop the foreground process and run `conduit service install`. For a custom file, use `conduit service install --config /path/to/config.yaml`. Use absolute paths for state and account directories so the service can find them from its own working directory. Installation validates the YAML before replacing the service definition. Reinstalling restarts the service with the selected binary and configuration. Undo it with `conduit service uninstall`.
 
 ### Local models and other upstreams
 
 For a new Ollama installation, use `conduit init --preset local`, then `conduit serve`. This preset expects Ollama at `http://127.0.0.1:11434/v1`. It skips key creation and accepts unauthenticated requests on loopback. To run only the gateway, use `conduit --upstream http://127.0.0.1:11434/v1` or the [Docker Compose setup](../docker-compose.yml). Set `CONDUIT_API_KEY` to require a client key in either gateway-only setup.
+
+Use an HTTP or HTTPS base URL for external upstreams. A path prefix such as `https://gateway.example.org/team/v1` is supported. Leave query strings and fragments out of the base URL because Conduit appends the route and its query.
 
 The embedded engine supports one pool and keeps its management interface private. Existing external and supervised CLIProxyAPI installations remain supported. Use separate state and credential directories for each pool. See the [configuration fields](../internal/config/fileconfig.go), [secret references](../internal/secrets/secrets.go) and [SDK integration notes](../experiments/cliproxy/README.md).
 

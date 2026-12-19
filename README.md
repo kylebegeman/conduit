@@ -437,7 +437,8 @@ conduit rollback --backup <path> --target <path> --sha256 <digest> --current-sha
 conduit snapshot --output <new-file.json>
 conduit replay <snapshot.json> [--settings <file>] [--at <RFC3339>] [--json]
 conduit run claude|codex [args...]
-conduit service install|uninstall|stop|restart|logs [lines]|status
+conduit service install [--config <file>]
+conduit service uninstall|stop|restart|logs [lines]|status
 conduit version
 ```
 

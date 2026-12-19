@@ -37,7 +37,7 @@ func Install(ctx context.Context, binPath, configPath, stateDir string) (string,
 	case "darwin":
 		return installLaunchAgent(ctx, absBin, absCfg, stateDir, commandOutput)
 	case "linux":
-		return installSystemdUser(ctx, absBin, absCfg, stateDir)
+		return installSystemdUser(ctx, absBin, absCfg, stateDir, commandOutput)
 	default:
 		return "", fmt.Errorf("service installation is not supported on %s", runtime.GOOS)
 	}
@@ -360,7 +360,7 @@ func installLaunchAgent(ctx context.Context, binPath, configPath, stateDir strin
 	return plistPath, nil
 }
 
-func installSystemdUser(ctx context.Context, binPath, configPath, stateDir string) (string, error) {
+func installSystemdUser(ctx context.Context, binPath, configPath, stateDir string, run commandRunner) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -388,11 +388,11 @@ WantedBy=default.target
 	if err := writeDefinition(unitPath, unit); err != nil {
 		return "", err
 	}
-	if err := exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").Run(); err != nil {
-		return unitPath, fmt.Errorf("systemctl daemon-reload failed: %w", err)
-	}
-	if out, err := exec.CommandContext(ctx, "systemctl", "--user", "enable", "--now", LinuxUnit).CombinedOutput(); err != nil {
-		return unitPath, fmt.Errorf("systemctl enable failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	// enable --now leaves a running process on its old binary and config.
+	for _, args := range [][]string{{"daemon-reload"}, {"enable", LinuxUnit}, {"restart", LinuxUnit}} {
+		if out, err := run(ctx, "systemctl", append([]string{"--user"}, args...)...); err != nil {
+			return unitPath, fmt.Errorf("systemctl %s failed: %w (%s)", args[0], err, strings.TrimSpace(string(out)))
+		}
 	}
 	return unitPath, nil
 }
