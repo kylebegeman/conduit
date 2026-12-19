@@ -20,7 +20,7 @@ for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; d
   stage="dist/$name"
   binary="$stage/conduit"
   if [[ $os == windows ]]; then binary+=.exe; fi
-  mkdir -p "$stage/docs"
+  mkdir -p "$stage/docs/media"
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
     -ldflags="-s -w -X github.com/kylebegeman/conduit/internal/proxy.Version=$version" \
     -o "$binary" ./cmd/conduit
@@ -29,6 +29,7 @@ for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; d
   fi
   cp LICENSE LICENSE-CLIProxyAPI README.md CONTRIBUTING.md SECURITY.md "$stage/"
   cp docs/{alerts,migration,upgrades,operations,releases}.md "$stage/docs/"
+  cp docs/media/{wordmark.svg,allowance.gif,forecast-light.png,failover-dark.png,failover-light.png} "$stage/docs/media/"
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" sh scripts/notices.sh > "$stage/THIRD-PARTY-NOTICES.txt"
   if [[ $os == windows ]]; then
     archive="$name.zip"

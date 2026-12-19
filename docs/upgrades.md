@@ -40,7 +40,7 @@ With `NEW_SHA256` set to the trusted binary digest, run
 
 You can also pass `--current-sha256 "$OLD_SHA256"` to require a specific installed build. Save the reported backup path, backup SHA-256, and installed SHA-256 securely. Compare the backup digest with the known-good installation digest before relying on it for recovery.
 
-Conduit verifies the input and staged bytes, checks Go package and platform metadata, then runs the staged executable with `--version` with a temporary home, empty state, and a ten-second timeout. This executes code with your privileges. The temporary environment is **not a sandbox**. The command checks for changes before swapping files and verifies both files afterward. The old executable becomes a uniquely named `conduit.backup-*` sibling. Keep other installers and writers out of the directory during this operation.
+Conduit verifies the input and staged bytes, checks Go package and platform metadata, then runs the staged executable with `--version`. The check uses a temporary home, empty state and a ten-second timeout. This executes code with your privileges. The temporary environment is **not a sandbox**. The command checks for changes before swapping files and verifies both files afterward. The old executable becomes a uniquely named `conduit.backup-*` sibling. Keep other installers and writers out of the directory during this operation.
 
 ## Restart and verify
 
