@@ -326,11 +326,20 @@ func (s *Server) requireMutation(next http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "cross-site origin rejected"})
 			return
 		}
-		tok := strings.TrimSpace(r.Header.Get("X-Conduit-CSRF"))
-		if tok == "" {
-			tok = strings.TrimSpace(r.Header.Get("X-Switchboard-CSRF"))
+		// Accept either spelling for compatibility. Every supplied
+		// spelling must have a single, valid value.
+		valid := false
+		for _, name := range []string{"X-Conduit-CSRF", "X-Switchboard-CSRF"} {
+			values := r.Header.Values(name)
+			if len(values) == 0 {
+				continue
+			}
+			valid = len(values) == 1 && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(values[0])), []byte(s.csrfToken)) == 1
+			if !valid {
+				break
+			}
 		}
-		if subtle.ConstantTimeCompare([]byte(tok), []byte(s.csrfToken)) != 1 {
+		if !valid {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "missing or invalid CSRF token"})
 			return
 		}

@@ -1,11 +1,14 @@
 package ops
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/ingress"
 )
 
 func TestMutationOriginIncludesSchemeAndPort(t *testing.T) {
@@ -35,6 +38,64 @@ func TestMutationOriginIncludesSchemeAndPort(t *testing.T) {
 		s.requireMutation(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })(rec, req)
 		if rec.Code != tc.want {
 			t.Errorf("origin %q: got %d, want %d", tc.origins, rec.Code, tc.want)
+		}
+	}
+}
+
+func TestAllControlMutationsRequireUnambiguousCSRF(t *testing.T) {
+	s := NewServer(ServerOptions{Demo: true, Reload: func(context.Context) error {
+		t.Error("denied request reached reload")
+		return nil
+	}})
+	readOnly, err := ingress.ProtectControl(t.Context(), config.ControlListenerConfig{ReadOnly: true}, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{
+		"POST /api/v1/reload", "POST /api/v1/watches", "DELETE /api/v1/watches",
+		"POST /api/v1/refresh", "POST /api/v1/recheck", "POST /api/v1/overrides",
+		"POST /api/alerts", "POST /api/alerts/test", "POST /api/policy/preview", "POST /api/policy",
+		"POST /api/providers/name", "POST /api/accounts/name", "POST /api/accounts/connect",
+		"POST /api/clients", "POST /api/ui/config",
+	} {
+		method, path, _ := strings.Cut(route, " ")
+		for _, mode := range []string{"missing", "different origin", "repeated", "conflicting alias", "read-only"} {
+			req := httptest.NewRequest(method, "http://localhost"+path, strings.NewReader("{}"))
+			req.RemoteAddr = "127.0.0.1:1234"
+			var handler http.Handler = s
+			if mode != "missing" {
+				req.Header.Set("X-Conduit-CSRF", s.csrfToken)
+			}
+			switch mode {
+			case "different origin":
+				req.Header.Set("Origin", "https://other.example")
+			case "repeated":
+				req.Header.Add("X-Conduit-CSRF", "other")
+			case "conflicting alias":
+				req.Header.Set("X-Switchboard-CSRF", "other")
+			case "read-only":
+				handler = readOnly
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("%s with %s token: got %d, want 403", route, mode, rec.Code)
+			}
+		}
+	}
+}
+
+func TestControlCSRFAliases(t *testing.T) {
+	s := NewServer(ServerOptions{Demo: true})
+	for _, names := range [][]string{{"X-Conduit-CSRF"}, {"X-Switchboard-CSRF"}, {"X-Conduit-CSRF", "X-Switchboard-CSRF"}} {
+		req := httptest.NewRequest("POST", "http://localhost/api/v1/watches", nil)
+		for _, name := range names {
+			req.Header.Set(name, s.csrfToken)
+		}
+		rec := httptest.NewRecorder()
+		s.requireMutation(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })(rec, req)
+		if rec.Code != 204 {
+			t.Errorf("matching %v headers refused", names)
 		}
 	}
 }
