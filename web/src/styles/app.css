@@ -2068,9 +2068,14 @@ dialog.iris-dialog.cd-settings {
   border-top: 1px solid var(--iris-ui-border-strong);
   border-radius: 0;
   background: transparent;
+  /* Edge-aligned controls need space for their keyboard focus rings. */
+  overflow: visible;
 }
 .cd-settings .iris-settings-row {
   padding-inline: 0;
+}
+.cd-settings .iris-settings-row-control :focus-visible {
+  scroll-margin-block: 12px;
 }
 .cd-input {
   width: 220px;

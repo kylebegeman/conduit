@@ -32,7 +32,7 @@ jobs:
         run: |
           node --test scripts/version.test.mjs
           node scripts/version.mjs "${CHANNEL:-source}"
-      - name: Build minimalist dashboard
+      - name: Build dashboard
         run: |
           npm --prefix web ci --ignore-scripts
           npm --prefix web test
@@ -40,20 +40,23 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
-      - name: Vet
-        run: go vet ./...
+      - name: Verify modules and vet
+        run: |
+          go mod verify
+          go vet ./...
       - name: Test
         run: go test -race -count=1 ./...
       - name: Build static binary
         run: |
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/conduit ./cmd/conduit
+          CGO_ENABLED=0 sh scripts/notices.sh > /tmp/THIRD-PARTY-NOTICES.txt
           test "$(/tmp/conduit version)" = "conduit $(node scripts/version.mjs source)"
 
       - name: Test compiled CLI and dashboard
         env:
           CONDUIT_TEST_BINARY: /tmp/conduit
         run: |
-          go test -count=1 -run '^TestGatewayRuntime$' ./cmd/conduit
+          go test -count=1 -run '^(TestGatewayRuntime|TestAccountCommands)$' ./cmd/conduit
           ./web/node_modules/.bin/playwright install --with-deps chromium
           npm --prefix web run test:browser
       - name: Package verified binaries

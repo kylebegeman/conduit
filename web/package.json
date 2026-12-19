@@ -7,7 +7,7 @@
     "dev": "vite",
     "test": "node --test test/*.test.mjs",
     "typecheck": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && node notices.mjs",
     "test:browser": "node --test test/browser.mjs"
   },
   "dependencies": {

@@ -6,6 +6,9 @@
 !cmd
 !internal
 !web
+!scripts/notices.sh
 internal/ui/dist
 web/node_modules
 **/.env*
+**/.conduit
+**/conduit-snapshot.json

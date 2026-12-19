@@ -294,6 +294,47 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
     await page.close();
   });
 
+  for (const mobile of [false, true]) {
+    await t.test(`private snapshots and dashboard licenses on ${mobile ? "phone" : "desktop"}`, async () => {
+      const page = await open("settings=about", mobile, true);
+      const dialog = page.getByRole("dialog");
+      await dialog.getByText(/Keep this file private/).waitFor();
+      const snapshot = dialog.getByRole("link", { name: "Download pool snapshot" });
+      assert.equal(await snapshot.getAttribute("download"), "conduit-snapshot.json");
+      assert.match(await snapshot.getAttribute("href"), /^\/api\/snapshot/);
+      const license = dialog.getByRole("link", { name: "Download dashboard notices" });
+      const notices = await (await fetch(origin + await license.getAttribute("href"))).text();
+      for (const text of ["SIL OPEN FONT LICENSE", "Lucide Icons", "Cole Bemis", "T3 Tools", "Meta Platforms"]) {
+        assert.ok(notices.includes(text), text);
+      }
+      await snapshot.focus();
+      await fits(page);
+      await capture(page, mobile ? "about-phone" : "about-desktop");
+      await page.close();
+    });
+  }
+
+  await t.test("policy refusals distinguish local decisions from provider attempts", async () => {
+    const page = await open("tab=accounts", true);
+    await page.route("**/api/traffic*", async (route) => {
+      const data = await (await route.fetch()).json();
+      data.records = [{
+        ...data.records[0], status: "refused", httpStatus: 403, reason: "policy", errorCode: "permission_denied",
+        attempts: 0, failovers: 0, routeAttempts: [], upstream: "pool", inputTokens: null, outputTokens: null, cacheReadTokens: null,
+      }];
+      await route.fulfill({ json: data });
+    });
+    await page.goto(origin + "/?tab=traffic");
+    await page.getByRole("list", { name: "Recent requests" }).getByRole("button").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByText(/Check client permissions/).waitFor();
+    await dialog.getByText("None contacted").waitFor();
+    await dialog.getByText("permission_denied").waitFor();
+    await fits(page);
+    await capture(page, "refused-phone");
+    await page.close();
+  });
+
   await t.test("traffic shows the original attempt and the successful retry", async () => {
     const page = await open("tab=traffic", true);
     await page.getByRole("listitem").filter({ hasText: "1 failover" }).getByRole("button").first().click();
@@ -315,7 +356,7 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
       const attempt = { upstream: "pool", transport: "websocket", status: "failed", reason: "upstream", latencyMs: 40 };
       data.records = [{
         ...request, status: "failed", httpStatus: 0, reason: "upstream", errorCode: "previous_response_not_found",
-        continuation: true, recovery: "requested", attempts: 1,
+        continuation: true, recovery: "requested", attempts: 1, inputTokens: 12, outputTokens: null, cacheReadTokens: 0,
         routeAttempts: [{ ...attempt, errorCode: "upstream_websocket_lost" }],
       }];
       await route.fulfill({ json: data });
@@ -326,6 +367,7 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
     await dialog.getByText("previous_response_not_found").waitFor();
     await dialog.getByText("Continuation").waitFor();
     await dialog.getByText("Full-context retry requested").waitFor();
+    await dialog.getByText("12 in, Unknown out, 0 read from cache").waitFor();
     await dialog.getByRole("region", { name: "Route attempts" }).getByText("upstream_websocket_lost").waitFor();
     assert.doesNotMatch(await dialog.textContent(), /HTTP/);
     await fits(page);

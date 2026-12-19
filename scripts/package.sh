@@ -28,7 +28,8 @@ for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; d
     [[ $("$binary" version) == "conduit $version" ]] || { echo "Incorrect version stamp" >&2; exit 1; }
   fi
   cp LICENSE LICENSE-CLIProxyAPI README.md CONTRIBUTING.md SECURITY.md "$stage/"
-  cp docs/{migration,upgrades,operations,releases}.md "$stage/docs/"
+  cp docs/{alerts,migration,upgrades,operations,releases}.md "$stage/docs/"
+  CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" sh scripts/notices.sh > "$stage/THIRD-PARTY-NOTICES.txt"
   if [[ $os == windows ]]; then
     archive="$name.zip"
     (cd dist && zip -q -r "$archive" "$name")

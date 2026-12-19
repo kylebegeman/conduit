@@ -12,15 +12,15 @@ const SCENARIOS = [
   { value: "empty", label: "Empty" },
 ] as const;
 
-/** What is running, how the usage collector is doing, and a snapshot for bug reports. */
+/** Running version, usage checks and a private snapshot for offline replay. */
 export function AboutSettings() {
   const { data, now, scenario, setScenario } = useConduit();
   const health = data.pool.health;
   const snapshot = `/api/snapshot${scenario ? `?scenario=${encodeURIComponent(scenario)}` : ""}`;
   return (
     <>
-      <SettingsSection title="This Conduit">
-        <SettingsRow title={`Version ${data.version}`} description="One binary: the gateway, the pool controller and this dashboard.">
+      <SettingsSection title="Installation">
+        <SettingsRow title={`Conduit ${data.version}`}>
           <DescriptionList>
             <dt>Gateway</dt>
             <dd className="cd-code">{data.gatewayAddr}</dd>
@@ -34,11 +34,13 @@ export function AboutSettings() {
                 </dd>
               </Fragment>
             ))}
+            <dt>Licenses</dt>
+            <dd><a href="/dashboard-notices.txt" download>Download dashboard notices</a></dd>
           </DescriptionList>
         </SettingsRow>
       </SettingsSection>
 
-      <SettingsSection title="Usage checks" description="The collector that asks providers what is left.">
+      <SettingsSection title="Usage checks">
         <SettingsRow
           title={health.enabled ? "Running" : "Off"}
           description={
@@ -83,12 +85,12 @@ export function AboutSettings() {
         </SettingsSection>
       ) : null}
 
-      <SettingsSection title="Reporting a problem">
+      <SettingsSection title="Offline replay">
         <SettingsRow
-          title="Anonymized snapshot"
-          description="A copy of the current state with account names and addresses replaced, safe to attach to a bug report."
+          title="Pool snapshot"
+          description="Keep this file private. It includes usage, models and routing settings. Use demo data for bug reports."
           control={
-            <a className="iris-btn iris-outline" href={snapshot} download="conduit-snapshot.json">
+            <a className="iris-btn iris-outline" href={snapshot} download="conduit-snapshot.json" aria-label="Download pool snapshot">
               <Icon name="download" size={15} />
               Download
             </a>

@@ -45,7 +45,7 @@ GITHUB_REF="refs/tags/v$core" node scripts/version.mjs stable
 GITHUB_REF=refs/heads/main GITHUB_SHA="$(git rev-parse HEAD)" \
   GITHUB_RUN_NUMBER=1 GITHUB_RUN_ATTEMPT=1 node scripts/version.mjs nightly
 actionlint .github/workflows/*.yml .github/templates/nightly.yml
-shellcheck scripts/package.sh
+shellcheck scripts/package.sh scripts/notices.sh
 ```
 
 To rehearse packaging on macOS or Linux, build the dashboard first and install Bash, tar, zip and shasum. Use a clean checkout with no top-level `dist/`. The script refuses to overwrite that directory. The simulated tag applies only to this local process. Keep the resulting test archives local.
@@ -55,7 +55,9 @@ GITHUB_REF="refs/tags/v$core" scripts/package.sh stable
 (cd dist && shasum -a 256 -c checksums.txt)
 ```
 
-Expect `conduit_VERSION_OS_ARCH.tar.gz` for macOS (`darwin`) and Linux on amd64 and arm64, and a ZIP with `conduit.exe` for Windows amd64. Each contains a versioned directory, executable, licenses and guides. The packager checks the native executable's version on supported hosts. Verify a downloaded archive against a trusted checksum before extracting. For `conduit upgrade`, supply the SHA-256 of the **extracted executable**. See [upgrades and rollback](./upgrades.md).
+Expect `conduit_VERSION_OS_ARCH.tar.gz` for macOS (`darwin`) and Linux on amd64 and arm64, and a ZIP with `conduit.exe` for Windows amd64. Each contains a versioned directory, executable, licenses and guides, including [alerts](alerts.md). The packager checks the native executable's version on supported hosts. Verify a downloaded archive against a trusted checksum before extracting. For `conduit upgrade`, supply the SHA-256 of the **extracted executable**. See [upgrades and rollback](./upgrades.md).
+
+Check `THIRD-PARTY-NOTICES.txt` in the archive and under `/licenses/` in the container. The [dashboard build](../web/notices.mjs) embeds notices for the fonts, icons, components and React packages. The [packaging script](../scripts/notices.sh) adds Go and the modules used for each target. When changing dependencies, review the notices and include any additional attribution the new material requires.
 
 ## Enable nightlies later
 
