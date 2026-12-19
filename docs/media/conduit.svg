@@ -1,6 +1,38 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#50236d" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-  <style>@media (prefers-color-scheme: dark) { svg { stroke: #cfade5 } }</style>
-  <path d="M3 5h3c5 0 4 7 9 7h6"/>
-  <path d="M3 12h18"/>
-  <path d="M3 19h3c5 0 4-7 9-7"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 100 100" role="img" aria-labelledby="conduit-title">
+  <title id="conduit-title">Conduit</title>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .highlight { stop-color: #f8ffd1 }
+      .mint { stop-color: #84f7db }
+      .green { stop-color: #00ac85 }
+      .shadow { stop-color: #006164 }
+    }
+  </style>
+  <defs>
+    <linearGradient id="conduit-l" x1="0.65" y1="0" x2="0.08" y2="0.85">
+      <stop offset="0" class="highlight" stop-color="#b2fdc3"/>
+      <stop offset="0.5" class="mint" stop-color="#40ccae"/>
+      <stop offset="1" class="green" stop-color="#078876"/>
+    </linearGradient>
+    <linearGradient id="conduit-r" x1="0.5" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#5df187"/>
+      <stop offset="1" class="shadow" stop-color="#002e48"/>
+    </linearGradient>
+    <linearGradient id="conduit-b" x1="0.65" y1="0" x2="0.65" y2="0.92">
+      <stop offset="0" class="shadow" stop-color="#002e48"/>
+      <stop offset="0.5" class="green" stop-color="#078876"/>
+      <stop offset="1" class="mint" stop-color="#40ccae"/>
+    </linearGradient>
+    <linearGradient id="conduit-a" x1="0.12" y1="0.87" x2="0.9" y2="0">
+      <stop offset="0" class="mint" stop-color="#40ccae"/>
+      <stop offset="0.5" class="highlight" stop-color="#b2fdc3"/>
+      <stop offset="1" stop-color="#5df187"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#conduit-l)" d="M44 3L3 50L44 97V70L27 50L44 30Z"/>
+  <path fill="url(#conduit-a)" d="M44 3V30L27 50Z"/>
+  <path fill="url(#conduit-r)" d="M44 97V70L27 50Z"/>
+  <path fill="url(#conduit-b)" d="M56 3L97 50L56 97V70L73 50L56 30Z"/>
+  <path fill="url(#conduit-r)" d="M56 3V30L73 50Z"/>
+  <path fill="url(#conduit-a)" d="M56 97V70L73 50Z"/>
 </svg>

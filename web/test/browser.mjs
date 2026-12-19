@@ -717,11 +717,17 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
   });
 
   await t.test("layout and theme overrides", async () => {
-    await writeFile(join(ui, "layout.json"), JSON.stringify({ appearance:"dark" }));
+    await writeFile(join(ui, "layout.json"), JSON.stringify({ appearance: "dark", accent: "#006387" }));
     await writeFile(join(ui, "theme.css"), ":root { --conduit-fixture: ok; }");
     const page = await open("tab=traffic");
     await page.waitForFunction(() => document.documentElement.dataset.theme === "dark" &&
       getComputedStyle(document.documentElement).getPropertyValue("--conduit-fixture").trim() === "ok");
+    const mark = await page.locator(".cd-mark").evaluate(async (image) => {
+      await image.decode();
+      return image.currentSrc;
+    });
+    assert.equal(await page.locator('link[rel="icon"]').getAttribute("href"), mark);
+    assert.ok(decodeURIComponent(mark).includes("#006387"), "custom accent missing from the icon");
     await fits(page);
     await page.close();
   });

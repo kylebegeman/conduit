@@ -25,8 +25,12 @@
     <circle class="surface" cx="44" cy="148" r="3"/>
     <path class="wire" d="M201 40h8c34 0 26 52 66 52h11m-85 0h85m-85 51h8c34 0 26-51 66-51m3-6 7 6-7 6m229-6h53m-7-6 7 6-7 6"/>
     <path class="wire" stroke-dasharray="3 6" d="M400 146v27"/>
-    <path d="M314 37h4c7 0 5 9 12 9h7m-23 0h23m-23 9h4c7 0 5-9 12-9"/>
     <path d="M626 83h32a10 10 0 0 0 0-20h-1a15 15 0 0 0-29-1 11 11 0 0 0-2 21Z"/>
+  </g>
+  <g transform="translate(313 33.5) scale(.25)" fill="currentColor">
+    <path d="M44 3L3 50L44 97V70L27 50L44 30Z M56 3L97 50L56 97V70L73 50L56 30Z"/>
+    <path opacity=".65" d="M44 3V30L27 50Z M56 97V70L73 50Z"/>
+    <path opacity=".85" d="M44 97V70L27 50Z M56 3V30L73 50Z"/>
   </g>
   <text x="62" y="47">T3 Code</text>
   <text x="62" y="99">App backend</text>

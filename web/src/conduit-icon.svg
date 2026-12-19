@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100" color="#062925" role="img" aria-labelledby="conduit-title">
+  <title id="conduit-title">Conduit</title>
+  <defs>
+    <linearGradient id="conduit-l" x1="0.65" y1="0" x2="0.08" y2="0.85">
+      <stop offset="0" stop-color="#f8ffd1"/>
+      <stop offset="0.5" stop-color="#84f7db"/>
+      <stop offset="1" stop-color="#00ac85"/>
+    </linearGradient>
+    <linearGradient id="conduit-r" x1="0.5" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#5df187"/>
+      <stop offset="1" stop-color="#006164"/>
+    </linearGradient>
+    <linearGradient id="conduit-b" x1="0.65" y1="0" x2="0.65" y2="0.92">
+      <stop offset="0" stop-color="#006164"/>
+      <stop offset="0.5" stop-color="#00ac85"/>
+      <stop offset="1" stop-color="#84f7db"/>
+    </linearGradient>
+    <linearGradient id="conduit-a" x1="0.12" y1="0.87" x2="0.9" y2="0">
+      <stop offset="0" stop-color="#84f7db"/>
+      <stop offset="0.5" stop-color="#f8ffd1"/>
+      <stop offset="1" stop-color="#5df187"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="100" height="100" rx="23" fill="currentColor"/>
+  <g transform="translate(10 10) scale(.8)">
+    <path fill="url(#conduit-l)" d="M44 3L3 50L44 97V70L27 50L44 30Z"/>
+    <path fill="url(#conduit-a)" d="M44 3V30L27 50Z"/>
+    <path fill="url(#conduit-r)" d="M44 97V70L27 50Z"/>
+    <path fill="url(#conduit-b)" d="M56 3L97 50L56 97V70L73 50L56 30Z"/>
+    <path fill="url(#conduit-r)" d="M56 3V30L73 50Z"/>
+    <path fill="url(#conduit-a)" d="M56 97V70L73 50Z"/>
+  </g>
+</svg>

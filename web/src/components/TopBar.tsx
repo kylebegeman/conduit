@@ -31,7 +31,7 @@ export function TopBar() {
     <header {...bandProps(layout, "cd-bar")}>
       <div className="cd-bar-inner">
         <div className="cd-brand">
-          <Mark />
+          <Mark accent={layout.accent} />
           <span>{layout.title}</span>
           {data.readOnly ? <Badge>Read only</Badge> : data.demo ? (
             <Tooltip content="Synthetic accounts for trying Conduit. Nothing here is real." placement="bottom">

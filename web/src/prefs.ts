@@ -82,7 +82,6 @@ export function applyLayout(layout: LayoutConfig, remember: boolean) {
  * before first paint, so keep the two in step.
  */
 export function applyAccent(root: HTMLElement, accent: string) {
-  setFavicon(isHexColor(accent) ? accent : (ACCENTS.find((item) => item.value === accent)?.color ?? ACCENTS[0]!.color));
   if (isHexColor(accent)) {
     root.dataset.palette = "plum";
     root.dataset.accent = "custom";
@@ -104,15 +103,4 @@ export function visibleTabs(layout: LayoutConfig, known: readonly string[]): str
 /** Every known tab in the saved order, including hidden ones, for the settings list. */
 export function orderedTabs(layout: LayoutConfig, known: readonly string[]): string[] {
   return [...layout.tabs.filter((id) => known.includes(id)), ...known.filter((id) => !layout.tabs.includes(id))];
-}
-
-/** Redraws the browser-tab icon, Conduit's mark, in the chosen accent. */
-function setFavicon(color: string) {
-  const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-  if (!link) return;
-  const svg =
-    `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='${color}' stroke-width='2.4' ` +
-    `stroke-linecap='round' stroke-linejoin='round'><path d='M3 5h3c5 0 4 7 9 7h6'/><path d='M3 12h18'/>` +
-    `<path d='M3 19h3c5 0 4-7 9-7'/></svg>`;
-  link.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
