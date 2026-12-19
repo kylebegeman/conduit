@@ -554,3 +554,32 @@ func TestRunPassSerializesPerProvider(t *testing.T) {
 		t.Fatalf("expected aborted pass to leave snapshot untouched, got %d accounts", len(midCtrl.Snapshot().Accounts))
 	}
 }
+
+func TestNewManagementClientTransportDefaultsAndPreservation(t *testing.T) {
+	defOrig := 0
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		defOrig = base.MaxIdleConnsPerHost
+	}
+
+	mDefault := NewManagementClient("http://127.0.0.1:18317", "k", nil)
+	tr, ok := mDefault.client.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("expected cloned *http.Transport for nil httpClient, got %T", mDefault.client.Transport)
+	}
+	if tr.MaxIdleConnsPerHost < 8 {
+		t.Fatalf("expected MaxIdleConnsPerHost >= 8 on default transport, got %d", tr.MaxIdleConnsPerHost)
+	}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil && base.MaxIdleConnsPerHost != defOrig {
+		t.Fatalf("http.DefaultTransport mutated: got %d, want %d", base.MaxIdleConnsPerHost, defOrig)
+	}
+
+	explicitTr := &http.Transport{MaxIdleConnsPerHost: 1}
+	explicitClient := &http.Client{Transport: explicitTr}
+	mExplicit := NewManagementClient("http://127.0.0.1:18317", "k", explicitClient)
+	if mExplicit.client.Transport != explicitTr {
+		t.Fatalf("expected explicit transport to be preserved")
+	}
+	if explicitTr.MaxIdleConnsPerHost != 1 {
+		t.Fatalf("explicit transport MaxIdleConnsPerHost mutated: got %d, want 1", explicitTr.MaxIdleConnsPerHost)
+	}
+}

@@ -88,7 +88,15 @@ type ManagementClient struct {
 // NewManagementClient creates a CLIProxyAPI v8 management client.
 func NewManagementClient(rootURL, managementKey string, httpClient *http.Client) *ManagementClient {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: mgmtTimeout}
+		var transport http.RoundTripper
+		if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+			cloned := base.Clone()
+			if cloned.MaxIdleConnsPerHost < 8 {
+				cloned.MaxIdleConnsPerHost = 8
+			}
+			transport = cloned
+		}
+		httpClient = &http.Client{Timeout: mgmtTimeout, Transport: transport}
 	}
 	// Management requests can contain callback URLs and private credential
 	// identifiers. No SDK operation needs to replay them at a redirect target.

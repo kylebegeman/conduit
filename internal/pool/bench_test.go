@@ -268,7 +268,11 @@ func BenchmarkControllerRunPass40Accounts(b *testing.B) {
 	}))
 	b.Cleanup(mgmtSrv.Close)
 
-	mgmt := NewManagementClient(mgmtSrv.URL, "k", mgmtSrv.Client())
+	client := mgmtSrv.Client()
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		tr.MaxIdleConnsPerHost = 8
+	}
+	mgmt := NewManagementClient(mgmtSrv.URL, "k", client)
 	ps := DefaultPolicySettings()
 	ps.DryRun = true
 	ctrl := NewController(mgmt, ps, "", false, nil, nil)
