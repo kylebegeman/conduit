@@ -156,6 +156,9 @@ func TestSafeResponseEventFailure(t *testing.T) {
 
 func TestSafeResponseEventRetryTrust(t *testing.T) {
 	for _, data := range []string{
+		`{"type":"error","status":429,"headers":{"Retry-After":"11","retry-after":"20"}}`,
+		`{"type":"error","status":503,"headers":{"Retry-After":"11"},"headers":{"Retry-After":"20"}}`,
+		`{"type":"error","status":429,"error":{"code":"model_cooldown","reset_seconds":11,"reset_seconds":20}}`,
 		`{"type":"error","status":403,"headers":{"Retry-After":"20"},"error":{"message":"private (retry after 10s)"}}`,
 		`{"type":"error","status":429,"error":{"headers":{"Retry-After":"20"},"message":"private (retry after -5s)"}}`,
 		`{"type":"error","status":429,"headers":{"Retry-After":"private"},"error":{"message":"private (retry after 10s)"}}`,

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kylebegeman/conduit/internal/jsonscan"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
 
@@ -273,7 +274,9 @@ func sanitizeEvent(data []byte, route, name string) (eventResult, []byte) {
 		}
 	}
 	var retry int
-	if retryableStatus(status) && code != "upstream_websocket_lost" {
+	// Require an unambiguous failure envelope before trusting retry hints.
+	// Successful stream events never need this additional validation.
+	if valid && retryableStatus(status) && code != "upstream_websocket_lost" && jsonscan.ValidDocument(trimmed) {
 		switch {
 		case e.Headers.RetryAfter != nil:
 			retry = retrySeconds(ParseRetryAfter(eventValue(e.Headers.RetryAfter), time.Now(), -1))
