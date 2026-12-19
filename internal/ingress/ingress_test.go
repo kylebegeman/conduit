@@ -253,3 +253,51 @@ func TestCloudflareKeysStayAtConfiguredEndpoint(t *testing.T) {
 		t.Fatal("redirect followed or shared HTTP client changed")
 	}
 }
+
+func TestCertificateValidityAndFailedReloadInterval(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	path := filepath.Join(t.TempDir(), "pair.json")
+	writePair := func(start time.Time, modified time.Time) {
+		c, k := generateSelfSignedCert(t, start, start.Add(time.Hour))
+		raw, _ := json.Marshal(map[string]string{"certPem": string(c), "keyPem": string(k)})
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePair(now, now)
+	cur := now
+	clock := func() time.Time { return cur }
+	r, err := NewCertReloader("", "", path, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur = now.Add(-time.Second)
+	if _, err := r.GetCertificate(nil); err == nil {
+		t.Error("served certificate before validity began")
+	}
+	cur = now.Add(time.Minute)
+	writePair(now.Add(2*time.Minute), cur)
+	if _, err := NewCertReloader("", "", path, clock); err == nil {
+		t.Error("started with a future certificate")
+	}
+	if cert, err := r.GetCertificate(nil); err != nil || !cert.Leaf.NotBefore.Equal(now) {
+		t.Error("future certificate displaced current certificate")
+	}
+	if !r.lastChecked.Equal(cur) {
+		t.Error("failed check did not advance refresh interval")
+	}
+	cur = now.Add(2 * time.Minute)
+	if cert, err := r.GetCertificate(nil); err != nil || !cert.Leaf.NotBefore.Equal(cur) {
+		t.Error("did not pick up certificate after activation")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	cur = cur.Add(time.Minute)
+	if _, err := r.GetCertificate(nil); err != nil || !r.lastChecked.Equal(cur) {
+		t.Error("failed read did not retain certificate and bound the next refresh")
+	}
+}

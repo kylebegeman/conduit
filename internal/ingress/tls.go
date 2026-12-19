@@ -24,12 +24,11 @@ type CertReloader struct {
 	reloadMu    sync.Mutex
 	mu          sync.RWMutex
 	cert        *tls.Certificate
-	notAfter    time.Time
 	lastMod     time.Time
 	lastChecked time.Time
 }
 
-// NewCertReloader loads the initial certificate pair and validates its expiry.
+// NewCertReloader loads the initial certificate pair and validates its validity period.
 func NewCertReloader(certFile, keyFile, tlsJSONFile string, nowFn func() time.Time) (*CertReloader, error) {
 	if nowFn == nil {
 		nowFn = time.Now
@@ -54,64 +53,73 @@ func (r *CertReloader) TLSConfig() *tls.Config {
 	}
 }
 
-// GetCertificate satisfies tls.Config.GetCertificate, checking file mtimes at
-// most once every 30 seconds and refusing expired certificates fail-closed.
+// GetCertificate checks the files at most once every 30 seconds. A failed
+// rotation keeps the last pair only while its leaf is valid.
 func (r *CertReloader) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	now := r.nowFn()
 	r.mu.RLock()
-	needCheck := now.Sub(r.lastChecked) >= 30*time.Second
-	cert := r.cert
-	notAfter := r.notAfter
+	due := now.Sub(r.lastChecked) >= 30*time.Second
 	r.mu.RUnlock()
-
-	if needCheck {
-		// Retain last valid cert if a transient file read fails; only reject if expired.
-		_ = r.Reload()
-		r.mu.RLock()
-		cert = r.cert
-		notAfter = r.notAfter
-		r.mu.RUnlock()
+	if due {
+		_ = r.reload(false)
 	}
-
-	if cert == nil {
-		return nil, errors.New("no TLS certificate loaded")
-	}
-	if !notAfter.IsZero() && now.After(notAfter) {
-		return nil, errors.New("TLS certificate has expired")
+	r.mu.RLock()
+	cert := r.cert
+	r.mu.RUnlock()
+	if err := checkValidity(cert, r.nowFn()); err != nil {
+		return nil, err
 	}
 	return cert, nil
 }
 
-// Reload inspects the underlying certificate file(s) and atomically swaps the
-// active tls.Certificate if modified or not yet loaded.
+func checkValidity(cert *tls.Certificate, now time.Time) error {
+	if cert == nil || cert.Leaf == nil {
+		return errors.New("no TLS certificate loaded")
+	}
+	if now.Before(cert.Leaf.NotBefore) {
+		return errors.New("TLS certificate is not yet valid")
+	}
+	if now.After(cert.Leaf.NotAfter) {
+		return errors.New("TLS certificate has expired")
+	}
+	return nil
+}
+
+// Reload checks for changed files immediately, independent of the polling interval.
 func (r *CertReloader) Reload() error {
+	return r.reload(true)
+}
+
+func (r *CertReloader) reload(force bool) error {
 	r.reloadMu.Lock()
 	defer r.reloadMu.Unlock()
-
 	now := r.nowFn()
+	r.mu.Lock()
+	// Another handshake may have completed the check while we waited.
+	if !force && now.Sub(r.lastChecked) < 30*time.Second {
+		r.mu.Unlock()
+		return nil
+	}
+	r.lastChecked = now
+	r.mu.Unlock()
+
 	mod, err := r.currentModTime()
 	if err != nil {
 		return err
 	}
-
-	r.mu.Lock()
 	if r.cert != nil && mod.Equal(r.lastMod) {
-		r.lastChecked = now
-		r.mu.Unlock()
-		return nil
+		return checkValidity(r.cert, now)
 	}
-	r.mu.Unlock()
-
-	cert, notAfter, err := r.loadPair(now)
+	cert, err := r.loadPair()
 	if err != nil {
 		return err
 	}
-
+	if err := checkValidity(cert, now); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	r.cert = cert
-	r.notAfter = notAfter
 	r.lastMod = mod
-	r.lastChecked = now
 	r.mu.Unlock()
 	return nil
 }
@@ -138,14 +146,14 @@ func (r *CertReloader) currentModTime() (time.Time, error) {
 	return ci.ModTime(), nil
 }
 
-func (r *CertReloader) loadPair(now time.Time) (*tls.Certificate, time.Time, error) {
+func (r *CertReloader) loadPair() (*tls.Certificate, error) {
 	var certPEM, keyPEM []byte
 	var err error
 
 	if r.tlsJSONFile != "" {
 		raw, err := os.ReadFile(r.tlsJSONFile)
 		if err != nil {
-			return nil, time.Time{}, fmt.Errorf("read TLS JSON file: %w", err)
+			return nil, fmt.Errorf("read TLS JSON file: %w", err)
 		}
 		var bundle struct {
 			CertPEM string `json:"certPem"`
@@ -154,7 +162,7 @@ func (r *CertReloader) loadPair(now time.Time) (*tls.Certificate, time.Time, err
 			Key     string `json:"key"`
 		}
 		if err := json.Unmarshal(raw, &bundle); err != nil {
-			return nil, time.Time{}, fmt.Errorf("parse TLS JSON file: %w", err)
+			return nil, fmt.Errorf("parse TLS JSON file: %w", err)
 		}
 		if bundle.CertPEM != "" {
 			certPEM = []byte(bundle.CertPEM)
@@ -166,29 +174,23 @@ func (r *CertReloader) loadPair(now time.Time) (*tls.Certificate, time.Time, err
 	} else {
 		certPEM, err = os.ReadFile(r.certFile)
 		if err != nil {
-			return nil, time.Time{}, fmt.Errorf("read TLS cert file: %w", err)
+			return nil, fmt.Errorf("read TLS cert file: %w", err)
 		}
 		keyPEM, err = os.ReadFile(r.keyFile)
 		if err != nil {
-			return nil, time.Time{}, fmt.Errorf("read TLS key file: %w", err)
+			return nil, fmt.Errorf("read TLS key file: %w", err)
 		}
 	}
 
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
-		return nil, time.Time{}, fmt.Errorf("parse TLS key pair: %w", err)
+		return nil, fmt.Errorf("parse TLS key pair: %w", err)
 	}
-	var notAfter time.Time
-	if len(pair.Certificate) > 0 {
-		leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if pair.Leaf == nil {
+		pair.Leaf, err = x509.ParseCertificate(pair.Certificate[0])
 		if err != nil {
-			return nil, time.Time{}, fmt.Errorf("parse leaf certificate: %w", err)
-		}
-		pair.Leaf = leaf
-		notAfter = leaf.NotAfter
-		if now.After(leaf.NotAfter) {
-			return nil, notAfter, errors.New("TLS certificate is already expired")
+			return nil, fmt.Errorf("parse leaf certificate: %w", err)
 		}
 	}
-	return &pair, notAfter, nil
+	return &pair, nil
 }
