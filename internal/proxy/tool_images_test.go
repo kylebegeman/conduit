@@ -86,3 +86,49 @@ func TestPreviewPassThrough(t *testing.T) {
 		t.Fatal("pixel budget exceeded")
 	}
 }
+
+func testPhotoPreview(t testing.TB, seed int) string {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 1024, 768))
+	for y := 0; y < 768; y++ {
+		row := y * img.Stride
+		for x := 0; x < 1024; x++ {
+			off := row + x*4
+			img.Pix[off] = uint8((x*3 + y + seed*37) & 0xff)
+			img.Pix[off+1] = uint8((x + y*5 + seed*19) & 0xff)
+			img.Pix[off+2] = uint8(((x ^ y) + seed*73) & 0xff)
+			img.Pix[off+3] = 255
+		}
+	}
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := enc.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return pngURL + base64.StdEncoding.EncodeToString(buf.Bytes()) + `"`
+}
+
+func BenchmarkCompressToolImages(b *testing.B) {
+	img1 := testPhotoPreview(b, 1)
+	img2 := testPhotoPreview(b, 2)
+	textPad := strings.Repeat("Tool execution context line for long agent turn. ", 1024)
+	part1 := `{"type":"input_image","image_url":` + img1 + `,"detail":"high"}`
+	part2 := `{"type":"input_image","image_url":` + img2 + `,"detail":"high"}`
+	body := []byte(`{"model":"gpt-6.2-sol","stream":true,"input":[` +
+		`{"role":"user","content":[{"type":"input_text","text":"` + textPad + `"},{"type":"input_image","image_url":` + img1 + `}]},` +
+		`{"type":"function_call_output","output":[{"type":"input_text","text":"screenshot 1"},` + part1 + `]},` +
+		`{"type":"custom_tool_call_output","output":[{"type":"input_text","text":"screenshot 2"},` + part2 + `]},` +
+		`{"type":"function_call_output","output":[{"type":"input_text","text":"screenshot 1 repeat"},` + part1 + `]}` +
+		`]}`)
+	client := &policy.Client{CompressToolImages: true}
+	ctx := b.Context()
+	b.SetBytes(int64(len(body)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		out := compressToolImages(ctx, client, body)
+		if len(out) >= len(body) {
+			b.Fatalf("expected compressed body < %d, got %d", len(body), len(out))
+		}
+	}
+}
