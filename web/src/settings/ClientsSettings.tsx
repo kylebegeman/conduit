@@ -19,17 +19,23 @@ export function ClientsSettings() {
     saved.clients[client.name] ??= policyFor(saved, client.name, data.clients);
   }
   const editor = useDraft(saved, data.clientRev);
-  const { draft, dirty, conflict } = editor;
+  const { draft, conflict } = editor;
+  // Keep incomplete or invalid input outside the policy. Zero explicitly
+  // removes a limit, so never substitute it for an unparseable value.
+  const [invalidLimits, setInvalidLimits] = useState<Record<string, string>>({});
+  const badLimit = Object.keys(invalidLimits)[0];
+  const dirty = editor.dirty || !!badLimit;
   const [modelInputs, setModelInputs] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [preview, setPreview] = useState(false);
   useUnsavedChanges(dirty, saving);
   const changes = clientDiff(editor.base, draft);
-  const invalid = draft.interactiveReserved > draft.maxConcurrent;
+  const invalid = !!badLimit || draft.interactiveReserved > draft.maxConcurrent;
 
   const discard = () => {
     editor.discard();
+    setInvalidLimits({});
     setModelInputs({});
     setPreview(false);
   };
@@ -71,8 +77,22 @@ export function ClientsSettings() {
         min={0}
         disabled={data.readOnly}
         aria-label={label}
-        value={value}
-        onChange={(event) => onChange(Math.max(0, Math.floor(Number(event.target.value) || 0)))}
+        value={invalidLimits[label] ?? value}
+        aria-invalid={invalidLimits[label] !== undefined}
+        onChange={(event) => {
+          const raw = event.currentTarget.value;
+          const next = Number(raw);
+          if (!/^\d+$/.test(raw) || !Number.isSafeInteger(next)) {
+            setInvalidLimits({ ...invalidLimits, [label]: raw });
+            return;
+          }
+          if (invalidLimits[label] !== undefined) {
+            const updated = { ...invalidLimits };
+            delete updated[label];
+            setInvalidLimits(updated);
+          }
+          onChange(next);
+        }}
       />
       {unit ? <span>{unit}</span> : null}
     </label>
@@ -230,13 +250,15 @@ export function ClientsSettings() {
             ? "Client rules changed elsewhere. Discard this draft to load the latest rules."
             : !editor.revision
               ? "Client rules are unavailable. Reload before saving."
-              : invalid
-                ? "Reserved slots need a request limit at least as high."
-                : "You have unsaved client changes."}
+              : badLimit
+                ? `Enter a whole number from 0 to 9,007,199,254,740,991 for ${badLimit}.`
+                : invalid
+                  ? "Reserved slots need a request limit at least as high."
+                  : "You have unsaved client changes."}
           actions={
             <>
               <Button disabled={saving} onClick={discard}>Discard</Button>
-              <Button disabled={saving} variant="outline" onClick={() => setPreview(true)}>Preview</Button>
+              <Button disabled={saving || !!badLimit} variant="outline" onClick={() => setPreview(true)}>Preview</Button>
               <Button variant="primary" disabled={data.readOnly || conflict || invalid || !editor.revision} pending={saving} pendingLabel="Saving" onClick={() => void save()}>
                 Save
               </Button>

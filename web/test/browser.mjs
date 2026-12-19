@@ -267,6 +267,24 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
     });
   }
 
+  await t.test("invalid budget edits cannot become unlimited", async () => {
+    const page = await open("settings=clients", true);
+    await button(page, "Edit").first().click();
+    const limit = page.getByRole("spinbutton", { name: /requests per day/i }).first();
+    for (const value of ["-1", "0.5", "", "9007199254740992"]) {
+      await limit.fill(value);
+      assert.equal(await limit.getAttribute("aria-invalid"), "true");
+      assert.ok(await button(page, "Save").isDisabled());
+      assert.ok(await button(page, "Preview").isDisabled());
+    }
+    await fits(page);
+    await limit.fill("45");
+    assert.ok(await button(page, "Save").isEnabled());
+    await limit.fill("0");
+    assert.notEqual(await limit.getAttribute("aria-invalid"), "true");
+    await page.close();
+  });
+
   await t.test("clearing a client allowlist does not open the catalog", async () => {
     const page = await open("settings=clients");
     await button(page, "Edit").first().click();
