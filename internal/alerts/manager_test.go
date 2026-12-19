@@ -376,3 +376,20 @@ func TestQuietHoursKeepHistoryAndMutePendingRetries(t *testing.T) {
 		t.Fatal("delivery escaped quiet hours")
 	}
 }
+
+func TestAlertStateRequiresPrivateFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix file metadata")
+	}
+	dir := t.TempDir()
+	m := openTestManager(t, dir)
+	if err := m.Save(testConfig(m)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(m.path, filepath.Join(dir, "other")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); !errors.Is(err, ErrStorage) {
+		t.Error("loaded shared webhook credentials")
+	}
+}

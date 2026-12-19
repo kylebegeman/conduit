@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -217,4 +218,59 @@ func TestLedgerCheckpointUsesFreshPrivateFile(t *testing.T) {
 	}
 	m, _ = openBudget(t, fc, &now)
 	checkCounter(t, m, ClientCounter{Requests: 1, Tokens: 10})
+}
+
+func TestLedgerRejectsSharedJournalBeforeAppendAndRecovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix file modes")
+	}
+	now := time.Unix(1_700_000_000, 0)
+	fc := budgetConfig(t, 3, 40)
+	m, client := openBudget(t, fc, &now)
+	mustAdmit(t, m, client, 10).Settle(nil, false)
+	before, err := os.ReadFile(m.ledgerJournalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(m.ledgerJournalPath, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, refusal := m.Admit(client, 10); refusal == nil || refusal.Type != "accounting_unavailable" {
+		t.Error("accepted admission with a shared journal")
+	}
+	if _, err := NewManager(t.Context(), fc, func() time.Time { return now }); err == nil {
+		t.Error("recovered from a shared journal")
+	}
+	if after, err := os.ReadFile(m.ledgerJournalPath); err != nil || !bytes.Equal(before, after) {
+		t.Error("shared journal changed")
+	}
+}
+
+func TestPrivatePolicyAndLedgerRequiredOnStartup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix file modes")
+	}
+	for _, which := range []string{"clients", "ledger"} {
+		t.Run(which, func(t *testing.T) {
+			now := time.Unix(1_700_000_000, 0)
+			fc := budgetConfig(t, 2, 40)
+			m, client := openBudget(t, fc, &now)
+			policies, rev, _ := m.Snapshot()
+			if _, err := m.ApplyMutablePolicies(policies, rev); err != nil {
+				t.Fatal(err)
+			}
+			mustAdmit(t, m, client, 10).Settle(nil, false)
+			m.Flush()
+			path := m.policiesPath
+			if which == "ledger" {
+				path = m.ledgerPath
+			}
+			if err := os.Chmod(path, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := NewManager(t.Context(), fc, func() time.Time { return now }); err == nil {
+				t.Fatal("accepted shared state")
+			}
+		})
+	}
 }

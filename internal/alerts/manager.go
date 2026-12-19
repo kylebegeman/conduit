@@ -20,6 +20,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/kylebegeman/conduit/internal/statefile"
 )
 
 var (
@@ -129,14 +131,10 @@ func Open(dir string) (*Manager, error) {
 		return nil, ErrStorage
 	}
 	m.path = filepath.Join(dir, "state", "alerts.json")
-	info, err := os.Lstat(m.path)
+	buf, err := statefile.Read(m.path, maxStateSize)
 	if errors.Is(err, os.ErrNotExist) {
 		return m, nil
 	}
-	if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) || info.Size() > maxStateSize {
-		return nil, ErrStorage
-	}
-	buf, err := os.ReadFile(m.path)
 	var s state
 	if err != nil || json.Unmarshal(buf, &s) != nil || !s.valid() {
 		return nil, ErrStorage

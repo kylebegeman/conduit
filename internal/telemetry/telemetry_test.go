@@ -433,3 +433,24 @@ func TestTelemetryUsesFreshPrivateFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestTrafficJournalRequiresPrivateRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	other := filepath.Join(dir, "other")
+	before := []byte("{\"client\":\"unrelated\"}\n")
+	if err := os.WriteFile(other, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, s.trafficJournal); err != nil {
+		t.Skip("symbolic links unavailable")
+	}
+	s = NewStore(dir)
+	if len(s.Records()) != 0 {
+		t.Error("imported an unrelated journal")
+	}
+	s.RecordRequest(RequestRecord{Client: "fixture"})
+	if data, err := os.ReadFile(other); err != nil || !bytes.Equal(data, before) {
+		t.Error("wrote to an unrelated journal")
+	}
+}

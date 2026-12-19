@@ -91,7 +91,7 @@ console.log(choices[0].message.content)
 
 ## Separate tools and devices
 
-On Unix, use mode `0700` for the embedded account directory and any subdirectories. Use `0600` for account JSON files and `file:` secrets. Conduit rejects group or world access and symbolic links to credential files. Run `conduit doctor` to check the account directory before starting the engine.
+On Unix, use mode `0700` for the embedded account directory and any subdirectories. Use `0600` for account JSON files and `file:` secrets. Keep saved client policies, accounting, telemetry and alerts in regular, owner-only files owned by the service user, with no extra links. Unsafe client policies or accounting files stop startup. Fix file ownership and permissions before restarting. Keep the ledger and journal intact. Conduit rejects group or world access and symbolic links to credential files. Run `conduit doctor` to check the account directory before starting the engine.
 
 The following is an example for a new installation. Replace the example model IDs with exact names from your available catalog. Provision separate keys using a secret manager. File references must point to private files. The service must be able to resolve every reference.
 

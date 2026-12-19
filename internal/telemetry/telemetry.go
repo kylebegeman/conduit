@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/kylebegeman/conduit/internal/statefile"
 )
 
 const (
@@ -729,7 +731,7 @@ func (s *Store) pushLoadedRecordLocked(rec RequestRecord, rawJSON []byte) {
 
 func (s *Store) loadLocked() {
 	var seenBase map[string]int
-	if raw, err := os.ReadFile(s.trafficPath); err == nil {
+	if raw, err := statefile.Read(s.trafficPath, 0); err == nil {
 		var saved []RequestRecord
 		if err := json.Unmarshal(raw, &saved); err == nil {
 			if len(saved) > MaxTrafficRecords {
@@ -748,7 +750,7 @@ func (s *Store) loadLocked() {
 		}
 	}
 	if s.trafficJournal != "" {
-		if raw, err := os.ReadFile(s.trafficJournal); err == nil {
+		if raw, err := statefile.Read(s.trafficJournal, 0); err == nil {
 			for _, line := range bytes.Split(raw, []byte{'\n'}) {
 				trimmed := bytes.TrimSpace(line)
 				if len(trimmed) == 0 {
@@ -768,7 +770,7 @@ func (s *Store) loadLocked() {
 			}
 		}
 	}
-	if raw, err := os.ReadFile(s.activityPath); err == nil {
+	if raw, err := statefile.Read(s.activityPath, 0); err == nil {
 		var saved []ActivityEvent
 		if err := json.Unmarshal(raw, &saved); err == nil {
 			if len(saved) > MaxActivityEvents {
@@ -921,17 +923,15 @@ func assembleNDJSON(dst []byte, items [][]byte) []byte {
 }
 
 func appendFileFast(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		if os.IsNotExist(err) {
-			if mkErr := os.MkdirAll(filepath.Dir(path), 0o700); mkErr != nil {
-				return mkErr
-			}
-			f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-		}
-		if err != nil {
+	f, err := statefile.Append(path)
+	if os.IsNotExist(err) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return err
 		}
+		f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
+	}
+	if err != nil {
+		return err
 	}
 	_, wErr := f.Write(data)
 	cErr := f.Close()

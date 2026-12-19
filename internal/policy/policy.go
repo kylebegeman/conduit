@@ -23,6 +23,7 @@ import (
 	"github.com/kylebegeman/conduit/internal/jsonscan"
 	"github.com/kylebegeman/conduit/internal/router"
 	"github.com/kylebegeman/conduit/internal/secrets"
+	"github.com/kylebegeman/conduit/internal/statefile"
 )
 
 var routingOverrides = []string{"fallbacks", "fallback_models", "model_provider", "provider", "providers"}
@@ -1390,7 +1391,7 @@ func (m *Manager) currentMutableLocked() MutablePoliciesFile {
 }
 
 func (m *Manager) loadMutablePoliciesLocked() error {
-	raw, err := os.ReadFile(m.policiesPath)
+	raw, err := statefile.Read(m.policiesPath, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

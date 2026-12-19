@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/kylebegeman/conduit/internal/statefile"
 )
 
 type persistedLedger struct {
@@ -74,7 +76,7 @@ func decodeLedger(raw []byte) (persistedLedger, error) {
 // An unreadable file or invalid committed record must never reset a budget.
 func (m *Manager) loadLedger() error {
 	var latest persistedLedger
-	base, err := os.ReadFile(m.ledgerPath)
+	base, err := statefile.Read(m.ledgerPath, 0)
 	if err == nil {
 		latest, err = decodeLedger(base)
 		if err != nil {
@@ -84,7 +86,7 @@ func (m *Manager) loadLedger() error {
 		return err
 	}
 
-	journal, err := os.ReadFile(m.ledgerJournalPath)
+	journal, err := statefile.Read(m.ledgerJournalPath, 0)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -231,11 +233,12 @@ func (m *Manager) writeLedger(entry persistedLedger, checkpoint, create bool) er
 		return err
 	}
 	if !checkpoint {
-		flags := os.O_WRONLY | os.O_APPEND
+		var f *os.File
 		if create {
-			flags |= os.O_CREATE | os.O_EXCL
+			f, err = os.OpenFile(m.ledgerJournalPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL, 0o600)
+		} else {
+			f, err = statefile.Append(m.ledgerJournalPath)
 		}
-		f, err := os.OpenFile(m.ledgerJournalPath, flags, 0o600)
 		if err != nil {
 			return err
 		}
