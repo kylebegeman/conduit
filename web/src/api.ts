@@ -42,6 +42,8 @@ export async function fetchDashboard(scenario?: string): Promise<DashboardPayloa
   if (typeof data.csrfToken !== "string" || !data.csrfToken ||
       typeof data.gatewayAddr !== "string" || typeof data.controlAddr !== "string" ||
       !data.pool?.settings || !data.pool.health || !data.ui?.layout ||
+      !Array.isArray(data.cooldowns) || data.cooldowns.some((hold) =>
+        typeof hold?.model !== "string" || typeof hold.until !== "string" || !Number.isFinite(Date.parse(hold.until))) ||
       ![data.clients, data.pool.accounts, data.availability, data.upstreams, data.activity].every(Array.isArray)) {
     throw new Error("Conduit returned incomplete dashboard data.");
   }

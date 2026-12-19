@@ -144,3 +144,16 @@ test("routing and client writes require a confirmed revision", async (t) => {
     await assert.rejects(savePolicy("fixture", { intervalSeconds: 60 }, "old"));
   }
 });
+
+test("a malformed cooldown cannot replace the current dashboard", async (t) => {
+  const data = {
+    csrfToken: "fixture", gatewayAddr: ":8317", controlAddr: ":8318", pool: { settings: {}, health: {}, accounts: [] },
+    ui: { layout: {} }, clients: [], availability: [], upstreams: [], activity: [], cooldowns: [],
+  };
+  t.mock.method(globalThis, "fetch", async () => Response.json(data));
+  assert.deepEqual(await fetchDashboard(), data);
+  for (const cooldowns of [null, {}, [null], [{ model: "test", until: "unknown" }]]) {
+    data.cooldowns = cooldowns;
+    await assert.rejects(fetchDashboard(), /incomplete dashboard/);
+  }
+});
