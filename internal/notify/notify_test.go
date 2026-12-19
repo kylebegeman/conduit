@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -430,5 +431,24 @@ func TestRecoveryRetryExpiresAtOriginalDeadline(t *testing.T) {
 	f.want(t)
 	if len(m.Watches) != 0 {
 		t.Fatal("expired watch retained after restart")
+	}
+}
+
+func TestPrivateNotificationState(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix metadata")
+	}
+	var f fake
+	dir := t.TempDir()
+	m := f.monitor(t, dir)
+	m.Health.Reported = true
+	if err := m.save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(m.path, m.path+".other"); err != nil {
+		t.Fatal(err)
+	}
+	if f.monitor(t, dir).Health.Reported {
+		t.Error("restored shared notification state")
 	}
 }

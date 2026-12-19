@@ -8,6 +8,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"github.com/kylebegeman/conduit/internal/statefile"
 )
 
 const (
@@ -74,17 +76,10 @@ func validKeys[T any](entries map[string]T, limit int) bool {
 }
 
 func (m *monitor) load() error {
-	info, err := os.Lstat(m.path)
+	data, err := statefile.Read(m.path, 1<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-		return os.ErrInvalid
-	}
-	data, err := os.ReadFile(m.path)
 	if err != nil {
 		return err
 	}
@@ -95,9 +90,7 @@ func (m *monitor) load() error {
 		return os.ErrInvalid
 	}
 	m.memory = saved
-	if info.Mode().Perm() == 0o600 {
-		m.lastSaved = data
-	}
+	m.lastSaved = data
 	return nil
 }
 
