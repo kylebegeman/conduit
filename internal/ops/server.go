@@ -23,6 +23,7 @@ import (
 
 	"github.com/kylebegeman/conduit/internal/alerts"
 	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/jsonscan"
 	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/proxy"
@@ -1261,14 +1262,25 @@ func readJSONBody(r *http.Request, dst any) error {
 }
 
 func readJSONBodyLimited(r *http.Request, dst any, limit int64) error {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	raw, err := readControlDocument(r, limit)
 	if err != nil {
 		return err
 	}
-	if int64(len(raw)) > limit {
-		return fmt.Errorf("request body exceeds %d bytes", limit)
-	}
 	return json.Unmarshal(raw, dst)
+}
+
+func readControlDocument(r *http.Request, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("request body exceeds %d bytes", limit)
+	}
+	if !jsonscan.ValidDocument(raw) {
+		return nil, fmt.Errorf("expected a valid JSON document with unique field names")
+	}
+	return raw, nil
 }
 
 const (

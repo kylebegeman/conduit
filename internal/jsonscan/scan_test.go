@@ -88,3 +88,25 @@ func TestWalkObjectSpansAndFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestValidDocument(t *testing.T) {
+	nested := func(n int) string { return strings.Repeat("[", n) + "1" + strings.Repeat("]", n) }
+	for _, tc := range []struct {
+		raw string
+		ok  bool
+	}{
+		{`[{"value":1},{"value":2}]`, true},
+		{`{"outer":{"value":1},"value":2}`, true},
+		{nested(32), true},
+		{nested(33), false},
+		{`{"limits":{"requests":1,"reque\u017fts":0}}`, false},
+		{`{"key":1,"\u212Aey":2}`, false},
+		{`{"a":1}{}`, false},
+		{`null`, false},
+		{"[\"\xff\"]", false},
+	} {
+		if ValidDocument([]byte(tc.raw)) != tc.ok {
+			t.Errorf("unexpected validation for %q", tc.raw)
+		}
+	}
+}

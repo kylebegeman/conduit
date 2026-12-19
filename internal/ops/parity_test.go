@@ -126,3 +126,24 @@ func TestReloadRequiresDirectLoopbackAndCSRF(t *testing.T) {
 		t.Fatal("reload count", calls)
 	}
 }
+
+func TestAmbiguousControlWritesLeaveSettingsIntact(t *testing.T) {
+	s := NewServer(ServerOptions{Demo: true})
+	rev := s.alerts.View(true).Revision
+	for _, tc := range []struct{ path, body string }{
+		{"/api/policy", `{"revision":"demo-policy-v1","settings":{"codexCreditModels":[],"CodexCreditModels":["fixture"]}}`},
+		{"/api/alerts", `{"revision":"` + rev + `","rules":[],"webhooks":[],"webhooks":[]}`},
+		{"/api/providers/name", `{"provider":"codex","displayName":"Work","displayN\u0061me":"Other"}`},
+	} {
+		r := httptest.NewRequest("POST", "http://127.0.0.1"+tc.path, bytes.NewBufferString(tc.body))
+		r.Header.Set("X-Conduit-CSRF", s.csrfToken)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != 400 {
+			t.Errorf("%s accepted an ambiguous write, status %d", tc.path, w.Code)
+		}
+	}
+	if s.demoPolicyVersion != 1 || s.alerts.View(true).Revision != rev || len(s.demoProviderNames) != 0 {
+		t.Error("ambiguous writes changed saved settings")
+	}
+}

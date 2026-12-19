@@ -9,7 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/kylebegeman/conduit/internal/jsonscan"
 )
 
 var errInvalid = errors.New("invalid or unsupported data")
@@ -79,54 +80,10 @@ func (d *inputDir) read(name string, limit int64) ([]byte, error) {
 		return nil, errInvalid
 	}
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || int64(len(b)) != info.Size() || !validJSON(b) {
+	if err != nil || int64(len(b)) != info.Size() || !jsonscan.ValidDocument(b) {
 		return nil, errInvalid
 	}
 	return b, nil
-}
-
-// encoding/json normally accepts repeated keys and case aliases. Either can
-// turn a saved budget or an empty allowlist into an unrestricted one.
-func validJSON(b []byte) bool {
-	if !utf8.Valid(b) || !json.Valid(b) {
-		return false
-	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.UseNumber()
-	var value func(int) bool
-	value = func(depth int) bool {
-		if depth > 32 {
-			return false
-		}
-		token, err := dec.Token()
-		if err != nil {
-			return false
-		}
-		switch token {
-		case json.Delim('{'):
-			seen := make(map[string]bool)
-			for dec.More() {
-				t, err := dec.Token()
-				k, ok := t.(string)
-				key := strings.ToLower(k)
-				if err != nil || !ok || seen[key] || !value(depth+1) {
-					return false
-				}
-				seen[key] = true
-			}
-		case json.Delim('['):
-			for dec.More() {
-				if !value(depth + 1) {
-					return false
-				}
-			}
-		default:
-			return depth != 0
-		}
-		_, err = dec.Token()
-		return err == nil
-	}
-	return value(0)
 }
 
 func strict(raw []byte, dst any) error {

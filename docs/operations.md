@@ -175,6 +175,8 @@ The first command checks the target without writing. The second generates a new 
 
 Client permissions, credentials, resources and model routes can change live. Listener changes, engine configuration, upstream credentials, notification preferences, timeouts and state paths require a restart. Existing dispatched streams can finish. New turns and retries recheck authorization. A changed profile may require reconnecting. A reload preserves the existing accounting ledger.
 
+Supply each JSON field only once in control requests and client policy files. Conduit rejects repeated fields, including case variants, before applying changes.
+
 Use **Settings > Clients > Preview** to compare your draft with the rules you started with. The editor refuses a stale save. Discard the draft to load the latest revision. Routing settings have separate revision protection. Saved client edits survive reloads for unchanged YAML fields. Editing a field in YAML supersedes that field in a saved client snapshot that has a recorded configuration baseline. Older snapshots keep their overrides until saved with a baseline. Persisted pool settings take precedence over startup defaults. Inspect the live policy after updating either source.
 
 ## Account selection and limits

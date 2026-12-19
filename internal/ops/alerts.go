@@ -1,9 +1,9 @@
 package ops
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -40,9 +40,13 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 		// Reject partial or misspelled configuration instead of silently
 		// dropping rules. Parse errors must never echo posted credentials.
 		decode := func(v any) bool {
-			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+			raw, err := readControlDocument(r, 256<<10)
+			if err != nil {
+				return false
+			}
+			dec := json.NewDecoder(bytes.NewReader(raw))
 			dec.DisallowUnknownFields()
-			return dec.Decode(v) == nil && dec.Decode(new(any)) == io.EOF
+			return dec.Decode(v) == nil
 		}
 		err := errors.New("Invalid alert request.")
 		if r.URL.Path == "/api/alerts/test" {

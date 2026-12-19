@@ -1482,7 +1482,9 @@ func atomicWriteFile(target string, data []byte, perm os.FileMode) error {
 // DecodePolicies rejects ambiguous partial limits before decoding them into
 // the zero values that represent unlimited resource access.
 func DecodePolicies(raw []byte, saved *MutablePoliciesFile) error {
-
+	if !jsonscan.ValidDocument(raw) {
+		return errors.New("expected a valid client policy document with unique field names")
+	}
 	if err := json.Unmarshal(raw, saved); err != nil {
 		return err
 	}

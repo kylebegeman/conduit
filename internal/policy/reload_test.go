@@ -223,3 +223,17 @@ func TestAnonymousLeaseCannotSkipNewDefaultPolicy(t *testing.T) {
 		t.Fatal("default client is not applied")
 	}
 }
+
+func TestDecodePoliciesRejectsAmbiguousLimits(t *testing.T) {
+	for _, fields := range []string{
+		`"allowedModels":[],"allowedModels":null,"tokensPerDay":20`,
+		`"allowedModels":[],"tokensPerDay":20,"TokensPerDay":0`,
+		`"allowedModels":[],"tokensPerDay":20,"tokensPerD\u0061y":0`,
+	} {
+		raw := []byte(`{"version":1,"maxConcurrent":2,"interactiveReserved":0,"clients":{"app":{` + fields + `,"requestsPerDay":1,"maxConcurrent":1,"maxOutputTokens":10}}}`)
+		var out MutablePoliciesFile
+		if DecodePolicies(raw, &out) == nil {
+			t.Error("accepted a repeated client limit")
+		}
+	}
+}
