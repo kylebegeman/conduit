@@ -126,7 +126,7 @@ func (m *ManagementClient) doJSONWithLoginID(ctx context.Context, method, path s
 	}
 	req, err := http.NewRequestWithContext(ctx, method, m.base+path, bodyReader)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("invalid management endpoint")
 	}
 	req.Header.Set("Authorization", "Bearer "+m.key)
 	if loginID != "" {
@@ -146,7 +146,11 @@ func (m *ManagementClient) doJSONWithLoginID(ctx context.Context, method, path s
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxMgmtRespBytes+1))
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		// Reader errors can include private transport and provider details.
+		return nil, errors.New("could not read management response")
 	}
 	if len(raw) > maxMgmtRespBytes {
 		return nil, fmt.Errorf("%s %s: response too large", method, strings.Split(path, "?")[0])
