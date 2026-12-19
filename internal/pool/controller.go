@@ -896,101 +896,74 @@ func (c *Controller) Snapshot() PoolSnapshot {
 	return cp
 }
 
-// History returns recorded observations for one account within the last `hours` (1..168).
-func (c *Controller) History(account string, hours int) []HistoryPoint {
+func (c *Controller) historyCutoff(hours int) int64 {
 	if hours < 1 {
 		hours = 24
 	}
-	if hours > 168 {
-		hours = 168
+	return c.nowFn().Add(-time.Duration(min(hours, 168)) * time.Hour).UnixMilli()
+}
+
+// historySegmentsLocked returns the two contiguous parts of the retained ring
+// in observation order. The slices are borrowed until c.mu is released. If the
+// clock stepped backward, callers must check the cutoff on each point.
+func (c *Controller) historySegmentsLocked(cutoff int64) [2][]HistoryPoint {
+	start := 0
+	if c.histSorted {
+		start = sort.Search(c.histCount, func(i int) bool {
+			return c.histBuf[(c.histHead+i)%len(c.histBuf)].At >= cutoff
+		})
 	}
-	cutoff := c.nowFn().Add(-time.Duration(hours) * time.Hour).UnixMilli()
+	if start == c.histCount {
+		return [2][]HistoryPoint{}
+	}
+	head := (c.histHead + start) % len(c.histBuf)
+	count := c.histCount - start
+	first := min(count, len(c.histBuf)-head)
+	return [2][]HistoryPoint{c.histBuf[head : head+first], c.histBuf[:count-first]}
+}
+
+// History returns recorded observations for one account within the last `hours` (1..168).
+func (c *Controller) History(account string, hours int) []HistoryPoint {
+	cutoff := c.historyCutoff(hours)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.histCount == 0 {
-		return []HistoryPoint{}
-	}
-	bufLen := len(c.histBuf)
-	if c.histSorted {
-		start := sort.Search(c.histCount, func(i int) bool {
-			idx := c.histHead + i
-			if idx >= bufLen {
-				idx -= bufLen
-			}
-			return c.histBuf[idx].At >= cutoff
-		})
-		if start == c.histCount {
-			return []HistoryPoint{}
-		}
-		rem := c.histCount - start
-		p := c.histHead + start
-		if p >= bufLen {
-			p -= bufLen
-		}
-		first := rem
-		if p+first > bufLen {
-			first = bufLen - p
-		}
-		s1 := c.histBuf[p : p+first]
-		var s2 []HistoryPoint
-		if rem > first {
-			s2 = c.histBuf[:rem-first]
-		}
-		if account == "" {
-			out := make([]HistoryPoint, rem)
-			copy(out, s1)
-			if len(s2) > 0 {
-				copy(out[first:], s2)
-			}
-			return out
-		}
-		matched := 0
-		for i := range s1 {
-			if s1[i].Account == account {
-				matched++
-			}
-		}
-		for i := range s2 {
-			if s2[i].Account == account {
-				matched++
-			}
-		}
-		if matched == 0 {
-			return []HistoryPoint{}
-		}
-		out := make([]HistoryPoint, 0, matched)
-		for i := range s1 {
-			if s1[i].Account == account {
-				out = append(out, s1[i])
-			}
-		}
-		for i := range s2 {
-			if s2[i].Account == account {
-				out = append(out, s2[i])
+	segments := c.historySegmentsLocked(cutoff)
+	if !c.histSorted {
+		// A backward clock step can leave older points inside either segment.
+		out := []HistoryPoint{}
+		for _, points := range segments {
+			for i := range points {
+				p := &points[i]
+				if p.At >= cutoff && (account == "" || p.Account == account) {
+					out = append(out, *p)
+				}
 			}
 		}
 		return out
 	}
-
-	// Unsorted fallback (e.g., clock stepped backward).
-	first := c.histCount
-	if c.histHead+first > bufLen {
-		first = bufLen - c.histHead
+	if account == "" {
+		out := make([]HistoryPoint, 0, len(segments[0])+len(segments[1]))
+		out = append(out, segments[0]...)
+		return append(out, segments[1]...)
 	}
-	s1 := c.histBuf[c.histHead : c.histHead+first]
-	var s2 []HistoryPoint
-	if c.histCount > first {
-		s2 = c.histBuf[:c.histCount-first]
-	}
-	out := []HistoryPoint{}
-	for i := range s1 {
-		if s1[i].At >= cutoff && (account == "" || s1[i].Account == account) {
-			out = append(out, s1[i])
+	// Allocate only the matching account's observations.
+	count := 0
+	for _, points := range segments {
+		for i := range points {
+			if points[i].Account == account {
+				count++
+			}
 		}
 	}
-	for i := range s2 {
-		if s2[i].At >= cutoff && (account == "" || s2[i].Account == account) {
-			out = append(out, s2[i])
+	out := make([]HistoryPoint, 0, count)
+	if count == 0 {
+		return out
+	}
+	for _, points := range segments {
+		for i := range points {
+			if points[i].Account == account {
+				out = append(out, points[i])
+			}
 		}
 	}
 	return out

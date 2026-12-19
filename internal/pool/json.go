@@ -3,7 +3,6 @@ package pool
 import (
 	"encoding/json"
 	"math"
-	"sort"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -255,58 +254,12 @@ func (idx *availabilityIndex) availableModelsByProvider(nowMs int64) map[Provide
 // encoding/json.Marshal(c.History(account, hours)) byte-for-byte, without
 // allocating an intermediate []HistoryPoint copy or reflection overhead.
 func (c *Controller) AppendHistoryJSON(dst []byte, account string, hours int) []byte {
-	if hours < 1 {
-		hours = 24
-	}
-	if hours > 168 {
-		hours = 168
-	}
-	cutoff := c.nowFn().Add(-time.Duration(hours) * time.Hour).UnixMilli()
+	cutoff := c.historyCutoff(hours)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	dst = append(dst, '[')
-	if c.histCount == 0 {
-		return append(dst, ']')
-	}
-	bufLen := len(c.histBuf)
-	var s1, s2 []HistoryPoint
-	if c.histSorted {
-		start := sort.Search(c.histCount, func(i int) bool {
-			idx := c.histHead + i
-			if idx >= bufLen {
-				idx -= bufLen
-			}
-			return c.histBuf[idx].At >= cutoff
-		})
-		if start == c.histCount {
-			return append(dst, ']')
-		}
-		rem := c.histCount - start
-		p := c.histHead + start
-		if p >= bufLen {
-			p -= bufLen
-		}
-		first := rem
-		if p+first > bufLen {
-			first = bufLen - p
-		}
-		s1 = c.histBuf[p : p+first]
-		if rem > first {
-			s2 = c.histBuf[:rem-first]
-		}
-	} else {
-		first := c.histCount
-		if c.histHead+first > bufLen {
-			first = bufLen - c.histHead
-		}
-		s1 = c.histBuf[c.histHead : c.histHead+first]
-		if c.histCount > first {
-			s2 = c.histBuf[:c.histCount-first]
-		}
-	}
-
 	wrote := false
-	appendSlice := func(pts []HistoryPoint) {
+	for _, pts := range c.historySegmentsLocked(cutoff) {
 		for i := range pts {
 			p := &pts[i]
 			if !c.histSorted && p.At < cutoff {
@@ -321,10 +274,6 @@ func (c *Controller) AppendHistoryJSON(dst []byte, account string, hours int) []
 			wrote = true
 			dst = appendHistoryPointJSON(dst, p)
 		}
-	}
-	appendSlice(s1)
-	if len(s2) > 0 {
-		appendSlice(s2)
 	}
 	return append(dst, ']')
 }
