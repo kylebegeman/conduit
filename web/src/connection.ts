@@ -1,6 +1,7 @@
 import type { Provider } from "./types";
 
 export function endpoint(address: string, protocol = "http:") {
+  if (/^:\d+$/.test(address)) address = `127.0.0.1${address}`;
   const url = new URL(address.includes("://") ? address : `${protocol}//${address}`);
   if (!["http:", "https:"].includes(url.protocol) || !/^[a-z0-9.:[\]-]+$/i.test(url.host)) {
     throw new Error("Invalid listener address.");

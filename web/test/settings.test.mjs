@@ -97,6 +97,7 @@ test("a rejected or invalid connection check cannot report success", async (t) =
 test("login recipes use the configured control listener and a routable host", () => {
   assert.equal(loginCommand("codex", endpoint("127.0.0.1:8318")), "conduit login codex");
   assert.equal(endpoint("0.0.0.0:8317"), "http://127.0.0.1:8317");
+  assert.equal(endpoint(":8317"), "http://127.0.0.1:8317");
   assert.equal(endpoint("[::]:8317"), "http://[::1]:8317");
   assert.equal(loginCommand("antigravity", endpoint("localhost:8443", "https:")),
     'conduit login antigravity --control "https://localhost:8443"');
