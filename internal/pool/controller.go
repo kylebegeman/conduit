@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/kylebegeman/conduit/internal/statefile"
 )
 
 const (
@@ -100,7 +102,8 @@ type Controller struct {
 	desktopAlerts  bool
 }
 
-// NewController initializes a pool controller backed by stateDir.
+// NewController initializes a pool controller backed by stateDir. It logs an
+// error and returns nil if saved state cannot be recovered safely.
 func NewController(mgmt *ManagementClient, settings PolicySettings, stateDir string, switchboardCompat bool, log *slog.Logger, nowFn func() time.Time) *Controller {
 	if nowFn == nil {
 		nowFn = time.Now
@@ -144,7 +147,10 @@ func NewController(mgmt *ManagementClient, settings PolicySettings, stateDir str
 		Accounts:         []AccountStatus{},
 	}
 	if stateDir != "" {
-		c.loadStateLocked()
+		if err := c.loadStateLocked(); err != nil {
+			log.Error("pool state unavailable", "err", err)
+			return nil
+		}
 	}
 	c.rebuildAvailIndexLocked()
 	return c
@@ -1255,59 +1261,69 @@ func (c *Controller) historySliceCopyLocked(capHint int) []HistoryPoint {
 	return out
 }
 
-func (c *Controller) loadStateLocked() {
+// Only absence means fresh state. Never silently discard a saved pause,
+// archive or credit restriction when the file is unreadable.
+func readPoolFile(dir, name string, dst any) error {
+	raw, err := statefile.Read(filepath.Join(dir, name), 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || json.Unmarshal(raw, dst) != nil {
+		return fmt.Errorf("check %s contents, owner and permissions", name)
+	}
+	return nil
+}
+
+func (c *Controller) loadStateLocked() error {
 	dir := filepath.Join(c.stateDir, "state")
-	if raw, err := os.ReadFile(filepath.Join(dir, "status.json")); err == nil {
-		var saved PoolSnapshot
-		if err := json.Unmarshal(raw, &saved); err == nil && (len(saved.Accounts) > 0 || len(saved.ArchivedAccounts) > 0) {
-			saved.Service = c.serviceName
-			// Never inherit a stuck InFlight flag from a prior crash, and keep
-			// current config settings until settings.json explicitly overrides them.
-			saved.Health.InFlight = false
-			saved.Health.Enabled = c.mgmt != nil
-			saved.Settings = clonePolicySettings(c.settings)
-			saved.SettingsRevision = c.settingsRev
-			c.snapshot = saved
-			if saved.UpdatedAt != "" {
-				if t, err := time.Parse(time.RFC3339, saved.UpdatedAt); err == nil {
-					c.snapshotAt = t
-				}
+	var saved PoolSnapshot
+	if err := readPoolFile(dir, "status.json", &saved); err != nil {
+		return err
+	}
+	if len(saved.Accounts) > 0 || len(saved.ArchivedAccounts) > 0 {
+		saved.Service = c.serviceName
+		// Never inherit a stuck InFlight flag from a prior crash, and keep
+		// current config settings until settings.json explicitly overrides them.
+		saved.Health.InFlight = false
+		saved.Health.Enabled = c.mgmt != nil
+		saved.Settings = clonePolicySettings(c.settings)
+		saved.SettingsRevision = c.settingsRev
+		c.snapshot = saved
+		if saved.UpdatedAt != "" {
+			if t, err := time.Parse(time.RFC3339, saved.UpdatedAt); err == nil {
+				c.snapshotAt = t
 			}
-			for _, a := range saved.Accounts {
-				rt := c.ensureRuntimeLocked(a.Name)
-				if a.Usage != nil && !a.LoginRejected && !a.Stale {
-					rt.LastUsage = a.Usage
-					if a.UsageAt != nil {
-						if t, err := time.Parse(time.RFC3339, *a.UsageAt); err == nil {
-							rt.LastUsageAt = &t
-						}
+		}
+		for _, a := range saved.Accounts {
+			rt := c.ensureRuntimeLocked(a.Name)
+			if a.Usage != nil && !a.LoginRejected && !a.Stale {
+				rt.LastUsage = a.Usage
+				if a.UsageAt != nil {
+					if t, err := time.Parse(time.RFC3339, *a.UsageAt); err == nil {
+						rt.LastUsageAt = &t
 					}
 				}
-				rt.LoginRejected = a.LoginRejected
-				rt.RateLimited = a.RateLimited
-				rt.LastError = a.Error
-				if len(a.Models) > 0 {
-					rt.KnownModels = mergeModelLists(rt.KnownModels, a.Models)
-				}
-				if a.Applied != nil {
-					rt.Applied = a.Applied
-				}
+			}
+			rt.LoginRejected = a.LoginRejected
+			rt.RateLimited = a.RateLimited
+			rt.LastError = a.Error
+			if len(a.Models) > 0 {
+				rt.KnownModels = mergeModelLists(rt.KnownModels, a.Models)
+			}
+			if a.Applied != nil {
+				rt.Applied = a.Applied
 			}
 		}
 	}
-	if raw, err := os.ReadFile(filepath.Join(dir, "history.json")); err == nil {
-		var hist []HistoryPoint
-		if err := json.Unmarshal(raw, &hist); err == nil {
-			c.setHistoryLocked(hist)
-		}
+	var hist []HistoryPoint
+	if err := readPoolFile(dir, "history.json", &hist); err != nil {
+		return err
 	}
-	if raw, err := os.ReadFile(filepath.Join(dir, "overrides.json")); err == nil {
-		var saved []Override
-		if err := json.Unmarshal(raw, &saved); err == nil {
-			c.overrides = saved
-		}
+	c.setHistoryLocked(hist)
+	if err := readPoolFile(dir, "overrides.json", &c.overrides); err != nil {
+		return err
 	}
-	c.loadDurableExtensionsLocked()
+	return c.loadDurableExtensionsLocked()
 }
 
 func (c *Controller) ensureStateDirLocked() (string, bool) {

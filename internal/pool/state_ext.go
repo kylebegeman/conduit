@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -249,41 +248,42 @@ func nonNilSlice(in []string) []string {
 
 // --- Controller metadata, watches, and durable settings/runtime helpers ---
 
-func (c *Controller) loadDurableExtensionsLocked() {
+func (c *Controller) loadDurableExtensionsLocked() error {
 	dir := filepath.Join(c.stateDir, "state")
 
 	// 1. Load saved dashboard PolicySettings (survives restarts over static config defaults).
-	if raw, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
-		saved := clonePolicySettings(c.settings)
-		if err := json.Unmarshal(raw, &saved); err == nil && saved.IntervalSeconds >= 30 {
-			if saved.ResetWindowMinutes < 1 {
-				saved.ResetWindowMinutes = 120
-			}
-			if saved.ResetMinRemainingPercent < 1 {
-				saved.ResetMinRemainingPercent = 20
-			}
-			saved = clonePolicySettings(saved)
-			c.settings = saved
-			c.settingsRev = hashSettings(saved)
-			c.snapshot.Settings = clonePolicySettings(saved)
-			c.snapshot.SettingsRevision = c.settingsRev
-		}
+	saved := clonePolicySettings(c.settings)
+	if err := readPoolFile(dir, "settings.json", &saved); err != nil {
+		return err
 	}
+	if saved.IntervalSeconds < 30 {
+		return errors.New("invalid saved collection interval")
+	}
+	if saved.ResetWindowMinutes < 1 {
+		saved.ResetWindowMinutes = 120
+	}
+	if saved.ResetMinRemainingPercent < 1 {
+		saved.ResetMinRemainingPercent = 20
+	}
+	c.settings = clonePolicySettings(saved)
+	c.settingsRev = hashSettings(c.settings)
+	c.snapshot.Settings = clonePolicySettings(c.settings)
+	c.snapshot.SettingsRevision = c.settingsRev
 
 	// 2. Load local names, archive markers and model recovery watches.
-	c.metadata = AccountMetadata{Version: 1, DisplayNames: map[string]string{}, Watches: []ModelWatch{}}
-	if raw, err := os.ReadFile(filepath.Join(dir, "account-metadata.json")); err == nil {
-		var meta AccountMetadata
-		if err := json.Unmarshal(raw, &meta); err == nil {
-			if meta.DisplayNames == nil {
-				meta.DisplayNames = map[string]string{}
-			}
-			if meta.Watches == nil {
-				meta.Watches = []ModelWatch{}
-			}
-			meta.Version = 1
-			c.metadata = meta
-		}
+	if err := readPoolFile(dir, "account-metadata.json", &c.metadata); err != nil {
+		return err
+	}
+	if c.metadata.DisplayNames == nil {
+		c.metadata.DisplayNames = map[string]string{}
+	}
+	if c.metadata.Watches == nil {
+		c.metadata.Watches = []ModelWatch{}
+	}
+	c.metadata.Version = 1
+	var runtimeState persistedRuntimeState
+	if err := readPoolFile(dir, "pool-runtime.json", &runtimeState); err != nil {
+		return err
 	}
 
 	// An archive may have committed just before the last cached status write.
@@ -311,36 +311,32 @@ func (c *Controller) loadDurableExtensionsLocked() {
 
 	// 3. Load applied policies & per-account backoff pauses so restarts never hammer
 	// rate-limited providers or lose last-applied state.
-	if raw, err := os.ReadFile(filepath.Join(dir, "pool-runtime.json")); err == nil {
-		var saved persistedRuntimeState
-		if err := json.Unmarshal(raw, &saved); err == nil {
-			for name, entry := range saved.Entries {
-				rt := c.ensureRuntimeLocked(name)
-				rt.FailureCount = entry.FailureCount
-				rt.LoginRejected = entry.LoginRejected
-				rt.RateLimited = entry.RateLimited
-				if entry.LastError != "" {
-					rt.LastError = entry.LastError
-				}
-				if len(entry.KnownModels) > 0 {
-					rt.KnownModels = mergeModelLists(rt.KnownModels, entry.KnownModels)
-				}
-				if entry.Applied != nil {
-					rt.Applied = entry.Applied
-				}
-				if entry.PausedUntil != "" {
-					if t, err := time.Parse(time.RFC3339, entry.PausedUntil); err == nil {
-						rt.PausedUntil = &t
-					}
-				}
-				if entry.LastRecheckAt != "" {
-					if t, err := time.Parse(time.RFC3339, entry.LastRecheckAt); err == nil {
-						rt.LastRecheckAt = &t
-					}
-				}
+	for name, entry := range runtimeState.Entries {
+		rt := c.ensureRuntimeLocked(name)
+		rt.FailureCount = entry.FailureCount
+		rt.LoginRejected = entry.LoginRejected
+		rt.RateLimited = entry.RateLimited
+		if entry.LastError != "" {
+			rt.LastError = entry.LastError
+		}
+		if len(entry.KnownModels) > 0 {
+			rt.KnownModels = mergeModelLists(rt.KnownModels, entry.KnownModels)
+		}
+		if entry.Applied != nil {
+			rt.Applied = entry.Applied
+		}
+		if entry.PausedUntil != "" {
+			if t, err := time.Parse(time.RFC3339, entry.PausedUntil); err == nil {
+				rt.PausedUntil = &t
+			}
+		}
+		if entry.LastRecheckAt != "" {
+			if t, err := time.Parse(time.RFC3339, entry.LastRecheckAt); err == nil {
+				rt.LastRecheckAt = &t
 			}
 		}
 	}
+	return nil
 }
 
 func (c *Controller) persistSettingsLocked(settings PolicySettings) error {

@@ -407,6 +407,9 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 				mgmt = pool.NewManagementClient(up.RootURL(""), up.ManagementKey, nil)
 			}
 			poolCtrl = pool.NewController(mgmt, ps, fc.StateDir, fc.Compat.SwitchboardAPI, logger, nil)
+			if poolCtrl == nil {
+				return errors.New("cannot restore pool state. Check the saved files before restarting")
+			}
 			poolCtrl.SetWatchCooldownCheck(func(model string) bool {
 				active, _, _, _ := cdTracker.Active(model)
 				return active

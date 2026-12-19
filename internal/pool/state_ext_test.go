@@ -676,3 +676,49 @@ func TestAppendHistoryJSONParity(t *testing.T) {
 	pts[0].At, pts[1].At, pts[2].At = now.Add(-1*time.Hour).UnixMilli(), now.Add(-20*time.Hour).UnixMilli(), now.Add(-2*time.Hour).UnixMilli()
 	checkParity("unsorted-wrapped", false, 3)
 }
+
+func TestPoolRecoveryRejectsSharedState(t *testing.T) {
+	for name, raw := range map[string]string{
+		"settings.json":         `{"intervalSeconds":90,"codexCreditModels":["fixture"]}`,
+		"overrides.json":        `[{"kind":"pin","account":"fixture","provider":"codex","allowCredits":true}]`,
+		"account-metadata.json": `{"version":1,"displayNames":{"fixture":"test"}}`,
+		"pool-runtime.json":     `{"version":1,"entries":{"fixture":{"rateLimited":true}}}`,
+		"history.json":          `[{}]`,
+		"status.json":           `{"version":1,"accounts":[{"name":"fixture"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "state"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(dir, "fixture")
+			if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(file, filepath.Join(dir, "state", name)); err != nil {
+				t.Skip("symlinks unavailable")
+			}
+			c := NewController(nil, DefaultPolicySettings(), dir, false, nil, nil)
+			if c != nil {
+				t.Error("allowed startup with linked pool state")
+			}
+		})
+	}
+}
+
+func TestPoolRecoveryRefusesUnreadablePolicies(t *testing.T) {
+	for _, name := range []string{"overrides.json", "account-metadata.json", "settings.json", "pool-runtime.json"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "state"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "state", name), []byte("{"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if NewController(nil, DefaultPolicySettings(), dir, false, nil, nil) != nil {
+				t.Error("silently dropped saved policy")
+			}
+		})
+	}
+}
