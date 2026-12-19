@@ -210,7 +210,7 @@ func TestBounds(t *testing.T) {
 	}
 	// Seed the retained byte count directly to avoid encoding multiple
 	// large fixtures. Each individual part fits but their sum does not.
-	h = History{state: pending, model: json.RawMessage(`"example"`), input: large[:MaxBytes-16]}
+	h = History{state: pending, model: json.RawMessage(`"example"`), chunks: [][]byte{large[:MaxBytes-16]}, inputLen: MaxBytes - 16}
 	if err := h.Complete(large); err != errTooLarge {
 		t.Fatalf("oversized completion, err=%v", err)
 	}
@@ -269,5 +269,39 @@ func TestReplacementRequiresFreshInput(t *testing.T) {
 	}
 	if got, http, err := h.PrepareReplacement([]byte(create)); err != nil || http || string(got) != create {
 		t.Fatalf("full replacement failed: %v", err)
+	}
+}
+
+func TestChunkCompactionPreservesOrderAndNonAliasing(t *testing.T) {
+	var h History
+	seed := padded(`{"type":"response.create","model":"example","input":[{"role":"user","content":"turn-0"}]}`, Threshold)
+	body := prepareHTTP(t, &h, seed)
+	clear(seed)
+	clear(body)
+
+	want := []string{`{"role":"user","content":"turn-0"}`}
+	// Exceed maxHistoryChunks by running more turns than the chunk cap.
+	const turns = maxHistoryChunks + 16
+	for i := 1; i <= turns; i++ {
+		id := "r" + strconv.Itoa(i)
+		outItem := `{"role":"assistant","content":"out-` + strconv.Itoa(i) + `"}`
+		ev := []byte(`{"type":"response.completed","response":{"id":"` + id + `","output":[` + outItem + `]}}`)
+		complete(t, &h, ev)
+		clear(ev)
+		want = append(want, outItem)
+
+		inItem := `{"role":"user","content":"in-` + strconv.Itoa(i) + `"}`
+		frame := []byte(`{"type":"response.create","previous_response_id":"` + id + `","input":[` + inItem + `]}`)
+		body = prepareHTTP(t, &h, frame)
+		clear(frame)
+		want = append(want, inItem)
+
+		if len(h.chunks) > maxHistoryChunks {
+			t.Fatalf("turn %d: chunk count %d exceeded cap %d", i, len(h.chunks), maxHistoryChunks)
+		}
+		if i == turns {
+			checkBody(t, body, `{"model":"example","stream":true,"input":[`+strings.Join(want, ",")+`]}`)
+		}
+		clear(body)
 	}
 }

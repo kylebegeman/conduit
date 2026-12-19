@@ -32,11 +32,6 @@ var hexDigitTable = func() [256]uint8 {
 
 const maxFastValidDepth = 256
 
-// hasZeroByte reports whether any of the 8 bytes in x is 0x00.
-func hasZeroByte(x uint64) bool {
-	return ((x - 0x0101010101010101) &^ x & 0x8080808080808080) != 0
-}
-
 // String validates a JSON string per RFC 8259 starting at b[i] == '"'
 // and returns the index immediately after the closing quote.
 func String(b []byte, i int) (int, bool) {
@@ -49,9 +44,11 @@ func String(b []byte, i int) (int, bool) {
 		// SWAR fast-skip: 8 bytes at a time when no byte is <0x20, '"', or '\\'.
 		for i+8 <= n {
 			w := binary.LittleEndian.Uint64(b[i:])
-			if ((w-0x2020202020202020)&^w&0x8080808080808080) != 0 ||
-				hasZeroByte(w^0x2222222222222222) ||
-				hasZeroByte(w^0x5c5c5c5c5c5c5c5c) {
+			xq := w ^ 0x2222222222222222
+			xb := w ^ 0x5c5c5c5c5c5c5c5c
+			if (((w-0x2020202020202020)&^w)|
+				((xq-0x0101010101010101)&^xq)|
+				((xb-0x0101010101010101)&^xb))&0x8080808080808080 != 0 {
 				break
 			}
 			i += 8
@@ -243,6 +240,17 @@ func Value(b []byte, i, depth int) (start, end int, ok, deep bool) {
 // Use the spans only if ok is true. Escaped keys or deeply nested values
 // require a fresh pass with encoding/json. No callback sees decoded text.
 func WalkObject(b []byte, fn func(key []byte, valStart, valEnd int)) (ok, needFallback bool, closeIdx int) {
+	return WalkObjectWithValue(b, nil, fn)
+}
+
+// WalkObjectWithValue is like WalkObject, allowing an optional scanValue hook
+// to validate and inspect selected top-level values in the same pass. When
+// scanValue returns handled=false (or is nil), Value(b, pos, 1) is used.
+func WalkObjectWithValue(
+	b []byte,
+	scanValue func(key []byte, pos int) (start, end int, ok, deep, handled bool),
+	fn func(key []byte, valStart, valEnd int),
+) (ok, needFallback bool, closeIdx int) {
 	i := SkipSpace(b, 0)
 	if i >= len(b) || b[i] != '{' {
 		return false, false, -1
@@ -272,7 +280,15 @@ func WalkObject(b []byte, fn func(key []byte, valStart, valEnd int)) (ok, needFa
 		if i >= len(b) || b[i] != ':' {
 			return false, false, -1
 		}
-		valStart, valEnd, vOk, vDeep := Value(b, i+1, 1)
+		vPos := SkipSpace(b, i+1)
+		var valStart, valEnd int
+		var vOk, vDeep, handled bool
+		if scanValue != nil {
+			valStart, valEnd, vOk, vDeep, handled = scanValue(key, vPos)
+		}
+		if !handled {
+			valStart, valEnd, vOk, vDeep = Value(b, vPos, 1)
+		}
 		if vDeep {
 			return false, true, -1
 		}

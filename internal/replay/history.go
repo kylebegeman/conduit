@@ -17,8 +17,9 @@ const Threshold = 16 << 20
 
 const (
 	// MaxBytes bounds client frames, reconstructed requests and retained history.
-	MaxBytes  = 128 << 20
-	maxFields = 1024 // Top-level client fields.
+	MaxBytes         = 128 << 20
+	maxFields        = 1024 // Top-level client fields.
+	maxHistoryChunks = 64   // Caps per-turn chunk slice metadata on long histories.
 )
 
 var (
@@ -45,7 +46,9 @@ type History struct {
 	state               state
 	id                  string
 	model, instructions json.RawMessage
-	input, output       []byte // Contents of validated JSON arrays, without brackets.
+	chunks              [][]byte // Validated JSON array interiors (without brackets), never aliased.
+	inputLen            int      // Exact byte length when chunks are joined with ','.
+	output              []byte   // Validated output JSON array interior, without brackets.
 }
 
 // Reset releases the transcript and restores native WebSocket selection.
@@ -116,12 +119,14 @@ func (h *History) prepare(frame []byte, replacement bool) (payload []byte, useHT
 		return nil, false, errInvalid
 	}
 
-	var prior, output []byte
+	var priorChunks [][]byte
+	var priorLen int
+	var output []byte
 	if incremental {
 		if h.state != completed || previous != "" && previous != h.id {
 			return nil, false, ErrUnavailable
 		}
-		prior, output = h.input, h.output
+		priorChunks, priorLen, output = h.chunks, h.inputLen, h.output
 		if fields["model"] == nil {
 			fields["model"] = h.model
 		}
@@ -145,11 +150,17 @@ func (h *History) prepare(frame []byte, replacement bool) (payload []byte, useHT
 	} else {
 		delta = bytes.TrimSpace(raw[1 : len(raw)-1])
 	}
-	body, input, err := request(fields, prior, output, delta)
+	body, nextChunks, nextLen, err := request(fields, priorChunks, priorLen, output, delta)
 	if err != nil {
 		return nil, false, err
 	}
-	*h = History{state: pending, input: input, model: bytes.Clone(fields["model"]), instructions: bytes.Clone(fields["instructions"])}
+	*h = History{
+		state:        pending,
+		chunks:       nextChunks,
+		inputLen:     nextLen,
+		model:        bytes.Clone(fields["model"]),
+		instructions: bytes.Clone(fields["instructions"]),
+	}
 	return body, true, nil
 }
 
@@ -166,9 +177,22 @@ func decodeFrame(frame []byte) (map[string]json.RawMessage, error) {
 
 	// Borrow the frame until Prepare returns. Never retain slices of a
 	// large input for the small options inherited by later turns.
-	fields := make(map[string]json.RawMessage)
+	fields := make(map[string]json.RawMessage, 8)
 	var err error
-	ok, fallback, _ := jsonscan.WalkObject(frame, func(key []byte, start, end int) {
+	var inputChecked, inputInvalid bool
+	ok, fallback, _ := jsonscan.WalkObjectWithValue(frame, func(key []byte, pos int) (start, end int, vOk, vDeep, handled bool) {
+		if string(key) != "input" || pos >= len(frame) || frame[pos] != '[' {
+			return 0, 0, false, false, false
+		}
+		end, vOk, vDeep, nonObj := scanObjectArray(frame, pos)
+		if vOk {
+			inputChecked = true
+			if nonObj {
+				inputInvalid = true
+			}
+		}
+		return pos, end, vOk, vDeep, true
+	}, func(key []byte, start, end int) {
 		if err != nil {
 			return
 		}
@@ -190,10 +214,49 @@ func decodeFrame(frame []byte) (map[string]json.RawMessage, error) {
 		if err != nil {
 			return nil, err
 		}
-	} else if !ok {
+		return validateFields(fields)
+	}
+	if !ok {
 		return nil, errInvalid
 	}
-	return validateFields(fields)
+	return validateFieldsChecked(fields, inputChecked, inputInvalid)
+}
+
+// scanObjectArray validates a JSON array starting at b[i] == '[' and reports
+// whether any element is not a JSON object.
+func scanObjectArray(b []byte, i int) (end int, ok, deep, nonObject bool) {
+	n := len(b)
+	i = jsonscan.SkipSpace(b, i+1)
+	if i >= n {
+		return 0, false, false, false
+	}
+	if b[i] == ']' {
+		return i + 1, true, false, false
+	}
+	for {
+		if i >= n {
+			return 0, false, false, false
+		}
+		if b[i] != '{' {
+			nonObject = true
+		}
+		_, vEnd, vOk, vDeep := jsonscan.Value(b, i, 2)
+		if !vOk {
+			return 0, false, vDeep, nonObject
+		}
+		i = jsonscan.SkipSpace(b, vEnd)
+		if i >= n {
+			return 0, false, false, false
+		}
+		if b[i] == ',' {
+			i = jsonscan.SkipSpace(b, i+1)
+			continue
+		}
+		if b[i] == ']' {
+			return i + 1, true, false, nonObject
+		}
+		return 0, false, false, false
+	}
 }
 
 // Escaped keys must be compared after decoding. The standard decoder
@@ -229,6 +292,10 @@ func decodeFields(frame []byte) (map[string]json.RawMessage, error) {
 }
 
 func validateFields(fields map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	return validateFieldsChecked(fields, false, false)
+}
+
+func validateFieldsChecked(fields map[string]json.RawMessage, inputChecked, inputInvalid bool) (map[string]json.RawMessage, error) {
 	if raw := fields["model"]; raw != nil {
 		var model string
 		if json.Unmarshal(raw, &model) != nil || strings.TrimSpace(model) == "" {
@@ -241,8 +308,14 @@ func validateFields(fields map[string]json.RawMessage) (map[string]json.RawMessa
 	if raw := fields["generate"]; raw != nil && string(raw) != "false" && string(raw) != "true" {
 		return nil, errInvalid
 	}
-	if raw := fields["input"]; raw != nil && raw[0] != '"' && !validItems(raw) {
-		return nil, errInvalid
+	if raw := fields["input"]; raw != nil && raw[0] != '"' {
+		if inputChecked {
+			if inputInvalid {
+				return nil, errInvalid
+			}
+		} else if !validItems(raw) {
+			return nil, errInvalid
+		}
 	}
 	return fields, nil
 }
@@ -276,7 +349,7 @@ func (h *History) Complete(event []byte) error {
 		(r.Error != nil && string(r.Error) != "null") || !validItems(r.Output) {
 		return errCompletion
 	}
-	if len(h.model)+len(h.instructions)+len(h.input)+len(r.Output)+len(r.ID) > MaxBytes {
+	if len(h.model)+len(h.instructions)+h.inputLen+len(r.Output)+len(r.ID) > MaxBytes {
 		return errTooLarge
 	}
 	h.id = r.ID
@@ -331,34 +404,85 @@ func validItems(raw []byte) bool {
 
 // request joins array interiors directly, keeping the original JSON numbers
 // and opaque item contents intact. The returned payload and history never alias.
-func request(fields map[string]json.RawMessage, groups ...[]byte) (body, input []byte, err error) {
+func request(fields map[string]json.RawMessage, priorChunks [][]byte, priorLen int, added ...[]byte) (body []byte, chunks [][]byte, inputLen int, err error) {
 	var options bytes.Buffer
 	enc := json.NewEncoder(&options)
 	enc.SetEscapeHTML(false)
 	if enc.Encode(fields) != nil {
-		return nil, nil, errInvalid
+		return nil, nil, 0, errInvalid
 	}
 	// stream is always present, so the object has at least one member.
 	head := bytes.TrimSuffix(options.Bytes(), []byte("}\n"))
 	const start = `,"input":[`
-	size := len(head) + len(start) + 2 // trailing ]}
-	parts := groups[:0]
-	for _, group := range groups {
-		if len(group) != 0 {
-			if len(parts) != 0 {
-				size++ // separating comma
-			}
-			size += len(group)
-			parts = append(parts, group)
+	inputLen = priorLen
+	extraCount := 0
+	for _, group := range added {
+		if len(group) == 0 {
+			continue
 		}
+		if inputLen != 0 {
+			inputLen++ // separating comma
+		}
+		inputLen += len(group)
+		extraCount++
 	}
+	size := len(head) + len(start) + inputLen + 2 // trailing ]}
 	if size > MaxBytes {
-		return nil, nil, errTooLarge
+		return nil, nil, 0, errTooLarge
 	}
-	input = bytes.Join(parts, []byte(","))
 	body = make([]byte, 0, size)
 	body = append(body, head...)
 	body = append(body, start...)
-	body = append(body, input...)
-	return append(body, ']', '}'), input, nil
+	wrote := false
+	for _, chunk := range priorChunks {
+		if wrote {
+			body = append(body, ',')
+		}
+		wrote = true
+		body = append(body, chunk...)
+	}
+	chunks = priorChunks
+	if extraCount > 0 {
+		// Copy the slice header if growing so a caller never aliases prior state.
+		next := make([][]byte, len(priorChunks), len(priorChunks)+extraCount)
+		copy(next, priorChunks)
+		for _, group := range added {
+			if len(group) == 0 {
+				continue
+			}
+			if wrote {
+				body = append(body, ',')
+			}
+			wrote = true
+			body = append(body, group...)
+			next = append(next, bytes.Clone(group))
+		}
+		chunks = compactChunks(next)
+	}
+	return append(body, ']', '}'), chunks, inputLen, nil
+}
+
+// compactChunks keeps retained chunk metadata bounded on long connections by
+// merging the smallest adjacent pair while preserving order, exact joined
+// byte length, and non-aliasing.
+func compactChunks(chunks [][]byte) [][]byte {
+	for len(chunks) > maxHistoryChunks {
+		best := 0
+		bestLen := len(chunks[0]) + len(chunks[1])
+		for i := 1; i+1 < len(chunks); i++ {
+			if n := len(chunks[i]) + len(chunks[i+1]); n < bestLen {
+				best = i
+				bestLen = n
+			}
+		}
+		merged := make([]byte, 0, bestLen+1)
+		merged = append(merged, chunks[best]...)
+		merged = append(merged, ',')
+		merged = append(merged, chunks[best+1]...)
+		chunks[best] = merged
+		copy(chunks[best+1:], chunks[best+2:])
+		chunks[len(chunks)-1] = nil
+		chunks = chunks[:len(chunks)-1]
+	}
+	return chunks
 }
