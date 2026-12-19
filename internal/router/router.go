@@ -147,6 +147,11 @@ func buildUpstreamClient(upstream *url.URL, timeouts config.TimeoutsConfig, cust
 
 	prevCheck := base.CheckRedirect
 	base.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		// A generation may already have run. Never resend an inference
+		// POST or turn it into an unrelated GET, even on the same origin.
+		if len(via) > 0 && via[0].Method == http.MethodPost {
+			return errors.New("upstream inference redirect refused")
+		}
 		redirectUser := req.URL.User
 		changedUser := redirectUser != nil && (upstream.User == nil || *redirectUser != *upstream.User)
 		if req.URL.Scheme != upstream.Scheme || !strings.EqualFold(req.URL.Hostname(), upstream.Hostname()) ||

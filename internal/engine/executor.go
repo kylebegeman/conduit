@@ -277,5 +277,11 @@ func (d dispatchTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	resp, err := d.next.RoundTrip(r)
 	d.attempt.receivedHTTP(n, resp)
+	// Stop before the SDK's HTTP client follows a redirect. Its new
+	// path may no longer identify the request as an inference attempt.
+	if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		resp.Body.Close()
+		return nil, &executor.RequestTerminatedError{HTTPStatus: http.StatusBadGateway}
+	}
 	return resp, err
 }

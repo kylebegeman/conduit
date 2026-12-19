@@ -532,3 +532,26 @@ func TestOversizedRequestStoppedBeforeDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestInferenceRedirectStopsAfterOneDispatch(t *testing.T) {
+	for _, code := range []int{301, 302, 303, 307, 308} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			var calls atomic.Int32
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					http.Redirect(w, r, "/other", code)
+				}
+			}))
+			defer up.Close()
+			srv, err := NewServer(config.Config{ListenAddr: "127.0.0.1:0", UpstreamURL: up.URL + "/v1"}, up.Client(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, httptest.NewRequest("POST", "/v1beta/models/gemini-fixture:generateContent", strings.NewReader(`{"contents":[]}`)))
+			if calls.Load() != 1 || w.Code != 502 || w.Header().Get("Location") != "" || !strings.Contains(w.Body.String(), "Check for completed work") {
+				t.Fatalf("redirect yielded %d requests and HTTP %d, want one request and an ambiguous failure", calls.Load(), w.Code)
+			}
+		})
+	}
+}

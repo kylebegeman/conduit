@@ -222,3 +222,31 @@ func TestInspectResponseEnvelopeParity(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderInferenceRedirectStopsAfterOneDispatch(t *testing.T) {
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+		}
+	}))
+	defer up.Close()
+	e, a := syntheticAuth(t, "antigravity")
+	g := &guarded{engine: e}
+	s := &Session{}
+	turn := &Turn{Model: "fixture", Check: func() bool { return true }}
+	s.Set(turn)
+	ctx := g.dispatchContext(WithSession(t.Context(), s), a, turn.begin(a.ID, "", "http"))
+	client := httptransport.Decorate(ctx, up.Client())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, up.URL+"/v1internal:generateContent", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if err == nil || calls.Load() != 1 || turn.begin("other", "", "http") != nil {
+		t.Fatalf("redirect yielded %d requests, want one failed dispatch without failover", calls.Load())
+	}
+}

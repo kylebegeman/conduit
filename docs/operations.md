@@ -31,7 +31,7 @@ To start at login on macOS or Linux, stop the foreground process and run `condui
 
 For a new Ollama installation, use `conduit init --preset local`, then `conduit serve`. This preset expects Ollama at `http://127.0.0.1:11434/v1`. It skips key creation and accepts unauthenticated requests on loopback. To run only the gateway, use `conduit --upstream http://127.0.0.1:11434/v1` or the [Docker Compose setup](../docker-compose.yml). Set `CONDUIT_API_KEY` to require a client key in either gateway-only setup.
 
-Use an HTTP or HTTPS base URL for external upstreams. A path prefix such as `https://gateway.example.org/team/v1` is supported. Leave query strings and fragments out of the base URL because Conduit appends the route and its query.
+Use an HTTP or HTTPS base URL for external upstreams. A path prefix such as `https://gateway.example.org/team/v1` is supported. Leave query strings and fragments out of the base URL because Conduit appends the route and its query. Configure the final endpoint directly. Conduit refuses redirects on inference POSTs to avoid sending a turn twice. Model discovery can follow same-origin redirects.
 
 The embedded engine supports one pool and keeps its management interface private. Existing external and supervised CLIProxyAPI installations remain supported. Use separate state and credential directories for each pool. See the [configuration fields](../internal/config/fileconfig.go), [secret references](../internal/secrets/secrets.go) and [SDK integration notes](../experiments/cliproxy/README.md).
 
