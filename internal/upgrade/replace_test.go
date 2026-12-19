@@ -17,8 +17,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Build tiny local Go executables with the same main package and version
-// protocol as the release. The fixture has no dependencies or network code.
+// Require --version, the flag shared by all releases. With a positional
+// "version" argument, v0.2.0 starts a gateway instead of printing its version.
 func fixtures(t *testing.T) func(string, string) []byte {
 	t.Helper()
 	dir := t.TempDir()
@@ -32,7 +32,7 @@ import ("fmt"; "os")
 
 var version = "dev"
 func main() {
-	if len(os.Args) != 2 || os.Args[1] != "version" || os.Getenv("SENTINEL") != "" ||
+	if len(os.Args) != 2 || os.Args[1] != "--version" || os.Getenv("SENTINEL") != "" ||
 		os.Getenv("HOME") == "" || os.Getenv("HOME") != os.Getenv("CONDUIT_STATE_DIR") {
 		os.Exit(3)
 	}

@@ -23,5 +23,5 @@ func versionCommand(ctx context.Context, f *os.File) (*exec.Cmd, error) {
 	}
 	st := info.Sys().(*syscall.Stat_t)
 	path := fmt.Sprintf("/.vol/%d/%d", st.Dev, st.Ino)
-	return exec.CommandContext(ctx, path, "version"), nil
+	return exec.CommandContext(ctx, path, "--version"), nil
 }

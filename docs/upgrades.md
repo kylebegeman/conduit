@@ -11,6 +11,12 @@ Use this procedure for a user-owned Conduit installation on macOS or Linux. Both
 
 The release workflow publishes `checksums.txt` for **archives**. Authenticate the checksum list or obtain the expected archive digest independently. Compare it with `shasum -a 256 /path/to/archive.tar.gz` on macOS or `sha256sum /path/to/archive.tar.gz` on Linux. Only after the archive matches, extract it into a new private directory. Use the same hash command on the extracted `conduit` file and supply its 64 hex digits to `--sha256`. Keep the trusted digest separate from the binary.
 
+### Coming from v0.2.0
+
+Use the verified **new** executable as the separate recovery tool. Version 0.2.0 understands `--version`, but a positional `version` argument starts the gateway. It has no `service`, `status`, `upgrade` or `rollback` commands. For that version, stop and restart the process using your original method and check the gateway with `/healthz`. Keep the original arguments and environment for rollback.
+
+The single-upstream mode still accepts the old flags. Use a direct upstream URL without a query or fragment. Inference requests no longer follow redirects. To keep the same behavior while testing the new binary, leave the dashboard and account pool unconfigured. To opt in later, follow the [setup guide](../README.md#run-on-your-computer). An explicit `--upstream` or `CONDUIT_UPSTREAM_URL` bypasses automatic configuration discovery unless you also specify `--config`.
+
 ## Stop and upgrade
 
 Set the paths below to your actual files. For a login service, check the definition shown by `service status` and confirm its executable path matches the target. Stop sending requests and wait for `gateway.activeRequests` in `status --json` to reach zero.
@@ -34,14 +40,14 @@ With `NEW_SHA256` set to the trusted binary digest, run
 
 You can also pass `--current-sha256 "$OLD_SHA256"` to require a specific installed build. Save the reported backup path, backup SHA-256, and installed SHA-256 securely. Compare the backup digest with the known-good installation digest before relying on it for recovery.
 
-Conduit verifies the input and staged bytes, checks Go package and platform metadata, then runs only the staged `version` command with a temporary home, empty state, and a ten-second timeout. This executes code with your privileges. The temporary environment is **not a sandbox**. The command checks for changes before swapping files and verifies both files afterward. The old executable becomes a uniquely named `conduit.backup-*` sibling. Keep other installers and writers out of the directory during this operation.
+Conduit verifies the input and staged bytes, checks Go package and platform metadata, then runs the staged executable with `--version` with a temporary home, empty state, and a ten-second timeout. This executes code with your privileges. The temporary environment is **not a sandbox**. The command checks for changes before swapping files and verifies both files afterward. The old executable becomes a uniquely named `conduit.backup-*` sibling. Keep other installers and writers out of the directory during this operation.
 
 ## Restart and verify
 
-For a login service, run the following commands. For a foreground installation, start the target with its original arguments, environment, and configuration in place of the two service commands.
+For a login service, run the following commands. For a foreground installation, start the target with its original arguments, environment, and configuration in place of the two service commands. Skip the final `status` command if you run only the gateway without a control listener.
 
 ```sh
-"$target" version
+"$target" --version
 "$tool" service restart
 "$tool" service status
 curl --fail --silent --show-error --max-time 5 http://127.0.0.1:8317/healthz

@@ -13,7 +13,7 @@ func exchange(fd int, a, b string) error {
 }
 
 func versionCommand(ctx context.Context, f *os.File) (*exec.Cmd, error) {
-	cmd := exec.CommandContext(ctx, "/proc/self/fd/3", "version")
+	cmd := exec.CommandContext(ctx, "/proc/self/fd/3", "--version")
 	cmd.ExtraFiles = []*os.File{f}
 	return cmd, nil
 }
