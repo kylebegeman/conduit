@@ -1,6 +1,6 @@
 // One shared state for the whole dashboard. Any component can call useConduit() to read
 // the latest payload, the derived pools and verdict, and the actions that change the page.
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as api from "./api";
 import { retryDeadline, retryTime } from "./format";
 import { ToastRegion, useToast, type ToastOptions } from "./iris/react";
@@ -57,12 +57,28 @@ export interface Conduit {
   copy: (text: string, what: string) => Promise<boolean>;
 }
 
-const Context = createContext<Conduit | null>(null);
+export type ConduitNav = Pick<Conduit, "tab" | "accountId" | "modelId" | "settings" | "paletteOpen">;
+export type ConduitData = Omit<Conduit, keyof ConduitNav>;
+
+const DataContext = createContext<ConduitData | null>(null);
+const NavContext = createContext<ConduitNav | null>(null);
+
+export function useConduitData(): ConduitData {
+  const value = useContext(DataContext);
+  if (!value) throw new Error("useConduitData must be used inside <ConduitProvider>");
+  return value;
+}
+
+export function useConduitNav(): ConduitNav {
+  const value = useContext(NavContext);
+  if (!value) throw new Error("useConduitNav must be used inside <ConduitProvider>");
+  return value;
+}
 
 export function useConduit(): Conduit {
-  const value = useContext(Context);
-  if (!value) throw new Error("useConduit must be used inside <ConduitProvider>");
-  return value;
+  const data = useConduitData();
+  const nav = useConduitNav();
+  return useMemo(() => ({ ...data, ...nav }), [data, nav]);
 }
 
 const param = (name: string) => new URLSearchParams(location.search).get(name);
@@ -93,11 +109,16 @@ export function ConduitProvider({
   const [tab, setTabState] = useState<string | null>(() => param("tab"));
   const [scope, setScopeState] = useState<Provider | null>(() => param("provider") as Provider | null);
   const [settings, setSettings] = useState<string | null>(() => param("settings"));
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const settingsState = useRef<SettingsState>("clean");
   const setSettingsState = useCallback((state: SettingsState) => { settingsState.current = state; }, []);
   const [accountId, setAccountId] = useState<string | null>(() => param("account"));
   const [modelId, setModelId] = useState<string | null>(() => param("model"));
-  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteOpen, setPaletteOpenState] = useState(false);
+  const setPaletteOpen = useCallback((open: boolean) => {
+    startTransition(() => setPaletteOpenState(open));
+  }, []);
   const [checking, setChecking] = useState(false);
   const [draftLayout, setDraftLayout] = useState<LayoutConfig | null>(null);
   const toasts = useToast();
@@ -117,22 +138,28 @@ export function ConduitProvider({
       const next = await api.fetchDashboard(scenario);
       if (request < lastApplied.current) return;
       lastApplied.current = request;
+      const wasLoaded = hasData.current;
       hasData.current = true;
-      // A poll started before the layout write may still carry fresher routing,
-      // client or usage data. Only preserve the layout field that was just saved.
-      if (request < layoutSavedAt.current) {
-        setData((current) => current ? { ...next, ui: { ...next.ui, layout: current.ui.layout } } : next);
-      } else {
-        setData(next);
-      }
-      setOffline(false);
-      setError(null);
+      const apply = () => {
+        // A poll started before the layout write may still carry fresher routing,
+        // client or usage data. Only preserve the layout field that was just saved.
+        if (request < layoutSavedAt.current) {
+          setData((current) => current ? { ...next, ui: { ...next.ui, layout: current.ui.layout } } : next);
+        } else {
+          setData(next);
+        }
+        setOffline(false);
+        setError(null);
+        setNow(Date.now());
+      };
+      if (wasLoaded) startTransition(apply);
+      else apply();
     } catch (cause) {
       if (request < lastApplied.current) return;
       setOffline(true);
       if (!hasData.current) setError(cause instanceof Error ? cause.message : "Conduit did not answer.");
+      setNow(Date.now());
     }
-    setNow(Date.now());
   }, [scenario]);
 
   useEffect(() => {
@@ -181,19 +208,56 @@ export function ConduitProvider({
 
   const notify = toasts.show;
 
-  const value = useMemo<Conduit | null>(() => {
+  // Navigation setters stay referentially stable so tab/dialog changes never
+  // re-render the masthead or allowance charts, and transitions keep the active
+  // view responsive while a lazy tab or dialog chunk loads.
+  const goToSettings = useCallback((next: string | null) => {
+    const current = settingsRef.current;
+    if (next === current) return;
+    if (current && settingsState.current === "saving") {
+      notify({ message: "Wait for the save to finish." });
+      return;
+    }
+    if (current && settingsState.current === "dirty" && !window.confirm("Discard your unsaved changes?")) return;
+    writeParams({ settings: next });
+    startTransition(() => setSettings(next));
+  }, [notify]);
+
+  const setScenario = useCallback((next: string | undefined) => {
+    writeParams({ scenario: next });
+    setScenarioState(next);
+  }, []);
+
+  const setTab = useCallback((next: string) => {
+    writeParams({ tab: next });
+    startTransition(() => setTabState(next));
+  }, []);
+
+  const setScope = useCallback((next: Provider | null) => {
+    writeParams({ provider: next });
+    setScopeState(next);
+  }, []);
+
+  const openAccount = useCallback((id: string | null) => {
+    writeParams({ account: id });
+    startTransition(() => setAccountId(id));
+  }, []);
+
+  const openModel = useCallback((id: string | null) => {
+    writeParams({ model: id });
+    startTransition(() => setModelId(id));
+  }, []);
+
+  const openSettings = useCallback((section = "general") => goToSettings(section), [goToSettings]);
+  const closeSettings = useCallback(() => goToSettings(null), [goToSettings]);
+
+  const navValue = useMemo<ConduitNav>(
+    () => ({ tab, accountId, modelId, settings, paletteOpen }),
+    [tab, accountId, modelId, settings, paletteOpen],
+  );
+
+  const dataValue = useMemo<ConduitData | null>(() => {
     if (!data) return null;
-    // All exits, including a Settings jump from the command palette, share the guard.
-    const goToSettings = (next: string | null) => {
-      if (next === settings) return;
-      if (settings && settingsState.current === "saving") {
-        notify({ message: "Wait for the save to finish." });
-        return;
-      }
-      if (settings && settingsState.current === "dirty" && !window.confirm("Discard your unsaved changes?")) return;
-      writeParams({ settings: next });
-      setSettings(next);
-    };
     return {
       data,
       pools,
@@ -204,35 +268,15 @@ export function ConduitProvider({
       now,
       offline,
       scenario,
-      setScenario: (next) => {
-        writeParams({ scenario: next });
-        setScenarioState(next);
-      },
-      tab,
-      setTab: (next) => {
-        writeParams({ tab: next });
-        setTabState(next);
-      },
+      setScenario,
+      setTab,
       scope: scope && pools.some((pool) => pool.provider === scope) ? scope : null,
-      setScope: (next) => {
-        writeParams({ provider: next });
-        setScopeState(next);
-      },
-      accountId,
-      openAccount: (id) => {
-        writeParams({ account: id });
-        setAccountId(id);
-      },
-      modelId,
-      openModel: (id) => {
-        writeParams({ model: id });
-        setModelId(id);
-      },
-      settings,
+      setScope,
+      openAccount,
+      openModel,
       setSettingsState,
-      openSettings: (section = "general") => goToSettings(section),
-      closeSettings: () => goToSettings(null),
-      paletteOpen,
+      openSettings,
+      closeSettings,
       setPaletteOpen,
       reload: load,
       checking,
@@ -265,15 +309,17 @@ export function ConduitProvider({
         }
       },
       saveLayout: (next) => {
-        setDraftLayout(next);
+        startTransition(() => setDraftLayout(next));
         if (data.readOnly) return Promise.resolve();
         const write = layoutSaves.current.then(async () => {
           try {
             const saved = await api.saveUIConfig(data.csrfToken, { layout: next });
             if (layoutSaves.current !== write) return;
             layoutSavedAt.current = ++lastRequest.current;
-            setData((current) => current ? { ...current, ui: { ...current.ui, layout: saved.layout } } : current);
-            setDraftLayout(null);
+            startTransition(() => {
+              setData((current) => current ? { ...current, ui: { ...current.ui, layout: saved.layout } } : current);
+              setDraftLayout(null);
+            });
           } catch (cause) {
             if (layoutSaves.current !== write) return;
             notify({
@@ -336,13 +382,18 @@ export function ConduitProvider({
       },
     };
   }, [
-    data, pools, models, cooldowns, verdict, layout, now, offline, scenario, tab, scope, accountId, modelId, settings,
-    paletteOpen, checking, load, notify,
+    data, pools, models, cooldowns, verdict, layout, now, offline, scenario, scope, checking, load, notify,
+    setScenario, setTab, setScope, openAccount, openModel, setSettingsState, openSettings, closeSettings,
+    setPaletteOpen,
   ]);
 
   return (
     <>
-      {value ? <Context.Provider value={value}>{children}</Context.Provider> : error ? failed(error, () => void load()) : loading}
+      {dataValue ? (
+        <DataContext.Provider value={dataValue}>
+          <NavContext.Provider value={navValue}>{children}</NavContext.Provider>
+        </DataContext.Provider>
+      ) : error ? failed(error, () => void load()) : loading}
       <ToastRegion items={toasts.items} onDismiss={toasts.dismiss} />
     </>
   );

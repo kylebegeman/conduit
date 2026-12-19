@@ -6,7 +6,7 @@ import { providerLabel } from "./format";
 import { Button, EmptyState, Icon, Notice, RenderBoundary, Skeleton, Tabs } from "./iris/react";
 import { isBlocked } from "./model";
 import { visibleTabs } from "./prefs";
-import { ConduitProvider, useConduit } from "./store";
+import { ConduitProvider, useConduit, useConduitNav } from "./store";
 import { TABS } from "./tabs";
 
 const AccountDialog = lazy(() => import("./dialogs/AccountDialog").then((m) => ({ default: m.AccountDialog })));
@@ -36,14 +36,13 @@ export function App() {
 }
 
 function LazyDialogs() {
-  const { accountId, modelId, settings } = useConduit();
+  const { accountId, modelId, settings } = useConduitNav();
   const [seenAccount, setSeenAccount] = useState(() => accountId !== null);
   const [seenModel, setSeenModel] = useState(() => modelId !== null);
   const [seenSettings, setSeenSettings] = useState(() => settings !== null);
   if (accountId !== null && !seenAccount) setSeenAccount(true);
   if (modelId !== null && !seenModel) setSeenModel(true);
   if (settings !== null && !seenSettings) setSeenSettings(true);
-  if (!seenAccount && !seenModel && !seenSettings) return null;
   return (
     <Suspense fallback={null}>
       {seenAccount ? <AccountDialog /> : null}
@@ -58,10 +57,57 @@ function DataTabs() {
   const shown = visibleTabs(layout, TABS.map((item) => item.id));
   const active = tab && shown.includes(tab) ? tab : shown.includes(layout.defaultTab) ? layout.defaultTab : shown[0]!;
   const attention = data.pool.accounts.filter(isBlocked).length;
+  const strip = useRef<HTMLElement>(null);
 
+  return (
+    <section className="cd-data" aria-label="Details" ref={strip}>
+      {scope ? (
+        <p className="cd-scope">
+          <span>Showing {providerLabel(scope, data.pool.providerNames)} only</span>
+          <Button size="sm" variant="outline" onClick={() => setScope(null)}>
+            Show every provider
+          </Button>
+        </p>
+      ) : null}
+      {/* Keeping Suspense outside Tabs preserves the boundary across tab switches
+          so startTransition loads lazy tab chunks without triggering a fallback flash. */}
+      <Suspense
+        fallback={
+          <div className="cd-panel" aria-busy="true">
+            <Skeleton lines={5} height="20px" />
+          </div>
+        }
+      >
+        <DataTabsContent
+          strip={strip}
+          shown={shown}
+          active={active}
+          setTab={setTab}
+          resetsExpiring={resetsExpiring}
+          attention={attention}
+        />
+      </Suspense>
+    </section>
+  );
+}
+
+function DataTabsContent({
+  strip,
+  shown,
+  active,
+  setTab,
+  resetsExpiring,
+  attention,
+}: {
+  strip: { current: HTMLElement | null };
+  shown: readonly string[];
+  active: string;
+  setTab: (tab: string) => void;
+  resetsExpiring: number;
+  attention: number;
+}) {
   // Whatever the tabs, their order or their badges, a row too wide for the screen scrolls,
   // and fades at the edge where more tabs continue. See [data-fade] in styles/app.css.
-  const strip = useRef<HTMLElement>(null);
   const updateFadeRef = useRef<(() => void) | null>(null);
   const stripKey = `${shown.join()}|${resetsExpiring}|${attention}`;
   useEffect(() => {
@@ -82,59 +128,41 @@ function DataTabs() {
       list.removeEventListener("scroll", update);
       observer.disconnect();
     };
-  }, []);
+  }, [strip]);
   useEffect(() => {
     updateFadeRef.current?.();
   }, [stripKey, active]);
 
   return (
-    <section className="cd-data" aria-label="Details" ref={strip}>
-      {scope ? (
-        <p className="cd-scope">
-          <span>Showing {providerLabel(scope, data.pool.providerNames)} only</span>
-          <Button size="sm" variant="outline" onClick={() => setScope(null)}>
-            Show every provider
-          </Button>
-        </p>
-      ) : null}
-      <Tabs
-        label="Data"
-        className="cd-tabs"
-        value={active}
-        onChange={setTab}
-        tabs={shown.map((id) => TABS.find((item) => item.id === id)!).map((item) => ({
-          value: item.id,
-          label: item.label,
-          count: item.id === "resets" ? resetsExpiring : item.id === "accounts" ? attention : undefined,
-          countLabel:
-            item.id === "resets" ? `${resetsExpiring} expiring soon` : item.id === "accounts" ? `${attention} need attention` : undefined,
-        }))}
-      >
-        {(id) => {
-          const View = TABS.find((item) => item.id === id)?.component;
-          return View ? (
-            <RenderBoundary
-              resetKey={id}
-              fallback={(retry) => (
-                <Notice tone="danger" role="alert" action={<Button size="sm" variant="outline" onClick={retry}>Try again</Button>}>
-                  This view could not be shown.
-                </Notice>
-              )}
-            >
-              <Suspense
-                fallback={
-                  <div className="cd-panel" aria-busy="true">
-                    <Skeleton lines={5} height="20px" />
-                  </div>
-                }
-              >
-                <View />
-              </Suspense>
-            </RenderBoundary>
-          ) : null;
-        }}
-      </Tabs>
-    </section>
+    <Tabs
+      label="Data"
+      className="cd-tabs"
+      value={active}
+      onChange={setTab}
+      tabs={shown.map((id) => TABS.find((item) => item.id === id)!).map((item) => ({
+        value: item.id,
+        label: item.label,
+        count: item.id === "resets" ? resetsExpiring : item.id === "accounts" ? attention : undefined,
+        countLabel:
+          item.id === "resets" ? `${resetsExpiring} expiring soon` : item.id === "accounts" ? `${attention} need attention` : undefined,
+      }))}
+    >
+      {(id) => {
+        const View = TABS.find((item) => item.id === id)?.component;
+        return View ? (
+          <RenderBoundary
+            resetKey={id}
+            fallback={(retry) => (
+              <Notice tone="danger" role="alert" action={<Button size="sm" variant="outline" onClick={retry}>Try again</Button>}>
+                This view could not be shown.
+              </Notice>
+            )}
+          >
+            <View />
+          </RenderBoundary>
+        ) : null;
+      }}
+    </Tabs>
   );
 }
 

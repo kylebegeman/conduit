@@ -2,7 +2,7 @@ import { useState } from "react";
 import { accountShortName, formatUntil, providerLabel } from "../format";
 import { Button, Icon } from "../iris/react";
 import { findAccount } from "../model";
-import { useConduit } from "../store";
+import { useConduitData } from "../store";
 import type { Override } from "../types";
 
 /**
@@ -11,7 +11,7 @@ import type { Override } from "../types";
  * ends, and one button to go back. It is not drawn at all while routing is automatic.
  */
 export function RoutingNotice() {
-  const { overrides, data, now, route } = useConduit();
+  const { overrides, data, now, route } = useConduitData();
   const [leaving, setLeaving] = useState(false);
   if (overrides.length === 0) return null;
 

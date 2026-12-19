@@ -3,7 +3,7 @@ import { ProviderDisc } from "../components/Identity";
 import { accountShortName, accountTitle, formatPercent, formatUntil, plural } from "../format";
 import { AnimatedNumber, Icon, Tooltip } from "../iris/react";
 import type { PoolCell, ProviderPool } from "../model";
-import { useConduit } from "../store";
+import { useConduitData } from "../store";
 import { ClaudeLimits, cellStatus, cellSummary, shown, useEntered, usePoolDensity, weeklyFigure } from "./shared";
 
 // Each account is a pack of ten cells: one cell is a tenth of the allowance.
@@ -16,7 +16,7 @@ const UNITS = 10;
  * narrower packs, so more fit across (see .cd-board[data-density] in app.css).
  */
 export function CellsView() {
-  const { pools } = useConduit();
+  const { pools } = useConduitData();
   const density = usePoolDensity();
   return (
     <div className="cd-board" role="group" aria-label="Allowance cells by provider" data-density={density}>
@@ -28,7 +28,7 @@ export function CellsView() {
 }
 
 function PoolRow({ pool }: { pool: ProviderPool }) {
-  const { now, scope, setScope, layout, openAccount } = useConduit();
+  const { now, scope, setScope, layout, openAccount } = useConduitData();
   const entered = useEntered();
   const selected = scope === pool.provider;
   const showRemaining = layout.showRemaining;

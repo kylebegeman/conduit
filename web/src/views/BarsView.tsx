@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import { formatPercent } from "../format";
 import type { PoolCell } from "../model";
-import { useConduit } from "../store";
+import { useConduitData } from "../store";
 import type { Density } from "./layout";
 import { ProviderGroups, shown, useEntered, weeklyFigure } from "./shared";
 
@@ -17,7 +17,7 @@ const lineHeight = (_slot: number, depth: number, density: Density, plot: number
   plot * SCALE[Math.min(depth, SCALE.length) - 1]! + (density === "snug" ? 78 : 62);
 
 export function BarsView() {
-  const { layout } = useConduit();
+  const { layout } = useConduitData();
   const entered = useEntered();
   return (
     <ProviderGroups label="Allowance bars by account" lineHeight={lineHeight}>

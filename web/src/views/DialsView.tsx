@@ -1,6 +1,6 @@
 import { AnimatedNumber } from "../iris/react";
 import type { PoolCell } from "../model";
-import { useConduit } from "../store";
+import { useConduitData } from "../store";
 import type { Density } from "./layout";
 import { ProviderGroups, shown, useEntered, weeklyFigure } from "./shared";
 
@@ -15,7 +15,7 @@ const lineHeight = (slot: number, _depth: number, density: Density) => (slot - 8
 const DIAL_MARKS = [0, 25, 50, 75, 100] as const;
 
 export function DialsView() {
-  const { layout } = useConduit();
+  const { layout } = useConduitData();
   const entered = useEntered();
   return (
     <ProviderGroups label="Allowance dials by account" lineHeight={lineHeight}>

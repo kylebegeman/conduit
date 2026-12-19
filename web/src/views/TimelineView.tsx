@@ -3,7 +3,7 @@ import { AccountDisc } from "../components/Identity";
 import { accountShortName, accountTitle, formatPercent, formatUntil, formatWhen, plural } from "../format";
 import { Button, Icon, Tooltip } from "../iris/react";
 import { WEEK_MS, type PoolCell } from "../model";
-import { useConduit } from "../store";
+import { useConduitData } from "../store";
 import { ClaudeLimits, ProviderHead, cellStatus, cellSummary, useEntered, usePoolDensity, weeklyFigure } from "./shared";
 
 const monthDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
@@ -21,7 +21,7 @@ const OPENING_LANES = 4;
  * and every provider opens with its first few, until asked for the rest.
  */
 export function TimelineView() {
-  const { pools, now, scope } = useConduit();
+  const { pools, now, scope } = useConduitData();
   const entered = useEntered();
   const density = usePoolDensity();
   const [open, setOpen] = useState<readonly string[]>([]);
@@ -104,7 +104,7 @@ function stateCounts(cells: readonly PoolCell[], now: number): string {
 }
 
 function Lane({ cell, entered, dayStops, spanMs }: { cell: PoolCell; entered: boolean; dayStops: number[]; spanMs: number }) {
-  const { now, layout, openAccount } = useConduit();
+  const { now, layout, openAccount } = useConduitData();
   const showRemaining = layout.showRemaining;
   const status = cellStatus(cell, now);
   const span = cell.weeklyResetAt ? Math.min(100, Math.max(0, ((cell.weeklyResetAt - now) / spanMs) * 100)) : 0;

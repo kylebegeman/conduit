@@ -1,11 +1,12 @@
 import { Suspense, lazy, useEffect, useState } from "react";
-import { useConduit } from "../store";
+import { useConduitData, useConduitNav } from "../store";
 
 const LazyPaletteDialog = lazy(() => import("./PaletteDialog").then((m) => ({ default: m.PaletteDialog })));
 
 /** Command-K: jump to any tab, settings section, provider, account or model. */
 export function Palette() {
-  const { paletteOpen, setPaletteOpen } = useConduit();
+  const { setPaletteOpen } = useConduitData();
+  const { paletteOpen } = useConduitNav();
   const [loaded, setLoaded] = useState(paletteOpen);
 
   if (paletteOpen && !loaded) setLoaded(true);
@@ -21,10 +22,9 @@ export function Palette() {
     return () => window.removeEventListener("keydown", onKey);
   }, [setPaletteOpen]);
 
-  if (!loaded) return null;
   return (
     <Suspense fallback={null}>
-      <LazyPaletteDialog />
+      {loaded ? <LazyPaletteDialog /> : null}
     </Suspense>
   );
 }

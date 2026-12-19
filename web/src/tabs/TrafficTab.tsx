@@ -15,12 +15,12 @@ import {
   useRetained,
 } from "../iris/react";
 import { computeScopedInsights, inferProviderFromModel, modelProviders, requestMatches } from "../model";
-import { useConduit } from "../store";
+import { useConduitData } from "../store";
 import type { RequestRecord, ThreadSummary, TrafficPayload } from "../types";
 
 /** Recent requests through the gateway. Prompts and responses are never recorded. */
 export function TrafficTab() {
-  const { data, scope, scenario, now, openSettings } = useConduit();
+  const { data, scope, scenario, now, openSettings } = useConduitData();
   const [traffic, setTraffic] = useState<TrafficPayload | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [view, setView] = useState<"requests" | "threads">("requests");
@@ -58,6 +58,13 @@ export function TrafficTab() {
     () => (scope && traffic ? computeScopedInsights(scopedRecords) : traffic?.insights ?? null),
     [scope, traffic, scopedRecords],
   );
+  const whenById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const record of scopedRecords) {
+      map.set(record.id, formatWhen(record.completedAt || record.startedAt, now));
+    }
+    return map;
+  }, [scopedRecords, now]);
 
   const open = traffic?.records.find((record) => record.id === openId) ?? null;
   const shown = useRetained(open);
@@ -86,7 +93,7 @@ export function TrafficTab() {
       label: "Time",
       render: (record) => (
         <button type="button" className="cd-rowlink cd-num" onClick={() => setOpenId(record.id)}>
-          {formatWhen(record.completedAt || record.startedAt, now)}
+          {whenById.get(record.id) ?? formatWhen(record.completedAt || record.startedAt, now)}
         </button>
       ),
     },
@@ -234,7 +241,7 @@ export function TrafficTab() {
                     start={
                       <>
                         <button type="button" className="cd-rowlink cd-num" onClick={() => setOpenId(record.id)}>
-                          {formatWhen(record.completedAt || record.startedAt, now)}
+                          {whenById.get(record.id) ?? formatWhen(record.completedAt || record.startedAt, now)}
                         </button>
                         <span className="cd-subtle">{record.client}</span>
                       </>
@@ -311,7 +318,7 @@ const tokens = (count: number | null) =>
 
 function RequestDetail({ record }: { record: RequestRecord }) {
   const state = requestState(record);
-  const { cooldowns } = useConduit();
+  const { cooldowns } = useConduitData();
   const hold = record.model ? cooldowns.get(record.model) : undefined;
   const refusedLocally = record.status === "refused" && record.attempts === 0;
   return (

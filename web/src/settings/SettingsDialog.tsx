@@ -18,35 +18,35 @@ export function SettingsDialog() {
       closeLabel="Close settings"
       onClose={closeSettings}
     >
-      <Tabs
-        label="Settings sections"
-        orientation={narrow ? "horizontal" : "vertical"}
-        tabs={SETTINGS.map((section) => ({
-          value: section.id,
-          label: section.label,
-          icon: <Icon name={section.icon} size={16} />,
-        }))}
-        value={active}
-        onChange={openSettings}
-      >
-        {(id) => {
-          const Section = SETTINGS.find((section) => section.id === id)?.component;
-          return Section ? (
-            <RenderBoundary
-              resetKey={id}
-              fallback={(retry) => (
-                <Notice tone="danger" role="alert" action={<Button size="sm" variant="outline" onClick={retry}>Try again</Button>}>
-                  This section could not be shown.
-                </Notice>
-              )}
-            >
-              <Suspense fallback={<Skeleton lines={5} height="24px" />}>
+      <Suspense fallback={<Skeleton lines={5} height="24px" />}>
+        <Tabs
+          label="Settings sections"
+          orientation={narrow ? "horizontal" : "vertical"}
+          tabs={SETTINGS.map((section) => ({
+            value: section.id,
+            label: section.label,
+            icon: <Icon name={section.icon} size={16} />,
+          }))}
+          value={active}
+          onChange={openSettings}
+        >
+          {(id) => {
+            const Section = SETTINGS.find((section) => section.id === id)?.component;
+            return Section ? (
+              <RenderBoundary
+                resetKey={id}
+                fallback={(retry) => (
+                  <Notice tone="danger" role="alert" action={<Button size="sm" variant="outline" onClick={retry}>Try again</Button>}>
+                    This section could not be shown.
+                  </Notice>
+                )}
+              >
                 <Section />
-              </Suspense>
-            </RenderBoundary>
-          ) : null;
-        }}
-      </Tabs>
+              </RenderBoundary>
+            ) : null;
+          }}
+        </Tabs>
+      </Suspense>
     </Dialog>
   );
 }

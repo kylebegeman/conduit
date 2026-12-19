@@ -1,5 +1,5 @@
 import type { LayoutConfig } from "../types";
-import { useConduit } from "../store";
+import { useConduitData } from "../store";
 import { Allowance } from "./Allowance";
 import { Kpis } from "./Kpis";
 import { RoutingNotice } from "./RoutingNotice";
@@ -23,7 +23,7 @@ export function bandProps(layout: LayoutConfig, className: string) {
 
 /** Everything read in one look: the verdict, the headline figures, and the allowance. */
 export function Hero() {
-  const { layout } = useConduit();
+  const { layout } = useConduitData();
   return (
     <div {...bandProps(layout, "cd-hero")}>
       <div className="cd-hero-inner">

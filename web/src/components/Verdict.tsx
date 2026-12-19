@@ -1,12 +1,12 @@
 import { plural } from "../format";
 import { Button, Icon, StatusDot } from "../iris/react";
-import { useConduit } from "../store";
+import { useConduitData } from "../store";
 
 const DOT = { ok: "ok", warn: "warn", danger: "danger", unknown: undefined } as const;
 
 /** The page's answer in one sentence. The wording comes from buildVerdict in model.ts. */
 export function Verdict() {
-  const { data, verdict, openSettings } = useConduit();
+  const { data, verdict, openSettings } = useConduitData();
   return (
     <section className="cd-verdict" aria-labelledby="cd-verdict-title">
       <h1 id="cd-verdict-title">

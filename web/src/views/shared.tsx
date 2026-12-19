@@ -5,7 +5,7 @@ import { ProviderDisc } from "../components/Identity";
 import { accountShortName, accountState, accountTitle, formatPercent, formatUntil, plural } from "../format";
 import { AnimatedNumber, Icon, Tooltip } from "../iris/react";
 import { LOW_PERCENT, isHeld, type PoolCell, type ProviderPool } from "../model";
-import { useConduit } from "../store";
+import { useConduitData } from "../store";
 import { densityOf, layoutGroups, type Density } from "./layout";
 
 /** A figure as the page is set to show it: what is left, or what is used. Null stays null. */
@@ -47,7 +47,7 @@ export function cellStatus(
 
 /** How crowded the pool is: the views tighten their drawings as it grows. */
 export function usePoolDensity(): Density {
-  const { pools } = useConduit();
+  const { pools } = useConduitData();
   return densityOf(pools.reduce((sum, pool) => sum + pool.cells.length, 0));
 }
 
@@ -106,7 +106,7 @@ export function useEntered(): boolean {
  * name in place of the account count, which the drawings already show.
  */
 export function ProviderHead({ pool, narrow = false }: { pool: ProviderPool; narrow?: boolean }) {
-  const { scope, setScope, layout } = useConduit();
+  const { scope, setScope, layout } = useConduitData();
   const selected = scope === pool.provider;
   const figure = shown(pool.weeklyLeft, layout.showRemaining);
   const side = layout.showRemaining ? "left" : "used";
@@ -187,7 +187,7 @@ export function ProviderGroups({
   lineHeight: (slot: number, depth: number, density: Density, plot: number) => number;
   children: (cell: PoolCell) => ReactNode;
 }) {
-  const { pools, scope, now, layout, openAccount } = useConduit();
+  const { pools, scope, now, layout, openAccount } = useConduitData();
   const frame = useRef<HTMLDivElement>(null);
   const { width, dial, plot } = useFrame(frame, layout.density);
   const density = usePoolDensity();

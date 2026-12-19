@@ -1,7 +1,7 @@
 import { Suspense, lazy, type ComponentType, type ReactNode } from "react";
 import { SegmentedControl, useMediaQuery } from "../iris/react";
 import { VIEWS } from "../prefs";
-import { useConduit } from "../store";
+import { useConduitData } from "../store";
 import type { AllowanceView } from "../types";
 import { DialsView } from "../views/DialsView";
 
@@ -56,7 +56,7 @@ const ICONS: Record<AllowanceView, ReactNode> = {
 
 /** The allowance, drawn the way the reader chose: dials, bars, cells or a timeline. */
 export function Allowance() {
-  const { pools, layout, saveLayout } = useConduit();
+  const { pools, layout, saveLayout } = useConduitData();
   const narrow = useMediaQuery("(width < 560px)");
   if (pools.length === 0) return null;
   const View = COMPONENTS[layout.view] ?? DialsView;

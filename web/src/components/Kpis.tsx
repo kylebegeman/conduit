@@ -1,10 +1,10 @@
 import { useMemo } from "react";
 import { buildKpis } from "../model";
-import { useConduit } from "../store";
+import { useConduitData } from "../store";
 
 /** The four headline figures. What each one counts is decided in buildKpis (model.ts). */
 export function Kpis() {
-  const { data, pools, now, verdict } = useConduit();
+  const { data, pools, now, verdict } = useConduitData();
   // A figure takes a warning color only when the verdict itself is a warning. Under
   // "Everything is ready", an on-credits account or an expiring window is not an alarm.
   const calm = verdict.tone === "ok";

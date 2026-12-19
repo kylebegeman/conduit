@@ -1,6 +1,6 @@
 import { formatAgo } from "../format";
 import { Badge, Button, Icon, IconButton, KeyboardShortcut, Tooltip, useMediaQuery } from "../iris/react";
-import { useConduit } from "../store";
+import { useConduitData } from "../store";
 import { bandProps } from "./Hero";
 import { Mark } from "./Mark";
 
@@ -10,7 +10,7 @@ import { Mark } from "./Mark";
  * checks them again; the theme; and Settings.
  */
 export function TopBar() {
-  const { data, layout, now, offline, checking, checkUsage, openSettings, setPaletteOpen, saveLayout } = useConduit();
+  const { data, layout, now, offline, checking, checkUsage, openSettings, setPaletteOpen, saveLayout } = useConduitData();
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   // The theme follows the system until this button is pressed; after that it is a plain swap.
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
