@@ -508,3 +508,35 @@ func TestPrivateCLIEndpointsStayOutOfDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestCLILaunchDestinations(t *testing.T) {
+	home := t.TempDir()
+	// Use inert local executables instead of launching an editor or browser.
+	bin, err := exec.LookPath("true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"codex", "claude"} {
+		if err := os.Symlink(bin, filepath.Join(home, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"dashboard"}, {"run", "codex"}, {"run", "claude"}} {
+		for _, tc := range []struct {
+			base string
+			ok   bool
+		}{
+			{"http://127.0.0.1:8123/fixture-private", true},
+			{"https://fixture-private@localhost", false},
+			{"file:///fixture-private", false},
+		} {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-test.run=^TestCommandProcess$", "--"}, args...)...)
+			cmd.Env = []string{"HOME=" + home, "PATH=" + home, "CONDUIT_TEST_CHILD=1", "GORACE=atexit_sleep_ms=0",
+				"CONDUIT_URL=" + tc.base, "CONDUIT_CONTROL_URL=" + tc.base, "CONDUIT_API_KEY=fixture-token"}
+			out, err := cmd.CombinedOutput()
+			if tc.ok != (err == nil) || bytes.Contains(out, []byte("fixture-private")) || bytes.Contains(out, []byte("fixture-token")) {
+				t.Errorf("%v: incorrect destination check or private diagnostic", args)
+			}
+		}
+	}
+}

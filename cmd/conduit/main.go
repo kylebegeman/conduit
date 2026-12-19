@@ -1246,21 +1246,32 @@ func resolveCLIGatewayToken() string {
 
 func runDashboard(args []string) {
 	fs := flag.NewFlagSet("dashboard", flag.ExitOnError)
-	url := endpointFlag(fs, "url", defaultControlURL(), "Dashboard URL")
+	target := endpointFlag(fs, "url", defaultControlURL(), "Dashboard URL")
 	_ = fs.Parse(args)
 
+	u, err := launchURL(*target)
+	if err != nil {
+		fatalf("invalid dashboard URL. Use HTTP or HTTPS without credentials")
+	}
+	fallback := func() {
+		if _, ok := config.ParseHTTPOrigin(*target); ok {
+			fmt.Println("Open in browser:", *target)
+		} else {
+			fmt.Println("Open the configured dashboard URL in your browser.")
+		}
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.Command("open", *url)
+		cmd = exec.Command("open", u.String())
 	case "linux":
-		cmd = exec.Command("xdg-open", *url)
+		cmd = exec.Command("xdg-open", u.String())
 	default:
-		fmt.Println("Open in browser:", *url)
+		fallback()
 		return
 	}
 	if err := cmd.Start(); err != nil {
-		fmt.Println("Open in browser:", *url)
+		fallback()
 	}
 }
 
@@ -1270,8 +1281,12 @@ func runRoutedCLI(args []string) {
 	}
 	target := args[0]
 	cliArgs := args[1:]
-	baseURL := defaultGatewayURL()
-
+	u, err := launchURL(defaultGatewayURL())
+	if err != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		fatalf("invalid gateway URL. Use an HTTP or HTTPS base without credentials, query or fragment")
+	}
+	baseURL := u.String()
+	origin := u.Scheme + "://" + u.Host
 	token := resolveCLIGatewayToken()
 	switch target {
 	case "claude":
@@ -1284,7 +1299,7 @@ func runRoutedCLI(args []string) {
 		if token != "" {
 			env = append(env, "ANTHROPIC_AUTH_TOKEN="+token)
 		}
-		fmt.Fprintf(os.Stderr, "conduit: routing claude -> %s\n", baseURL)
+		fmt.Fprintf(os.Stderr, "conduit: routing claude -> %s\n", origin)
 		execChild(bin, cliArgs, env)
 
 	case "codex":
@@ -1305,7 +1320,7 @@ func runRoutedCLI(args []string) {
 			overrideArgs = append(overrideArgs, "-c", `model_providers.conduit.env_key="OPENAI_API_KEY"`)
 		}
 		finalArgs := append(overrideArgs, cliArgs...)
-		fmt.Fprintf(os.Stderr, "conduit: routing codex -> %s/v1\n", baseURL)
+		fmt.Fprintf(os.Stderr, "conduit: routing codex -> %s\n", origin)
 		execChild(bin, finalArgs, env)
 
 	default:

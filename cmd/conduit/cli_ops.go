@@ -68,6 +68,19 @@ func defaultGatewayURL() string {
 	return "http://127.0.0.1:8317"
 }
 
+// A browser or routed CLI receives this URL in process arguments. Preserve
+// paths and dashboard links, but never pass credentials or an OS file target.
+func launchURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil {
+		return nil, errors.New("invalid launch URL")
+	}
+	if _, ok := config.ParseHTTPOrigin(u.Scheme + "://" + u.Host); !ok {
+		return nil, errors.New("invalid launch origin")
+	}
+	return u, nil
+}
+
 // Wildcard bind addresses are not destinations for CLI requests.
 func dialAddress(addr string) string {
 	host, port, err := net.SplitHostPort(addr)
