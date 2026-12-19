@@ -185,34 +185,11 @@ func Value(b []byte, i, depth int) (start, end int, ok, deep bool) {
 			return 0, 0, false, false
 		}
 	case '[':
-		if depth >= maxFastValidDepth {
-			return 0, 0, false, true
+		end, ok, deep = WalkArrayAt(b, i, depth, nil)
+		if !ok {
+			return 0, 0, false, deep
 		}
-		i = SkipSpace(b, i+1)
-		if i >= n {
-			return 0, 0, false, false
-		}
-		if b[i] == ']' {
-			return start, i + 1, true, false
-		}
-		for {
-			_, vEnd, vOk, vDeep := Value(b, i, depth+1)
-			if !vOk {
-				return 0, 0, false, vDeep
-			}
-			i = SkipSpace(b, vEnd)
-			if i >= n {
-				return 0, 0, false, false
-			}
-			if b[i] == ',' {
-				i = SkipSpace(b, i+1)
-				continue
-			}
-			if b[i] == ']' {
-				return start, i + 1, true, false
-			}
-			return 0, 0, false, false
-		}
+		return start, end, true, false
 	case 't':
 		if i+4 <= n && b[i+1] == 'r' && b[i+2] == 'u' && b[i+3] == 'e' {
 			return start, i + 4, true, false
@@ -234,6 +211,45 @@ func Value(b []byte, i, depth int) (start, end int, ok, deep bool) {
 	default:
 		return 0, 0, false, false
 	}
+}
+
+// WalkArrayAt validates an array and returns the position after ']'. A custom
+// scanner must validate one complete element at pos and return its end. When
+// scan is nil, elements are ordinary JSON values. Only use results if ok.
+func WalkArrayAt(b []byte, pos, depth int, scan func(b []byte, pos, depth int) (end int, ok, deep bool)) (end int, ok, deep bool) {
+	if pos < 0 || pos >= len(b) || b[pos] != '[' {
+		return 0, false, false
+	}
+	if depth >= maxFastValidDepth {
+		return 0, false, true
+	}
+	i := SkipSpace(b, pos+1)
+	if i < len(b) && b[i] == ']' {
+		return i + 1, true, false
+	}
+	for i < len(b) {
+		if scan == nil {
+			_, end, ok, deep = Value(b, i, depth+1)
+		} else {
+			end, ok, deep = scan(b, i, depth+1)
+		}
+		if !ok || end <= i || end >= len(b) {
+			return 0, false, deep
+		}
+		i = SkipSpace(b, end)
+		if i >= len(b) {
+			break
+		}
+		switch b[i] {
+		case ',':
+			i = SkipSpace(b, i+1)
+		case ']':
+			return i + 1, true, false
+		default:
+			return 0, false, false
+		}
+	}
+	return 0, false, false
 }
 
 // WalkObject visits unescaped top-level keys and their value spans.
@@ -270,7 +286,7 @@ func WalkObjectAt(
 	scanValue func(key []byte, pos int) (start, end int, ok, deep, handled bool),
 	fn func(key []byte, valStart, valEnd int),
 ) (end int, ok, needFallback bool) {
-	if pos >= len(b) || b[pos] != '{' {
+	if pos < 0 || pos >= len(b) || b[pos] != '{' {
 		return 0, false, false
 	}
 	if depth >= maxFastValidDepth {

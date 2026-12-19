@@ -179,18 +179,13 @@ func decodeFrame(frame []byte) (map[string]json.RawMessage, error) {
 	// large input for the small options inherited by later turns.
 	fields := make(map[string]json.RawMessage, 8)
 	var err error
-	var inputChecked, inputInvalid bool
+	var inputChecked bool
 	ok, fallback, _ := jsonscan.WalkObjectWithValue(frame, func(key []byte, pos int) (start, end int, vOk, vDeep, handled bool) {
 		if string(key) != "input" || pos >= len(frame) || frame[pos] != '[' {
 			return 0, 0, false, false, false
 		}
-		end, vOk, vDeep, nonObj := scanObjectArray(frame, pos)
-		if vOk {
-			inputChecked = true
-			if nonObj {
-				inputInvalid = true
-			}
-		}
+		end, vOk, vDeep = jsonscan.WalkArrayAt(frame, pos, 1, scanItem)
+		inputChecked = vOk
 		return pos, end, vOk, vDeep, true
 	}, func(key []byte, start, end int) {
 		if err != nil {
@@ -219,44 +214,16 @@ func decodeFrame(frame []byte) (map[string]json.RawMessage, error) {
 	if !ok {
 		return nil, errInvalid
 	}
-	return validateFieldsChecked(fields, inputChecked, inputInvalid)
+	return validateFieldsChecked(fields, inputChecked)
 }
 
-// scanObjectArray validates a JSON array starting at b[i] == '[' and reports
-// whether any element is not a JSON object.
-func scanObjectArray(b []byte, i int) (end int, ok, deep, nonObject bool) {
-	n := len(b)
-	i = jsonscan.SkipSpace(b, i+1)
-	if i >= n {
-		return 0, false, false, false
+// Replay items must be objects, but their contents belong to the provider.
+func scanItem(b []byte, pos, depth int) (end int, ok, deep bool) {
+	if b[pos] != '{' {
+		return 0, false, false
 	}
-	if b[i] == ']' {
-		return i + 1, true, false, false
-	}
-	for {
-		if i >= n {
-			return 0, false, false, false
-		}
-		if b[i] != '{' {
-			nonObject = true
-		}
-		_, vEnd, vOk, vDeep := jsonscan.Value(b, i, 2)
-		if !vOk {
-			return 0, false, vDeep, nonObject
-		}
-		i = jsonscan.SkipSpace(b, vEnd)
-		if i >= n {
-			return 0, false, false, false
-		}
-		if b[i] == ',' {
-			i = jsonscan.SkipSpace(b, i+1)
-			continue
-		}
-		if b[i] == ']' {
-			return i + 1, true, false, nonObject
-		}
-		return 0, false, false, false
-	}
+	_, end, ok, deep = jsonscan.Value(b, pos, depth)
+	return end, ok, deep
 }
 
 // Escaped keys must be compared after decoding. The standard decoder
@@ -292,10 +259,10 @@ func decodeFields(frame []byte) (map[string]json.RawMessage, error) {
 }
 
 func validateFields(fields map[string]json.RawMessage) (map[string]json.RawMessage, error) {
-	return validateFieldsChecked(fields, false, false)
+	return validateFieldsChecked(fields, false)
 }
 
-func validateFieldsChecked(fields map[string]json.RawMessage, inputChecked, inputInvalid bool) (map[string]json.RawMessage, error) {
+func validateFieldsChecked(fields map[string]json.RawMessage, inputChecked bool) (map[string]json.RawMessage, error) {
 	if raw := fields["model"]; raw != nil {
 		var model string
 		if json.Unmarshal(raw, &model) != nil || strings.TrimSpace(model) == "" {
@@ -308,14 +275,8 @@ func validateFieldsChecked(fields map[string]json.RawMessage, inputChecked, inpu
 	if raw := fields["generate"]; raw != nil && string(raw) != "false" && string(raw) != "true" {
 		return nil, errInvalid
 	}
-	if raw := fields["input"]; raw != nil && raw[0] != '"' {
-		if inputChecked {
-			if inputInvalid {
-				return nil, errInvalid
-			}
-		} else if !validItems(raw) {
-			return nil, errInvalid
-		}
+	if raw := fields["input"]; !inputChecked && raw != nil && raw[0] != '"' && !validItems(raw) {
+		return nil, errInvalid
 	}
 	return fields, nil
 }
@@ -370,36 +331,12 @@ func (item) UnmarshalJSON(raw []byte) error {
 }
 
 func validItems(raw []byte) bool {
-	// Both callers already validated JSON syntax, so only the element
-	// shapes need checking. Skip each opaque object without decoding it.
-	if len(raw) < 2 || raw[0] != '[' || raw[len(raw)-1] != ']' {
-		return false
+	end, ok, deep := jsonscan.WalkArrayAt(raw, 0, 0, scanItem)
+	if deep {
+		var items []item
+		return json.Unmarshal(raw, &items) == nil
 	}
-	for i := jsonscan.SkipSpace(raw, 1); i < len(raw)-1; {
-		if raw[i] != '{' {
-			return false
-		}
-		_, end, ok, deep := jsonscan.Value(raw, i, 1)
-		if deep {
-			var items []item
-			return json.Unmarshal(raw, &items) == nil
-		}
-		if !ok {
-			return false
-		}
-		i = jsonscan.SkipSpace(raw, end)
-		if i == len(raw)-1 {
-			return true
-		}
-		if i >= len(raw) || raw[i] != ',' {
-			return false
-		}
-		i = jsonscan.SkipSpace(raw, i+1)
-		if i == len(raw)-1 {
-			return false
-		}
-	}
-	return true
+	return ok && end == len(raw)
 }
 
 // request joins array interiors directly, keeping the original JSON numbers

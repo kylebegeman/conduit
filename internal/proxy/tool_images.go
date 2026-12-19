@@ -147,7 +147,9 @@ func collectPreviewCandidates(body []byte) []previewCandidate {
 		if string(key) != "input" || seenInput || pos >= len(body) || body[pos] != '[' {
 			return 0, 0, false, false, false
 		}
-		end, vOk, vDeep = scanInputArray(body, pos, &cands)
+		end, vOk, vDeep = jsonscan.WalkArrayAt(body, pos, 1, func(b []byte, pos, depth int) (int, bool, bool) {
+			return scanInputItem(b, pos, depth, &cands)
+		})
 		return pos, end, vOk, vDeep, true
 	}, func(key []byte, _, _ int) {
 		switch string(key) {
@@ -165,45 +167,11 @@ func collectPreviewCandidates(body []byte) []previewCandidate {
 	return cands
 }
 
-func scanInputArray(b []byte, pos int, cands *[]previewCandidate) (end int, ok, deep bool) {
-	n := len(b)
-	i := jsonscan.SkipSpace(b, pos+1)
-	if i >= n {
-		return 0, false, false
-	}
-	if b[i] == ']' {
-		return i + 1, true, false
-	}
-	for {
-		if i >= n {
-			return 0, false, false
-		}
-		var vEnd int
-		var vOk, vDeep bool
-		if b[i] == '{' {
-			vEnd, vOk, vDeep = scanInputItem(b, i, 2, cands)
-		} else {
-			_, vEnd, vOk, vDeep = jsonscan.Value(b, i, 2)
-		}
-		if !vOk {
-			return 0, false, vDeep
-		}
-		i = jsonscan.SkipSpace(b, vEnd)
-		if i >= n {
-			return 0, false, false
-		}
-		if b[i] == ',' {
-			i = jsonscan.SkipSpace(b, i+1)
-			continue
-		}
-		if b[i] == ']' {
-			return i + 1, true, false
-		}
-		return 0, false, false
-	}
-}
-
 func scanInputItem(b []byte, pos, depth int, cands *[]previewCandidate) (end int, ok, deep bool) {
+	if b[pos] != '{' {
+		_, end, ok, deep = jsonscan.Value(b, pos, depth)
+		return end, ok, deep
+	}
 	mark := len(*cands)
 	var kind []byte
 	var seenOutput, dup bool
@@ -211,7 +179,9 @@ func scanInputItem(b []byte, pos, depth int, cands *[]previewCandidate) (end int
 		if string(key) != "output" || seenOutput || vPos >= len(b) || b[vPos] != '[' {
 			return 0, 0, false, false, false
 		}
-		vEnd, vOk, vDeep = scanOutputArray(b, vPos, depth+1, cands)
+		vEnd, vOk, vDeep = jsonscan.WalkArrayAt(b, vPos, depth+1, func(b []byte, pos, depth int) (int, bool, bool) {
+			return scanOutputPart(b, pos, depth, cands)
+		})
 		return vPos, vEnd, vOk, vDeep, true
 	}, func(key []byte, start, end int) {
 		switch string(key) {
@@ -240,45 +210,11 @@ func scanInputItem(b []byte, pos, depth int, cands *[]previewCandidate) (end int
 	return end, true, false
 }
 
-func scanOutputArray(b []byte, pos, depth int, cands *[]previewCandidate) (end int, ok, deep bool) {
-	n := len(b)
-	i := jsonscan.SkipSpace(b, pos+1)
-	if i >= n {
-		return 0, false, false
-	}
-	if b[i] == ']' {
-		return i + 1, true, false
-	}
-	for {
-		if i >= n {
-			return 0, false, false
-		}
-		var vEnd int
-		var vOk, vDeep bool
-		if b[i] == '{' {
-			vEnd, vOk, vDeep = scanOutputPart(b, i, depth+1, cands)
-		} else {
-			_, vEnd, vOk, vDeep = jsonscan.Value(b, i, depth+1)
-		}
-		if !vOk {
-			return 0, false, vDeep
-		}
-		i = jsonscan.SkipSpace(b, vEnd)
-		if i >= n {
-			return 0, false, false
-		}
-		if b[i] == ',' {
-			i = jsonscan.SkipSpace(b, i+1)
-			continue
-		}
-		if b[i] == ']' {
-			return i + 1, true, false
-		}
-		return 0, false, false
-	}
-}
-
 func scanOutputPart(b []byte, pos, depth int, cands *[]previewCandidate) (end int, ok, deep bool) {
+	if b[pos] != '{' {
+		_, end, ok, deep = jsonscan.Value(b, pos, depth)
+		return end, ok, deep
+	}
 	var kind []byte
 	var urlStart, urlEnd int
 	var seenURL, dup bool

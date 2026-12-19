@@ -110,3 +110,22 @@ func TestValidDocument(t *testing.T) {
 		}
 	}
 }
+
+func TestWalkArrayAt(t *testing.T) {
+	for _, raw := range []string{"[]", "[ ]", "[1, true, null, {}, [2]]", "[", "[1", "[1 ", "[,]", "[1,]", "[{},,2]", "[1 2]", "[{]"} {
+		b := []byte("prefix" + raw + " tail")
+		end, ok, deep := WalkArrayAt(b, len("prefix"), 2, func(b []byte, pos, depth int) (int, bool, bool) {
+			if depth != 3 {
+				t.Fatalf("element depth %d", depth)
+			}
+			_, end, ok, deep := Value(b, pos, depth)
+			return end, ok, deep
+		})
+		if deep || ok != json.Valid([]byte(raw)) || (ok && string(b[end:]) != " tail") {
+			t.Errorf("%q: end=%d ok=%v deep=%v", raw, end, ok, deep)
+		}
+	}
+	if _, ok, deep := WalkArrayAt([]byte("[[]]"), 0, maxFastValidDepth-1, nil); ok || !deep {
+		t.Error("nested array did not request fallback")
+	}
+}
