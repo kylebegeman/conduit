@@ -99,3 +99,15 @@ func TestControlCSRFAliases(t *testing.T) {
 		}
 	}
 }
+func TestControlHostRequired(t *testing.T) {
+	s := NewServer(ServerOptions{Demo: true})
+	for _, host := range []string{"", "[localhost]:8318", "localhost:65536", "localhost:0"} {
+		req := httptest.NewRequest("GET", "http://localhost/status", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("Host %q: got %d, want 403", host, rec.Code)
+		}
+	}
+}

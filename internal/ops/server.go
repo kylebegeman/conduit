@@ -228,17 +228,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) guardHost(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host := r.Host
-		if host != "" {
-			h, ok := parseRequestHostname(host)
-			if !ok {
-				http.Error(w, "invalid host", http.StatusForbidden)
-				return
-			}
-			if _, ok := s.allowedHosts[h]; !ok {
-				http.Error(w, "host not allowed", http.StatusForbidden)
-				return
-			}
+		host, ok := parseRequestHostname(r.Host)
+		if !ok {
+			http.Error(w, "invalid host", http.StatusForbidden)
+			return
+		}
+		if _, ok := s.allowedHosts[host]; !ok {
+			http.Error(w, "host not allowed", http.StatusForbidden)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -254,36 +251,28 @@ func parseRequestHostname(host string) (string, bool) {
 			return "", false
 		}
 	}
-	var raw string
-	if host[0] == '[' {
-		end := strings.IndexByte(host, ']')
-		if end <= 1 {
+	var raw, port string
+	if strings.HasPrefix(host, "[") {
+		var rest string
+		var ok bool
+		raw, rest, ok = strings.Cut(host[1:], "]")
+		if !ok || !strings.Contains(raw, ":") || net.ParseIP(raw) == nil {
 			return "", false
 		}
-		raw = host[1:end]
-		rest := host[end+1:]
 		if rest != "" {
 			if rest[0] != ':' {
 				return "", false
 			}
-			for i := 1; i < len(rest); i++ {
-				if rest[i] < '0' || rest[i] > '9' {
-					return "", false
-				}
-			}
+			port = rest[1:]
 		}
 	} else {
-		if colon := strings.IndexByte(host, ':'); colon >= 0 {
-			raw = host[:colon]
-			for i := colon + 1; i < len(host); i++ {
-				if host[i] < '0' || host[i] > '9' {
-					return "", false
-				}
-			}
-		} else {
-			raw = host
+		raw, port, _ = strings.Cut(host, ":")
+		if raw == "" || strings.ContainsAny(raw, "[]") {
+			return "", false
 		}
-		if raw == "" || strings.IndexByte(raw, '[') >= 0 || strings.IndexByte(raw, ']') >= 0 {
+	}
+	if port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
 			return "", false
 		}
 	}
