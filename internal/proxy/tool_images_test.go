@@ -87,6 +87,56 @@ func TestPreviewPassThrough(t *testing.T) {
 	}
 }
 
+func TestHasAPNGChunk(t *testing.T) {
+	url := testPreview(t, false)
+	raw, err := base64.StdEncoding.DecodeString(url[len(pngURL) : len(url)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasAPNGChunk(raw) {
+		t.Fatal("static PNG misclassified as APNG")
+	}
+	// Inject a minimal 8-byte acTL chunk immediately after the 8-byte signature + 25-byte IHDR chunk.
+	const afterIHDR = 8 + 4 + 4 + 13 + 4
+	apng := make([]byte, 0, len(raw)+20)
+	apng = append(apng, raw[:afterIHDR]...)
+	apng = append(apng, 0, 0, 0, 8, 'a', 'c', 'T', 'L', 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0)
+	apng = append(apng, raw[afterIHDR:]...)
+	if !hasAPNGChunk(apng) {
+		t.Fatal("APNG acTL chunk was not detected")
+	}
+	// Full pipeline must leave APNG untouched.
+	apngURL := pngURL + base64.StdEncoding.EncodeToString(apng) + `"`
+	body := []byte(`{"input":[{"type":"function_call_output","output":[{"type":"input_image","image_url":` + apngURL + `}]}]}`)
+	if got := compressToolImages(t.Context(), &policy.Client{CompressToolImages: true}, body); &got[0] != &body[0] {
+		t.Fatal("APNG preview should pass through unchanged")
+	}
+}
+
+func TestCompressToolImagesConcurrentMultipleDistinct(t *testing.T) {
+	img1 := testPhotoPreview(t, 11)
+	img2 := testPhotoPreview(t, 22)
+	body := []byte(`{"input":[{"type":"function_call_output","output":[{"type":"input_image","image_url":` + img1 + `}]},{"type":"custom_tool_call_output","output":[{"type":"input_image","image_url":` + img2 + `},{"type":"input_image","image_url":` + img1 + `}]}]}`)
+	client := &policy.Client{CompressToolImages: true}
+	out := compressToolImages(t.Context(), client, body)
+	if !json.Valid(out) || bytes.Count(out, []byte(jpegURL)) != 3 || bytes.Contains(out, []byte(pngURL)) {
+		t.Fatalf("expected all 3 tool previews compressed, got jpegs=%d", bytes.Count(out, []byte(jpegURL)))
+	}
+	// Concurrent invocations must not race or deadlock on previewSlots.
+	done := make(chan []byte, 4)
+	for range 4 {
+		go func() {
+			done <- compressToolImages(t.Context(), client, body)
+		}()
+	}
+	for range 4 {
+		got := <-done
+		if !bytes.Equal(got, out) {
+			t.Fatal("concurrent compression output diverged")
+		}
+	}
+}
+
 func testPhotoPreview(t testing.TB, seed int) string {
 	t.Helper()
 	img := image.NewNRGBA(image.Rect(0, 0, 1024, 768))

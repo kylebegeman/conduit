@@ -251,34 +251,53 @@ func WalkObjectWithValue(
 	scanValue func(key []byte, pos int) (start, end int, ok, deep, handled bool),
 	fn func(key []byte, valStart, valEnd int),
 ) (ok, needFallback bool, closeIdx int) {
-	i := SkipSpace(b, 0)
-	if i >= len(b) || b[i] != '{' {
-		return false, false, -1
+	pos := SkipSpace(b, 0)
+	end, ok, needFallback := WalkObjectAt(b, pos, 0, scanValue, fn)
+	if !ok {
+		return false, needFallback, -1
 	}
-	i = SkipSpace(b, i+1)
+	closeIdx = end - 1
+	return SkipSpace(b, end) == len(b), false, closeIdx
+}
+
+// WalkObjectAt visits unescaped keys of a JSON object starting at b[pos] == '{'
+// at the given nesting depth and returns the index immediately after '}'.
+// When scanValue is non-nil and returns handled=true, its span is used in place
+// of Value(b, vPos, depth+1).
+func WalkObjectAt(
+	b []byte,
+	pos, depth int,
+	scanValue func(key []byte, pos int) (start, end int, ok, deep, handled bool),
+	fn func(key []byte, valStart, valEnd int),
+) (end int, ok, needFallback bool) {
+	if pos >= len(b) || b[pos] != '{' {
+		return 0, false, false
+	}
+	if depth >= maxFastValidDepth {
+		return 0, false, true
+	}
+	i := SkipSpace(b, pos+1)
 	if i >= len(b) {
-		return false, false, -1
+		return 0, false, false
 	}
 	if b[i] == '}' {
-		closeIdx = i
-		i = SkipSpace(b, i+1)
-		return i == len(b), false, closeIdx
+		return i + 1, true, false
 	}
 	for {
 		if i >= len(b) || b[i] != '"' {
-			return false, false, -1
+			return 0, false, false
 		}
 		keyEnd, kOk := String(b, i)
 		if !kOk {
-			return false, false, -1
+			return 0, false, false
 		}
 		key := b[i+1 : keyEnd-1]
 		if bytes.IndexByte(key, '\\') >= 0 {
-			return false, true, -1
+			return 0, false, true
 		}
 		i = SkipSpace(b, keyEnd)
 		if i >= len(b) || b[i] != ':' {
-			return false, false, -1
+			return 0, false, false
 		}
 		vPos := SkipSpace(b, i+1)
 		var valStart, valEnd int
@@ -287,28 +306,26 @@ func WalkObjectWithValue(
 			valStart, valEnd, vOk, vDeep, handled = scanValue(key, vPos)
 		}
 		if !handled {
-			valStart, valEnd, vOk, vDeep = Value(b, vPos, 1)
+			valStart, valEnd, vOk, vDeep = Value(b, vPos, depth+1)
 		}
 		if vDeep {
-			return false, true, -1
+			return 0, false, true
 		}
 		if !vOk {
-			return false, false, -1
+			return 0, false, false
 		}
 		fn(key, valStart, valEnd)
 		i = SkipSpace(b, valEnd)
 		if i >= len(b) {
-			return false, false, -1
+			return 0, false, false
 		}
 		switch b[i] {
 		case ',':
 			i = SkipSpace(b, i+1)
 		case '}':
-			closeIdx = i
-			i = SkipSpace(b, i+1)
-			return i == len(b), false, closeIdx
+			return i + 1, true, false
 		default:
-			return false, false, -1
+			return 0, false, false
 		}
 	}
 }
