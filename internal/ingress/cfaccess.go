@@ -24,6 +24,7 @@ const (
 	jwksCacheTTL       = 10 * time.Minute
 	jwksMinRefreshWait = 30 * time.Second
 	maxJWKSBytes       = 256 << 10
+	maxAssertionBytes  = 64 << 10
 )
 
 // CloudflareAccessConfig configures fail-closed RS256 Cloudflare Access JWT
@@ -97,11 +98,16 @@ func NewCloudflareAccess(cfg CloudflareAccessConfig) (*CloudflareAccess, error) 
 // Wrap enforces valid Cloudflare Access JWT assertions before dispatching to next.
 func (ca *CloudflareAccess) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token := strings.TrimSpace(r.Header.Get("Cf-Access-Jwt-Assertion"))
-		if token == "" {
-			if c, err := r.Cookie("CF_Authorization"); err == nil {
-				token = strings.TrimSpace(c.Value)
+		// Access can send both an assertion and a browser cookie. Prefer
+		// the assertion, but never choose among repeated credentials.
+		var token string
+		switch assertions := r.Header.Values("Cf-Access-Jwt-Assertion"); len(assertions) {
+		case 0:
+			if cookies := r.CookiesNamed("CF_Authorization"); len(cookies) == 1 {
+				token = strings.TrimSpace(cookies[0].Value)
 			}
+		case 1:
+			token = strings.TrimSpace(assertions[0])
 		}
 		if token == "" {
 			writeUnauthorized(w, "missing Cloudflare Access assertion")
@@ -114,6 +120,8 @@ func (ca *CloudflareAccess) Wrap(next http.Handler) http.Handler {
 		// Never forward Access tokens or browser cookies to the control backend.
 		clean := r.Clone(r.Context())
 		clean.Header.Del("Cf-Access-Jwt-Assertion")
+		clean.Header.Del("Cf-Access-Client-Id")
+		clean.Header.Del("Cf-Access-Client-Secret")
 		clean.Header.Del("Cookie")
 		next.ServeHTTP(w, clean)
 	})
@@ -122,10 +130,11 @@ func (ca *CloudflareAccess) Wrap(next http.Handler) http.Handler {
 // Verify validates the RS256 signature, issuer, audience, expiry, nbf/iat skew,
 // and human subject of a Cloudflare Access JWT, returning the verified subject.
 func (ca *CloudflareAccess) Verify(ctx context.Context, rawToken string) (string, error) {
-	parts := strings.Split(rawToken, ".")
-	if len(parts) != 3 {
+	// Bound parsing and decoding before fetching keys or verifying a signature.
+	if len(rawToken) > maxAssertionBytes || strings.Count(rawToken, ".") != 2 {
 		return "", errors.New("malformed JWT structure")
 	}
+	parts := strings.Split(rawToken, ".")
 	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
 		return "", errors.New("invalid JWT header encoding")

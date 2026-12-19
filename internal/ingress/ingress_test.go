@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -136,10 +137,12 @@ func TestCloudflareAccessVerifyAndStripHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var downstreamSawAssertion, downstreamSawCookie string
 	handler := ca.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		downstreamSawAssertion = r.Header.Get("Cf-Access-Jwt-Assertion")
-		downstreamSawCookie = r.Header.Get("Cookie")
+		for _, name := range []string{"Cf-Access-Jwt-Assertion", "Cf-Access-Client-Id", "Cf-Access-Client-Secret", "Cookie"} {
+			if r.Header.Get(name) != "" {
+				t.Errorf("control handler received %s", name)
+			}
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -161,13 +164,40 @@ func TestCloudflareAccessVerifyAndStripHeaders(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/dashboard", nil)
 	req.Header.Set("Cf-Access-Jwt-Assertion", validTok)
 	req.Header.Set("Cookie", "CF_Authorization="+validTok)
+	req.Header.Set("Cf-Access-Client-Id", "fixture-id")
+	req.Header.Set("Cf-Access-Client-Secret", "fixture-secret")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("valid assertion = %d %s", rec.Code, rec.Body.String())
 	}
-	if downstreamSawAssertion != "" || downstreamSawCookie != "" {
-		t.Fatal("Access assertion or cookie leaked to backend")
+	oversized := signTestJWT(t, priv, "k1", map[string]any{
+		"iss": jwks.URL, "aud": "aud-conduit-123", "sub": "user-owner-sub",
+		"exp": now.Add(time.Hour).Unix(), "extra": strings.Repeat("a", 64<<10),
+	})
+	for _, tc := range []struct {
+		name    string
+		headers []string
+		cookie  string
+		want    int
+	}{
+		{"cookie fallback", nil, "CF_Authorization=" + validTok, 200},
+		{"duplicate assertions", []string{validTok, "other"}, "", 401},
+		{"duplicate cookies", nil, "CF_Authorization=" + validTok + "; CF_Authorization=other", 401},
+		{"oversized assertion", []string{oversized}, "", 401},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/api/dashboard", nil)
+		for _, h := range tc.headers {
+			r.Header.Add("Cf-Access-Jwt-Assertion", h)
+		}
+		if tc.cookie != "" {
+			r.Header.Set("Cookie", tc.cookie)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("%s: status %d, want %d", tc.name, w.Code, tc.want)
+		}
 	}
 
 	// 3. Wrong subject -> 401
