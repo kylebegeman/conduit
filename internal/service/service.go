@@ -477,8 +477,8 @@ func (m *ManagedUpstream) Start(ctx context.Context) error {
 				return
 			}
 			cmd := exec.Command(resolved, m.Args...)
-			cmd.Stdout = os.Stderr
-			cmd.Stderr = os.Stderr
+			// Leave both streams nil. Provider diagnostics can include raw
+			// requests and credentials. Only log supervisor lifecycle events.
 			if err := cmd.Start(); err != nil {
 				log.Error("managed_upstream_start_failed", "upstream", m.Name, "err", err)
 			} else {

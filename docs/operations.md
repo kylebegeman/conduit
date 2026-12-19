@@ -27,6 +27,8 @@ CLI diagnostics omit private URL paths, credentials and raw error pages. Command
 
 Keep both ports private. The local dashboard and control API have no login by default. Other software on the host can change routing. The engine can refresh tokens and model catalogs in the background, and Conduit checks usage on a schedule. If the host sleeps, clients lose access.
 
+For managed upstream binaries, Conduit logs start, stop and exit events. It discards the child process output because provider diagnostics can contain private data.
+
 To start at login on macOS or Linux, stop the foreground process and run `conduit service install`. For a custom file, use `conduit service install --config /path/to/config.yaml`. Use absolute paths for state and account directories so the service can find them from its own working directory. Installation validates the YAML before replacing the service definition. Reinstalling restarts the service with the selected binary and configuration. Undo it with `conduit service uninstall`.
 
 ### Local models and other upstreams
