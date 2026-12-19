@@ -7,11 +7,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 type failingManagementRead struct{ cancel context.CancelFunc }
@@ -48,5 +51,25 @@ func TestManagementReadFailuresStayPrivate(t *testing.T) {
 	m = NewManagementClient("http://fixture.invalid", "fixture", client)
 	if _, err := m.Credentials(ctx); !errors.Is(err, context.Canceled) {
 		t.Error("lost cancellation")
+	}
+}
+
+func TestUsageHonorsDirectManagementRetryAfter(t *testing.T) {
+	for _, status := range []int{429, 502, 503} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Retry-After", "720")
+				w.WriteHeader(status)
+			}))
+			defer srv.Close()
+			m := NewManagementClient(srv.URL, "fixture", srv.Client())
+			_, err := m.Usage(t.Context(), Credential{Provider: ProviderAntigravity, AuthIndex: "fixture"})
+			var pause *RateLimitedError
+			if !errors.As(err, &pause) || pause.Status != status || pause.RetryAfter != 12*time.Minute || calls.Load() != 1 {
+				t.Errorf("management pause not respected, made %d reads", calls.Load())
+			}
+		})
 	}
 }

@@ -144,6 +144,14 @@ func (m *ManagementClient) doJSONWithLoginID(ctx context.Context, method, path s
 		return nil, errors.New("management request failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// The management endpoint itself can ask us to wait before it has
+	// produced a provider envelope. Do not retry it via another quota host.
+	if path == "/requests/api-call" && transientUsageStatus(resp.StatusCode) {
+		delay, _ := retryafter.Header(resp.Header, time.Now(), maxBackoff)
+		if resp.StatusCode == 429 || delay > 0 {
+			return nil, &RateLimitedError{RetryAfter: delay, Status: resp.StatusCode}
+		}
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxMgmtRespBytes+1))
 	if err != nil {
 		if ctx.Err() != nil {
@@ -435,7 +443,7 @@ func (m *ManagementClient) apiCall(ctx context.Context, cred Credential, method,
 	if resp.StatusCode == 401 || (resp.StatusCode == 403 && cred.Provider != ProviderAntigravity) {
 		return nil, &LoginRejectedError{Provider: cred.Provider, Status: resp.StatusCode}
 	}
-	if resp.StatusCode == 429 || resp.StatusCode == 502 || resp.StatusCode == 503 {
+	if transientUsageStatus(resp.StatusCode) {
 		if delay := extractRetryAfter(resp.Header); resp.StatusCode == 429 || delay > 0 {
 			return nil, &RateLimitedError{RetryAfter: delay, Status: resp.StatusCode}
 		}
@@ -449,6 +457,10 @@ func (m *ManagementClient) apiCall(ctx context.Context, cred Credential, method,
 		return []byte(asStr), nil
 	}
 	return resp.Body, nil
+}
+
+func transientUsageStatus(status int) bool {
+	return status == http.StatusTooManyRequests || status == http.StatusBadGateway || status == http.StatusServiceUnavailable
 }
 
 func extractRetryAfter(headers map[string]any) time.Duration {
