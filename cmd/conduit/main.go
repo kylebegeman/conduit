@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -194,7 +193,7 @@ func runServe(args []string) {
 
 	// v0.2.0 compatible flags
 	addrFlag := fs.String("addr", envCfg.ListenAddr, "Listen address (loopback recommended, e.g. 127.0.0.1:8317)")
-	upstreamFlag := fs.String("upstream", envCfg.UpstreamURL, "Upstream OpenAI/Anthropic-compatible base URL")
+	upstreamFlag := endpointFlag(fs, "upstream", envCfg.UpstreamURL, "Upstream OpenAI/Anthropic-compatible base URL")
 	originsFlag := fs.String("allowed-origins", strings.Join(envCfg.AllowedOrigins, ","), "Comma-separated browser CORS allowlist")
 	modelsFlag := fs.String("models", strings.Join(envCfg.StaticModels, ","), "Optional comma-separated extra model IDs")
 	showVersion := fs.Bool("version", false, "Print version and exit")
@@ -918,7 +917,7 @@ func runDoctor(args []string) {
 			}
 			resp, pErr := probeClient.Do(req)
 			if pErr != nil {
-				add("upstream:"+name, "warn", fmt.Sprintf("Upstream %s unreachable at %s", name, probeURL), "Ensure upstream service is running")
+				add("upstream:"+name, "warn", fmt.Sprintf("Upstream %s is unreachable", name), "Ensure upstream service is running")
 			} else {
 				_ = resp.Body.Close()
 				status := "ok"
@@ -1033,7 +1032,7 @@ func runDoctor(args []string) {
 
 func runStatus(args []string) {
 	fs := flag.NewFlagSet("status", flag.ExitOnError)
-	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	_ = fs.Parse(args)
 
@@ -1050,7 +1049,7 @@ func runStatus(args []string) {
 
 func runBurn(args []string) {
 	fs := flag.NewFlagSet("burn", flag.ExitOnError)
-	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	_ = fs.Parse(args)
 
@@ -1092,7 +1091,7 @@ func runBurn(args []string) {
 
 func runExplain(args []string) {
 	fs := flag.NewFlagSet("explain", flag.ExitOnError)
-	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	flagArgs, posArgs := splitOverrideArgs(args, map[string]bool{"control": true})
 	_ = fs.Parse(flagArgs)
@@ -1166,29 +1165,24 @@ func runExplain(args []string) {
 
 func runModels(args []string) {
 	fs := flag.NewFlagSet("models", flag.ExitOnError)
-	gw := fs.String("gateway", defaultGatewayURL(), "Gateway origin")
+	gw := endpointFlag(fs, "gateway", defaultGatewayURL(), "Gateway origin")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	_ = fs.Parse(args)
 
 	target := strings.TrimRight(*gw, "/") + "/v1/models"
 	req, err := http.NewRequest(http.MethodGet, target, nil)
 	if err != nil {
-		fatalf("build request: %v", err)
+		fatalf("invalid gateway URL")
 	}
 	if token := resolveCLIGatewayToken(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := cliHTTPClient(5 * time.Second).Do(req)
+	raw, status, err := doCLIRequest(req, 5*time.Second)
 	if err != nil {
-		fatalf("request %s failed: %v", target, err)
+		fatalf("gateway: %v", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		fatalf("read %s: %v", target, err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		fatalf("%s returned HTTP %d: %s", target, resp.StatusCode, strings.TrimSpace(string(raw)))
+	if status < 200 || status >= 300 {
+		fatalf("gateway: %s", extractAPIError(raw))
 	}
 	if *asJSON {
 		fmt.Println(string(raw))
@@ -1249,7 +1243,7 @@ func resolveCLIGatewayToken() string {
 
 func runDashboard(args []string) {
 	fs := flag.NewFlagSet("dashboard", flag.ExitOnError)
-	url := fs.String("url", defaultControlURL(), "Dashboard URL")
+	url := endpointFlag(fs, "url", defaultControlURL(), "Dashboard URL")
 	_ = fs.Parse(args)
 
 	var cmd *exec.Cmd
@@ -1419,18 +1413,12 @@ func filterEnv(env []string, drop ...string) []string {
 }
 
 func mustGET(targetURL string) []byte {
-	client := cliHTTPClient(5 * time.Second)
-	resp, err := client.Get(targetURL)
+	raw, status, err := httpGET(targetURL, 5*time.Second)
 	if err != nil {
-		fatalf("request %s failed: %v", targetURL, err)
+		fatalf("control: %v", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		fatalf("read %s: %v", targetURL, err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		fatalf("%s returned HTTP %d: %s", targetURL, resp.StatusCode, strings.TrimSpace(string(raw)))
+	if status < 200 || status >= 300 {
+		fatalf("control: %s", extractAPIError(raw))
 	}
 	return raw
 }

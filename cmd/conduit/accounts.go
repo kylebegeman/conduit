@@ -42,7 +42,7 @@ func runProviders(args []string) {
 	const usage = "usage: conduit providers [list|rename <provider> <name>|reset <provider>] [--control URL] [--json]"
 	fs := flag.NewFlagSet("providers", flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprintln(fs.Output(), usage); fs.PrintDefaults() }
-	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true})
 	_ = fs.Parse(flags)
@@ -83,7 +83,7 @@ func runAccounts(args []string) {
 	const usage = "usage: conduit accounts [list [--archived]|rename <account> <name>|archive <account>|restore <account>|remove <account>] [--control URL] [--json]"
 	fs := flag.NewFlagSet("accounts", flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprintln(fs.Output(), usage); fs.PrintDefaults() }
-	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	archived := fs.Bool("archived", false, "List archived accounts instead of the active pool")
 	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true})

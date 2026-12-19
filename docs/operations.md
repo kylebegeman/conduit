@@ -23,6 +23,8 @@ Use `conduit login codex --name Work` on the host, for example. Complete sign-in
 
 The gateway defaults to loopback port 8317. The control API and dashboard use 8318. CLI commands use the local gateway and primary control listener from the selected configuration. Set `CONDUIT_URL` or `CONDUIT_CONTROL_URL` to override these destinations. **Settings > Connect** checks cached control data and shows recipes for clients. Verify the gateway independently with `conduit models`. Use `conduit key --client personal --copy` to copy the configured key. Without `--copy`, this command prints the key to standard output. Keep it out of logs, browser code and shell arguments.
 
+CLI diagnostics omit private URL paths, credentials and raw error pages. Commands report HTTP failures and applicable retry waits. A response over 4 MiB fails the command instead of producing partial output.
+
 Keep both ports private. The local dashboard and control API have no login by default. Other software on the host can change routing. The engine can refresh tokens and model catalogs in the background, and Conduit checks usage on a schedule. If the host sleeps, clients lose access.
 
 To start at login on macOS or Linux, stop the foreground process and run `conduit service install`. For a custom file, use `conduit service install --config /path/to/config.yaml`. Use absolute paths for state and account directories so the service can find them from its own working directory. Installation validates the YAML before replacing the service definition. Reinstalling restarts the service with the selected binary and configuration. Undo it with `conduit service uninstall`.

@@ -479,3 +479,30 @@ func TestRejectInvalidServeAndServiceCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateCLIEndpointsStayOutOfDiagnostics(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "11")
+		http.Error(w, "fixture-private-response", 503)
+	}))
+	defer srv.Close()
+	base := strings.Replace(srv.URL, "://", "://fixture:fixture-private-password@", 1) + "/fixture-private-path"
+	for _, args := range [][]string{
+		{"serve", "--help"}, {"status", "--help"}, {"models", "--help"}, {"providers", "--help"},
+		{"models"}, {"status"}, {"reload"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-test.run=^TestCommandProcess$", "--"}, args...)...)
+			cmd.Env = []string{"HOME=" + t.TempDir(), "CONDUIT_TEST_CHILD=1", "GORACE=atexit_sleep_ms=0",
+				"CONDUIT_URL=" + base, "CONDUIT_UPSTREAM_URL=" + base, "CONDUIT_CONTROL_URL=" + base}
+			out, err := cmd.CombinedOutput()
+			help := len(args) == 2
+			if help != (err == nil) || !help && !bytes.Contains(out, []byte("HTTP 503. Retry after 11s.")) {
+				t.Errorf("unexpected command status %v or missing HTTP status", err)
+			}
+			if bytes.Contains(out, []byte("fixture-private")) {
+				t.Error("diagnostics included URL credentials, a private path or a response body")
+			}
+		})
+	}
+}

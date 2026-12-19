@@ -41,7 +41,7 @@ func splitOverrideArgs(args []string, valued map[string]bool) (flags, rest []str
 // runOverride handles every manual routing command. `op` is the control API operation.
 func runOverride(op string, args []string) {
 	fs := flag.NewFlagSet(op, flag.ExitOnError)
-	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	credits := new(bool)
 	lasts := new(time.Duration)
@@ -99,7 +99,6 @@ func runOverride(op string, args []string) {
 		return
 	}
 	var result struct {
-		Error         string             `json:"error"`
 		Changed       bool               `json:"changed"`
 		Summary       string             `json:"summary"`
 		ProviderNames pool.ProviderNames `json:"providerNames"`
@@ -107,7 +106,7 @@ func runOverride(op string, args []string) {
 	}
 	_ = json.Unmarshal(out, &result)
 	if status >= 300 {
-		fatalf("%s", firstNonEmpty(result.Error, strings.TrimSpace(string(out))))
+		fatalf("%s", extractAPIError(out))
 	}
 	switch {
 	case result.Summary != "":

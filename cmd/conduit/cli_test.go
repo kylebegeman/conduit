@@ -137,7 +137,7 @@ func TestOfflinePreflightAndReplayFromDemoSnapshot(t *testing.T) {
 	defer ts.Close()
 
 	// Pull /api/snapshot using httpGET helper
-	raw, status, err := httpGET(ts.URL + "/api/snapshot")
+	raw, status, err := httpGET(ts.URL+"/api/snapshot", 10*time.Second)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("GET /api/snapshot = %d %v", status, err)
 	}
@@ -238,5 +238,31 @@ upstreams:
 	defer srv.Close()
 	if _, code, err := doControlMutation("POST", srv.URL, "/change", map[string]string{"name": "test"}); err != nil || code != 307 {
 		t.Fatalf("redirect: %d %v", code, err)
+	}
+}
+
+func TestControlResponsesStayBoundedAndPrivate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/dashboard":
+			w.Write([]byte(`{"csrfToken":"fixture"}`))
+		case "/save":
+			http.Error(w, "fixture-private-details", 503)
+		case "/conflict":
+			w.WriteHeader(409)
+			w.Write([]byte(`{"error":"revision conflict","details":"fixture-private-details"}`))
+		case "/large":
+			w.Write([]byte(strings.Repeat(" ", 4<<20) + "{}"))
+		}
+	}))
+	defer srv.Close()
+	for path, want := range map[string]string{"/save": "HTTP 503", "/conflict": "revision conflict"} {
+		raw, _, err := doControlMutation("POST", srv.URL, path, nil)
+		if err != nil || !json.Valid(raw) || !strings.Contains(string(raw), want) || strings.Contains(string(raw), "fixture-private") {
+			t.Errorf("%s returned an unexpected diagnostic", path)
+		}
+	}
+	if b, _, err := httpGET(srv.URL+"/large", 10*time.Second); err == nil || b != nil {
+		t.Error("returned a truncated control response")
 	}
 }

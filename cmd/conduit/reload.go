@@ -49,7 +49,7 @@ func requestReload(origin string) error {
 		return err
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("HTTP %d: %s", status, extractAPIError(body))
+		return errors.New(extractAPIError(body))
 	}
 	var result struct {
 		Reloaded bool `json:"reloaded"`
@@ -62,7 +62,7 @@ func requestReload(origin string) error {
 
 func runReload(args []string) {
 	fs := flag.NewFlagSet("reload", flag.ExitOnError)
-	url := fs.String("url", defaultControlURL(), "Primary loopback control origin")
+	url := endpointFlag(fs, "url", defaultControlURL(), "Primary loopback control origin")
 	_ = fs.Parse(args)
 	if err := requestReload(*url); err != nil {
 		fatalf("reload: %v", err)

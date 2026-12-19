@@ -23,13 +23,25 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/pool"
+	"github.com/kylebegeman/conduit/internal/retryafter"
 	"github.com/kylebegeman/conduit/internal/secrets"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
+
+// flag prints defaults on --help and parse failures. Only show bare origins.
+func endpointFlag(fs *flag.FlagSet, name, value, usage string) *string {
+	if _, ok := config.ParseHTTPOrigin(value); ok {
+		return fs.String(name, value, usage)
+	}
+	target := fs.String(name, "", usage)
+	*target = value
+	return target
+}
 
 func defaultControlURL() string {
 	if env := strings.TrimSpace(os.Getenv("CONDUIT_CONTROL_URL")); env != "" {
@@ -77,31 +89,74 @@ func cliHTTPClient(timeout time.Duration) *http.Client {
 }
 
 func fetchControlCSRF(origin string) (string, error) {
-	raw, status, err := httpGET(origin + "/api/dashboard")
+	raw, status, err := httpGET(origin+"/api/dashboard", 10*time.Second)
 	if err != nil {
 		return "", err
 	}
 	if status < 200 || status >= 300 {
-		return "", fmt.Errorf("%s/api/dashboard returned HTTP %d", origin, status)
+		return "", fmt.Errorf("dashboard request failed: %s", extractAPIError(raw))
 	}
 	var dash struct {
 		CSRFToken string `json:"csrfToken"`
 	}
 	if err := json.Unmarshal(raw, &dash); err != nil || dash.CSRFToken == "" {
-		return "", fmt.Errorf("could not read control CSRF token from %s", origin)
+		return "", errors.New("could not read the dashboard CSRF token")
 	}
 	return dash.CSRFToken, nil
 }
 
-func httpGET(targetURL string) ([]byte, int, error) {
-	client := cliHTTPClient(10 * time.Second)
-	resp, err := client.Get(targetURL)
+func httpGET(targetURL string, timeout time.Duration) ([]byte, int, error) {
+	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, errors.New("invalid control URL")
 	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	return raw, resp.StatusCode, err
+	return doCLIRequest(req, timeout)
+}
+
+// Never print a transport error containing the full URL, or relay an
+// arbitrary proxy error page to the terminal (including in JSON mode).
+func doCLIRequest(req *http.Request, timeout time.Duration) ([]byte, int, error) {
+	resp, err := cliHTTPClient(timeout).Do(req)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, 0, errors.New("request timed out")
+		}
+		return nil, 0, errors.New("request failed. Check the configured address, service and TLS settings")
+	}
+	defer resp.Body.Close()
+	status := resp.StatusCode
+	if status < 200 || status >= 300 {
+		message := fmt.Sprintf("HTTP %d", status)
+		// Only control mutations return human-readable validation errors.
+		if req.Method != http.MethodGet && status >= 400 && status < 500 {
+			var detail struct {
+				Error string `json:"error"`
+			}
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
+			if err == nil && len(raw) <= 4096 && json.Unmarshal(raw, &detail) == nil &&
+				strings.TrimSpace(detail.Error) != "" && strings.IndexFunc(detail.Error, unicode.IsControl) < 0 {
+				message = detail.Error
+			}
+		}
+		if status == 429 || status >= 500 {
+			if delay, ok := retryafter.Header(resp.Header, time.Now(), retryafter.MaxInferenceDelay); ok {
+				seconds := (max(delay, time.Second) + time.Second - 1) / time.Second
+				message = fmt.Sprintf("%s. Retry after %ds.", strings.TrimSuffix(message, "."), seconds)
+			}
+		}
+		raw, _ := json.Marshal(map[string]string{"error": message})
+		return raw, status, nil
+	}
+
+	const limit = 4 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, status, errors.New("could not read the server response")
+	}
+	if len(raw) > limit {
+		return nil, status, errors.New("server response exceeds 4 MiB")
+	}
+	return raw, status, nil
 }
 
 func doControlMutation(method, origin, path string, payload any) ([]byte, int, error) {
@@ -119,19 +174,13 @@ func doControlMutation(method, origin, path string, payload any) ([]byte, int, e
 	}
 	req, err := http.NewRequest(method, origin+path, body)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, errors.New("invalid control URL")
 	}
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("X-Conduit-CSRF", csrf)
-	resp, err := cliHTTPClient(15 * time.Second).Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	return raw, resp.StatusCode, err
+	return doCLIRequest(req, 15*time.Second)
 }
 
 func extractAPIError(raw []byte) string {
@@ -141,7 +190,7 @@ func extractAPIError(raw []byte) string {
 	if err := json.Unmarshal(raw, &e); err == nil && strings.TrimSpace(e.Error) != "" {
 		return e.Error
 	}
-	return strings.TrimSpace(string(raw))
+	return "unexpected server response"
 }
 
 // --- conduit clients ---
@@ -196,7 +245,7 @@ func diffClientPolicies(current, candidate policy.MutablePoliciesFile) []clientP
 
 func runClients(args []string) {
 	fs := flag.NewFlagSet("clients", flag.ExitOnError)
-	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
 	revision := fs.String("revision", "", "Expected policy revision hash for optimistic locking on apply")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true, "revision": true})
@@ -321,7 +370,7 @@ func runClients(args []string) {
 			return
 		}
 		if status >= 300 {
-			fatalf("apply client policies failed (HTTP %d): %s", status, extractAPIError(out))
+			fatalf("apply client policies failed: %s", extractAPIError(out))
 		}
 		var saved struct {
 			Revision string `json:"revision"`
@@ -364,7 +413,7 @@ func filterTrafficRecords(records []telemetry.RequestRecord, client, status, mod
 
 func runTraffic(args []string) {
 	fs := flag.NewFlagSet("traffic", flag.ExitOnError)
-	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
 	client := fs.String("client", "", "Filter by client name")
 	status := fs.String("status", "", "Filter by status (success|failed|refused|aborted)")
 	model := fs.String("model", "", "Filter by model ID substring")
@@ -573,7 +622,7 @@ func printRetryTime(seconds int, until string) {
 
 func runPreflight(args []string) {
 	fs := flag.NewFlagSet("preflight", flag.ExitOnError)
-	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
 	client := fs.String("client", "", "Client profile name to evaluate policy & budgets against")
 	provider := fs.String("provider", "", "Optional provider scope (claude|codex|antigravity|xai)")
 	snapshotFile := fs.String("snapshot", "", "Evaluate offline against a snapshot JSON file")
@@ -650,7 +699,7 @@ func runPreflight(args []string) {
 
 func runWatch(args []string) {
 	fs := flag.NewFlagSet("watch", flag.ExitOnError)
-	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
 	credits := fs.Bool("credits", false, "Complete watch even if only credit-backed capacity returns")
 	note := fs.String("note", "", "Optional note attached to the watch")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
@@ -748,7 +797,7 @@ func runWatch(args []string) {
 
 func runLogin(args []string) {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
-	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
 	name := fs.String("name", "", "Optional account label")
 	noOpen := fs.Bool("no-open", false, "Print the sign-in URL instead of opening the browser")
 	callback := fs.String("callback", "", "Submit a localhost OAuth callback URL for an active state")
@@ -1030,7 +1079,7 @@ func writeExclusiveSnapshot(path string, data []byte) error {
 
 func runSnapshot(args []string) {
 	fs := flag.NewFlagSet("snapshot", flag.ExitOnError)
-	ctrl := fs.String("control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
 	output := fs.String("output", "", "New destination file path (mode 0600; refuses overwrite)")
 	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true, "output": true})
 	_ = fs.Parse(flags)
