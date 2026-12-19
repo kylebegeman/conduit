@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 )
 
 var errPrivate = errors.New("expected a private regular state file")
@@ -14,6 +15,26 @@ var errPrivate = errors.New("expected a private regular state file")
 // A regular file must also have a single link on Unix.
 func Private(info os.FileInfo) bool {
 	return (info.IsDir() || info.Mode().IsRegular()) && private(info)
+}
+
+// EnsureStorage checks both directories before accepting clients or writing
+// starter files. The configured root may be a deliberate mount or symlink,
+// but the internal state directory must be a real child of that root.
+func EnsureStorage(root string) error {
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return err
+	}
+	if info, err := os.Stat(root); err != nil || !info.IsDir() || !protectedDir(info) {
+		return errors.New("state_dir must be owned by the service user and writable only by that user")
+	}
+	dir := filepath.Join(root, "state")
+	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || !protectedDir(info) {
+		return errors.New("state must be an owned directory without links or shared write access")
+	}
+	return nil
 }
 
 func openExisting(path string, flags int) (*os.File, os.FileInfo, error) {

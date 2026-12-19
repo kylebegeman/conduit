@@ -34,6 +34,7 @@ import (
 	"github.com/kylebegeman/conduit/internal/router"
 	"github.com/kylebegeman/conduit/internal/secrets"
 	"github.com/kylebegeman/conduit/internal/service"
+	"github.com/kylebegeman/conduit/internal/statefile"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/kylebegeman/conduit/internal/ui"
 )
@@ -706,7 +707,7 @@ func runInit(args []string) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		fatalf("inspect config: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "state"), 0o700); err != nil {
+	if err := statefile.EnsureStorage(dir); err != nil {
 		fatalf("create state dir: %v", err)
 	}
 	if err := os.MkdirAll(uiDir, 0o700); err != nil {

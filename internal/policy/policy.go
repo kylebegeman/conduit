@@ -1000,7 +1000,7 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 	m.configured = m.currentMutableLocked()
 	if fc.StateDir != "" {
 		stateSubdir := filepath.Join(fc.StateDir, "state")
-		if err := os.MkdirAll(stateSubdir, 0o700); err != nil {
+		if err := statefile.EnsureStorage(fc.StateDir); err != nil {
 			return nil, fmt.Errorf("create accounting directory: %w", err)
 		}
 		if err := syncDirectory(fc.StateDir); err != nil {

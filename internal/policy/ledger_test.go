@@ -274,3 +274,32 @@ func TestPrivatePolicyAndLedgerRequiredOnStartup(t *testing.T) {
 		})
 	}
 }
+
+func TestStorageDirectoriesProtectAccountingState(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix directory modes")
+	}
+	for _, which := range []string{"linked state", "writable state", "writable root"} {
+		t.Run(which, func(t *testing.T) {
+			fc := budgetConfig(t, 1, 10)
+			path := filepath.Join(fc.StateDir, "state")
+			var err error
+			switch which {
+			case "linked state":
+				err = os.Symlink(t.TempDir(), path)
+			case "writable state":
+				if err = os.Mkdir(path, 0700); err == nil {
+					err = os.Chmod(path, 0770)
+				}
+			case "writable root":
+				err = os.Chmod(fc.StateDir, 0770)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := NewManager(t.Context(), fc, nil); err == nil {
+				t.Error("started with unprotected accounting storage")
+			}
+		})
+	}
+}
