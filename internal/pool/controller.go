@@ -190,6 +190,17 @@ func (c *Controller) Availability(now time.Time) []ModelAvailability {
 	return idx.computeAll(now)
 }
 
+// ModelAvailability derives eligibility for a single model ID from the indexed
+// account snapshot, matching the entry returned by Availability(now) without
+// evaluating unrelated models.
+func (c *Controller) ModelAvailability(id string, now time.Time) (ModelAvailability, bool) {
+	idx := c.indexAt(now)
+	if idx == nil {
+		return ModelAvailability{}, false
+	}
+	return idx.computeOne(id, now)
+}
+
 func (c *Controller) availabilityLocked(now time.Time) []ModelAvailability {
 	c.refreshOverridesLocked(now)
 	if idx := c.availIdx.Load(); idx != nil {

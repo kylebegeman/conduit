@@ -223,7 +223,8 @@ func TestAppendAvailabilityJSONParity(t *testing.T) {
 		},
 	}
 
-	want, err := json.Marshal(ComputeAvailability(accounts, now))
+	all := ComputeAvailability(accounts, now)
+	want, err := json.Marshal(all)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,5 +232,19 @@ func TestAppendAvailabilityJSONParity(t *testing.T) {
 	got := idx.appendAvailabilityJSON(nil, now)
 	if !bytes.Equal(got, want) {
 		t.Fatalf("appendAvailabilityJSON mismatch:\ngot:  %s\nwant: %s", got, want)
+	}
+	for _, m := range all {
+		one, ok := idx.computeOne(m.ID, now)
+		if !ok {
+			t.Fatalf("computeOne(%q) returned ok=false", m.ID)
+		}
+		gotOne, _ := json.Marshal(one)
+		wantOne, _ := json.Marshal(m)
+		if !bytes.Equal(gotOne, wantOne) {
+			t.Fatalf("computeOne(%q) mismatch:\ngot:  %s\nwant: %s", m.ID, gotOne, wantOne)
+		}
+	}
+	if _, ok := idx.computeOne("no-such-model", now); ok {
+		t.Fatal("computeOne returned ok=true for missing model")
 	}
 }

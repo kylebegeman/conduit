@@ -633,6 +633,138 @@ func ComputeAvailability(accounts []AccountStatus, now time.Time) []ModelAvailab
 	return buildAvailabilityIndex(accounts).computeAll(now)
 }
 
+func (idx *availabilityIndex) computeOne(id string, now time.Time) (ModelAvailability, bool) {
+	if idx == nil || len(idx.modelProv) == 0 {
+		return ModelAvailability{}, false
+	}
+	prov, exists := idx.modelProv[id]
+	if !exists {
+		return ModelAvailability{}, false
+	}
+	if prov == providerAmbiguous {
+		return ModelAvailability{
+			ID:         id,
+			State:      "unknown",
+			ReasonCode: "provider-ambiguous",
+			Reason:     "Model ID appears across multiple providers",
+			Accounts:   []ModelAccountDecision{},
+		}, true
+	}
+	nowMs := now.UnixMilli()
+	accts := idx.byProvider[prov]
+	decSlice := make([]ModelAccountDecision, len(accts))
+	avail := idx.evaluateModel(id, prov, nowMs, nil, decSlice)
+	if avail.State != "available" {
+		var alts []string
+		for _, otherID := range idx.modelIDs {
+			if otherID == id || idx.modelProv[otherID] != prov {
+				continue
+			}
+			for _, p := range accts {
+				dec := evaluatePreparedAccount(p, otherID, nowMs, nil)
+				if dec.Eligible && !dec.CreditOnly {
+					alts = append(alts, otherID)
+					break
+				}
+			}
+		}
+		if len(alts) > 0 {
+			avail.Alternatives = alts
+		}
+	}
+	return avail, true
+}
+
+func (idx *availabilityIndex) evaluateModel(id string, prov Provider, nowMs int64, ageVals []int64, decSlice []ModelAccountDecision) ModelAvailability {
+	accts := idx.byProvider[prov]
+	avail := ModelAvailability{
+		ID:       id,
+		Provider: prov,
+		Accounts: decSlice,
+	}
+	var readyCount, creditCount, unknownCount int
+	var earliestResetVal int64
+	hasEarliestReset := false
+
+	for i, p := range accts {
+		var agePtr *int64
+		if p.hasUsageAt {
+			if ageVals != nil {
+				agePtr = &ageVals[p.idx]
+			} else {
+				age := nowMs - p.usageAtMs
+				if age < 0 {
+					age = 0
+				}
+				agePtr = &age
+			}
+		}
+		dec := evaluatePreparedAccount(p, id, nowMs, agePtr)
+		decSlice[i] = dec
+		if dec.Eligible {
+			if dec.CreditOnly {
+				creditCount++
+			} else {
+				readyCount++
+				if avail.PrimaryAccount == "" {
+					avail.PrimaryAccount = p.acct.Name
+				}
+			}
+		} else if dec.unconfirmed() {
+			unknownCount++
+		}
+		if dec.ResetsAt != nil && *dec.ResetsAt > nowMs {
+			if !hasEarliestReset || *dec.ResetsAt < earliestResetVal {
+				earliestResetVal = *dec.ResetsAt
+				hasEarliestReset = true
+			}
+		}
+	}
+
+	avail.EligibleCount = readyCount
+	avail.CreditCount = creditCount
+	if hasEarliestReset {
+		v := earliestResetVal
+		avail.NextResetAt = &v
+	}
+
+	switch {
+	case readyCount > 0:
+		avail.State = "available"
+		avail.ReasonCode = "ready"
+		if readyCount == 1 {
+			avail.Reason = "1 ready account can serve this model"
+		} else {
+			avail.Reason = strconv.Itoa(readyCount) + " ready accounts can serve this model"
+		}
+	case creditCount > 0:
+		avail.State = "restricted"
+		avail.ReasonCode = "credits"
+		if creditCount == 1 {
+			avail.Reason = "Only 1 credit-backed account can serve this model"
+		} else {
+			avail.Reason = "Only " + strconv.Itoa(creditCount) + " credit-backed accounts can serve this model"
+		}
+		if avail.PrimaryAccount == "" {
+			for _, d := range avail.Accounts {
+				if d.Eligible {
+					avail.PrimaryAccount = d.Account
+					break
+				}
+			}
+		}
+	case unknownCount > 0:
+		avail.State = "unknown"
+		avail.ReasonCode = "usage-reading-stale"
+		avail.Reason = "Account readings are missing or stale"
+	default:
+		avail.State = "unavailable"
+		avail.ReasonCode = "allowance-exhausted"
+		avail.Reason = "No account currently has allowance or permission for this model"
+	}
+	return avail
+}
+
 func (idx *availabilityIndex) computeAll(now time.Time) []ModelAvailability {
 	if idx == nil || len(idx.modelIDs) == 0 {
 		return []ModelAvailability{}
@@ -676,85 +808,7 @@ func (idx *availabilityIndex) computeAll(now time.Time) []ModelAvailability {
 		accts := idx.byProvider[prov]
 		decSlice := decisionPool[decCursor : decCursor+len(accts) : decCursor+len(accts)]
 		decCursor += len(accts)
-
-		avail := ModelAvailability{
-			ID:       id,
-			Provider: prov,
-			Accounts: decSlice,
-		}
-		var readyCount, creditCount, unknownCount int
-		var earliestResetVal int64
-		hasEarliestReset := false
-
-		for i, p := range accts {
-			var agePtr *int64
-			if p.hasUsageAt {
-				agePtr = &ageVals[p.idx]
-			}
-			dec := evaluatePreparedAccount(p, id, nowMs, agePtr)
-			decSlice[i] = dec
-			if dec.Eligible {
-				if dec.CreditOnly {
-					creditCount++
-				} else {
-					readyCount++
-					if avail.PrimaryAccount == "" {
-						avail.PrimaryAccount = p.acct.Name
-					}
-				}
-			} else if dec.unconfirmed() {
-				unknownCount++
-			}
-			if dec.ResetsAt != nil && *dec.ResetsAt > nowMs {
-				if !hasEarliestReset || *dec.ResetsAt < earliestResetVal {
-					earliestResetVal = *dec.ResetsAt
-					hasEarliestReset = true
-				}
-			}
-		}
-
-		avail.EligibleCount = readyCount
-		avail.CreditCount = creditCount
-		if hasEarliestReset {
-			v := earliestResetVal
-			avail.NextResetAt = &v
-		}
-
-		switch {
-		case readyCount > 0:
-			avail.State = "available"
-			avail.ReasonCode = "ready"
-			if readyCount == 1 {
-				avail.Reason = "1 ready account can serve this model"
-			} else {
-				avail.Reason = strconv.Itoa(readyCount) + " ready accounts can serve this model"
-			}
-		case creditCount > 0:
-			avail.State = "restricted"
-			avail.ReasonCode = "credits"
-			if creditCount == 1 {
-				avail.Reason = "Only 1 credit-backed account can serve this model"
-			} else {
-				avail.Reason = "Only " + strconv.Itoa(creditCount) + " credit-backed accounts can serve this model"
-			}
-			if avail.PrimaryAccount == "" {
-				for _, d := range avail.Accounts {
-					if d.Eligible {
-						avail.PrimaryAccount = d.Account
-						break
-					}
-				}
-			}
-		case unknownCount > 0:
-			avail.State = "unknown"
-			avail.ReasonCode = "usage-reading-stale"
-			avail.Reason = "Account readings are missing or stale"
-		default:
-			avail.State = "unavailable"
-			avail.ReasonCode = "allowance-exhausted"
-			avail.Reason = "No account currently has allowance or permission for this model"
-		}
-		results = append(results, avail)
+		results = append(results, idx.evaluateModel(id, prov, nowMs, ageVals, decSlice))
 	}
 
 	// Fill same-provider eligible alternatives for unavailable/restricted models.

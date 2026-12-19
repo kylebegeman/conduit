@@ -78,22 +78,21 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 	qClient := strings.TrimSpace(r.URL.Query().Get("client"))
 	qProvider := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
 
-	var models []pool.ModelAvailability
 	var demoData DemoData
 	if s.demo {
 		demoData = s.demoFor(r)
-		models = demoData.Availability
-	} else if s.pool != nil {
-		models = s.pool.Availability(now)
 	}
 
 	holds := demoData.Cooldowns
 	if !s.demo && s.cooldowns != nil {
 		holds = s.cooldowns.ListActive()
 	}
-	cooling := make(map[string]proxy.CooldownInfo, len(holds))
-	for _, cd := range holds {
-		cooling[cd.Model] = cd
+	var cooling map[string]proxy.CooldownInfo
+	if len(holds) > 0 {
+		cooling = make(map[string]proxy.CooldownInfo, len(holds))
+		for _, cd := range holds {
+			cooling[cd.Model] = cd
+		}
 	}
 	var matched *pool.ModelAvailability
 	reply := func(ready bool, reasonCode, explanation string, creditOnly bool, extra map[string]any) {
@@ -198,22 +197,35 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 		}
 		return true
 	}
+	var models []pool.ModelAvailability
 	if qModel != "" {
-		for _, m := range models {
-			if m.ID != qModel || (qProvider != "" && string(m.Provider) != qProvider) || !eligible(m) {
-				continue
-			}
-			// Filter same-provider suggestions without changing the cached catalog.
-			alternatives := m.Alternatives
-			m.Alternatives = nil
-			for _, id := range alternatives {
-				if _, held := cooling[id]; !held && eligible(pool.ModelAvailability{ID: id, Provider: m.Provider}) {
-					m.Alternatives = append(m.Alternatives, id)
+		var candidate pool.ModelAvailability
+		found := false
+		if s.demo {
+			for _, m := range demoData.Availability {
+				if m.ID == qModel {
+					candidate, found = m, true
+					break
 				}
 			}
-			matched = &m
-			break
+		} else if s.pool != nil {
+			candidate, found = s.pool.ModelAvailability(qModel, now)
 		}
+		if found && (qProvider == "" || string(candidate.Provider) == qProvider) && eligible(candidate) {
+			// Filter same-provider suggestions without changing the cached catalog.
+			alternatives := candidate.Alternatives
+			candidate.Alternatives = nil
+			for _, id := range alternatives {
+				if _, held := cooling[id]; !held && eligible(pool.ModelAvailability{ID: id, Provider: candidate.Provider}) {
+					candidate.Alternatives = append(candidate.Alternatives, id)
+				}
+			}
+			matched = &candidate
+		}
+	} else if s.demo {
+		models = demoData.Availability
+	} else if s.pool != nil {
+		models = s.pool.Availability(now)
 	}
 
 	// 4. Pool availability check
