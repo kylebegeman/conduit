@@ -1121,6 +1121,7 @@ func streamBodyWithUsage(w http.ResponseWriter, src io.Reader, usage *telemetry.
 	}
 	if stream, ok := src.(*safeStreamReader); ok {
 		stream.usage, stream.observedTier = usage, observedTier
+		defer stream.release()
 		flusher, canFlush := w.(http.Flusher)
 		for {
 			if err := stream.nextFrame(); err != nil {

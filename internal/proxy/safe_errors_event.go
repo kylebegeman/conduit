@@ -42,13 +42,25 @@ func eventValue(raw json.RawMessage) string {
 	return string(raw)
 }
 
+var errorSuffixBytes = []byte("_error")
+
 func failureType(name string) bool {
-	name = strings.ToLower(strings.TrimSpace(name))
-	switch name {
+	return failureTypeBytes([]byte(name))
+}
+
+func failureTypeBytes(name []byte) bool {
+	name = bytes.TrimSpace(name)
+	for _, c := range name {
+		if c >= 'A' && c <= 'Z' || c >= 0x80 {
+			name = bytes.ToLower(name)
+			break
+		}
+	}
+	switch string(name) {
 	case "error", "failed", "incomplete", "response.failed", "response.incomplete", "response.error", "response.canceled", "response.cancelled", "model_cooldown", "rate_limit_exceeded":
 		return true
 	}
-	return strings.HasSuffix(name, "_error")
+	return bytes.HasSuffix(name, errorSuffixBytes)
 }
 
 func (o eventOutcome) httpStatus() int {

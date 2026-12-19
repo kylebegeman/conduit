@@ -293,3 +293,61 @@ func TestPlainDeltaRequiresUnambiguousTextOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestIndexLineBreakAndFailureTypeBytesParity(t *testing.T) {
+	// Exhaustive alignment/length equivalence across every position 0..32.
+	for length := 0; length <= 32; length++ {
+		base := bytes.Repeat([]byte{'a'}, length)
+		if got, want := indexLineBreak(base), bytes.IndexAny(base, "\r\n"); got != want {
+			t.Fatalf("len=%d no break: got %d want %d", length, got, want)
+		}
+		for pos := 0; pos < length; pos++ {
+			for _, br := range []byte{'\n', '\r'} {
+				b := bytes.Clone(base)
+				b[pos] = br
+				if got, want := indexLineBreak(b), bytes.IndexAny(b, "\r\n"); got != want {
+					t.Fatalf("len=%d pos=%d br=%q: got %d want %d", length, pos, br, got, want)
+				}
+			}
+		}
+	}
+	for _, sample := range []string{
+		"\r\n",
+		"01234567\nrest",
+		"012345678\r\nrest",
+		"0123456789abcdef\rrest\n",
+		"event: response.output_text.delta\ndata: {}\n\n",
+	} {
+		b := []byte(sample)
+		if got, want := indexLineBreak(b), bytes.IndexAny(b, "\r\n"); got != want {
+			t.Errorf("indexLineBreak(%q) = %d, want %d", sample, got, want)
+		}
+	}
+	for _, name := range []string{
+		"", "  ", "response.output_text.delta", "error", "ERROR", "  Response.Failed  ",
+		"custom_error", "CUSTOM_ERROR", "rate_limit_exceeded", "ping",
+	} {
+		if got, want := failureTypeBytes([]byte(name)), failureType(name); got != want {
+			t.Errorf("failureTypeBytes(%q) = %v, want %v", name, got, want)
+		}
+	}
+
+	// Verify repeated Read after EOF or error stays safe after buffer release.
+	eofReader := safeEventStream(strings.NewReader("data: {\"type\":\"ping\"}\n\n"), "chat")
+	if _, err := io.ReadAll(eofReader); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 16)
+	for range 2 {
+		if n, err := eofReader.Read(buf); n != 0 || !errors.Is(err, io.EOF) {
+			t.Fatalf("repeat EOF read: n=%d err=%v", n, err)
+		}
+	}
+	sentinel := errors.New("stream broken")
+	errReader := safeEventStream(iotest.ErrReader(sentinel), "chat")
+	for range 2 {
+		if n, err := errReader.Read(buf); n != 0 || !errors.Is(err, sentinel) {
+			t.Fatalf("repeat error read: n=%d err=%v", n, err)
+		}
+	}
+}

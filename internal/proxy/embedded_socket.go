@@ -656,7 +656,9 @@ func (c *conversation) replayHTTP(ctx context.Context, payload []byte, turn *eng
 		}
 		return
 	}
-	scan := safeEventStream(resp.Body, "responses").scanner
+	stream := safeEventStream(resp.Body, "responses")
+	defer stream.release()
+	scan := stream.scanner
 	for scan.Scan() {
 		name, data, ok := frameData(scan.Bytes())
 		if !ok {
