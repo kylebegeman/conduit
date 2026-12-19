@@ -10,6 +10,7 @@
 <p align="center">
   <a href="#get-conduit">Download</a> ·
   <a href="#try-the-demo">Try the demo</a> ·
+  <a href="#before-you-connect-accounts">VPS &amp; safety</a> ·
   <a href="#run-on-your-computer">Set up accounts</a> ·
   <a href="#use-ollama">Use Ollama</a> ·
   <a href="#connect-t3-code">Connect T3 Code</a> ·
@@ -20,8 +21,16 @@
 <p align="center">
   <a href="https://github.com/kylebegeman/conduit/actions/workflows/ci.yml"><img src="https://github.com/kylebegeman/conduit/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
   <a href="https://github.com/kylebegeman/conduit/releases"><img src="https://img.shields.io/github/v/release/kylebegeman/conduit?label=release" alt="GitHub release"></a>
+  <a href="https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.23"><img src="https://img.shields.io/badge/CLIProxyAPI-v8.1.23-50236d" alt="Embedded CLIProxyAPI v8.1.23"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-50236d" alt="MIT license"></a>
 </p>
+
+**Conduit's subscription gateway is built on [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).** The embedded CLIProxyAPI SDK handles provider sign-in, token refresh, model discovery and API translation. Conduit adds account selection, usage forecasts, per-tool budgets and a dashboard.
+
+> [!WARNING]
+> **Conduit is in beta. Run it on your own computer and avoid using a VPS for subscription accounts.** Providers see the public IP address of the machine running Conduit. A shared or reassigned VPS address may have a poor reputation and could trigger an account review.
+>
+> Keep the gateway and dashboard private. The default dashboard and control API have **no login**. [Check provider rules and access settings](#before-you-connect-accounts) before signing in.
 
 Suppose you have two accounts that can run the same model. One has **46% left** and resets tonight. The other has **69% left** and resets in four days. Conduit normally uses the first one while its allowance is still available. Once the first account has used 90% of its five-hour allowance, Conduit favors the one with more room. You keep working in the same tool.
 
@@ -40,7 +49,7 @@ Each account keeps its own limits. Conduit checks which accounts can serve the m
 | Stop checking the dashboard | [Get an alert](#alerts-and-webhooks) for low credits, a refill, a service problem or a recovery. |
 | Connect another tool | [Launch a CLI](#connect-a-coding-tool), [configure T3 Code](#connect-t3-code) or [send a request from your app](#use-conduit-in-your-own-app). |
 
-One executable includes the gateway, the dashboard and the [CLIProxyAPI SDK](https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.23). The SDK handles provider sign-in, token refresh and API translation. Conduit adds account selection, usage tracking and limits for each tool. You don't need a separate proxy or a T3 Code installation.
+If you only need provider sign-in and API translation, you can [run CLIProxyAPI on its own](https://help.router-for.me/). Conduit bundles the unmodified SDK in the same executable as the gateway and dashboard, so you don't need to install a separate proxy.
 
 ## Get Conduit
 
@@ -59,7 +68,7 @@ One executable includes the gateway, the dashboard and the [CLIProxyAPI SDK](htt
 3. Run `./conduit --version` or `.\conduit.exe --version` in PowerShell. Check that it matches your download.
 
 > [!NOTE]
-> Conduit is in beta. Use **v0.3.1 or newer** for the dashboard and subscription pool. **v0.2.0** only supports a single upstream. If you're upgrading, [keep your old executable and configuration](./docs/upgrades.md#coming-from-v020).
+> Use **v0.3.1 or newer** for the dashboard and subscription pool. **v0.2.0** only supports a single upstream. If you're upgrading, [keep your old executable and configuration](./docs/upgrades.md#coming-from-v020).
 
 <details>
 <summary><strong>Build from source on macOS or Linux</strong></summary>
@@ -140,12 +149,12 @@ Press **Ctrl+C** in the first terminal to stop. For a live setup, choose **one**
 
 Both presets create `~/.config/conduit/config.yaml`. Running `init` again leaves an existing file alone. If you already use Conduit, [check your configuration](./docs/operations.md#start-with-a-private-gateway) before changing it.
 
-**Your tools use port 8317. You open port 8318.** Keep both on a computer you trust. The [live dashboard](http://127.0.0.1:8318/) and its control API have **no login by default**. Other software on that host can read account details and change routing. For access from another device, use a [protected listener](./docs/operations.md#protected-dashboard-access).
-
 ### Before you connect accounts
 
-- **Check permission first.** A subscription may cover only the provider's own software. Read the [rules for OpenAI, Anthropic, Google and xAI](./docs/operations.md#provider-restrictions). Use an approved API when required. Never share logins or use account switching to bypass limits or bans.
-- **Know where requests go.** Cloud providers receive the content you send and see the host's public IP. A shared VPS address can put an account at risk. Conduit checks usage periodically, and the SDK can refresh tokens and model lists in the background.
+**Your tools use port 8317. You open port 8318.** Keep both ports private, including on a VPS. Anyone who can reach the default [dashboard](http://127.0.0.1:8318/) and control API can read account details and change routing without signing in. For access from another device, set up a [separate, authenticated listener](./docs/operations.md#protected-dashboard-access). Never forward the primary control port to the public internet.
+
+- **Check permission first.** Running locally still requires permission from your provider. Some subscriptions cover only the provider's own software. Read the [rules for OpenAI, Anthropic, Google and xAI](./docs/operations.md#provider-restrictions). Use an approved API when required. Never share logins or use account switching to bypass limits or bans.
+- **Know where requests go.** Cloud providers receive the content you send. Conduit checks usage periodically, and CLIProxyAPI can refresh tokens and model lists in the background.
 - **Check billing.** New pools start with Codex credit spending disabled. Existing pools keep saved settings. Review **Settings → Routing** and your provider's billing page. Client budgets limit access through Conduit and cannot guarantee a spending cap.
 
 ### Connect subscription accounts
