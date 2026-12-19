@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/retryafter"
+	"github.com/kylebegeman/conduit/internal/statefile"
 )
 
 // CooldownInfo describes an active cooldown for health/dashboard inspection.
@@ -160,7 +161,7 @@ func (t *CooldownTracker) loadLocked() {
 	if t.persistPath == "" {
 		return
 	}
-	raw, err := os.ReadFile(t.persistPath)
+	raw, err := statefile.Read(t.persistPath, 0)
 	if err != nil {
 		return
 	}
@@ -169,7 +170,11 @@ func (t *CooldownTracker) loadLocked() {
 		return
 	}
 	now := t.nowFn()
+	latest := now.Add(retryafter.MaxInferenceDelay)
 	for k, e := range saved {
+		if e.Until.After(latest) {
+			e.Until = latest
+		}
 		if e.Until.After(now) {
 			t.entries[k] = e
 		}

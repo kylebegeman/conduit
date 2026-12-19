@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -244,5 +245,27 @@ func TestHTTPDateCooldownKeepsAbsoluteDeadline(t *testing.T) {
 	gw.ServeHTTP(w, req)
 	if w.Code != 503 || w.Header().Get("Retry-After") != "10" || w.Header().Get("X-Conduit-Cooldown-Until") != until.Format(time.RFC3339Nano) {
 		t.Fatalf("rounded the absolute deadline: %d %v", w.Code, w.Header())
+	}
+}
+
+func TestRestoredCooldownBoundAndFilePrivacy(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Unix(1700000000, 0)
+	clock := func() time.Time { return now }
+	c := NewPersistentCooldownTracker(dir, clock)
+	c.entries["fixture"] = cooldownEntry{Until: now.Add(24 * time.Hour)}
+	c.saveLocked()
+	if active, seconds, _, _ := NewPersistentCooldownTracker(dir, clock).Active("fixture"); !active || seconds != 900 {
+		t.Error("restored cooldown exceeded live limit")
+	}
+	other := c.persistPath + ".other"
+	if err := os.Rename(c.persistPath, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, c.persistPath); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	if NewPersistentCooldownTracker(dir, clock).ActiveCount() != 0 {
+		t.Error("accepted linked cooldowns")
 	}
 }
