@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kylebegeman/conduit/internal/jsonscan"
 	"github.com/kylebegeman/conduit/internal/retryafter"
 )
 
@@ -444,7 +445,13 @@ func (m *ManagementClient) apiCall(ctx context.Context, cred Credential, method,
 		return nil, &LoginRejectedError{Provider: cred.Provider, Status: resp.StatusCode}
 	}
 	if transientUsageStatus(resp.StatusCode) {
-		if delay := extractRetryAfter(resp.Header); resp.StatusCode == 429 || delay > 0 {
+		// Map decoding alone keeps the last repeated header. Retain the
+		// ordinary 429 backoff even when the supplied timing is ambiguous.
+		var delay time.Duration
+		if jsonscan.ValidDocument(raw) {
+			delay = extractRetryAfter(resp.Header)
+		}
+		if resp.StatusCode == 429 || delay > 0 {
 			return nil, &RateLimitedError{RetryAfter: delay, Status: resp.StatusCode}
 		}
 	}

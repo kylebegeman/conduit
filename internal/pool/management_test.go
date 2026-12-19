@@ -73,3 +73,20 @@ func TestUsageHonorsDirectManagementRetryAfter(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageIgnoresRepeatedRetryHints(t *testing.T) {
+	for _, fields := range []string{
+		`"header":{"Retry-After":"20","Retry-After":"40"}`,
+		`"header":{"Retry-After":"20"},"header":{"Retry-After":"40"}`,
+		`"header":{"Retry-After":["20","40"]}`,
+	} {
+		m := NewManagementClient("http://engine.invalid", "fixture", &http.Client{Transport: quotaTransport(func(*http.Request) string {
+			return `{"status_code":429,` + fields + `}`
+		})})
+		_, err := m.Usage(t.Context(), Credential{Provider: ProviderAntigravity, AuthIndex: "fixture"})
+		var pause *RateLimitedError
+		if !errors.As(err, &pause) || pause.Status != 429 || pause.RetryAfter != 0 {
+			t.Error("expected standard 429 backoff without ambiguous timing")
+		}
+	}
+}
