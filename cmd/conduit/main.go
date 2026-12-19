@@ -168,7 +168,7 @@ Usage:
   conduit key --client NAME [--device NAME] [--copy]
   conduit key <account> [--service conduit] [--copy]
                                   Read or copy a stored secret key (never passed on argv)
-  conduit snapshot --output <file> Export an anonymized 0600 snapshot (refuses overwrite)
+  conduit snapshot --output <file> Save a private snapshot for offline replay (0600, no overwrite)
   conduit replay <snapshot> [--settings <file>] [--at <RFC3339>]
                                   Evaluate a policy snapshot completely offline
   conduit models [--json]         List discovered models from Conduit
@@ -217,6 +217,10 @@ func runServe(args []string) {
 		if !(config.ControlListenerConfig{Addr: addr}).IsLoopback() {
 			fatalf("demo control address must be loopback")
 		}
+		listener, err := net.Listen("tcp", addr)
+		if err != nil {
+			fatalf("cannot start the demo on %s: %v. Choose an unused loopback port with --control-addr", addr, err)
+		}
 		overridesDir := filepath.Join(config.DefaultStateDir(), "ui")
 		uiMgr := ui.NewManager(overridesDir)
 		opsSrv := ops.NewServer(ops.ServerOptions{UI: uiMgr, Demo: true})
@@ -224,11 +228,11 @@ func runServe(args []string) {
 
 		go func() {
 			logger.Info("conduit demo dashboard listening",
-				"url", "http://"+addr,
+				"url", "http://"+listener.Addr().String(),
 				"ui_overrides", overridesDir,
 				"version", proxy.Version,
 			)
-			if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := httpSrv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logger.Error("demo server error", "err", err)
 				os.Exit(1)
 			}
@@ -794,12 +798,10 @@ clients:
 		fmt.Println("To copy the gateway key, use conduit key --client personal --copy with this configuration.")
 	}
 	fmt.Println("\nNext steps:")
-	fmt.Println("  1. Start Conduit:            conduit serve")
-	fmt.Println("  2. Or preview demo UI first: conduit serve --demo")
-	fmt.Println("  3. Run on login:             conduit service install")
-	fmt.Println("  4. Open dashboard:           conduit dashboard   (http://127.0.0.1:8318)")
+	fmt.Println("  1. Start Conduit with conduit serve, or use conduit service install to start at login on macOS or Linux.")
+	fmt.Println("  2. In another terminal, open the dashboard with conduit dashboard.")
 	if *preset != "local" {
-		fmt.Println("  5. In T3 Code, add a Codex provider. See Settings > Connect in the Conduit dashboard.")
+		fmt.Println("  3. For T3 Code setup, see Settings > Connect in the dashboard.")
 	}
 }
 
@@ -993,9 +995,11 @@ func runDoctor(args []string) {
 	if running {
 		add("service", "ok", "Login service active ("+svcPath+")", "")
 	} else if inst {
-		add("service", "warn", "Login service installed but not active ("+svcPath+")", "Run: conduit service install")
+		add("service", "warn", "Login service installed but not active ("+svcPath+")", "Stop any foreground instance before running conduit service install")
+	} else if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		add("service", "ok", "Start at login is optional and currently off", "")
 	} else {
-		add("service", "warn", "Start-on-login service not installed", "Run: conduit service install")
+		add("service", "ok", "Run Conduit in the foreground on this platform", "")
 	}
 
 	if *asJSON {

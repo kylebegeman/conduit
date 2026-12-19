@@ -398,8 +398,8 @@ func runTraffic(args []string) {
 	if ins.LatencyP95Ms != nil {
 		p95 = fmt.Sprintf("%dms", *ins.LatencyP95Ms)
 	}
-	fmt.Printf("Showing %d of %d requests · success=%d failed=%d refused=%d · p50=%s p95=%s\n",
-		len(filtered), len(payload.Records), ins.Succeeded, ins.Failed, ins.Refused, p50, p95)
+	fmt.Printf("Showing %d of %d requests · success=%d failed=%d refused=%d aborted=%d · p50=%s p95=%s\n",
+		len(filtered), len(payload.Records), ins.Succeeded, ins.Failed, ins.Refused, ins.Aborted, p50, p95)
 	writeTrafficTable(os.Stdout, filtered)
 }
 
@@ -416,14 +416,14 @@ func writeTrafficTable(w io.Writer, records []telemetry.RequestRecord) {
 		}
 		toks := "Unknown"
 		if r.InputTokens != nil || r.OutputTokens != nil {
-			var in, out int64
+			in, out := "?", "?"
 			if r.InputTokens != nil {
-				in = *r.InputTokens
+				in = fmt.Sprint(*r.InputTokens)
 			}
 			if r.OutputTokens != nil {
-				out = *r.OutputTokens
+				out = fmt.Sprint(*r.OutputTokens)
 			}
-			toks = fmt.Sprintf("%d/%d", in, out)
+			toks = in + "/" + out
 		}
 		m := r.Model
 		if m == "" {
@@ -446,6 +446,9 @@ func trafficDetails(r telemetry.RequestRecord) string {
 	}
 	if r.ErrorCode != "" {
 		details = append(details, r.ErrorCode)
+	}
+	if r.Status == "refused" && r.Attempts == 0 {
+		details = append(details, "no upstream attempt")
 	}
 	for i, attempt := range r.RouteAttempts {
 		if attempt.ErrorCode != "" && attempt.ErrorCode != r.ErrorCode {
@@ -1037,7 +1040,8 @@ func runSnapshot(args []string) {
 	if err := writeExclusiveSnapshot(outPath, pretty.Bytes()); err != nil {
 		fatalf("%v", err)
 	}
-	fmt.Printf("Wrote anonymized snapshot (0600): %s\n", outPath)
+	fmt.Printf("Wrote private snapshot (0600): %s\n", outPath)
+	fmt.Println("Keep this file private. It includes usage, models and routing settings.")
 }
 
 // --- conduit replay ---

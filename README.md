@@ -28,7 +28,7 @@
 </p>
 
 > [!WARNING]
-> **Conduit is in beta.** Local testing with live traffic is underway. Back up your configuration and [plan for rollback](./docs/migration.md#roll-back) before switching your tools over.
+> **Conduit is in beta.** This guide covers the subscription gateway on `main`. The older [v0.2.0 release](https://github.com/kylebegeman/conduit/releases/tag/v0.2.0) supports a single upstream. [Build from source](#try-the-demo) for the dashboard and account pooling. Back up your configuration and [plan for rollback](./docs/migration.md#roll-back) before switching your tools over.
 
 <p align="center"><img src="./docs/media/allowance.gif" width="100%" alt="Eight demo accounts switching between Dials, Bars, Cells and Timeline to show remaining allowance and reset times."></p>
 
@@ -91,23 +91,25 @@ npm --prefix web ci --ignore-scripts
 npm --prefix web run build
 CGO_ENABLED=0 go build -trimpath -o bin/conduit ./cmd/conduit
 
-CONDUIT_STATE_DIR="$(mktemp -d)" ./bin/conduit serve --demo
+CONDUIT_STATE_DIR="$(mktemp -d)" ./bin/conduit serve --demo --control-addr 127.0.0.1:18318
 ```
 
-Open [the local dashboard](http://127.0.0.1:8318/). The demo uses eight sample accounts and temporary preferences. It requires no keys, starts no inference gateway and makes no provider requests. Press <kbd>Ctrl</kbd> + <kbd>C</kbd> to stop.
+Open [the demo dashboard](http://127.0.0.1:18318/) and **confirm it says Demo data before making changes**. Port 18318 keeps this demo separate from the default live dashboard on 8318. If the port is busy, choose an unused one and use it throughout these examples.
 
-**Try the archive.** Open [Settings → Providers](http://127.0.0.1:8318/?settings=providers) and rename Codex to Engineering. Open **Accounts**, select **Codex · Pro #2** and choose **Archive**. Its allowance disappears from the dashboard. Select **Archived → Restore** to bring it back. You can also rename an individual account in its detail window.
+The demo uses eight sample accounts and temporary preferences. It requires no keys, starts no inference gateway and makes no provider requests. Press <kbd>Ctrl</kbd> + <kbd>C</kbd> to stop.
 
-**Try an alert.** Confirm the dashboard says **Demo data**. Open [Settings → Alerts](http://127.0.0.1:8318/?settings=alerts) and add a **Low credits** rule for **Codex · Reserve** with a threshold of **48**. Save it to see the alert fire at exactly 48 credits. Demo deliveries are simulated, so you can also test a webhook with a sample URL and secret.
+**Try the archive.** Open [Settings → Providers](http://127.0.0.1:18318/?settings=providers) and rename Codex to Engineering. Open **Accounts**, select **Codex · Pro #2** and choose **Archive**. Its allowance disappears from the dashboard. Select **Archived → Restore** to bring it back. You can also rename an individual account in its detail window.
+
+**Try an alert.** Open [Settings → Alerts](http://127.0.0.1:18318/?settings=alerts) and add a **Low credits** rule for **Codex · Reserve** with a threshold of **48**. Save it to see the alert fire at exactly 48 credits. Demo deliveries are simulated, so you can also test a webhook with a sample URL and secret.
 
 <details>
 <summary><strong>Pin an account for an hour from the CLI</strong></summary>
 
-Verify **Demo data** on port 8318 before running these commands in a second terminal. The last command ends the pin early.
+Verify **Demo data** on port 18318 before running these commands in a second terminal. The last command ends the pin early.
 
 ```sh
 (
-  export CONDUIT_CONTROL_URL=http://127.0.0.1:8318
+  export CONDUIT_CONTROL_URL=http://127.0.0.1:18318
   ./bin/conduit accounts list
   ./bin/conduit pin codex-pro.json --for 1h
   ./bin/conduit burn
@@ -126,7 +128,7 @@ On a live pool, pins and pauses survive restarts. Use `--for` to set a duration 
 **Run Conduit on a computer you control.** Providers such as Anthropic see the host’s public IP. A shared or reassigned VPS address may have a poor reputation, which could lead to an account review. Running locally doesn’t eliminate that risk.
 
 - **Privacy.** Cloud providers receive your requests. Conduit checks usage periodically. The SDK can refresh tokens and model catalogs in the background.
-- **Access.** Keep both ports private. The gateway requires a key. The local dashboard and control API have **no login by default**. Other software on the host can read account details and change routing. Use a [protected listener](./docs/operations.md#protected-dashboard-access) for remote access.
+- **Access.** Keep both ports private. The `t3-code` preset requires a gateway key. The local dashboard and control API have **no login by default**. Other software on the host can read account details and change routing. Use a [protected listener](./docs/operations.md#protected-dashboard-access) for remote access.
 - **Billing.** New pools disable Codex credit spending by default. Check saved rules in **Settings → Routing** and review provider billing. Set `credits: preserve` on a client to block credit-only routes. Client budgets can’t cap your provider bill.
 - **Permissions.** Check that your plan allows the client and sign-in method. [Anthropic restricts third-party use of Claude.ai credentials](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use). Never share credentials or switch accounts to bypass limits or bans.
 
@@ -362,7 +364,7 @@ Use `./bin/conduit` if `conduit` isn’t on your `PATH`.
 <details>
 <summary><strong>Ollama or a single upstream</strong></summary>
 
-For Ollama with the dashboard, run `./bin/conduit init --preset local`, then `./bin/conduit serve`. This preset expects Ollama at `http://127.0.0.1:11434/v1` and has different authentication defaults.
+For Ollama with the dashboard, run `./bin/conduit init --preset local`, then `./bin/conduit serve`. This preset expects Ollama at `http://127.0.0.1:11434/v1` and creates no client key. Anyone with access to the listener can use it.
 
 For the gateway alone, skip initialization.
 
@@ -370,7 +372,7 @@ For the gateway alone, skip initialization.
 ./bin/conduit --upstream http://127.0.0.1:11434/v1
 ```
 
-The [Docker Compose setup](./docker-compose.yml) also runs just the gateway. Use `docker compose up --build`. It publishes port `8317` on host loopback.
+The [Docker Compose setup](./docker-compose.yml) also runs just the gateway. Use `docker compose up --build`. It publishes port `8317` on host loopback. Both the flag-only command and Compose accept requests without a key unless you set `CONDUIT_API_KEY`.
 
 </details>
 
@@ -439,7 +441,7 @@ conduit service install|uninstall|stop|restart|logs [lines]|status
 conduit version
 ```
 
-`pin --credits` allows the pinned account to spend credits on every model, subject to client policy. `auto` with no provider clears all manual rules. `key` prints a secret unless you use `--copy`. Review snapshots before sharing them.
+`pin --credits` allows the pinned account to spend credits on every model, subject to client policy. `auto` with no provider clears all manual rules. `key` prints a secret unless you use `--copy`. Keep snapshots private. They include usage, models and routing settings.
 
 </details>
 
@@ -472,7 +474,7 @@ Use **Settings** or edit `~/.config/conduit/ui/` and reload. `layout.json` sets 
 
 ## Contributing
 
-Start with the [contribution guide](./CONTRIBUTING.md) to set up a local demo, report a bug or submit a change. For sensitive issues, follow the [security reporting instructions](./SECURITY.md).
+Start with the [contribution guide](./CONTRIBUTING.md) to set up a local demo, report a bug or submit a change. Use synthetic data in public reports and leave out snapshots and logs. For sensitive issues, follow the [security reporting instructions](./SECURITY.md).
 
 The [release guide](./docs/releases.md) explains version names, build verification and the plan for future nightly builds. Nightlies are disabled.
 

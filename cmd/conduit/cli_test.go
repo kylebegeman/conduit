@@ -69,6 +69,7 @@ func TestFilterTrafficRecords(t *testing.T) {
 
 func TestTrafficTableDiagnostics(t *testing.T) {
 	var out strings.Builder
+	zero := int64(0)
 	writeTrafficTable(&out, []telemetry.RequestRecord{
 		{
 			Transport: "websocket", Status: "failed", LatencyMs: 42, Reason: "upstream",
@@ -80,12 +81,16 @@ func TestTrafficTableDiagnostics(t *testing.T) {
 			RouteAttempts: []telemetry.RouteAttempt{{ErrorCode: "invalid_encrypted_content"}, {Status: "success"}},
 		},
 		{Status: "refused", HTTPStatus: 403, LatencyMs: 1, Reason: "policy"},
+		{Status: "aborted", Reason: "aborted", ErrorCode: "interrupted", OutputTokens: &zero},
+		{Status: "failed", HTTPStatus: 403, Reason: "authentication", Attempts: 1, InputTokens: &zero},
 	})
 	rows := strings.Split(strings.TrimSpace(out.String()), "\n")
 	want := []string{
 		"failed Unknown 42ms Unknown upstream · previous_response_not_found · continuation · full-context retry requested",
 		"success 200 90ms Unknown attempt 1 (invalid_encrypted_content) · full-context retry succeeded",
-		"refused 403 1ms Unknown policy",
+		"refused 403 1ms Unknown policy · no upstream attempt",
+		"aborted Unknown 0ms ?/0 aborted · interrupted",
+		"failed 403 0ms 0/? authentication",
 	}
 	if len(rows) != len(want)+1 {
 		t.Fatalf("unexpected traffic table:\n%s", out.String())

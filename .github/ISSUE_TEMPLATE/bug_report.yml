@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        This report is public. Use synthetic data only. Omit logs, credentials, callback URLs, account details, prompts, replies and real configuration.
+        This report is public. Use synthetic data only. Omit snapshots, logs, credentials, callback URLs, account details, prompts, replies and real configuration.
         For a possible vulnerability or data leak, follow [SECURITY.md](https://github.com/kylebegeman/conduit/blob/main/SECURITY.md).
   - type: input
     id: environment

@@ -29,7 +29,7 @@ To start at login on macOS or Linux, stop the foreground process and run `condui
 
 ### Local models and other upstreams
 
-For a new Ollama installation, use `conduit init --preset local`, then `conduit serve`. This preset expects Ollama at `http://127.0.0.1:11434/v1`. Its local listener has different authentication defaults from the subscription starter. To run only the gateway, use `conduit --upstream http://127.0.0.1:11434/v1` or the [Docker Compose setup](../docker-compose.yml).
+For a new Ollama installation, use `conduit init --preset local`, then `conduit serve`. This preset expects Ollama at `http://127.0.0.1:11434/v1`. It skips key creation and accepts unauthenticated requests on loopback. To run only the gateway, use `conduit --upstream http://127.0.0.1:11434/v1` or the [Docker Compose setup](../docker-compose.yml). Set `CONDUIT_API_KEY` to require a client key in either gateway-only setup.
 
 The embedded engine supports one pool and keeps its management interface private. Existing external and supervised CLIProxyAPI installations remain supported. Use separate state and credential directories for each pool. See the [configuration fields](../internal/config/fileconfig.go), [secret references](../internal/secrets/secrets.go) and [SDK integration notes](../experiments/cliproxy/README.md).
 
@@ -239,10 +239,20 @@ An external legacy engine that validates signed identities can use `native_ident
 - **Resets > Capacity forecast** uses up to six hours of readings. An estimate needs at least 20 minutes of continuous history in one reset window, with no gap over 15 minutes. Changing workload or horizon changes only the projection. Predictions stop at reset boundaries. A reset time alone cannot confirm a refill.
 - **Banked resets** compares the earliest confirmed expiry with the weekly reset and observed pace. Advice never spends a reset. A missing or stale balance needs a fresh provider check.
 - **Traffic** shows the observable attempts, status, transport and latency. An account change counts as failover. Internal SDK retries invisible to the gateway cannot be counted individually. Traffic retention is bounded to 500 records. Treat device names, model names, account labels and operational snapshots as sensitive.
+- **Settings > About > Pool snapshot** and `conduit snapshot` export the active pool for offline replay. Conduit replaces account names and email addresses. Model IDs, usage, balances, timestamps and routing settings remain in the file. Keep it private and reproduce public bug reports with demo data.
 - **Settings > Alerts** lets you [set a low-credit warning, watch for refills and send signed webhooks](alerts.md). Rules, desktop delivery and webhook destinations are opt-in. Rules work independently of the desktop monitor below.
 - Set `notifications.desktop: true` in a desktop session to opt into local macOS or Linux alerts. These use `osascript` or `notify-send` and depend on OS permissions. The monitor reads cached state every 15 seconds, retries failed delivery and remembers confirmed watch completions for up to 30 minutes. Messages omit account names and model identifiers. The Activity view also records watch completions.
 
 ### Diagnose a failed turn
+
+Start with `conduit traffic --limit 500` to see the entire retained window. The CLI defaults to 50 rows. Use `--status` to narrow the results. Counts and latency percentiles describe the displayed sample. A missing token count appears as `?` in a partially reported input/output pair.
+
+| Result | What to check |
+| --- | --- |
+| Refused, HTTP 403, no upstream attempt | Conduit blocked the turn locally. Check the client’s routes and model permissions in **Settings > Clients**, then run `conduit explain <model>` to check eligible accounts and pins. |
+| Failed, HTTP 403 after an attempt | Check authorization for that provider account and model. |
+| Aborted, `interrupted` | The client requested a stop. Check for partial work before starting another turn. |
+| Failed, `upstream_websocket_lost` | The connection ended with an uncertain outcome. Check for completed work before retrying. |
 
 Open the request in **Traffic** or run `conduit traffic --status failed`. Look for an error code alongside the HTTP status. A response can start with HTTP 200 and finish incomplete. `max_output_tokens` means the answer hit its output limit. Reduce the batch or adjust the output budget before trying again. `client_disconnected` means the caller went away. Check its deadline. A missing status means the gateway observed no HTTP response for that turn.
 
@@ -309,7 +319,7 @@ Run `conduit help` for the command list and `conduit <command> --help` for optio
 
 - The gateway serves `/v1/models`, `/v1/responses` over HTTP and WebSocket, `/v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens` and Gemini `/v1beta/models/*` routes.
 - The [control API](../internal/ops/server.go) exposes `health`, `availability`, `usage`, `readiness`, `service-tier`, `watches` and `overrides` under `/api/v1/`. For routing changes, send the `csrfToken` from `GET /api/dashboard` as the `X-Conduit-CSRF` header on `POST /api/v1/overrides`.
-- Read display names with `GET /api/providers` and archived accounts with `GET /api/accounts/archived`. The dashboard includes optional `pool.providerNames` and `pool.archivedAccounts`. Usage, availability and anonymous snapshots cover the active pool.
+- Read display names with `GET /api/providers` and archived accounts with `GET /api/accounts/archived`. The dashboard includes optional `pool.providerNames` and `pool.archivedAccounts`. Usage, availability and offline snapshots cover the active pool.
 - Send the same CSRF header for name and membership changes. Use `POST /api/providers/name` with `{"provider":"codex","displayName":"Engineering"}`, `POST /api/accounts/name` with `{"account":"work.json","displayName":"Work"}`, or `POST /api/accounts/connect` with `{"action":"archive","account":"work.json"}`. Use `"restore"` to reverse an archive, or an empty `displayName` to reset a name.
 
 ## Verify before changing traffic

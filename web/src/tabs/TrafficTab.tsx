@@ -311,6 +311,7 @@ const tokens = (count: number | null) =>
 
 function RequestDetail({ record }: { record: RequestRecord }) {
   const state = requestState(record);
+  const refusedLocally = record.status === "refused" && record.attempts === 0;
   return (
     <>
       <DescriptionList>
@@ -321,7 +322,11 @@ function RequestDetail({ record }: { record: RequestRecord }) {
         {record.reason && record.reason !== "none" ? (
           <>
             <dt>Reason</dt>
-            <dd>{record.reason}</dd>
+            <dd>
+              {refusedLocally && record.reason === "policy" && record.httpStatus === 403
+                ? "Conduit blocked this request. Check client permissions in Settings and eligible accounts in Models."
+                : record.reason}
+            </dd>
           </>
         ) : null}
         {record.errorCode ? (
@@ -352,17 +357,19 @@ function RequestDetail({ record }: { record: RequestRecord }) {
             <dd className="cd-code">{record.threadKey}</dd>
           </>
         ) : null}
-        <dt>Sent to</dt>
-        <dd>{[record.upstream ?? "No upstream", record.transport].join(" over ")}</dd>
+        <dt>Upstream</dt>
+        <dd>{refusedLocally ? "None contacted" : record.upstream || "Unknown"}</dd>
+        <dt>Transport</dt>
+        <dd>{record.transport === "websocket" ? "WebSocket" : record.transport === "http" ? "HTTP" : record.transport || "Unknown"}</dd>
         <dt>Routing</dt>
         <dd>{plural(record.attempts, "attempt")}, {plural(record.failovers, "failover")}</dd>
         <dt>Latency</dt>
         <dd>{formatLatency(record.latencyMs)}</dd>
         <dt>Tokens</dt>
         <dd>
-          {record.inputTokens === null && record.outputTokens === null
+          {record.inputTokens === null && record.outputTokens === null && record.cacheReadTokens === null
             ? "Not reported"
-            : `${formatTokens(record.inputTokens ?? 0)} in, ${formatTokens(record.outputTokens ?? 0)} out, ${formatTokens(record.cacheReadTokens ?? 0)} read from cache`}
+            : `${formatTokens(record.inputTokens)} in, ${formatTokens(record.outputTokens)} out, ${formatTokens(record.cacheReadTokens)} read from cache`}
         </dd>
       </DescriptionList>
       {record.routeAttempts?.length ? (

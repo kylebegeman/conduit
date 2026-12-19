@@ -953,7 +953,7 @@ func (s *Server) handleAnonymizedSnapshot(w http.ResponseWriter, r *http.Request
 	now := s.nowFn()
 	snap := s.accountSnapshot(r)
 	// Pseudonymize emails, account IDs, display names, and any references inside
-	// reasons/errors for safe bug-report sharing.
+	// reasons/errors. Usage, models and policy still make this a private export.
 	type scrubPair struct{ raw, repl string }
 	var pairs []scrubPair
 	for i, a := range snap.Accounts {

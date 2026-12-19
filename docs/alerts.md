@@ -27,7 +27,7 @@ The dashboard shows an active count. Select it to review the affected accounts. 
 | Account unavailable | A rejected login, signed-out account or unavailable proxy |
 | Pool exhausted | No eligible route remains for a provider with accounts, including eligible credit routes |
 | Stale pool | A failed controller pass, a stale snapshot or a pool update older than 30 minutes |
-| Upstream error rate | Failed final outcomes as a percentage of successes and failures in the last five minutes. At least ten outcomes are required. Local refusals and client disconnects are excluded. |
+| Upstream error rate | Failed final outcomes as a percentage of successes and failures in the last five minutes. At least ten outcomes are required. Local refusals, client disconnects and confirmed client stops are excluded. |
 
 Credit spend, depletion and refill checks use the last hour of account history. Keep provider checks less than 15 minutes apart. Gaps over 15 minutes break the series. Depletion needs at least two successive balance drops over at least five minutes. It divides the latest balance by the observed spend per minute. A scheduled refill that could restore plan usage before depletion prevents a forecast. A session reset alone cannot restore an exhausted week. Estimates change with workload and reporting lag.
 

@@ -323,6 +323,24 @@ func TestOverrideCommandStopsAtRedirect(t *testing.T) {
 	}
 }
 
+func TestDemoOccupiedPort(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	home := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCommandProcess$", "--",
+		"serve", "--demo", "--control-addr", listener.Addr().String())
+	cmd.Env = []string{"HOME=" + home, "CONDUIT_TEST_CHILD=1"}
+	out, err := cmd.CombinedOutput()
+	if err == nil || !bytes.Contains(out, []byte("--control-addr")) || bytes.Contains(out, []byte("dashboard listening")) {
+		t.Fatalf("expected a clear bind failure without a dashboard URL: %v: %s", err, out)
+	}
+}
+
 func initCommand(t *testing.T, dir string, args ...string) *exec.Cmd {
 	t.Helper()
 	home := t.TempDir()

@@ -2,7 +2,12 @@ bin/
 dist/
 /conduit
 .env
-.env.local
+.env.*
+!.env.example
+.conduit/
+conduit-snapshot.json
+*.test
+*.test.exe
 .DS_Store
 web/node_modules/
 
