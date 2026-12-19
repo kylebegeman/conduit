@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/kylebegeman/conduit/internal/engine"
+	"github.com/kylebegeman/conduit/internal/jsonscan"
 	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/replay"
 	"github.com/kylebegeman/conduit/internal/router"
@@ -150,6 +151,45 @@ func (i *responseInterrupt) parse(frame []byte) bool {
 
 func (c *conversation) lateInterrupt(id string) bool {
 	return id != "" && sha256.Sum256([]byte(id)) == c.lastResponse
+}
+
+// The sanitized event drops the ID and can display "interrupted" for an
+// unknown reason. Check the original terminal against the forwarded target.
+func confirmedInterrupt(data []byte, id string) bool {
+	if strings.TrimSpace(id) == "" {
+		return false
+	}
+	top := refusalFields(data, "type", "response", "response_id", "sequence_number", "event_id")
+	if eventValue(top["type"]) != "response.incomplete" {
+		return false
+	}
+	if other, _ := decodeSimpleJSONString(top["response_id"]); top["response_id"] != nil && other != id {
+		return false
+	}
+	// Allow ordinary response metadata and partial output, but reject
+	// conflicting outcomes and duplicate evidence.
+	response := top["response"]
+	var responseID, details []byte
+	valid := true
+	ok, _, _ := jsonscan.WalkObject(response, func(key []byte, start, end int) {
+		value := response[start:end]
+		switch strings.ToLower(string(key)) {
+		case "id":
+			valid = valid && responseID == nil
+			responseID = value
+		case "incomplete_details":
+			valid = valid && details == nil
+			details = value
+		case "status":
+			valid = valid && eventValue(value) == "incomplete"
+		case "error":
+			valid = valid && string(value) == "null"
+		case "code", "status_code", "type":
+			valid = false
+		}
+	})
+	got, _ := decodeSimpleJSONString(responseID)
+	return ok && valid && got == id && eventValue(refusalFields(details, "reason")["reason"]) == "interrupted"
 }
 
 func (c *conversation) interrupted(activeID string) bool {
@@ -370,7 +410,7 @@ pending:
 		}
 		go readNative(ctx, c.native, events)
 	}
-	var activeID string
+	var activeID, interruptID string
 	canRecover := !useHTTP && rec.Continuation
 	var eventSeen, outputSeen bool
 	var interruptSent, interruptAccepted bool
@@ -402,8 +442,10 @@ pending:
 					return false
 				}
 				interruptSent = true
+				interruptID = activeID
 				continue
 			}
+			rec.Status, rec.Reason, rec.ErrorCode = "aborted", "aborted", "interrupted"
 			cancel()
 			return c.interrupted(activeID)
 		case frame, ok := <-events:
@@ -423,6 +465,11 @@ pending:
 				rec.ErrorCode = result.code
 				if result.kind == "response.incomplete" {
 					rec.HTTPStatus = 0
+					// The terminal itself can confirm a stop. Socket reuse
+					// still requires the separate acceptance below.
+					if result.code == "interrupted" && interruptID == activeID && confirmedInterrupt(frame.data, interruptID) {
+						rec.Status, rec.Reason = "aborted", "aborted"
+					}
 				}
 				s.eventCooldown(model, c.up.Name, result)
 			}
@@ -442,6 +489,8 @@ pending:
 			case "response.interrupt.accepted":
 				if interruptSent && activeID != "" && env.ResponseID == activeID {
 					interruptAccepted = true
+				} else {
+					interruptID = ""
 				}
 			case "response.output_item.added", "response.output_item.done", "response.output_text.delta", "response.function_call_arguments.delta":
 				outputSeen = true
