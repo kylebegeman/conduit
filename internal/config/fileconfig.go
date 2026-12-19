@@ -279,7 +279,8 @@ func LoadFile(path string) (*FileConfig, error) {
 	}
 	var cfg FileConfig
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
-		return nil, fmt.Errorf("parse config %q: %w", resolved, err)
+		// YAML type and duration errors may include the original scalar.
+		return nil, fmt.Errorf("parse config %q: check YAML syntax and field types", resolved)
 	}
 	cfg.ConfigPath = resolved
 	if strings.TrimSpace(cfg.StateDir) == "" {
