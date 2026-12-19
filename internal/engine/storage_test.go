@@ -12,7 +12,7 @@ import (
 
 func TestEmbeddedAccountStorageCheckedBeforeSDKSetup(t *testing.T) {
 	t.Setenv("MANAGEMENT_PASSWORD", "")
-	for _, tc := range []string{"shared directory", "shared credential", "linked credential"} {
+	for _, tc := range []string{"shared directory", "shared credential", "linked credential", "shared inode"} {
 		t.Run(tc, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := os.Chmod(dir, 0700); err != nil {
@@ -28,6 +28,8 @@ func TestEmbeddedAccountStorageCheckedBeforeSDKSetup(t *testing.T) {
 				err = os.Chmod(dir, 0755)
 			case "shared credential":
 				err = os.Chmod(file, 0644)
+			case "shared inode":
+				err = os.Link(file, filepath.Join(dir, "other"))
 			case "linked credential":
 				err = os.Symlink(file, filepath.Join(dir, "alias.JSON"))
 			}

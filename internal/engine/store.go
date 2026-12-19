@@ -5,9 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
+	"github.com/kylebegeman/conduit/internal/statefile"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
@@ -29,8 +29,7 @@ func CheckAccountDir(dir string) error {
 			return nil
 		}
 		info, err := entry.Info()
-		if err != nil || (!info.IsDir() && !info.Mode().IsRegular()) ||
-			(runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+		if err != nil || !statefile.Private(info) {
 			return errors.New("embedded accounts require private directories and private regular JSON files")
 		}
 		return nil

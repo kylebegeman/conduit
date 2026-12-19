@@ -38,6 +38,15 @@ func TestRotateDevicePrivateFile(t *testing.T) {
 		t.Fatal("rotated shared key")
 	}
 	delete(c.DeviceKeys, "desktop")
+	if err := os.Link(key, key+".other"); err != nil {
+		t.Fatal(err)
+	}
+	if rotate(false) == nil || rotate(true) == nil {
+		t.Error("accepted multiply linked key")
+	}
+	if err := os.Remove(key + ".other"); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(key, 0644); err != nil {
 		t.Fatal(err)
 	}

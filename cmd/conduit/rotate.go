@@ -11,6 +11,7 @@ import (
 
 	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/secrets"
+	"github.com/kylebegeman/conduit/internal/statefile"
 )
 
 // Rotation is intentionally local. The control API never receives the old
@@ -84,7 +85,7 @@ func rotateKey(ctx context.Context, fc *config.FileConfig, name, device string, 
 			return errors.New("rotation requires an absolute key file path")
 		}
 		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		if err != nil || !info.Mode().IsRegular() || !statefile.Private(info) {
 			return errors.New("key file must be an existing private regular file (0600)")
 		}
 		original = info
@@ -156,7 +157,7 @@ func replacePrivateFile(path string, original os.FileInfo, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if st, err := os.Lstat(path); err != nil || !os.SameFile(st, original) || st.Mode() != original.Mode() {
+	if st, err := os.Lstat(path); err != nil || !os.SameFile(st, original) || st.Mode() != original.Mode() || !statefile.Private(st) {
 		return errors.New("file changed during replacement")
 	}
 	return os.Rename(tmp.Name(), path)

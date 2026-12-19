@@ -10,6 +10,12 @@ import (
 
 var errPrivate = errors.New("expected a private regular state file")
 
+// Private reports whether a file or directory has owner-only access.
+// A regular file must also have a single link on Unix.
+func Private(info os.FileInfo) bool {
+	return (info.IsDir() || info.Mode().IsRegular()) && private(info)
+}
+
 func openExisting(path string, flags int) (*os.File, os.FileInfo, error) {
 	entry, err := os.Lstat(path)
 	if err != nil {

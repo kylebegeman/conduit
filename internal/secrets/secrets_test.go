@@ -121,6 +121,15 @@ func TestFileReferenceRequiresPrivateRegularFile(t *testing.T) {
 	if _, err := Resolve(t.Context(), "file:"+path+".link"); err == nil {
 		t.Fatal("accepted symlink")
 	}
+	if err := os.Link(path, path+".other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(t.Context(), "file:"+path); err == nil {
+		t.Error("accepted multiply linked secret")
+	}
+	if err := os.Remove(path + ".other"); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, make([]byte, maxSecretBytes+1), 0600); err != nil {
 		t.Fatal(err)
 	}
