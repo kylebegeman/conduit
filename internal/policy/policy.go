@@ -1302,6 +1302,7 @@ type ClientSummary struct {
 	TokensPerDay    int64     `json:"tokensPerDay"`
 	MaxOutputTokens int       `json:"maxOutputTokens"`
 	HasKey          bool      `json:"hasKey"`
+	DeviceKeysOnly  bool      `json:"deviceKeysOnly,omitempty"`
 }
 
 func (m *Manager) ClientSummaries() []ClientSummary {
@@ -1332,6 +1333,7 @@ func (m *Manager) ClientSummaries() []ClientSummary {
 			TokensPerDay:    c.TokensPerDay,
 			MaxOutputTokens: c.MaxOutputTokens,
 			HasKey:          c.HasKey || len(c.deviceKeys) > 0,
+			DeviceKeysOnly:  !c.HasKey && len(c.deviceKeys) > 0,
 		})
 	}
 	return out

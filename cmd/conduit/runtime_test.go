@@ -129,6 +129,12 @@ clients:
 		c.Env = []string{"HOME=" + root, "PATH=/usr/bin:/bin", "CONDUIT_TEST_CHILD=1", "CONDUIT_STATE_DIR=" + root, "CONDUIT_CONTROL_URL=http://" + local, "FIXTURE_PASSWORD=synthetic-monitor-key", "GORACE=atexit_sleep_ms=0"}
 		return c
 	}
+	// The launch arguments name the selected device without including its key.
+	line, err := cmd("t3-code", "--client", "personal", "--device", "laptop", "--config", configPath).Output()
+	if err != nil || !bytes.Contains(line, []byte("http://"+gw+"/v1")) ||
+		!bytes.Contains(line, []byte(`"--device","laptop"`)) || bytes.Contains(line, []byte("fixture-")) {
+		t.Fatalf("T3 setup failed: %v, %q", err, line)
+	}
 	for _, l := range listeners {
 		l.Close()
 	}

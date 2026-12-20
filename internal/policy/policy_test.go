@@ -541,3 +541,19 @@ func TestShallowPolicyForwardsOnlyValidatedFields(t *testing.T) {
 		}
 	}
 }
+
+func TestClientSummaryDistinguishesDeviceOnlyCredentials(t *testing.T) {
+	fc := &config.FileConfig{Clients: map[string]config.ClientConfig{
+		"device": {DeviceKeys: map[string]string{"laptop": "fixture-device"}},
+		"both":   {Key: "fixture-client", DeviceKeys: map[string]string{"phone": "fixture-phone"}},
+	}}
+	fc.ApplyDefaults()
+	mgr, err := NewManager(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients := mgr.ClientSummaries()
+	if len(clients) != 2 || !clients[0].HasKey || clients[0].DeviceKeysOnly || !clients[1].HasKey || !clients[1].DeviceKeysOnly {
+		t.Fatalf("unexpected client key flags: %+v", clients)
+	}
+}

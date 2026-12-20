@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { checkConnection, fetchDashboard, fetchLimitsHistory, fetchTraffic, requestRefresh, RevisionConflict, saveClients, savePolicy } from "../src/api.ts";
-import { endpoint, loginCommand } from "../src/connection.ts";
+import { canConnectT3, endpoint, loginCommand, t3LaunchArgs } from "../src/connection.ts";
 import { clientDiff, draftConflict, editDraft, modelText } from "../src/settings/drafts.ts";
 
 const policy = {
@@ -102,6 +102,18 @@ test("login recipes use the configured control listener and a routable host", ()
   assert.equal(loginCommand("antigravity", endpoint("localhost:8443", "https:")),
     'conduit login antigravity --control "https://localhost:8443"');
   assert.throws(() => endpoint("file:///etc"));
+});
+
+test("T3 arguments use a private key helper and a reachable gateway", () => {
+  const profile = { name: "work", hasKey: true, routes: [], allowedModels: null };
+  assert.ok(canConnectT3(profile));
+  assert.ok(canConnectT3({ ...profile, routes: ["responses"] }));
+  for (const update of [{ hasKey: false }, { deviceKeysOnly: true }, { routes: ["chat"] }, { allowedModels: [] }]) {
+    assert.ok(!canConnectT3({ ...profile, ...update }));
+  }
+  assert.equal(t3LaunchArgs("[::]:19000", "work"),
+    `-c 'model_provider="conduit"' -c 'model_providers.conduit={name="Conduit",base_url="http://[::1]:19000/v1",wire_api="responses",auth={command="conduit",args=["key","--client","work"]}}'`);
+  assert.throws(() => t3LaunchArgs("127.0.0.1:8317", "name' -c extra"));
 });
 
 test("traffic filters retain failover causes on successful requests", async () => {

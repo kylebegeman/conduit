@@ -1,6 +1,6 @@
 import { Fragment, useState } from "react";
 import { checkConnection } from "../api";
-import { endpoint, loginCommand } from "../connection";
+import { canConnectT3, endpoint, loginCommand, t3LaunchArgs } from "../connection";
 import { plural, providerChoice, PROVIDER_ORDER } from "../format";
 import { CopyBlock } from "../iris/dashboard";
 import { DescriptionList, StatusLabel } from "../iris/patterns";
@@ -8,12 +8,13 @@ import { Button, Icon, Select, SettingsRow, SettingsSection } from "../iris/reac
 import { useConduit } from "../store";
 import type { Provider } from "../types";
 
-type Client = "t3" | "cli" | "sdk" | "browser" | "login";
+type Client = "t3" | "t3File" | "cli" | "sdk" | "browser" | "login";
 
 /** Addresses and copyable setup for the tools that talk to Conduit. */
 export function ConnectSettings() {
   const { data, copy, scenario } = useConduit();
   const [client, setClient] = useState<Client>("t3");
+  const [t3Client, setT3Client] = useState("personal");
   const [provider, setProvider] = useState<Provider>("codex");
   const [copied, setCopied] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -68,9 +69,18 @@ export function ConnectSettings() {
     </>
   );
 
+  const candidates = data.clients.filter(canConnectT3);
+  const profile = candidates.find((item) => item.name === t3Client) ?? candidates[0];
+
   const recipes: Record<Client, { intro: string; blocks: [string, string][] }> = {
     t3: {
-      intro: "In T3 Code, add a Codex provider manually. Choose a new CODEX_HOME directory on this computer and save config.toml inside it. On that provider, add your Conduit client key as a sensitive variable named CONDUIT_API_KEY. To copy the starter key, run conduit key --client personal --copy.",
+      intro: profile
+        ? "In T3 Code, open Settings → Providers → Add provider → Codex → Configure manually. Name it Conduit. Leave both home paths blank, paste the line below into Launch arguments and save."
+        : "Use a client with a key, an allowed model and access to the Responses route. For a device key, run conduit t3-code --client NAME --device DEVICE on the T3 host.",
+      blocks: profile ? [["Launch arguments", t3LaunchArgs(gateway, profile.name)]] : [],
+    },
+    t3File: {
+      intro: "For older Codex versions, configure a Codex provider manually. Choose a new CODEX_HOME directory and save config.toml inside it. Add the Conduit client key as a sensitive variable named CONDUIT_API_KEY. For the starter client, run conduit key --client personal --copy.",
       blocks: [
         ["config.toml", `model_provider = "conduit"
 
@@ -138,13 +148,26 @@ env_key = "CONDUIT_API_KEY"`],
         <SettingsRow title="What are you connecting?" description={recipe.intro}
           control={<Select label="Client to connect" value={client} onChange={setClient} options={[
             { value: "t3", label: "T3 Code" },
+            { value: "t3File", label: "T3 Code (config file)" },
             { value: "browser", label: "Browser / CORS" },
             { value: "cli", label: "Claude Code, Codex" },
             { value: "sdk", label: "SDKs" },
             { value: "login", label: "Start at login" },
           ]} />}>
-          <div className="cd-recipe">{recipe.blocks.map(([label, value]) => block(label, value))}</div>
+          {client !== "t3" && (
+            <div className="cd-recipe">{recipe.blocks.map(([label, value]) => block(label, value))}</div>
+          )}
         </SettingsRow>
+        {client === "t3" && profile && (
+          <SettingsRow title="Conduit client"
+            description={`Codex fetches the key automatically. If T3 can’t find conduit on PATH, run ./conduit t3-code --client ${profile.name} on the T3 host and use its output instead.`}
+            control={candidates.length > 1
+              ? <Select label="Conduit client" value={profile.name} onChange={setT3Client}
+                  options={candidates.map(({ name }) => ({ value: name, label: name }))} />
+              : <code className="cd-code">{profile.name}</code>}>
+            {recipe.blocks.map(([label, value]) => block(label, value))}
+          </SettingsRow>
+        )}
       </SettingsSection>
 
       <SettingsSection title="Upstreams" description="Where Conduit sends requests.">

@@ -1,4 +1,4 @@
-import type { Provider } from "./types";
+import type { ClientSummary, Provider } from "./types";
 
 export function endpoint(address: string, protocol = "http:") {
   if (/^:\d+$/.test(address)) address = `127.0.0.1${address}`;
@@ -15,4 +15,19 @@ export function endpoint(address: string, protocol = "http:") {
 export function loginCommand(provider: Provider, control: string) {
   const target = control === "http://127.0.0.1:8318" ? "" : ` --control "${control}"`;
   return `conduit login ${provider}${target}`;
+}
+
+const clientName = /^[a-z][a-z0-9-]{0,31}$/;
+
+export function canConnectT3(client: ClientSummary) {
+  return clientName.test(client.name) && client.hasKey && !client.deviceKeysOnly &&
+    (!client.routes.length || client.routes.includes("responses")) && client.allowedModels?.length !== 0;
+}
+
+// T3 splits these into arguments for codex app-server. Single quotes preserve
+// the TOML strings. The helper runs on the host and supplies the key privately.
+export function t3LaunchArgs(address: string, client: string) {
+  if (!clientName.test(client)) throw new Error("Invalid client name.");
+  const gateway = endpoint(address);
+  return `-c 'model_provider="conduit"' -c 'model_providers.conduit={name="Conduit",base_url="${gateway}/v1",wire_api="responses",auth={command="conduit",args=["key","--client","${client}"]}}'`;
 }

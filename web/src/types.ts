@@ -215,6 +215,7 @@ export interface ClientSummary {
   tokensPerDay: number;
   maxOutputTokens: number;
   hasKey: boolean;
+  deviceKeysOnly?: boolean;
 }
 
 export interface MutableClientPolicy {

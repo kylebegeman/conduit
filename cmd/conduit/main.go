@@ -91,6 +91,8 @@ func main() {
 		runRotateKey(args[1:])
 	case "key":
 		runKey(args[1:])
+	case "t3-code":
+		runT3Code(args[1:])
 	case "snapshot":
 		runSnapshot(args[1:])
 	case "replay":
@@ -172,6 +174,8 @@ Usage:
   conduit replay <snapshot> [--settings <file>] [--at <RFC3339>]
                                   Evaluate a policy snapshot completely offline
   conduit models [--json]         List discovered models from Conduit
+  conduit t3-code [--client NAME] [--device NAME] [--config PATH] [--copy]
+                                  Generate T3 Code launch arguments without exposing a key
   conduit dashboard               Open the minimalist dashboard in your browser
   conduit run claude|codex [args] Launch a CLI session routed through Conduit
   conduit service install|uninstall|stop|restart|logs [lines]|status
@@ -811,7 +815,7 @@ clients:
 	fmt.Println("  1. Start Conduit with conduit serve, or use conduit service install to start at login on macOS or Linux.")
 	fmt.Println("  2. In another terminal, open the dashboard with conduit dashboard.")
 	if *preset != "local" {
-		fmt.Println("  3. For T3 Code setup, see Settings > Connect in the dashboard.")
+		fmt.Println("  3. For T3 Code, run conduit t3-code and paste the result into Codex > Launch arguments.")
 	}
 }
 

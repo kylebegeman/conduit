@@ -256,6 +256,18 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
   await t.test("empty pool to Connect and cached health checks", async () => {
     const page = await open("scenario=empty", true);
     await button(page, "Open Connect").click();
+    const launch = page.locator("pre").filter({ hasText: "model_providers.conduit=" });
+    const args = await launch.innerText();
+    assert.ok(args.includes('base_url="http://127.0.0.1:8317/v1"'));
+    assert.ok(args.includes('auth={command="conduit",args=["key","--client","personal"]}'));
+    assert.ok(!args.includes("CONDUIT_API_KEY"));
+    const clients = page.getByRole("combobox", { name: "Conduit client" });
+    await clients.selectOption({ label: "t3-code" });
+    assert.ok((await launch.innerText()).includes('"--client","t3-code"'));
+    await fits(page);
+    await page.getByText("Set up a client", { exact: true }).evaluate((el) => el.scrollIntoView({ block: "start" }));
+    await capture(page, "t3-connect-phone");
+    await page.getByRole("combobox", { name: "Client to connect" }).selectOption({ label: "T3 Code (config file)" });
     const config = page.locator("pre").filter({ hasText: "[model_providers.conduit]" });
     const toml = await config.innerText();
     assert.match(toml, /^base_url = "http:\/\/127\.0\.0\.1:8317\/v1"$/m);

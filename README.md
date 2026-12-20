@@ -214,17 +214,24 @@ With your live gateway running, open **Settings → Connect** for addresses and 
 
 ### Connect T3 Code
 
-With the subscription preset and a connected Codex account, give T3 Code a separate provider so you can switch back to your usual setup at any time.
+**You don’t need another Codex account.** T3 Code runs the Codex CLI, and Conduit picks an eligible account for each request. Install a recent Codex CLI and [connect your subscriptions](#connect-subscription-accounts) on the computer running the T3 Code server.
 
-1. In T3 Code, open **Settings → Providers → Add provider → Codex → Configure manually**. Name it **Conduit**.
-2. Set **CODEX_HOME path** to a new directory on the Conduit host. Use an absolute path and leave **Shadow home path** empty.
-3. In Conduit, open **Settings → Connect → T3 Code**. Copy the configuration into `config.toml` in that new directory.
-4. Run `./conduit key --client personal --copy`. In T3 Code, add `CONDUIT_API_KEY` under **Environment → Variables**. Paste the copied value with **Sensitive, stored separately** enabled.
-5. Start a new thread with **Conduit**. Choose an available Codex model, send a short request and look for **personal** in [Traffic](http://127.0.0.1:8318/?tab=traffic).
+1. In T3 Code, open **Settings → Providers → Add provider → Codex → Configure manually**. Name it **Conduit**. Leave both home paths blank.
+2. Paste the line below into **Launch arguments** and save. This example uses the starter gateway and assumes T3 Code can find `conduit` on its `PATH`.
+3. Start a new thread with **Conduit**. Pick a Codex model from `./conduit models`, send a message and check [Traffic](http://127.0.0.1:8318/?tab=traffic) for the request under **personal**.
 
-The copy command needs the macOS or Linux clipboard. Without `--copy`, it prints a secret. Keep it out of chat, logs and TOML. Use Conduit's dashboard to check usage. T3 Code's **Add hub** requires a management interface that Conduit keeps private.
+```text
+-c 'model_provider="conduit"' -c 'model_providers.conduit={name="Conduit",base_url="http://127.0.0.1:8317/v1",wire_api="responses",auth={command="conduit",args=["key","--client","personal"]}}'
+```
 
-[Full T3 Code configuration](./docs/operations.md#connect-t3-code) · [Loom compatibility](./docs/operations.md#optional-loom-compatibility)
+Codex gets the key directly from Conduit. You can leave `config.toml` and your existing provider alone.
+
+- **Conduit v0.3.1** supports the line above. If you downloaded the binary outside your `PATH`, use its full path, for example `command="/Users/me/Tools/conduit"` or `command="C:/Tools/conduit.exe"`.
+- **Builds from `main`** can fill in your paths and port. Run `./conduit t3-code` on the T3 host to print the line or `./conduit t3-code --copy` to copy it on macOS or Linux. With the default config and `conduit` on your `PATH`, you can also copy **Launch arguments** from **Settings → Connect → T3 Code** in the dashboard.
+
+T3 Connect’s relay links devices to the T3 Code server. **Add hub** reads usage limits. The Codex provider handles model requests.
+
+[Setup options and older Codex versions](./docs/operations.md#connect-t3-code) · [Loom compatibility](./docs/operations.md#optional-loom-compatibility)
 
 ### Use Conduit in your own app
 

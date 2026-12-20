@@ -41,11 +41,37 @@ The embedded engine supports one pool and keeps its management interface private
 
 ## Connect T3 Code
 
-The `t3-code` preset sets up Conduit. Configure [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-codex.md) separately on the computer running Conduit and the Codex CLI.
+Use the computer running **T3 Code’s server and the Codex CLI**. On a phone or another laptop, `127.0.0.1` in the provider settings still means that server. Run Conduit there and connect an account permitted for this use.
 
-1. In **Settings → Providers → Add provider → Codex**, choose **Configure manually**. Name the instance **Conduit**.
-2. Set **CODEX_HOME path** to the absolute path of a new directory. Leave **Shadow home path** empty to keep existing sessions separate.
-3. Save this as `config.toml` in that directory. Conduit also provides a copy under **Settings → Connect → T3 Code**.
+### Copy the launch arguments
+
+With the default configuration and `conduit` on the T3 server’s `PATH`, open **Settings → Connect → T3 Code** in Conduit. Choose the client and copy **Launch arguments**. The [README](../README.md#connect-t3-code) has the same starter line for v0.3.1.
+
+For a downloaded binary, a custom configuration or a device key, use the `t3-code` command on builds that include it. Run one of these from the directory containing your executable.
+
+```sh
+./conduit t3-code
+./conduit t3-code --client personal --device laptop --config /absolute/path/to/config.yaml
+```
+
+The command prints one line. Add `--copy` for clipboard support on macOS or Linux. It uses the configured local gateway, the absolute executable and config paths, and the specified client or device. The default client is `listeners.local.default_client` if set, otherwise `personal`. Choose a client that allows `responses` and the model you want. The line contains local paths and client names but no key. Generate it again if the executable, configuration path or gateway address changes.
+
+1. In [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-codex.md), choose **Settings → Providers → Add provider → Codex → Configure manually**. Name the instance **Conduit**.
+2. Paste the line into **Launch arguments** and save. Leave **CODEX_HOME path** and **Shadow home path** blank to use the usual Codex home. A separate home is optional for isolated sessions.
+3. Start a new thread with **Conduit** and a model from `./conduit models`. Send a short message. Look for the chosen client and model in Conduit’s **Traffic** tab.
+
+Codex uses [command-backed authentication](https://learn.chatgpt.com/docs/config-file/config-advanced#custom-model-providers). It invokes `conduit key` privately when it needs a token. Keep the executable in a trusted location and run T3 Code as a user who can access the client’s key store. If T3 Code cannot find `conduit`, use the generated line with absolute paths. If a server administrator set `T3CODE_CODEX_LAUNCH_ARGS`, that value overrides per-provider arguments.
+
+### What about Relay or Add hub?
+
+[T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) relays a phone or desktop connection to the T3 host. The host runs Codex, which sends model requests to Conduit’s gateway on port 8317. Keep the gateway and dashboard private. [Usage providers → Add hub](https://github.com/pingdotgg/t3code/blob/main/docs/user/usage.md#connect-a-cliproxyapi-hub) reads quotas through a CLIProxyAPI management interface that Conduit keeps private. Use Conduit’s dashboard for usage.
+
+### Older Codex versions and isolated setups
+
+If Codex rejects the provider’s `auth` setting, update the CLI or use the configuration below. Existing setups can keep working unchanged. Use only one method per instance.
+
+1. Configure a Codex provider manually. Leave **Launch arguments** and **Shadow home path** blank. Set **CODEX_HOME path** to the absolute path of a new directory.
+2. Save the following as `config.toml` in that directory. Conduit also shows it under **Settings → Connect → T3 Code (config file)**.
 
 ```toml
 model_provider = "conduit"
@@ -57,10 +83,8 @@ wire_api = "responses"
 env_key = "CONDUIT_API_KEY"
 ```
 
-4. Run `conduit key --client personal --copy`. In the new instance, choose **Environment → Variables → Add variable**. Set `CONDUIT_API_KEY` to the copied key and keep **Sensitive, stored separately** enabled. Keep the key out of chat and TOML.
-5. Start a new thread with **Conduit**. Choose an allowed Codex model from `conduit models` and check **Traffic** for the request under `personal`.
-
-Skip **Usage providers → Add hub**. [T3 Code’s hub](https://github.com/pingdotgg/t3code/blob/main/docs/user/usage.md#connect-a-cliproxyapi-hub) needs the CLIProxyAPI management interface, which Conduit keeps private. Use Conduit’s dashboard for usage. For one terminal session, run `conduit run codex`.
+3. Run `./conduit key --client personal --copy`. In the instance’s **Environment → Variables**, set `CONDUIT_API_KEY` to the copied key with **Sensitive, stored separately** enabled. Keep the key out of chat and TOML.
+4. Start a new thread and verify it in **Traffic** as above. For a single terminal session outside T3 Code, run `./conduit run codex`.
 
 ## Connect your app
 
