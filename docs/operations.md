@@ -45,9 +45,9 @@ Use the computer running **T3 Code’s server and the Codex CLI**. On a phone or
 
 ### Copy the launch arguments
 
-With the default configuration and `conduit` on the T3 server’s `PATH`, open **Settings → Connect → T3 Code** in Conduit. Choose the client and copy **Launch arguments**. The [README](../README.md#connect-t3-code) has the same starter line for v0.3.1.
+In v0.3.2 or newer, with the default configuration and `conduit` on the T3 server’s `PATH`, open **Settings → Connect → T3 Code** in Conduit. Choose the client and copy **Launch arguments**. The [README](../README.md#connect-t3-code) has the same starter line for v0.3.1.
 
-For a downloaded binary, a custom configuration or a device key, use the `t3-code` command on builds that include it. Run one of these from the directory containing your executable.
+For a downloaded binary, a custom configuration or a device key, use the `t3-code` command in v0.3.2 or newer. Run one of these from the directory containing your executable.
 
 ```sh
 ./conduit t3-code

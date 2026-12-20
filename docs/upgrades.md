@@ -21,7 +21,7 @@ The single-upstream mode still accepts the old flags. Use a direct upstream URL 
 
 Set the paths below to your actual files. For a login service, check the definition shown by `service status` and confirm its executable path matches the target. Run the upgrade from a terminal that stays usable while Conduit is offline. Pause clients and wait for `gateway.activeRequests` in `status --json` to reach zero.
 
-On macOS, use the updated recovery CLI for `service stop`. It waits up to 45 seconds after macOS accepts the stop request. Give any wrapper script a longer timeout. Older CLIs can report a timeout after five seconds even as macOS finishes unloading the service.
+On macOS, use the v0.3.2 or newer recovery CLI for `service stop`. It waits up to 45 seconds after macOS accepts the stop request. Give any wrapper script a longer timeout. Older CLIs can report a timeout after five seconds even as macOS finishes unloading the service.
 
 ```sh
 tool="$HOME/recovery/conduit"
@@ -48,7 +48,7 @@ Conduit verifies the input and staged bytes, checks Go package and platform meta
 
 ## Restart and verify
 
-New macOS LaunchAgents give Conduit up to 40 seconds to exit. Restarting preserves the existing definition. To adopt the new timeout during an upgrade, run `"$target" service install --config /absolute/path/to/config.yaml` in place of `"$tool" service restart` below. Use the installed binary and your existing configuration path.
+Starting with v0.3.2, newly installed macOS LaunchAgents give Conduit up to 40 seconds to exit. Restarting preserves the existing definition. To adopt the new timeout during an upgrade, run `"$target" service install --config /absolute/path/to/config.yaml` in place of `"$tool" service restart` below. Use the installed binary and your existing configuration path.
 
 For a login service, run the following commands. For a foreground installation, start the target with its original arguments, environment, and configuration in place of the two service commands. Skip the final `status` command if you run only the gateway without a control listener.
 
