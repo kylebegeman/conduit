@@ -27,10 +27,9 @@
     <path class="wire" stroke-dasharray="3 6" d="M400 146v27"/>
     <path d="M626 83h32a10 10 0 0 0 0-20h-1a15 15 0 0 0-29-1 11 11 0 0 0-2 21Z"/>
   </g>
-  <g transform="translate(313 33.5) scale(.25)" fill="currentColor">
-    <path d="M44 3L3 50L44 97V70L27 50L44 30Z M56 3L97 50L56 97V70L73 50L56 30Z"/>
-    <path opacity=".65" d="M44 3V30L27 50Z M56 97V70L73 50Z"/>
-    <path opacity=".85" d="M44 97V70L27 50Z M56 3V30L73 50Z"/>
+  <g transform="translate(313.5 36) scale(2)">
+    <path fill="currentColor" d="M1 0H2V1H3V2H9V1H10V0H11V3H12V7H11V8H10V9H11V10H9V9H8V8H4V9H3V10H1V9H2V8H1V7H0V3H1Z"/>
+    <path fill="#1f1237" d="M2 4H4V6H2ZM8 4H10V6H8ZM4 6H8V7H4Z"/>
   </g>
   <text x="62" y="47">T3 Code</text>
   <text x="62" y="99">App backend</text>

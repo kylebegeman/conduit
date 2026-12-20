@@ -2,7 +2,7 @@ import { useEffect, useMemo } from "react";
 import icon from "../conduit-icon.svg?raw";
 import { ACCENTS, isHexColor } from "../prefs";
 
-/** Keep the original tile by default. Darken custom accents so the mint facets stay visible. */
+/** Keep the original tile by default. Darken custom accents so the character stays visible. */
 function iconFor(accent: string) {
   const color = isHexColor(accent) ? accent : ACCENTS.find((item) => item.value === accent)?.color;
   const svg = color && accent !== "plum" ? icon.replace("currentColor", `color-mix(in srgb, ${color} 50%, black)`) : icon;
