@@ -734,12 +734,25 @@ test("embedded dashboard", { timeout: 90_000 }, async (t) => {
     const page = await open("tab=traffic");
     await page.waitForFunction(() => document.documentElement.dataset.theme === "dark" &&
       getComputedStyle(document.documentElement).getPropertyValue("--conduit-fixture").trim() === "ok");
-    const mark = await page.locator(".cd-mark").evaluate(async (image) => {
-      await image.decode();
-      return image.currentSrc;
+    const icons = await page.locator(".cd-brand .cd-mark").evaluate(async (mark) => {
+      const favicon = new Image();
+      favicon.src = document.querySelector('link[rel="icon"]').href;
+      await Promise.all([mark.decode(), favicon.decode()]);
+      // The space between Byte's ears is transparent only in the header.
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 100;
+      const ctx = canvas.getContext("2d");
+      const sample = (image) => {
+        ctx.clearRect(0, 0, 100, 100);
+        ctx.drawImage(image, 0, 0, 100, 100);
+        const alpha = (y) => ctx.getImageData(50, y, 1, 1).data[3];
+        return [alpha(10), alpha(50)];
+      };
+      return { header: sample(mark), tab: sample(favicon), src: favicon.src };
     });
-    assert.equal(await page.locator('link[rel="icon"]').getAttribute("href"), mark);
-    assert.ok(decodeURIComponent(mark).includes("#006387"), "custom accent missing from the icon");
+    assert.deepEqual(icons.header, [0, 255]);
+    assert.deepEqual(icons.tab, [255, 255]);
+    assert.ok(decodeURIComponent(icons.src).includes("#006387"), "custom accent missing from the favicon");
     await fits(page);
     await page.close();
   });

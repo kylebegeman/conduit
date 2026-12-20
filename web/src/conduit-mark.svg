@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 10" shape-rendering="crispEdges">
+  <style>
+    svg { color: #8660ee }
+    @media (prefers-color-scheme: dark) { svg { color: #c4a1ff } }
+  </style>
+  <path fill="currentColor" d="M1 0H2V1H3V2H9V1H10V0H11V3H12V7H11V8H10V9H11V10H9V9H8V8H4V9H3V10H1V9H2V8H1V7H0V3H1Z"/>
+  <path fill="#1f1237" d="M2 4H4V6H2ZM8 4H10V6H8ZM4 6H8V7H4Z"/>
+</svg>
