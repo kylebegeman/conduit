@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestStopAndRestart(t *testing.T) {
@@ -60,6 +62,37 @@ func TestStopAndRestart(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStopWaitsForLaunchAgentRemoval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// launchd may still own the label after the process's exit timeout.
+		release := time.Now().Add(launchAgentExitTimeout + 100*time.Millisecond)
+		var removed bool
+		run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[0] == "print" && !time.Now().Before(release) {
+				removed = true
+				return []byte("Could not find service " + DarwinLabel), errors.New("unloaded")
+			}
+			return nil, nil
+		}
+		if err := stop(t.Context(), "darwin", run); err != nil || !removed {
+			t.Fatalf("stop returned before confirmed removal: %v", err)
+		}
+	})
+}
+
+func TestStopReportsUnconfirmedLaunchAgentRemoval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stillLoaded := func(context.Context, string, ...string) ([]byte, error) {
+			return nil, nil
+		}
+		start := time.Now()
+		err := stop(t.Context(), "darwin", stillLoaded)
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "service status") || time.Since(start) != 45*time.Second {
+			t.Fatalf("unconfirmed removal after %s: %v", time.Since(start), err)
+		}
+	})
 }
 
 func TestUninstallRequiresConfirmedLaunchAgentRemoval(t *testing.T) {
@@ -128,8 +161,16 @@ func TestLaunchAgentInstallChecksLabelBeforeBootstrap(t *testing.T) {
 	}
 	for _, want := range [][]string{{"print", "bootstrap"}, {"print", "bootout", "print", "bootstrap"}} {
 		calls = nil
-		if _, err := installLaunchAgent(t.Context(), "/test/conduit", "/test/config", home, run); err != nil {
+		path, err := installLaunchAgent(t.Context(), "/test/conduit", "/test/config", home, run)
+		if err != nil {
 			t.Fatal(err)
+		}
+		plist, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.Join(strings.Fields(string(plist)), " "), "<key>ExitTimeOut</key> <integer>40</integer>") {
+			t.Fatal("expected a 40 second exit timeout in the LaunchAgent")
 		}
 		if !slices.Equal(calls, want) {
 			t.Fatalf("got %q, want %q", calls, want)

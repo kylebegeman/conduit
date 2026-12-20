@@ -19,7 +19,9 @@ The single-upstream mode still accepts the old flags. Use a direct upstream URL 
 
 ## Stop and upgrade
 
-Set the paths below to your actual files. For a login service, check the definition shown by `service status` and confirm its executable path matches the target. Stop sending requests and wait for `gateway.activeRequests` in `status --json` to reach zero.
+Set the paths below to your actual files. For a login service, check the definition shown by `service status` and confirm its executable path matches the target. Run the upgrade from a terminal that stays usable while Conduit is offline. Pause clients and wait for `gateway.activeRequests` in `status --json` to reach zero.
+
+On macOS, use the updated recovery CLI for `service stop`. It waits up to 45 seconds after macOS accepts the stop request. Give any wrapper script a longer timeout. Older CLIs can report a timeout after five seconds even as macOS finishes unloading the service.
 
 ```sh
 tool="$HOME/recovery/conduit"
@@ -32,6 +34,8 @@ candidate="$HOME/releases/new/conduit"
 
 Expect `installed=true running=false`. Stop unloads the LaunchAgent on macOS or stops the systemd user unit on Linux. The definition remains enabled for login. For a foreground process, use Ctrl+C and wait for it to exit instead of using the service commands. A running process can continue using the old executable after a file swap.
 
+If the stop command fails, pause the upgrade and recheck `service status`. The gateway can still go offline. If the service has unloaded and you have verified the original executable is unchanged, run `"$tool" service restart` and [verify its health](#restart-and-verify) to resume the old version.
+
 With `NEW_SHA256` set to the trusted binary digest, run
 
 ```sh
@@ -43,6 +47,8 @@ You can also pass `--current-sha256 "$OLD_SHA256"` to require a specific install
 Conduit verifies the input and staged bytes, checks Go package and platform metadata, then runs the staged executable with `--version`. The check uses a temporary home, empty state and a ten-second timeout. This executes code with your privileges. The temporary environment is **not a sandbox**. The command checks for changes before swapping files and verifies both files afterward. The old executable becomes a uniquely named `conduit.backup-*` sibling. Keep other installers and writers out of the directory during this operation.
 
 ## Restart and verify
+
+New macOS LaunchAgents give Conduit up to 40 seconds to exit. Restarting preserves the existing definition. To adopt the new timeout during an upgrade, run `"$target" service install --config /absolute/path/to/config.yaml` in place of `"$tool" service restart` below. Use the installed binary and your existing configuration path.
 
 For a login service, run the following commands. For a foreground installation, start the target with its original arguments, environment, and configuration in place of the two service commands. Skip the final `status` command if you run only the gateway without a control listener.
 

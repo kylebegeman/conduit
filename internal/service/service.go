@@ -19,6 +19,9 @@ import (
 const (
 	DarwinLabel = "dev.conduit.gateway"
 	LinuxUnit   = "conduit.service"
+
+	// Allow the standard 30s stream drain, 5s HTTP shutdown and final flushes.
+	launchAgentExitTimeout = 40 * time.Second
 )
 
 // Install writes and enables a start-on-login user service (macOS LaunchAgent
@@ -157,18 +160,10 @@ func stop(ctx context.Context, platform string, run commandRunner) error {
 		if out, err := run(ctx, "launchctl", "bootout", target); err != nil {
 			return fmt.Errorf("launchctl bootout failed: %w (%s)", err, strings.TrimSpace(string(out)))
 		}
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		for {
-			if loaded, err := launchAgentLoaded(ctx, run); err != nil || !loaded {
-				return err
-			}
-			select {
-			case <-ctx.Done():
-				return fmt.Errorf("waiting for launchctl to unload %s: %w", target, ctx.Err())
-			case <-time.After(100 * time.Millisecond):
-			}
+		if err := waitForLaunchAgentRemoval(ctx, run); err != nil {
+			return fmt.Errorf("launchctl accepted bootout for %s but removal is unconfirmed: %w. The service may still stop. Check 'conduit service status' before proceeding", target, err)
 		}
+		return nil
 	case "linux":
 		if out, err := run(ctx, "systemctl", "--user", "stop", LinuxUnit); err != nil {
 			return fmt.Errorf("systemctl stop failed: %w (%s)", err, strings.TrimSpace(string(out)))
@@ -176,6 +171,23 @@ func stop(ctx context.Context, platform string, run commandRunner) error {
 		return nil
 	default:
 		return fmt.Errorf("service stop is not supported on %s", platform)
+	}
+}
+
+func waitForLaunchAgentRemoval(ctx context.Context, run commandRunner) error {
+	// launchd can keep the label briefly after the exit deadline. A timeout
+	// here aborts the caller's upgrade even though bootout is still pending.
+	ctx, cancel := context.WithTimeout(ctx, launchAgentExitTimeout+5*time.Second)
+	defer cancel()
+	for {
+		if loaded, err := launchAgentLoaded(ctx, run); err != nil || !loaded {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }
 
@@ -332,13 +344,15 @@ func installLaunchAgent(ctx context.Context, binPath, configPath, stateDir strin
   <true/>
   <key>KeepAlive</key>
   <true/>
+  <key>ExitTimeOut</key>
+  <integer>%d</integer>
   <key>StandardOutPath</key>
   <string>%s</string>
   <key>StandardErrorPath</key>
   <string>%s</string>
 </dict>
 </plist>
-`, xmlEscape(DarwinLabel), xmlEscape(binPath), xmlEscape(configPath), xmlEscape(stateDir), xmlEscape(logFile), xmlEscape(logFile))
+`, xmlEscape(DarwinLabel), xmlEscape(binPath), xmlEscape(configPath), xmlEscape(stateDir), int(launchAgentExitTimeout/time.Second), xmlEscape(logFile), xmlEscape(logFile))
 
 	loaded, err := launchAgentLoaded(ctx, run)
 	if err != nil {
