@@ -146,6 +146,7 @@ func TestEmbeddedGateway(t *testing.T) {
 			"previews":   {Key: "preview-key", AllowWebSockets: true, CompressToolImages: true, MaxBodyBytes: 128 << 20, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"interrupt":  {Key: "interrupt-key", AllowWebSockets: true, RequestsPerDay: 6, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"continuity": {Key: "recovery-key", AllowWebSockets: true, RequestsPerDay: 12, ProviderPins: map[string]string{"gpt-*": "codex/"}},
+			"rotation":   {Key: "rotation-key", AllowWebSockets: true, RequestsPerDay: 5, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"caller":     {Key: callerKey, AllowThreadHeader: true, AllowWebSockets: true, MaxBodyBytes: 32 << 20, RequestsPerDay: 12, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"remote":     {Key: "remote-key", AllowWebSockets: true, Interactive: true, AllowDeviceHeader: true, AllowThreadHeader: true, TokensPerDay: 100_000, ProviderPins: map[string]string{"*": "openai-compatible-sample/"}},
 			"ci":         {Key: "ci-key", Routes: []string{"messages"}, AllowedModels: &[]string{"ci-model"}, MaxOutputTokens: 24, CanonicalizeJSON: true},
@@ -169,7 +170,9 @@ func TestEmbeddedGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	traffic := telemetry.NewStore(dir)
-	cooldowns := proxy.NewCooldownTracker(nil)
+	var elapsed atomic.Int64
+	now := time.Now()
+	cooldowns := proxy.NewCooldownTracker(func() time.Time { return now.Add(time.Duration(elapsed.Load())) })
 	logFile, err := os.CreateTemp(dir, "gateway-*.log")
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +224,7 @@ func TestEmbeddedGateway(t *testing.T) {
 			t.Fatalf("missing redacted continuation diagnostics: %v", err)
 		}
 		_, _, ledger := pm.Snapshot()
-		if client := ledger.Clients["continuity"]; client.Requests != 10 || client.Active != 0 {
+		if client := ledger.Clients["continuity"]; client.Requests != 12 || client.Active != 0 {
 			t.Fatalf("unexpected recovery accounting %+v", client)
 		}
 	})
@@ -230,6 +233,14 @@ func TestEmbeddedGateway(t *testing.T) {
 		_, _, ledger := pm.Snapshot()
 		if client := ledger.Clients["interrupt"]; client.Requests != 6 || client.Active != 0 {
 			t.Fatalf("unexpected interrupt accounting %+v", client)
+		}
+	})
+	t.Run("rotation", func(t *testing.T) {
+		defer elapsed.Store(0)
+		checkSocketRotation(t, front.URL, seen, traffic, func(d time.Duration) { elapsed.Store(int64(d)) })
+		_, _, ledger := pm.Snapshot()
+		if client := ledger.Clients["rotation"]; client.Requests != 5 || client.Active != 0 {
+			t.Fatalf("rotation charged an unsent turn: %+v", client)
 		}
 	})
 	t.Run("routes", func(t *testing.T) { routes.check(t, front.URL, traffic, pm, cooldowns) })

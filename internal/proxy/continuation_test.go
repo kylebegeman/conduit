@@ -62,6 +62,32 @@ func TestGenericRefusalDiagnostics(t *testing.T) {
 	}
 }
 
+func TestResponsesSocketExpiryIsNotAResubmissionOrModelCooldown(t *testing.T) {
+	for _, frame := range []string{
+		`{"type":"error","status":400,"error":{"code":"websocket_connection_limit_reached","message":"private"}}`,
+		`{"type":"error","status":429,"headers":{"Retry-After":"90"},"error":{"code":"websocket_connection_limit_reached"}}`,
+		`{"type":"error","status":429,"error":{"type":"websocket_connection_limit_reached"}}`,
+		`{"type":"response.failed","response":{"status":"failed","error":{"code":"websocket_connection_limit_reached"}}}`,
+	} {
+		result, safe := sanitizeEvent([]byte(frame), "responses", "")
+		if result.status != 400 || result.code != "upstream_websocket_expired" || result.retry != 0 ||
+			!bytes.Contains(safe, []byte("Check for completed work")) || bytes.Contains(safe, []byte("private")) ||
+			bytes.Contains(safe, []byte("websocket_connection_limit_reached")) || bytes.Contains(safe, []byte("Retry-After")) ||
+			confirmedMissingPrevious([]byte(frame)) {
+			t.Fatalf("unsafe connection expiry: %+v %s", result, safe)
+		}
+	}
+	for _, frame := range []string{
+		`{"type":"error","status":429,"error":{"message":"websocket_connection_limit_reached"}}`,
+		`{"type":"error","status":429,"error":{"code":"rate_limit_exceeded","type":"websocket_connection_limit_reached"}}`,
+		`{"type":"error","status":429,"error":{"code":"rate_limit_exceeded","code":"websocket_connection_limit_reached"}}`,
+	} {
+		if result, _ := sanitizeEvent([]byte(frame), "responses", ""); result.status != 429 || result.code != "rate_limit_exceeded" {
+			t.Fatalf("lost genuine or ambiguous limit: %+v", result)
+		}
+	}
+}
+
 func TestResponsesClassificationsAreBounded(t *testing.T) {
 	for _, code := range []string{"invalid_encrypted_content", "invalid_tool_output", "invalid_value", "context_length_exceeded"} {
 		raw := `{"error":{"type":"invalid_request_error","message":"private","param":"private","code":"` + code + `"}}`

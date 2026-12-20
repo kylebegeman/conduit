@@ -95,6 +95,8 @@ func (e engineEvent) failed() bool {
 	return bare || e.eventOutcome.failed() || e.Response.failed() || e.Body.failed()
 }
 
+const socketLimit = "websocket_connection_limit_reached"
+
 // Prefer explicit statuses. Use only known codes to infer a missing status.
 func eventErrorStatus(e engineEvent, detail eventOutcome) int {
 	for _, outcome := range []eventOutcome{e.eventOutcome, detail, *e.Response, e.Body} {
@@ -127,7 +129,7 @@ func eventErrorStatus(e engineEvent, detail eventOutcome) int {
 			return http.StatusConflict
 		case "timeout_error", "request_timeout", "DEADLINE_EXCEEDED":
 			return http.StatusRequestTimeout
-		case "invalid_request_error", "INVALID_ARGUMENT", "invalid_value", "invalid_tool_output", "invalid_encrypted_content", "context_length_exceeded":
+		case "invalid_request_error", "INVALID_ARGUMENT", "invalid_value", "invalid_tool_output", "invalid_encrypted_content", "context_length_exceeded", socketLimit:
 			return http.StatusBadRequest
 		}
 	}
@@ -254,7 +256,13 @@ func sanitizeEvent(data []byte, route, name string) (eventResult, []byte) {
 		if candidate == "" {
 			candidate = eventValue(e.Code)
 		}
-		if specificFailure(status, candidate) != "" {
+		// Expiry is connection-local, even if the provider reports 429.
+		// Don't cool the model or send a retry signal for a turn that may
+		// have streamed output before the connection expired.
+		expired := candidate == socketLimit || candidate == "" && detail.Type == socketLimit
+		if route == "responses" && expired && (status == 400 || status == 429) && jsonscan.ValidDocument(trimmed) {
+			status, code = 400, "upstream_websocket_expired"
+		} else if specificFailure(status, candidate) != "" {
 			code = candidate
 		}
 		if route == "responses" && status == 400 && code == "invalid_request_error" {

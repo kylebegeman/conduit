@@ -21,12 +21,17 @@ import (
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
 
+// Responses sockets have a one-hour lifetime. Leave room for a long generation
+// and rotate only between turns, never on a timer during a stream.
+const nativeSocketMaxAge = 55 * time.Minute
+
 type conversation struct {
 	gateway        *Server
 	request        *http.Request
 	client         *policy.Client
 	up             *router.Upstream
 	local, native  *websocket.Conn
+	nativeSince    time.Time
 	session        engine.Session
 	history        replay.History
 	model, account string
@@ -120,6 +125,7 @@ func (c *conversation) closeNative() {
 	if c.native != nil {
 		c.native.CloseNow()
 		c.native = nil
+		c.nativeSince = time.Time{}
 	}
 }
 
@@ -349,6 +355,14 @@ pending:
 	rec.Model, rec.Upstream, rec.Status, rec.Reason = model, c.up.Name, "failed", "upstream"
 	originalSize := len(body)
 	body = compressToolImages(ctx, c.client, body)
+	now := s.cooldowns.nowFn()
+	if !c.nativeSince.IsZero() && now.Sub(c.nativeSince) >= nativeSocketMaxAge {
+		// A previous_response_id belongs to the old socket. Let Prepare
+		// request full input before reserving or dispatching a delta.
+		c.closeNative()
+		c.history.Reset()
+		s.log.Info("responses_socket_rotated", "continuation", rec.Continuation)
+	}
 	prepare := c.history.Prepare
 	if recovering {
 		if c.recoveryModel != model {
@@ -394,6 +408,15 @@ pending:
 			rec.Status, rec.Reason = "aborted", "aborted"
 		}
 		account, tier := turn.Finish(&rec)
+		// The SDK can translate our local WebSocket to HTTP. Only age a
+		// session once it has actually used a provider WebSocket.
+		if n := len(rec.RouteAttempts); c.native != nil && n > 0 {
+			if rec.RouteAttempts[n-1].Transport != "websocket" {
+				c.nativeSince = time.Time{}
+			} else if c.nativeSince.IsZero() {
+				c.nativeSince = now
+			}
+		}
 		if recovering {
 			c.recoveryModel = ""
 			rec.Recovery = "failed"

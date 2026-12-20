@@ -23,6 +23,7 @@ import (
 // Keep only the facts needed to distinguish native continuation from replay.
 type turn struct {
 	websocket  bool
+	reused     bool
 	alternate  bool
 	priority   bool
 	history    bool
@@ -36,9 +37,10 @@ func codexFixture(t *testing.T, model string) ([]sdk.CodexKey, <-chan turn) {
 	t.Helper()
 	seen := make(chan turn, 4)
 	key := "synthetic-" + model
-	capture := func(body []byte, ws, alternate bool) {
+	capture := func(body []byte, ws, alternate, reused bool) {
 		got := turn{
 			websocket:  ws,
+			reused:     reused,
 			alternate:  alternate,
 			priority:   bytes.Contains(body, []byte(`"service_tier":"priority"`)),
 			history:    len(body) >= 16<<20 && bytes.Contains(body, []byte("history-end")),
@@ -70,12 +72,14 @@ func codexFixture(t *testing.T, model string) ([]sdk.CodexKey, <-chan turn) {
 			}
 			defer conn.CloseNow()
 			conn.SetReadLimit(32 << 20)
+			reused := false
 			for {
 				_, data, err := conn.Read(r.Context())
 				if err != nil {
 					return
 				}
-				capture(data, true, alternate)
+				capture(data, true, alternate, reused)
+				reused = true
 				if bytes.Contains(data, []byte("interrupt-fixture")) {
 					_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"response.created","response":{"id":"resp_busy","output":[]}}`))
 					_, control, err := conn.Read(r.Context())
@@ -109,6 +113,10 @@ func codexFixture(t *testing.T, model string) ([]sdk.CodexKey, <-chan turn) {
 						code = "invalid_tool_output"
 					case bytes.Contains(data, []byte("after-start")):
 						_ = conn.Write(r.Context(), websocket.MessageText, []byte(created))
+					case bytes.Contains(data, []byte("expired")):
+						code = "websocket_connection_limit_reached"
+						_ = conn.Write(r.Context(), websocket.MessageText, []byte(created))
+						_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"response.output_text.delta","delta":"partial"}`))
 					}
 					event := fmt.Sprintf(`{"type":"response.error","sequence_number":52,"status":400,"error":{"type":"invalid_request_error","code":%q,"message":"secret-provider-marker"}}`, code)
 					if code == "private-response" {
@@ -129,7 +137,7 @@ func codexFixture(t *testing.T, model string) ([]sdk.CodexKey, <-chan turn) {
 			t.Error(err)
 			return
 		}
-		capture(data, false, alternate)
+		capture(data, false, alternate, false)
 		if !alternate && !bytes.Contains(data, []byte("preview-fixture")) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			fmt.Fprint(w, `{"error":{"message":"secret-provider-marker"}}`)
@@ -235,7 +243,7 @@ func checkHistory(t *testing.T, base, model string, seen <-chan turn, traffic *t
 	sendTurn(t, ws, []byte(`{"type":"response.create","model":"gpt-5.4","service_tier":"ultrafast","input":[{"role":"user","content":"hi"}]}`))
 	check(turn{websocket: true, priority: true})
 	sendTurn(t, ws, []byte(`{"type":"response.create","model":"gpt-5.4","previous_response_id":"resp_test","input":[{"role":"user","content":"follow-up"}]}`))
-	check(turn{websocket: true, previousID: true, followup: true})
+	check(turn{websocket: true, reused: true, previousID: true, followup: true})
 	if d := traffic.LookupServiceTier("raw-session", 0); d == nil || d.Requested != "ultrafast" || d.Effective != "priority" {
 		t.Fatalf("native tier decision %+v", d)
 	}
@@ -296,6 +304,7 @@ func checkContinuation(t *testing.T, base string, seen <-chan turn, traffic *tel
 		{"generic", "invalid_request_error", "invalid_request_error"},
 		{"invalid-tool", "invalid_tool_output", "invalid_tool_output"},
 		{"after-start", "invalid_request_error", "previous_response_not_found"},
+		{"expired", "upstream_websocket_expired", "upstream_websocket_expired"},
 		{"reconnect", "previous_response_not_found", "previous_response_not_found"},
 	} {
 		pinned = nil
@@ -309,10 +318,16 @@ func checkContinuation(t *testing.T, base string, seen <-chan turn, traffic *tel
 		if err := ws.Write(ctx, websocket.MessageText, fmt.Appendf(nil, delta, tc.name)); err != nil {
 			t.Fatal(err)
 		}
-		if tc.name == "after-start" {
+		if tc.name == "after-start" || tc.name == "expired" {
 			_, first, err := ws.Read(ctx)
 			if err != nil || !bytes.Contains(first, []byte("response.created")) {
 				t.Fatalf("missing start: %v", err)
+			}
+		}
+		if tc.name == "expired" {
+			_, partial, err := ws.Read(ctx)
+			if err != nil || !bytes.Contains(partial, []byte("partial")) {
+				t.Fatalf("missing partial output: %s %v", partial, err)
 			}
 		}
 		_, data, err := ws.Read(ctx)
@@ -334,7 +349,7 @@ func checkContinuation(t *testing.T, base string, seen <-chan turn, traffic *tel
 				t.Fatalf("reconnect dispatched: %+v", rec)
 			}
 		} else {
-			expect(turn{websocket: true, previousID: true, followup: true})
+			expect(turn{websocket: true, reused: true, previousID: true, followup: true})
 			if event.Sequence != 52 || event.Status != 400 || rec.HTTPStatus != 400 || rec.Attempts != 1 || len(rec.RouteAttempts) != 1 || rec.RouteAttempts[0].HTTPStatus != 400 || rec.RouteAttempts[0].ErrorCode != tc.diagnostic {
 				t.Fatalf("%s: lost error metadata %+v", tc.name, rec)
 			}
@@ -372,6 +387,53 @@ func checkContinuation(t *testing.T, base string, seen <-chan turn, traffic *tel
 		}
 		ws.CloseNow()
 	}
+}
+
+func checkSocketRotation(t *testing.T, base string, seen <-chan turn, traffic *telemetry.Store, advanceTo func(time.Duration)) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	before := len(traffic.Records())
+	ws := dialSocket(t, base, "rotation-key", "")
+	full := []byte(`{"type":"response.create","model":"gpt-5.4","input":[{"role":"user","content":"initial"}]}`)
+	delta := []byte(`{"type":"response.create","model":"gpt-5.4","previous_response_id":"resp_test","input":[{"role":"user","content":"follow-up"}]}`)
+	replacement := []byte(`{"type":"response.create","model":"gpt-5.4","input":[{"role":"user","content":"initial"},{"role":"assistant","content":"first-answer"},{"role":"user","content":"follow-up"}]}`)
+	sendTurn(t, ws, full)
+	first := <-seen
+	advanceTo(54 * time.Minute)
+	sendTurn(t, ws, delta)
+	if got := <-seen; !got.reused || !got.previousID {
+		t.Fatalf("rotated a young socket: %+v", got)
+	}
+	advanceTo(55 * time.Minute)
+	if err := ws.Write(ctx, websocket.MessageText, delta); err != nil {
+		t.Fatal(err)
+	}
+	_, b, err := ws.Read(ctx)
+	if err != nil || !bytes.Contains(b, []byte(`"code":"previous_response_not_found"`)) {
+		t.Fatalf("missing full-input request: %s, %v", b, err)
+	}
+	if rec := awaitRecords(t, traffic, before+3)[0]; rec.Attempts != 0 || rec.Recovery != "requested" || len(seen) != 0 {
+		t.Fatalf("stale delta reached provider: %+v", rec)
+	}
+	sendTurn(t, ws, replacement)
+	if got := <-seen; got.reused || got.previousID || !got.answer || !got.followup || got.alternate != first.alternate {
+		t.Fatalf("replacement on wrong socket or account: %+v", got)
+	}
+	if rec := awaitRecords(t, traffic, before+4)[0]; rec.Attempts != 1 || rec.Recovery != "succeeded" {
+		t.Fatalf("replacement failed: %+v", rec)
+	}
+	advanceTo(60 * time.Minute)
+	sendTurn(t, ws, delta)
+	if got := <-seen; !got.reused || !got.previousID {
+		t.Fatalf("replacement inherited old socket age: %+v", got)
+	}
+	advanceTo(110 * time.Minute)
+	sendTurn(t, ws, full)
+	if got := <-seen; got.reused || got.previousID {
+		t.Fatalf("fresh create did not rotate directly: %+v", got)
+	}
+	awaitRecords(t, traffic, before+6)
 }
 
 func checkPreviews(t *testing.T, base string, seen <-chan turn) {

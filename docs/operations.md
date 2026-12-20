@@ -287,6 +287,7 @@ Start with `conduit traffic --limit 500` to see the entire retained window. The 
 | Refused, HTTP 429, reason `cooldown` | The gateway is waiting for a prior limit or overload to clear. This turn made zero inference attempts. Other 429 refusals can indicate client budgets or credit policy. |
 | Failed, HTTP 502 or a timeout | The provider may have accepted the work. Check the conversation and any tool results before resubmitting, even when a retry time is present. |
 | Aborted, `interrupted` | The client requested a stop. Check for partial work before starting another turn. |
+| Failed, `upstream_websocket_expired` | The provider reported that the connection reached its time limit. Check for partial output and completed tool calls before continuing on a fresh connection. |
 | Failed, `upstream_websocket_lost` | The connection ended with an uncertain outcome. Check for completed work before retrying. |
 
 An explicit provider refusal can allow the embedded engine to try another eligible account under the same policy. Conduit stops automatic HTTP generation retries if the outcome is uncertain, including a lost response, a 502 or an accepted stream that fails before the first chunk. External engines and clients control their own retries.
@@ -300,6 +301,8 @@ Quota checks use a separate per-account pause. For HTTP 429, 502 and 503, Condui
 Open the request in **Traffic** or run `conduit traffic --status failed`. Look for an error code alongside the HTTP status. A response can start with HTTP 200 and finish incomplete. `max_output_tokens` means the answer hit its output limit. Reduce the batch or adjust the output budget before trying again. `client_disconnected` means the caller went away. Check its deadline. A missing status means the gateway observed no HTTP response for that turn.
 
 For an embedded Responses WebSocket, `previous_response_not_found` asks the client to send a fresh `response.create` with the complete input and no previous ID. Conduit issues this signal only for unavailable history or an explicit refusal before streaming starts. The client owns the retry. The replacement goes through the normal policy and budget checks. A replacement on the same connection keeps the account and reports whether recovery succeeded. A new connection appears as an independent request.
+
+To avoid the [60-minute connection limit](https://developers.openai.com/api/docs/guides/error-codes#websocket-mode-errors), Conduit retires an embedded Codex WebSocket before the next turn once it reaches 55 minutes. The service log records `responses_socket_rotated`. A complete request goes straight to a new connection. An incremental request gets `previous_response_not_found` with zero provider attempts and no budget charge. Conduit lets an active turn finish, so a long generation can still cross the provider limit. An explicit connection expiry does not put the model into cooldown.
 
 If a response finishes before the provider acknowledges an interrupt, Conduit keeps the result and closes that upstream socket. This prevents a delayed interrupt error from failing the next turn. The service log records `responses_interrupt_unacknowledged`. A client sending an incremental follow-up must supply the full input when asked. An interrupt for the most recently finished response has no effect on a new turn.
 

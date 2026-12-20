@@ -46,6 +46,8 @@ func specificFailure(status int, code string) string {
 			break
 		}
 		switch code {
+		case "upstream_websocket_expired":
+			return "The provider connection reached its time limit. Check for completed work before continuing on a new connection."
 		case "invalid_encrypted_content":
 			return "The model could not verify encrypted conversation data. Start a new conversation."
 		case "invalid_tool_output":
