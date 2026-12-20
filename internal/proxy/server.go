@@ -30,7 +30,7 @@ import (
 )
 
 // Version is stamped at build time via -ldflags when cutting a release.
-var Version = "0.3.3-beta"
+var Version = "0.3.4-beta"
 
 var geminiPathRe = regexp.MustCompile(`^/v1beta/models/(gemini-[a-zA-Z0-9._-]{1,120}):(generateContent|streamGenerateContent|countTokens)$`)
 
