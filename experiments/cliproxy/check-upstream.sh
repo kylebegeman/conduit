@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run in the unmodified dependency so upstream tests can import internal packages.
+# Run in the pinned dependency so upstream tests can import internal packages.
 set -eu
 cd "$(dirname "$0")"
 module=github.com/router-for-me/CLIProxyAPI/v8
@@ -25,6 +25,9 @@ go test -mod=readonly -p 5 -count=1 -timeout=150s -v \
   ./sdk/api/handlers \
   -run "^Test($(join_patterns \
     'ClaudeCooldown' \
+    'Claude56' \
+    'ClaudeExecutor_(CloakedOpus56|PreservedThinking)' \
+    'Claude(Discovery|UnknownModel|OnDemandRead|StalledRead|ModelThinkingSupport)' \
     'ClaudeLastCredential429' \
     'WriteClaudeErrorResponse_IncludesRetryAfter' \
     '.*Interrupt' \

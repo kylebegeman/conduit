@@ -1,7 +1,8 @@
 # Embedding CLIProxyAPI in Conduit
 
-Conduit embeds the unmodified [CLIProxyAPI v8.1.23 SDK](https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.23)
-(`60c4f9a7395c20c140d244740a766158137efbae`). The [gateway integration](../../internal/engine)
+Conduit embeds [CLIProxyAPI v8.1.35](https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.35)
+(`fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d`) with a [temporary Claude fork](#temporary-claude-fork).
+The [gateway integration](../../internal/engine)
 is part of the root Go module. New subscription presets use this path.
 This [separate test module](go.mod) preserves the original comparison with a
 patched v8.0.10 installation and reproduces upstream behavior before Conduit
@@ -77,6 +78,63 @@ protocol on the listener. Keep this service on a trusted computer.
 Conduit starts one engine per process, disables external SDK configuration
 reload and applies current account policy directly at selection and dispatch.
 
+## Temporary Claude fork
+
+Both Go modules require v8.1.35 and replace it with
+[`kylebegeman/CLIProxyAPI` on `conduit-claude-5-6`](https://github.com/kylebegeman/CLIProxyAPI/tree/conduit-claude-5-6)
+at [`5d28c0f8920784d4a1d2e505049ffbdc34410121`](https://github.com/kylebegeman/CLIProxyAPI/commit/5d28c0f8920784d4a1d2e505049ffbdc34410121),
+Go pseudo-version `v8.1.36-0.20261221221952-5d28c0f89207`. The branch carries three changes.
+
+- [CLIProxyAPI#9248](https://github.com/router-for-me/CLIProxyAPI/pull/9248)
+  adds Opus and Sonnet 5.6 adaptive thinking, binding and beta headers,
+  progress display, per-turn effort, forced tool-choice handling and the
+  opt-in Opus refusal fallback.
+- [CLIProxyAPI#9252](https://github.com/router-for-me/CLIProxyAPI/pull/9252)
+  reads Anthropic's `/v1/models` for each eligible OAuth login at startup,
+  every three hours and on unknown Claude models. Requests can wait up to
+  ten seconds. Reads are shared and normally spaced at least five minutes
+  apart per login. Custom catalogs and non-Anthropic origins opt out.
+  The official catalog takes precedence. Discovery supplies routes and
+  reported capabilities, while new model-specific behavior may need SDK work.
+- [models#120](https://github.com/router-for-me/models/pull/120) adds the
+  `claude-opus-5-6` and `claude-sonnet-5-6` fallback entries. The combined
+  test checks raw binding eligibility separately from the outgoing request.
+  With the catalog present, the SDK normalizes enabled and disabled thinking
+  to adaptive before binding.
+
+**Switch both modules to an unmodified upstream tag once
+CLIProxyAPI#9248 and CLIProxyAPI#9252 are in a tagged release and models#120
+has merged.** Remove both replacements, tidy both modules and run the checks
+below, including the [Claude gateway regression](../../internal/engine/claude_test.go).
+For rollback, restore both module pins and the matching adapter from the prior
+v8.1.23 build together.
+
+## Upgrade audit from v8.1.23 to v8.1.35
+
+- **Startup and shutdown.** The service still starts its private loopback
+  listener and background workers. It now drains usage for up to five seconds
+  during shutdown. Conduit retains the no-op watcher, disables SDK request
+  capture and cancels the service context on close.
+- **Access.** New file upload and plugin management paths are outside
+  [Conduit's allowlist](../../internal/engine/transport.go). The multiplexed
+  RESP protocol still requires the random management key. The audit
+  found no new endpoint or management environment override. The additional
+  `USE_AICODE` check is already covered by `CheckEnvironment`.
+- **Discovery and policy.** Catalog, version and credential refreshes continue.
+  Claude discovery uses the wrapped executor's inherited `HttpRequest`.
+  Conduit checks current SDK membership for the specific Claude login even
+  between pool passes. Fresh usage, paid extra usage, scoped limits, pauses,
+  client policy and registration checks still apply. The SDK's Messages
+  formatter drops routing error codes, so Conduit resolves ordinary Claude
+  IDs through the SDK before formatting a missing-model refusal.
+- **Dispatch and retries.** No new optional provider executor methods need
+  forwarding. Session binding advisors are scheduler extensions. The entire
+  SDK payload rule set remains forbidden. Selection, executor entry and
+  repeated HTTP sends still recheck policy, including after a 401 refresh.
+  A saved Codex `http_to_websockets` option could bypass HTTP send checks.
+  Conduit disables it on the execution copy for HTTP turns and leaves native
+  WebSocket turns and stored credentials unchanged.
+
 ## Upstream strategy
 
 Pin the official SDK. Evaluate upgrades in this module with the same fixtures
@@ -108,8 +166,9 @@ Verify startup, shutdown and rollback before changing a working installation.
 From the repository root with Go 1.26.12 and a working race detector, run
 
 ```sh
-npm --prefix web ci
+npm --prefix web ci --ignore-scripts
 npm --prefix web run build
+go mod verify
 go vet ./...
 go test -race -count=1 ./...
 CGO_ENABLED=0 go build -trimpath -o bin/conduit ./cmd/conduit
@@ -130,15 +189,15 @@ local rejecting server. Run one SDK service per test process because the SDK
 shares global state.
 
 [The upstream check](check-upstream.sh) runs selected tests in the downloaded
-module and preserves failures. On v8.1.23 **72 of 73 top-level tests passed**.
-[One catalog assertion][catalog-test] expects text and image for `gpt-5.5`,
-while the embedded entry also advertises audio. The script exits nonzero for
-that discrepancy. It concerns a different model from Astra. These checks cover
-a focused subset of upstream tests. They do not establish full provider parity.
+module and preserves failures. On the pinned v8.1.35 fork, **106 of 106
+top-level tests passed**, including the Claude 5.6 and discovery regressions.
+The [catalog assertion][catalog-test] that failed on v8.1.23 now passes.
+These checks cover a focused subset of upstream tests. They do not establish
+full provider parity.
 
-[normalize]: https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.23/sdk/api/handlers/openai/openai_responses_websocket.go#L970-L1064
-[payload]: https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.23/internal/runtime/executor/openai_compat_executor.go#L188
-[retry]: https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.23/sdk/cliproxy/auth/conductor_execution.go#L2091-L2153
-[decorator]: https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.23/sdk/httptransport/decorator.go
-[lifecycle]: https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.23/sdk/cliproxy/service_lifecycle.go#L172-L202
-[catalog-test]: https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.23/internal/registry/codex_client_models_test.go#L31-L55
+[normalize]: https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.35/sdk/api/handlers/openai/openai_responses_websocket_requests.go#L21-L84
+[payload]: https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.35/internal/runtime/executor/openai_compat_executor.go#L189
+[retry]: https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.35/sdk/cliproxy/auth/conductor_execution.go#L2155-L2205
+[decorator]: https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.35/sdk/httptransport/decorator.go
+[lifecycle]: https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.35/sdk/cliproxy/service_lifecycle.go#L172-L242
+[catalog-test]: https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.35/internal/registry/codex_client_models_test.go#L111-L138

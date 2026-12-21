@@ -354,3 +354,67 @@ func TestIndexLineBreakAndFailureTypeBytesParity(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedModelNotFound(t *testing.T) {
+	const message = "The requested model is unavailable. Check the model name or choose another model."
+	for _, status := range []int{400, 404} {
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			io.WriteString(w, `{"error":{"type":"invalid_request_error","code":"model_not_found","message":"private-message","param":"private-field"}}`)
+		}))
+		t.Cleanup(up.Close)
+		gw := embeddedTestGateway(t, up)
+		for _, path := range []string{"/v1/messages", "/v1/messages/count_tokens", "/v1/chat/completions", "/v1/responses", "/v1beta/models/gemini-test:generateContent"} {
+			t.Run(path+"/"+strconv.Itoa(status), func(t *testing.T) {
+				body := `{"model":"test","messages":[]}`
+				gemini := strings.HasPrefix(path, "/v1beta/")
+				if gemini {
+					body = `{"contents":[]}`
+				}
+				r := httptest.NewRequest("POST", path, strings.NewReader(body))
+				r.Header.Set("Authorization", "Bearer synthetic")
+				w := httptest.NewRecorder()
+				gw.ServeHTTP(w, r)
+				var got struct {
+					Type  string
+					Error struct {
+						Type, Message, Status string
+						Code                  any
+					}
+				}
+				if w.Code != status || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Error.Message != message ||
+					strings.Contains(w.Body.String(), "private-") || strings.Contains(w.Body.String(), "param") {
+					t.Fatalf("unexpected response %d %s", w.Code, w.Body)
+				}
+				if gemini {
+					if got.Error.Code != float64(status) || got.Error.Status != "NOT_FOUND" {
+						t.Errorf("unexpected Gemini error %s", w.Body)
+					}
+				} else if got.Error.Type != "not_found_error" || got.Error.Code != "model_not_found" || (got.Type == "error") != strings.HasPrefix(path, "/v1/messages") {
+					t.Errorf("unexpected error %s", w.Body)
+				}
+				if rec := gw.telemetry.Records()[0]; rec.ErrorCode != "model_not_found" || rec.HTTPStatus != status {
+					t.Fatalf("wrong telemetry: %+v", rec)
+				}
+			})
+		}
+	}
+}
+
+func TestHTTPFailureCodeRequiresUnambiguousCode(t *testing.T) {
+	for _, raw := range []string{
+		`{"error":{"message":"model_not_found","param":"model_not_found","type":"model_not_found"}}`,
+		`{"code":"model_not_found"}`,
+		`{"error":{"code":"model_not_found","code":"other"}}`,
+		`{"error":{"code":"model_not_found"},"error":{}}`,
+		`{"error":{"code":"model_not_found"}} trailing`,
+		`{"error":{"code":"model_not_found","message":"` + strings.Repeat("x", 64<<10) + `"}}`,
+		`{"error":{"code":"previous_response_not_found"}}`,
+	} {
+		for _, route := range []string{"messages", "chat", "responses"} {
+			if code := httpFailureCode(400, route, strings.NewReader(raw)); code != "invalid_request_error" {
+				t.Errorf("%s classified %.80s as %s", route, raw, code)
+			}
+		}
+	}
+}

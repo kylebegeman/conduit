@@ -34,6 +34,7 @@ func writeHTTPFailure(w http.ResponseWriter, status int, headers http.Header, ro
 // Only these machine-readable causes have public wording. Do not classify
 // errors by searching provider messages, tool arguments or model output.
 const missingPrevious = "previous_response_not_found"
+const modelNotFound = "model_not_found"
 const poolStarting = "pool_starting"
 
 func specificFailure(status int, code string) string {
@@ -71,13 +72,17 @@ func specificFailure(status int, code string) string {
 // Read only a bounded error envelope from the private HTTP handler. Discard
 // ambiguous or oversized bodies and fall back to the actual HTTP status.
 func httpFailureCode(status int, route string, body io.Reader) string {
-	if route == "responses" && (status == 400 || status == 404 || status == 409 || status == 422) {
+	if status == 400 || status == 404 || route == "responses" && (status == 409 || status == 422) {
 		const limit = 64 << 10
 		b, err := io.ReadAll(io.LimitReader(body, limit+1))
 		if err == nil && len(b) <= limit {
 			envelope := refusalFields(b, "error", "type")
 			detail := refusalFields(envelope["error"], "code", "type", "message", "param")
-			if code := eventValue(detail["code"]); specificFailure(status, code) != "" {
+			code := eventValue(detail["code"])
+			if code == modelNotFound && (status == 400 || status == 404) {
+				return code
+			}
+			if route == "responses" && code != missingPrevious && specificFailure(status, code) != "" {
 				return code
 			}
 		}
@@ -153,7 +158,7 @@ func classifyError(status int) publicErrorClass {
 	case http.StatusForbidden:
 		return publicErrorClass{"permission_error", "permission_denied", "PERMISSION_DENIED", "Access to this model was denied. Check your permissions or choose another model."}
 	case http.StatusNotFound:
-		return publicErrorClass{"not_found_error", "model_not_found", "NOT_FOUND", "The requested model is unavailable. Check the model name or choose another model."}
+		return publicErrorClass{"not_found_error", modelNotFound, "NOT_FOUND", "The requested model is unavailable. Check the model name or choose another model."}
 	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
 		return publicErrorClass{"timeout_error", "request_timeout", "DEADLINE_EXCEEDED", "The model timed out. Check for completed work before retrying."}
 	case http.StatusConflict:
@@ -175,6 +180,9 @@ func classifyError(status int) publicErrorClass {
 
 func publicErrorFor(status, retry int, route, code string) map[string]any {
 	c := classifyError(status)
+	if status == http.StatusBadRequest && code == modelNotFound {
+		c = classifyError(http.StatusNotFound)
+	}
 	// Only the guarded WebSocket refusal path may ask for a resubmission.
 	if message := specificFailure(status, code); route == "responses" && message != "" && code != missingPrevious {
 		c.code, c.message = code, message
@@ -206,6 +214,9 @@ func publicErrorFor(status, retry int, route, code string) map[string]any {
 			c.kind = "api_error"
 		}
 		detail["type"] = c.kind
+		if code == modelNotFound {
+			detail["code"] = c.code
+		}
 	case route == "gemini":
 		detail["code"], detail["status"] = status, c.rpcStatus
 	default:

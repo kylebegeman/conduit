@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/replay"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -59,7 +61,7 @@ func (e *Engine) Close() error {
 }
 
 func Start(ctx context.Context, dir string, timeout time.Duration) (*Engine, error) {
-	return start(ctx, dir, timeout, nil)
+	return start(ctx, dir, timeout, nil, nil)
 }
 
 // Reject ambient overrides that can change provider destinations or management access.
@@ -74,7 +76,7 @@ func CheckEnvironment() error {
 
 // No external SDK YAML or arbitrary payload rules. Only the local test harness
 // injects provider fixtures here. Production credentials come from AuthDir.
-func start(ctx context.Context, dir string, timeout time.Duration, fixture func(*sdk.Config)) (*Engine, error) {
+func start(ctx context.Context, dir string, timeout time.Duration, fixture func(*sdk.Config), fixtureExecutor cliproxy.ExecutorWrapper) (*Engine, error) {
 	if err := CheckEnvironment(); err != nil {
 		return nil, err
 	}
@@ -143,6 +145,10 @@ func start(ctx context.Context, dir string, timeout time.Duration, fixture func(
 			g.Use(func(c *gin.Context) {
 				if !permitted(c.Request) {
 					c.AbortWithStatus(http.StatusForbidden)
+					return
+				}
+				if e.missingClaudeModel(c.Request) {
+					c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"code": "model_not_found"}})
 				}
 			})
 		})).
@@ -155,7 +161,12 @@ func start(ctx context.Context, dir string, timeout time.Duration, fixture func(
 			}
 			return nil
 		}).
-		WithExecutorWrapper(e.wrap).
+		WithExecutorWrapper(func(provider string, inner auth.ProviderExecutor) auth.ProviderExecutor {
+			if fixtureExecutor != nil {
+				inner = fixtureExecutor(provider, inner)
+			}
+			return e.wrap(provider, inner)
+		}).
 		WithHooks(cliproxy.Hooks{OnConfigApplied: func(_ *cliproxy.Service, _ *sdk.Config) {
 			if e.manager != nil {
 				e.manager.SetPluginScheduler(e)
@@ -187,4 +198,27 @@ func start(ctx context.Context, dir string, timeout time.Duration, fixture func(
 		cancel()
 		return nil, errors.New("embedded engine startup timed out")
 	}
+}
+
+// The SDK's Messages formatter strips error.code from routing failures.
+// Resolve ordinary Claude IDs through the same lazy catalogs before handing
+// off to it, so an actual miss retains a machine-readable code. Leave special
+// names and suffix parsing to the SDK. Never infer a cause from message text.
+func (e *Engine) missingClaudeModel(r *http.Request) bool {
+	if r.URL.Path != "/v1/messages" && r.URL.Path != "/v1/messages/count_tokens" {
+		return false
+	}
+	t := currentTurn(r.Context())
+	if t == nil || !strings.HasPrefix(t.Model, "claude-") || strings.Contains(t.Model, "(") || strings.HasPrefix(t.Model, "claude-fable-5-dd-") {
+		return false
+	}
+	known := func() bool { return len(handlers.RegisteredModelProviders(t.Model, t.Model)) != 0 }
+	if known() {
+		return false
+	}
+	e.manager.EnsureLazyAntigravityCatalog(r.Context(), t.Model)
+	if !known() {
+		e.manager.ResolveUnknownModel(r.Context(), t.Model)
+	}
+	return r.Context().Err() == nil && !known()
 }

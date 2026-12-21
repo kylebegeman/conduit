@@ -34,7 +34,7 @@ func (g *guarded) Execute(ctx context.Context, a *auth.Auth, r executor.Request,
 	if err != nil {
 		return executor.Response{}, err
 	}
-	result, err := g.ProviderExecutor.Execute(g.dispatchContext(ctx, a, attempt), a, r, o)
+	result, err := g.ProviderExecutor.Execute(g.dispatchContext(ctx, a, attempt), dispatchAuth(ctx, a), r, o)
 	return attempt.response(result, err)
 }
 func (g *guarded) ExecuteStream(ctx context.Context, a *auth.Auth, r executor.Request, o executor.Options) (*executor.StreamResult, error) {
@@ -42,7 +42,7 @@ func (g *guarded) ExecuteStream(ctx context.Context, a *auth.Auth, r executor.Re
 	if err != nil {
 		return nil, err
 	}
-	result, err := g.ProviderExecutor.ExecuteStream(g.dispatchContext(ctx, a, attempt), a, r, o)
+	result, err := g.ProviderExecutor.ExecuteStream(g.dispatchContext(ctx, a, attempt), dispatchAuth(ctx, a), r, o)
 	if err != nil {
 		err = attempt.executionError(err)
 	} else if result != nil && result.Chunks != nil {
@@ -50,6 +50,22 @@ func (g *guarded) ExecuteStream(ctx context.Context, a *auth.Auth, r executor.Re
 	}
 	return result, err
 }
+
+// A saved Codex http_to_websockets flag must not move an HTTP turn (including
+// a full replay) off the transport that checks and counts each send.
+func dispatchAuth(ctx context.Context, a *auth.Auth) *auth.Auth {
+	if a.Provider == "codex" && !executor.DownstreamWebsocket(ctx) {
+		if enabled, _ := a.BoolOption(auth.AttributeHTTPToWebsockets); enabled {
+			a = a.Clone()
+			if a.Attributes == nil {
+				a.Attributes = make(map[string]string)
+			}
+			a.Attributes[auth.AttributeHTTPToWebsockets] = "false"
+		}
+	}
+	return a
+}
+
 func (g *guarded) CountTokens(ctx context.Context, a *auth.Auth, r executor.Request, o executor.Options) (executor.Response, error) {
 	attempt, err := g.engine.authorize(ctx, a, &r, &o)
 	if err != nil {

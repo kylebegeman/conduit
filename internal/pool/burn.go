@@ -886,6 +886,10 @@ func (idx *availabilityIndex) creditPreserveBlocked(modelKey string, now time.Ti
 }
 
 func evaluatePreparedAccount(p *preparedAccount, modelID string, nowMs int64, readingAge *int64) ModelAccountDecision {
+	return evaluateAccount(p, modelID, nowMs, readingAge, p.supportsModel(modelID))
+}
+
+func evaluateAccount(p *preparedAccount, modelID string, nowMs int64, readingAge *int64, supported bool) ModelAccountDecision {
 	a := &p.acct
 	dec := ModelAccountDecision{
 		Account:      a.Name,
@@ -930,7 +934,7 @@ func evaluatePreparedAccount(p *preparedAccount, modelID string, nowMs int64, re
 		return dec
 	}
 
-	if !p.supportsModel(modelID) {
+	if !supported {
 		dec.ReasonCode = "model-unsupported"
 		dec.Explanation = "Account does not expose this model"
 		return dec

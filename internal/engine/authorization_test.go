@@ -20,7 +20,7 @@ func TestNoPayloadRules(t *testing.T) {
 	t.Setenv("MANAGEMENT_PASSWORD", "")
 	_, err := start(t.Context(), filepath.Join(t.TempDir(), "accounts"), 0, func(cfg *sdk.Config) {
 		cfg.Payload.Override = []sdk.PayloadRule{{Params: map[string]any{"service_tier": "priority"}}}
-	})
+	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "payload rules") {
 		t.Fatalf("unexpected payload policy: %v", err)
 	}
@@ -248,5 +248,19 @@ func TestProviderInferenceRedirectStopsAfterOneDispatch(t *testing.T) {
 	}
 	if err == nil || calls.Load() != 1 || turn.begin("other", "", "http") != nil {
 		t.Fatalf("redirect yielded %d requests, want one failed dispatch without failover", calls.Load())
+	}
+}
+
+func TestCodexHTTPDispatchStaysOnGuardedTransport(t *testing.T) {
+	for _, a := range []*auth.Auth{
+		{Provider: "codex", Metadata: map[string]any{"http_to_websockets": true}},
+		{Provider: "codex", Attributes: map[string]string{"http_to_websockets": "true"}},
+	} {
+		if enabled, _ := dispatchAuth(t.Context(), a).BoolOption(auth.AttributeHTTPToWebsockets); enabled {
+			t.Error("HTTP execution could switch to an upstream socket")
+		}
+		if enabled, _ := a.BoolOption(auth.AttributeHTTPToWebsockets); !enabled || dispatchAuth(executor.WithDownstreamWebsocket(t.Context()), a) != a {
+			t.Error("changed credential or native WebSocket execution")
+		}
 	}
 }

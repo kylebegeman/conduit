@@ -21,7 +21,7 @@
 <p align="center">
   <a href="https://github.com/kylebegeman/conduit/actions/workflows/ci.yml"><img src="https://github.com/kylebegeman/conduit/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
   <a href="https://github.com/kylebegeman/conduit/releases"><img src="https://img.shields.io/github/v/release/kylebegeman/conduit?label=release" alt="GitHub release"></a>
-  <a href="https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.23"><img src="https://img.shields.io/badge/CLIProxyAPI-v8.1.23-50236d" alt="Embedded CLIProxyAPI v8.1.23"></a>
+  <a href="./experiments/cliproxy/README.md#temporary-claude-fork"><img src="https://img.shields.io/badge/CLIProxyAPI-v8.1.35%20fork-50236d" alt="Embedded CLIProxyAPI v8.1.35 fork"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-50236d" alt="MIT license"></a>
 </p>
 
@@ -49,7 +49,7 @@ Each account keeps its own limits. Conduit checks which accounts can serve the m
 | Stop checking the dashboard | [Get an alert](#alerts-and-webhooks) for low credits, a refill, a service problem or a recovery. |
 | Connect another tool | [Launch a CLI](#connect-a-coding-tool), [configure T3 Code](#connect-t3-code) or [send a request from your app](#use-conduit-in-your-own-app). |
 
-If you only need provider sign-in and API translation, you can [run CLIProxyAPI on its own](https://help.router-for.me/). Conduit bundles the unmodified SDK in the same executable as the gateway and dashboard, so you don't need to install a separate proxy.
+If you only need provider sign-in and API translation, you can [run CLIProxyAPI on its own](https://help.router-for.me/). Conduit bundles a [pinned SDK with Claude updates](./experiments/cliproxy/README.md#temporary-claude-fork) in the same executable as the gateway and dashboard, so you don't need to install a separate proxy.
 
 ## Get Conduit
 

@@ -189,3 +189,28 @@ func TestEmbeddedPinExpiresWithoutCollection(t *testing.T) {
 		t.Fatal("expired pin visible")
 	}
 }
+
+func TestRegisteredClaudeStillRequiresAllowance(t *testing.T) {
+	now := quotaNow
+	cred := `{"name":"claude","provider":"claude","auth_index":"test-index"}`
+	c := quotaController(t, &now, &cred, []string{"claude-haiku-5-5"}, func(quotaRequest) string {
+		return `{"status_code":200,"body":{"five_hour":{"utilization":10},"seven_day":{"utilization":20},"extra_usage":{"is_enabled":false},"limits":[{"kind":"weekly_scoped","percent":100,"scope":{"model":{"display_name":"Opus"}}}]}}`
+	})
+	quotaPass(t, c, true)
+	if _, _, ok := c.Dispatch("claude", "test-index", "claude", "claude-sonnet-99", false, now); ok {
+		t.Fatal("an unknown model needs a live registration")
+	}
+	for _, tc := range []struct {
+		model string
+		when  time.Time
+		want  bool
+	}{
+		{"claude-sonnet-99", now, true},
+		{"claude-opus-99", now, false},
+		{"claude-sonnet-99", now.Add(StaleUsageMaxAge + time.Second), false},
+	} {
+		if _, _, ok := c.DispatchRegisteredClaude("claude", "test-index", tc.model, false, tc.when); ok != tc.want {
+			t.Errorf("registered %s at %v eligible = %v", tc.model, tc.when, ok)
+		}
+	}
+}

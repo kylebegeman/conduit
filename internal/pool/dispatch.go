@@ -32,6 +32,17 @@ func (c *Controller) WaitForInitialCheck(ctx context.Context) bool {
 // Dispatch checks the runtime credential against the last published pool
 // decision. SDK indexes identify file locations, not token generations.
 func (c *Controller) Dispatch(name, index, provider, model string, preserve bool, now time.Time) (priority int, plan string, ok bool) {
+	return c.dispatch(name, index, provider, model, preserve, now, false)
+}
+
+// DispatchRegisteredClaude uses the SDK's current per-login registration for
+// model membership. Discovery can finish between pool passes. The existing
+// reading must still pass every account, quota and exclusion check.
+func (c *Controller) DispatchRegisteredClaude(name, index, model string, preserve bool, now time.Time) (priority int, plan string, ok bool) {
+	return c.dispatch(name, index, string(ProviderClaude), model, preserve, now, true)
+}
+
+func (c *Controller) dispatch(name, index, provider, model string, preserve bool, now time.Time, registered bool) (priority int, plan string, ok bool) {
 	if c == nil || index == "" {
 		return
 	}
@@ -48,7 +59,7 @@ func (c *Controller) Dispatch(name, index, provider, model string, preserve bool
 	if len(a.Models) == 0 || a.ModelsError != "" || !p.hasUsageAt || age > StaleUsageMaxAge || age < -FutureClockSkewMax || a.Usage == nil || a.LoginRejected || a.ProxyUnavailable {
 		return
 	}
-	d := evaluatePreparedAccount(p, model, now.UnixMilli(), nil)
+	d := evaluateAccount(p, model, now.UnixMilli(), nil, registered || p.supportsModel(model))
 	if !d.Eligible || preserve && d.CreditOnly {
 		return
 	}

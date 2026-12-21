@@ -41,7 +41,7 @@ func TestEmbeddedAccountStorageCheckedBeforeSDKSetup(t *testing.T) {
 			_, err = start(t.Context(), dir, 0, func(cfg *sdk.Config) {
 				reachedSDK = true
 				cfg.Payload.Override = []sdk.PayloadRule{{Params: map[string]any{"test": true}}}
-			})
+			}, nil)
 			if err == nil || reachedSDK {
 				t.Fatal("unsafe account storage reached SDK configuration")
 			}

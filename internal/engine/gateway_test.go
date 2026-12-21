@@ -96,6 +96,7 @@ func TestEmbeddedGateway(t *testing.T) {
 	}))
 	t.Cleanup(backend.Close)
 	routes := newRouteFixture(t)
+	claude := newClaudeFixture(t)
 	codex, seen := codexFixture(t, "gpt-5.4")
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
@@ -115,14 +116,16 @@ func TestEmbeddedGateway(t *testing.T) {
 	t.Cleanup(sink.Close)
 	e, err := engine.StartFixture(t.Context(), dir, 8*time.Second, func(cfg *sdk.Config) {
 		cfg.ProxyURL = sink.URL
-		cfg.Models = sdk.ModelCatalogs{Catalog: sink.URL, CodexCatalog: sink.URL, DevinCatalog: sink.URL}
+		// Keep the general catalog on its official setting for Claude discovery.
+		// The rejecting proxy above blocks the SDK's background downloads.
+		cfg.Models = sdk.ModelCatalogs{CodexCatalog: sink.URL, DevinCatalog: sink.URL}
 		cfg.OpenAICompatibility = []sdk.OpenAICompatibility{{
 			Name: "fixture", BaseURL: backend.URL + "/v1", APIKeyEntries: []sdk.OpenAICompatibilityAPIKey{{APIKey: providerKey, ProxyURL: "direct"}},
 			Models: []sdk.OpenAICompatibilityModel{{Name: "fixture-model", Alias: "fixture-model"}},
 		}}
 		cfg.OpenAICompatibility = append(cfg.OpenAICompatibility, routes.config...)
 		cfg.CodexKey = codex
-	})
+	}, claude.wrap)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,6 +250,9 @@ func TestEmbeddedGateway(t *testing.T) {
 	t.Run("previews", func(t *testing.T) { checkPreviews(t, front.URL, seen) })
 	t.Run("file-account", func(t *testing.T) {
 		checkFileAccount(t, e, front.URL, accounts[1], catalog, pm, traffic, rt, configFile.Routes)
+	})
+	t.Run("claude", func(t *testing.T) {
+		claude.check(t, e, front.URL, traffic)
 	})
 	t.Run("archive", func(t *testing.T) {
 		// Seed the cached identity only. The real SDK manages the temporary

@@ -29,3 +29,5 @@ func (e *Engine) UseRefreshFixture(t *testing.T, name string, onRefresh func()) 
 		t.Fatalf("could not prepare synthetic refresh: %v", err)
 	}
 }
+
+func (e *Engine) FixtureManager() *auth.Manager { return e.manager }

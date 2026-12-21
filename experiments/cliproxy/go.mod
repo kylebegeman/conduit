@@ -6,14 +6,14 @@ require (
 	github.com/coder/websocket v1.8.16
 	github.com/gin-gonic/gin v1.10.1
 	github.com/kylebegeman/conduit v0.0.0
-	github.com/router-for-me/CLIProxyAPI/v8 v8.1.23
+	github.com/router-for-me/CLIProxyAPI/v8 v8.1.35
 	golang.org/x/crypto v0.60.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
 	cloud.google.com/go/compute/metadata v0.3.0 // indirect
-	github.com/MoeForge/moego v0.1.0-alpha.5 // indirect
+	github.com/MoeForge/moego v0.1.0-alpha.6 // indirect
 	github.com/andybalholm/brotli v1.2.7 // indirect
 	github.com/bytedance/sonic v1.11.6 // indirect
 	github.com/bytedance/sonic/loader v0.1.1 // indirect
@@ -81,3 +81,5 @@ require (
 )
 
 replace github.com/kylebegeman/conduit => ../..
+
+replace github.com/router-for-me/CLIProxyAPI/v8 => github.com/kylebegeman/CLIProxyAPI/v8 v8.1.36-0.20261221221952-5d28c0f89207

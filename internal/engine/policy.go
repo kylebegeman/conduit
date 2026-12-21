@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/kylebegeman/conduit/internal/jsonscan"
 	"github.com/kylebegeman/conduit/internal/telemetry"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -77,7 +78,15 @@ func (e *Engine) eligibleChecked(t *Turn, a *auth.Auth, now time.Time) (int, boo
 			name = a.ID
 		}
 		var ok bool
-		rank, plan, ok = e.accounts.Load().Dispatch(name, a.Index, a.Provider, t.Model, t.Preserve, now)
+		accounts := e.accounts.Load()
+		if a.Provider == "claude" && strings.HasPrefix(t.Model, "claude-") {
+			if !cliproxy.GlobalModelRegistry().ClientSupportsModel(a.ID, t.Model) {
+				return 0, false, false
+			}
+			rank, plan, ok = accounts.DispatchRegisteredClaude(name, a.Index, t.Model, t.Preserve, now)
+		} else {
+			rank, plan, ok = accounts.Dispatch(name, a.Index, a.Provider, t.Model, t.Preserve, now)
+		}
 		if !ok {
 			return 0, false, false
 		}
