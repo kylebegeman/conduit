@@ -119,7 +119,7 @@ Open **[127.0.0.1:18318](http://127.0.0.1:18318/)** and check for the **Demo** l
 2. In [Forecast](http://127.0.0.1:18318/?tab=resets), move **Pace** to **2×**. Every provider shows when it would run out if you worked twice as hard.
 3. In [Traffic](http://127.0.0.1:18318/?tab=traffic), choose **Problems** and open the request answered **after 1 failover**. The first account hit a rate limit. The second answered.
 4. Open the [first visit](http://127.0.0.1:18318/?scenario=empty) and walk through a pretend sign-in. Nothing is sent to a provider.
-5. In [Settings → Alerts](http://127.0.0.1:18318/?settings=alerts), select **Add** beside the suggested rule **Codex credits run low**. One sample account is already below its limit, so the alert fires immediately.
+5. In [Settings → Alerts](http://127.0.0.1:18318/?settings=alerts), select **Add** beside the suggested rule **Codex credits run low**. Two sample accounts are already below its limit, so the alert fires immediately.
 
 <details>
 <summary><strong>Change the burn order from a second terminal on macOS or Linux</strong></summary>

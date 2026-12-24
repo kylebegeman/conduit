@@ -100,7 +100,7 @@ export function ClientsSettings() {
   return (
     <>
       <fieldset disabled={saving} className="cd-draft">
-        <SettingsSection title="Together" description="Keeps scripts and other background clients from crowding out the tools you are typing in.">
+        <SettingsSection title="All clients together" description="Keeps scripts and other background clients from crowding out the tools you are typing in.">
           <SettingsRow
             title="Requests at once"
             description="The most Conduit runs together. 0 means no limit."

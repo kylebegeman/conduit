@@ -178,20 +178,26 @@ function reading(value: number, unit: string) {
   return unit === "%" ? `${formatCount(value)}%` : `${formatCount(value)} ${unit}`;
 }
 
-/** Match the account labels on the dashboard, even though rules refer to file names. */
+/**
+ * A rule or an alert in a sentence: whose, what, and what it reads now. Accounts carry their
+ * names, although rules refer to files, and a condition the name already gives is left out.
+ */
 export function alertDescription(data: DashboardPayload, item: AlertRule | AlertEvent) {
-  if ("phase" in item && item.phase === "test") return "Webhook test";
+  if ("phase" in item && item.phase === "test") return "A test of this webhook.";
   const condition = CONDITIONS[item.kind as AlertKind];
   const limit = condition?.limit;
   const subject = item.account ? accountLabel(data, item.account)
-    : [item.provider ? providerLabel(item.provider, data.pool.providerNames) : condition?.scope === "global" ? "" : "All providers",
-      "pinned" in item && item.pinned ? "the pinned account" : ""].filter(Boolean).join(" · ");
-  const threshold = limit ? ` ${limit.comparison} ${reading(item.threshold, limit.unit)}` : "";
-  let measured = "";
+    : "pinned" in item && item.pinned ? "The pinned account"
+    : item.provider ? `Any ${providerLabel(item.provider, data.pool.providerNames)} account`
+    : condition?.scope === "account" ? "Any account" : condition?.scope === "provider" ? "Any provider" : "";
+  const what = condition && condition.label !== item.name ? condition.label : "";
+  const level = limit ? `${what ? "at " : "At "}${reading(item.threshold, limit.unit)} or ${limit.comparison === "≥" ? "more" : limit.unit === "credits" ? "fewer" : "less"}` : "";
+  let now = "";
   if ("value" in item && item.value != null) {
-    if (limit) measured = `Observed ${reading(item.value, limit.unit)}`;
-    if (item.kind === "credit_spend" && item.value > 0) measured = `Down ${reading(item.value, "credits")}`;
-    if (item.kind === "reset_available") measured = `${formatCount(item.value)} available`;
+    if (limit) now = `It was at ${reading(item.value, limit.unit)}.`;
+    if (item.kind === "credit_spend" && item.value > 0) now = `Down by ${reading(item.value, "credits")}.`;
+    if (item.kind === "reset_available") now = `${formatCount(item.value)} available.`;
   }
-  return [subject, (condition?.label ?? item.kind) + threshold, measured].filter(Boolean).join(" · ");
+  const rule = [what, level].filter(Boolean).join(", ");
+  return [subject && `${subject}.`, rule && `${rule}.`, now].filter(Boolean).join(" ");
 }

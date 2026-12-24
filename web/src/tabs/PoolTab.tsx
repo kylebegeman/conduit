@@ -11,7 +11,7 @@ import { CellsView } from "../views/CellsView";
 import { DialsView } from "../views/DialsView";
 import { TableView } from "../views/TableView";
 import { TimelineView } from "../views/TimelineView";
-import { FirstSteps } from "../connect/FirstSteps";
+import { FirstSteps, ToolAndRequest } from "../connect/FirstSteps";
 import { StartPage } from "../connect/StartPage";
 
 // One component per view. To add one: write it in src/views/, name it in AllowanceView
@@ -43,6 +43,8 @@ export function PoolTab() {
     <>
       <div className="cd-answer"><Headline />{pools.length ? <Facts /> : null}</div>
       {pools.length && !data.readOnly ? <FirstSteps /> : null}
+      {/* Without a pool there is nothing to draw. What such a setup needs is a tool to point at it. */}
+      {gatewayOnly(data) && !listed ? <ToolAndRequest /> : null}
       {listed ? (
         <section className={`cd-allowance ${layout.masthead === "dark" ? "iris-theme" : ""}`} aria-label={`Allowance ${layout.showRemaining ? "left" : "used"}`} data-band={layout.masthead}
           {...(layout.masthead === "dark" ? { "data-theme": "dark", "data-palette": layout.accent === "cobalt" ? "cobalt" : "plum" } : {})}>

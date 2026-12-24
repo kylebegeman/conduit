@@ -74,6 +74,7 @@
 .cd-hint .cd-say { color: var(--iris-ui-text); }
 .cd-hint { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 24px; margin-bottom: 30px; padding: 18px 20px; border-radius: 16px; background: var(--iris-ui-accent-weak); }
 
+.cd-alerts > .cd-subtle { padding-bottom: 14px; }
 .cd-alert-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding-bottom: 24px; }
 .cd-alert-deliveries { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
 .cd-alert-deliveries li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 13px; }

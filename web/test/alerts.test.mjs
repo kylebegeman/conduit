@@ -102,13 +102,15 @@ test("deleting a webhook detaches it from every rule without deleting rules or o
   });
 });
 
-test("alert descriptions use display names and distinguish a zero observation from a missing value", () => {
+test("alert descriptions use display names and distinguish a zero from a missing value", () => {
   const data = { pool: { accounts: [{ name: "sample.json", displayName: "Codex · Sample" }] } };
   const event = { ...rule, phase: "firing", account: "sample.json" };
-  assert.match(alertDescription(data, event), /^Codex · Sample · Codex credits run low ≤ 10,000 credits/);
-  assert.doesNotMatch(alertDescription(data, event), /Observed|json/);
-  assert.match(alertDescription(data, { ...event, value: 0 }), /Observed 0 credits/);
-  assert.equal(alertDescription(data, { ...event, phase: "test" }), "Webhook test");
+  assert.equal(alertDescription(data, event), "Codex · Sample. Codex credits run low, at 10,000 credits or fewer.");
+  assert.match(alertDescription(data, { ...event, value: 0 }), /It was at 0 credits\.$/);
+  // A rule that is named after its condition does not say it twice.
+  assert.equal(alertDescription(data, { ...rule, name: CONDITIONS.low_credits.label }), "Any Codex account. At 10,000 credits or fewer.");
+  assert.equal(alertDescription(data, { ...rule, kind: "stale_pool", provider: "" }), "Readings are out of date.");
+  assert.equal(alertDescription(data, { ...event, phase: "test" }), "A test of this webhook.");
 });
 
 test("suggested rules can be added as they are, and set the credit level from what is there", () => {

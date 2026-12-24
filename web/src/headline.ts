@@ -109,10 +109,9 @@ function withoutAccounts(data: DashboardPayload, archived: number, cooling: numb
     };
   }
   if (gatewayOnly(data)) {
-    const connect: HeadlineAction = { do: "settings", label: "Connect a tool", section: "connect" };
     return cooling
       ? { tone: "warn", title: `${plural(cooling, "model")} cooling down`, detail: "Models shows when each one can be tried again.", action: { do: "tab", label: "Show models", tab: "models" } }
-      : { tone: "unknown", title: `${plural(data.upstreams.length, "server")} configured`, detail: `Requests go straight to ${words(data.upstreams.map((up) => up.name))}.`, action: connect };
+      : { tone: "unknown", title: `${plural(data.upstreams.length, "server")} configured`, detail: `Requests go straight to ${words(data.upstreams.map((up) => up.name))}.` };
   }
   return { tone: "unknown", title: "No accounts connected yet", detail: "Connect a subscription to start." };
 }
