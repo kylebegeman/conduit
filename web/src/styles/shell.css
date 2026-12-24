@@ -266,6 +266,7 @@ body {
 .cd-line-who { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 12px; min-width: 190px; }
 .cd-line-who > .cd-num { width: 2ch; text-align: right; }
 .cd-line-who .cd-link { font-size: var(--cd-t-row); }
+.cd-line-who .cd-link svg { margin-right: 5px; vertical-align: -1px; }
 .cd-line-who .cd-tone { font-size: 12.5px; }
 .cd-line-who .cd-tone:not([data-tone]) { color: var(--iris-ui-text-2); }
 .cd-read { display: grid; grid-template-columns: 50px minmax(0, 1fr); align-items: center; gap: 3px 12px; }
@@ -289,6 +290,8 @@ body {
 .cd-accounts td[data-col="five"] { width: 20%; }
 .cd-accounts td[data-col="pace"] { font-size: 13.5px; }
 .cd-steer-buttons { display: flex; justify-content: flex-end; gap: 6px; }
+.cd-steer-buttons .iris-btn { flex: none; max-width: none; white-space: nowrap; }
+.cd-steer-buttons .iris-btn-labels > span { flex-wrap: nowrap; }
 @container cd-table (max-width: 1040px) {
   .cd-table [data-minor] { display: none; }
 }
@@ -357,6 +360,10 @@ body:has(.cd-savebar) .iris-toast-region { bottom: 96px; }
   /* No room for the age beside the name. The page's own headline says it. */
   .cd-tool[data-tone="warn"] { width: 44px; padding: 0; }
   .cd-tool[data-tone="warn"] > span { display: none; }
+}
+@media (max-width: 360px) {
+  /* The mark says whose page this is. One letter of its name beside a badge would not. */
+  .cd-brand:has(> .iris-badge) > button > span { display: none; }
 }
 @media (max-width: 520px) {
   .cd-controls, .cd-controls .iris-search-field { width: 100%; }

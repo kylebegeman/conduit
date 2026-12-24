@@ -147,8 +147,12 @@ export function PoolFigure({ pool, hot, showRemaining }: { pool: ProviderPool; h
   // An allowance that is not a plain week says when it ends, where all its accounts agree.
   const ends = [...new Set(pool.cells.flatMap((cell) => cell.weeklyResetAt && cell.weeklyResetAt > now ? [formatEnd(cell.weeklyResetAt, now)] : []))];
   const span = model && !others.length ? ` for ${model}` : plain ? " this week" : showRemaining && ends.length === 1 ? ` until ${ends[0]}` : "";
-  const caption = hot ? accountShortName(hot.account)
-    : value === null ? (pool.cells.some((cell) => hasFreshUsage(cell.account, now)) ? "no limit reported" : pool.cells.some((cell) => cell.account.usageAt) ? "no fresh reading" : "no reading yet") : `${showRemaining ? "left" : "used"}${span}`;
+  // The figure is about the accounts in play, and so is the reason that there is none.
+  const inPlay = pool.cells.filter((cell) => !cell.parked), counted = inPlay.length ? inPlay : pool.cells;
+  const none = counted.every((cell) => cell.tone === "blocked") ? "signed out"
+    : counted.some((cell) => hasFreshUsage(cell.account, now)) ? "no limit reported"
+    : counted.some((cell) => cell.account.usageAt) ? "no fresh reading" : "no reading yet";
+  const caption = hot ? accountShortName(hot.account) : value === null ? none : `${showRemaining ? "left" : "used"}${span}`;
   return (
     <p className="cd-figure" data-none={value === null || undefined}>
       <strong>{value === null ? "?" : <><AnimatedNumber value={value} format={(n) => String(Math.round(n))} /><small>%</small></>}</strong>

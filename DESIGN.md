@@ -373,8 +373,9 @@ Rhythm comes from a few gaps: 56px between providers, 26px around a section, 16p
 - **1080px:** providers stand two to a row, and header tools become icons. An old reading keeps its words.
 - **860px:** the pages move to a fixed bar along the bottom, an icon over one word, 48px tall. Page buttons and fields reach 44px.
 - **760px:** the verdict is 27px, the page title 24px and the figures 21px. Account tables become short stacks when their own container is this narrow.
-- **719px:** three or four providers stand two gauges to a row, each with the name and place of its first account. Pressing one opens that provider alone, with its line and steering. Two providers stack. One provider gets a 248px gauge. The side panel fills the screen.
-- **520px:** controls take the full width, and wide choices wrap. The view switch shows icons only below 560px.
+- **719px:** three or four providers stand two gauges to a row, each with the name and place of its first account. Pressing one opens that provider alone, with its line and steering. Two providers stack. One provider gets a 248px gauge. The side panel fills the screen. A river's verdict stays beside its name, and the sentence about who goes first moves beneath.
+- **640px of room:** Coming up keeps its axis with ticks only, and lists the moments under it.
+- **520px:** controls take the full width, and wide choices wrap. The view switch shows icons only below 560px. At 360px a badge in the header takes the place of the dashboard's name; the mark stays.
 
 ### Density
 Compact lowers the tokens and changes nothing else: dial 46px, verdict 28px, KPI 22px, figure 32px, gauge 188px, small dial 30px, plot 132px, cells 14px, row padding 3px.
@@ -426,7 +427,7 @@ Conduit's picture of a provider. Pieces are pushed together from the base, and t
 - **Bars:** every account on one baseline, first in line on the left. The wide column is the week, the 9px column the 5-hour window, and the ink mark is the time left in the week. Past eight accounts the 5-hour columns drop out. The rest dim to 36% while one is pointed at.
 - **Cells:** each account as ten cells, with a thin 5-hour strip beneath.
 - **Timeline:** the river.
-- **Table:** the figures behind the drawings, as a number over a bar with its reset. It adds a filter and archived accounts.
+- **Table:** the figures behind the drawings, as a number over a bar with its reset. Its bars take the gauge's tones: full for the first in line, quiet for the rest, neutral when parked. The 5-hour column is there only when an account has such a window. It adds a filter and archived accounts.
 
 The switch in the page changes this device only. Settings changes the shared default.
 
@@ -434,14 +435,15 @@ The switch in the page changes this device only. Settings changes the shared def
 A small dial, the name, its place in line, and on the right the week's figure over the smaller limits. The whole row opens the account. A pinned account has a pin before its name. A last line says "Nobody takes over from Primary" when there is only one account.
 
 ### River (signature)
-Time runs left to right: the last 48 hours, a line at Now, then seven days. The account in use burns down along the floor, the others wait above it, and each comes back full at its reset. Hatching is what a reset will throw away. A pale red span is time when nobody can take requests. The pooled figure stands in the past, beside Now.
+Time runs left to right: the last 48 hours, a line at Now, then seven days. The account in use burns down along the floor, the others wait above it, and each comes back full at its reset. Hatching is what a reset will throw away. A pale red span is time when nobody can take requests, and a pale amber one is time that runs on paid credits. The key lists those two only when the drawing has them. The axis says "Week left" at its left end, and the pooled figure stands in the past, beside Now.
 
 Each river says who goes first, who takes over and whether it lasts. Pointing reads any moment; pressing a shape opens its account. Names go inside a shape only where there is room. The same facts are a list for assistive technology.
 
-Forecast adds a Pace control from 0 to 4 times the recent pace. Provider discs above it stand where each one would run out.
+Forecast adds a Pace control from 0 to 4 times the recent pace. Provider discs above it stand where each one would run out. The pace is the provider's own, over all its accounts, so it holds when one account hands over to the next.
 
-### Lanes and Coming up
-- **Lanes** draw the next five hours, one ember shape per account, falling to where its window lands. A pale block follows the reset.
+### Lanes, lists and Coming up
+- **Lanes** draw the next five hours, one ember shape per account. The one in use falls to where its window lands. The others stay flat, because Conduit sends them nothing until their turn. A short ink mark with "Full" stands where a window resets.
+- **Goes unused** and **Banked resets** lead with their figure: the share a reset throws away, over a hatched bar, and how many resets are banked, beside when the next one expires.
 - **Coming up** puts the week's resets on one axis with provider dots, names and times. Close resets share a label. A short accent tick marks a weekly reset and an ember tick a return from a rest.
 
 ### Steering
@@ -478,13 +480,13 @@ A page with its sections down the side, or in a select below 860px. Rows hold a 
 The page as it will be, with every gauge as two dashed rings and a Sign in button inside. Below it, three steps say what happens next. After the first account, the page helps connect a tool and waits for the first request.
 
 ### States
-- **Unknown:** dashed outline and "?", with "no reading yet" or "no fresh reading". Bars use a full-height dashed column.
+- **Unknown:** dashed outline and "?", with the reason under it: "no reading yet", "no fresh reading", "no limit reported" or "signed out". Bars use a full-height dashed column.
 - **Signed out:** dashed, with "Off" for the figure and "Signed out" in red.
 - **Loading:** skeletons in the page's shape, with no figures. A new account says it is being read.
 - **Stale:** the age turns amber. The headline says whether Conduit still routes on the last readings, and offers Check usage.
 - **Held back:** amber words, the reason, and a link to spending rules.
 - **Low:** 15% or less of the week turns the fill red and adds "Low." in amber. In the pooled gauge this applies only to a provider with one account.
-- **Offline:** "Conduit is not answering" with the age of the last reading. The page stays up with what it had.
+- **Offline:** "Conduit is not answering" with the age of the last reading. The page stays up with the figures it had.
 
 ### Motion
 - Fills ease in from empty and between values over 800ms (`--iris-t-data`, `cubic-bezier(.22,1,.36,1)`). The 5-hour arc takes 500ms. Figures count with them.
@@ -493,7 +495,7 @@ The page as it will be, with every gauge as two dashed rings and a Sign in butto
 
 ### Accessibility
 - Text neutrals reach at least 4.5:1 on the page. Gauge, bar and cell fills reach 3:1 against their track, and the no-reading outline reaches 3:1 on the page.
-- Focus is a 2px accent outline, 1px off the control, following its shape. A skip link comes first.
+- Focus is a 2px accent outline, 1px off the control, following its shape. A skip link comes first. When a pressed control changes, moves or goes, focus passes to whatever took its place (`web/src/focus.ts`), never to the top of the page.
 - At 860px and under, page buttons, fields and header tools are 44px. View segments and color swatches are 40px.
 - Every drawing has its facts in words, in rows or in a hidden list. State is never color alone.
 - Forced colors keep each fill with system colors. Tracks become outlines, so empty never looks full.

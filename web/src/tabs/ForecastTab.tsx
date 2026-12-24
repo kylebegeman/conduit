@@ -3,7 +3,7 @@ import { lastsUpTo, lookAhead } from "../ahead";
 import { bankedResetAdvice } from "../capacity";
 import { ProviderDisc } from "../components/Identity";
 import { Lanes } from "../components/Lanes";
-import { River } from "../components/River";
+import { River, RiverKey } from "../components/River";
 import { accountTitle, formatPercent, formatUntil, formatWhen, plural, resetAdviceText } from "../format";
 import { likelyUnused } from "../headline";
 import { Button, Icon, Notice } from "../iris/react";
@@ -44,7 +44,6 @@ export default function ForecastTab() {
   // Most accounts get the same advice, and then it is worth saying once.
   const advice = [...new Set(banked.map((item) => resetAdviceText(item.advice, now)))];
   const five = pools.some((pool) => pool.cells.some((cell) => cell.session));
-  const gaps = runs.some((run) => run.gaps[0] && run.gaps[0].from < now + WEEK_MS);
   const who = (cell: PoolCell) => (
     <span className="cd-who"><ProviderDisc provider={cell.account.provider} size="sm" />
       <button type="button" className="cd-link" data-quiet="" onClick={() => openAccount(cell.account.id)}>{accountTitle(cell.account)}</button></span>
@@ -61,10 +60,7 @@ export default function ForecastTab() {
         </Notice>
       ) : null}
       <div className="cd-allowance" aria-busy={history === null && !historyFailed}>
-        <ul className="cd-key" aria-label="What the colors mean">
-          <li><i data-series="use" />In use</li><li><i data-series="wait" />Waiting in line</li><li><i data-series="lost" />Unused when it resets</li>
-          {gaps ? <li><i data-series="dry" />Nobody can take requests</li> : null}
-        </ul>
+        <RiverKey runs={runs} />
         <River runs={runs} verdicts={new Map(most.map((item) => [item.pool.provider, drawn === 1 ? item.most : undefined]))} note={summary} />
       </div>
       <div className="cd-forecast-more">

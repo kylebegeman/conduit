@@ -1,5 +1,6 @@
 import { Suspense, useEffect, useState } from "react";
 import { TopBar } from "./components/TopBar";
+import { useKeptFocus } from "./focus";
 import { Button, Icon, Notice, RenderBoundary, Skeleton } from "./iris/react";
 import { later, readAhead } from "./later";
 import { visibleTabs } from "./prefs";
@@ -40,6 +41,7 @@ function Shell() {
   const [searched, setSearched] = useState(paletteOpen);
   if (paletteOpen && !searched) setSearched(true);
   useEffect(readAhead, []);
+  useKeptFocus();
   useEffect(() => { document.title = name ? `${name} · ${layout.title}` : layout.title; }, [name, layout.title]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

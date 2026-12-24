@@ -101,13 +101,18 @@ web/
     traffic.ts            Recent requests, read once for the whole page
 
     model.ts              Pools and cells: the payload as providers and accounts in line
+    limits.ts             What a provider reports: the plan, 5-hour windows, limits per model
     line.ts               Where an account stands and why, who is next, the gauge's pieces
-    capacity.ts           An account's own pace, from the last hours of readings
+    capacity.ts           The pace of a provider and of each limit, from the last hours of readings
     ahead.ts              The week played forward by the routing rules
+    outlook.ts            That week in words: does it last, and what happens when it does not
+    hold.ts               Why an account or a whole provider cannot take requests, one cause each
     headline.ts           The page's answer in one sentence, and the figures beside it
     words.ts              What a model can do and what became of a request, in plain words
+    notices.ts            What a message says after an action
     format.ts             Names, percentages, times, token counts
     steer.ts, search.ts   Which routing changes are offered; how search finds things
+    focus.ts              Keeps the keyboard's place when the pressed button goes away
 
     components/           Shared pieces: Gauge, ProviderColumns, River, Table, SteerMenu, ...
     views/                One file per drawing: Dials, Bars, Cells, Timeline, Table
@@ -120,8 +125,8 @@ web/
     iris/                 Iris, copied in. Read-only except react.tsx
 ```
 
-`model.ts`, `line.ts`, `capacity.ts`, `ahead.ts`, `headline.ts`, `words.ts`, `search.ts` and
-`prefs.ts` are plain functions with tests in `test/`. Change behavior there first.
+All of these except `focus.ts`, and `prefs.ts` too, are plain functions with tests in `test/`.
+Change behavior there first. `test/browser.mjs` then drives the compiled program.
 
 Rules of the road:
 
@@ -129,7 +134,9 @@ Rules of the road:
   depend on the address, so it does not redraw when a panel opens.
 - The order of accounts is the server's. Never sort or rank them in the page.
 - One thing has one name everywhere: first in line, in use, next, resting, paused, set
-  aside, held back, used up, left, resets. `line.ts` is where those words come from.
+  aside, held back, used up, left, resets. `line.ts` is where those words come from. What
+  became of a request has the same words in the terminal: change `requestCause` in `words.ts`
+  together with the one in `cmd/conduit/cli_ops.go`.
 - An account is "in use" only when it answered a request in the last 15 minutes.
 - Colors come from tokens. Never write a hex value in a component or a style sheet.
 - A missing reading is shown as unknown, never as zero: a dashed outline in `--cd-outline`

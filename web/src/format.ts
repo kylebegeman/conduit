@@ -17,6 +17,9 @@ export function providerLabel(provider: Provider | string, names?: ProviderNames
   return names?.[provider as Provider] || PROVIDER_NAMES[provider as Provider] || provider;
 }
 
+/** "a Codex", "an xAI": a name with the article it is read with. An x before a capital is said "ex". */
+export const withArticle = (name: string) => `${/^[aeiouAEIOU]|^[xX](?![a-z])/.test(name) ? "an" : "a"} ${name}`;
+
 /** A custom label should never make a provider harder to find by its original name or ID. */
 export function providerKeywords(provider: Provider, names?: ProviderNames): string[] {
   return [provider, providerLabel(provider), providerLabel(provider, names)];

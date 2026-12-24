@@ -142,7 +142,8 @@ export function attemptWord(attempt: RouteAttempt): string {
   if (attempt.status === "success") return "answered";
   switch (attempt.reason) {
     case "rate-limit": return "was rate limited";
-    case "authentication": return "refused the sign-in";
+    // An account is what gets refused. A server without accounts does the refusing.
+    case "authentication": return attempt.account ? "had its sign-in refused" : "refused the sign-in";
     case "aborted": return "was stopped";
     default: return "failed";
   }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { endpoint } from "../connection";
-import { accountTitle, formatUntil, PROVIDER_ORDER, providerKeywords, providerLabel } from "../format";
+import { accountTitle, formatUntil, PROVIDER_ORDER, providerKeywords, providerLabel, withArticle } from "../format";
 import { CommandPalette, Icon, useMediaQuery, type IconName } from "../iris/react";
 import { placeOf } from "../line";
 import { VIEWS } from "../prefs";
@@ -43,7 +43,7 @@ export default function Palette() {
       ...(scope ? [{ id: "do:all", group: "Do", label: "Show every provider", keywords: ["scope", "filter", "all"], open: true, onSelect: () => setScope(null) }] : []),
       ...VIEWS.filter((view) => view.id !== layout.view).map((view): Command => ({ id: `view:${view.id}`, group: "Drawings", label: `Show ${view.label.toLowerCase()}`, description: view.description, keywords: ["view", "allowance", "draw"], onSelect: () => { setTab("accounts"); showHere({ view: view.id }); } })),
       { id: "do:side", group: "Drawings", label: layout.showRemaining ? "Show what is used" : "Show what is left", description: "Turns every figure around, on every device", keywords: ["percent", "remaining", "used", "left"], onSelect: () => void saveLayout({ showRemaining: !layout.showRemaining }) },
-      ...(write ? PROVIDER_ORDER.map((provider): Command => ({ id: `add:${provider}`, group: "Do", label: `Add a ${providerLabel(provider, names)} account`, keywords: ["connect", "login", "sign in", ...providerKeywords(provider, names)], icon: "plus", onSelect: () => openConnect(provider) })) : []),
+      ...(write ? PROVIDER_ORDER.map((provider): Command => ({ id: `add:${provider}`, group: "Do", label: `Add ${withArticle(providerLabel(provider, names))} account`, keywords: ["connect", "login", "sign in", ...providerKeywords(provider, names)], icon: "plus", onSelect: () => openConnect(provider) })) : []),
       ...pools.flatMap((pool) => pool.cells.map((cell): Command => {
         const place = placeOf(cell, pool, scene);
         return {

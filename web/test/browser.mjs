@@ -175,8 +175,10 @@ async function capture(page, name) {
   await photograph(page, name);
 }
 
-/** The five drawings of the pool, and how the key above each one ends. The table needs none. */
-const VIEWS = { Dials: "5-hour window of the first account", Bars: "Time left in the week", Cells: "5-hour window", Timeline: "Unused when it resets", Table: null };
+/** The five drawings of the pool, and what the key above each one says that the others do not. */
+const VIEWS = {
+  Dials: /^Week (left|used)5-hour window( of the first account)?$/, Bars: /Time left/, Cells: /^Week (left|used)5-hour window$/, Timeline: /^In useWaiting in lineUnused/, Table: /Time left/,
+};
 /** Every place in the dashboard: what to call it, its address, and a heading that is there once it is ready. */
 const PLACES = [
   ["pool", "", "Coming up"],
@@ -194,7 +196,7 @@ const PLACES = [
   ["account", "account=codex-pro.json", "Codex · Pro #2"],
   ["model", "model=claude-opus-5-5", "Who can run it"],
   ["request", "request=req-1004", "gpt-6-astra"],
-  ["sign-in", "connect=new", "Add an account"],
+  ["sign-in", "connect=new", "Add account"],
 ];
 
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
@@ -212,6 +214,8 @@ const searchBox = (page) => page.getByRole("combobox", { name: "Search accounts,
 const pressed = (locator) => expect(locator).toHaveAttribute("aria-pressed", "true");
 const theme = (page, name) => expect(page.locator("html")).toHaveAttribute("data-theme", name);
 const params = (page) => new URL(page.url()).searchParams;
+/** The headline while nothing is wrong. The demo has one provider that runs out later this week. */
+const lasting = (page) => page.getByRole("heading", { level: 1, name: /^Nothing runs out before \w+day$/ });
 
 /** Changes what a page reads from Conduit, on top of the demo's own answer. */
 const rewrite = (page, path, edit) => page.route(`**${path}*`, async (route) => {
@@ -260,10 +264,8 @@ async function settled(page) {
 async function draw(page, view) {
   await viewButton(page, view).click();
   await pressed(viewButton(page, view));
-  // A phone has the key, but out of sight.
-  const key = page.getByRole("list", { name: "What the colors mean", includeHidden: true });
-  if (VIEWS[view]) await expect(key).toHaveText(new RegExp(`${VIEWS[view]}$`));
-  else await expect(key).toHaveCount(0);
+  await expect(page.getByRole("list", { name: "What the colors mean" })).toHaveText(VIEWS[view]);
+  if (view === "Table") await expect(page.getByRole("table", { name: "Accounts in burn order" })).toBeVisible();
 }
 
 /** Nothing is wider than the window, and no part of the page scrolls sideways inside itself. */
@@ -405,7 +407,8 @@ describe("dashboard", { concurrency: 4 }, () => {
 
   check("the headline says when Conduit stops answering, and settings and panels still open", async ({ open, stop, startAgain }) => {
     const page = await open();
-    await expect(heading(page, "Nothing runs out in the next 2 days", 1)).toBeVisible();
+    await expect(lasting(page)).toBeVisible();
+    const [studio] = (await accountRow(page, "Claude · Studio").innerText()).match(/\d+%/);
     // Every part that loads later is read while Conduit is there to give it.
     const parts = ["AccountPanel", "ActivityTab", "ConnectPanel", "ForecastTab", "ModelPanel", "ModelsTab", "Palette", "RequestPanel", "SettingsPage", "TrafficTab"];
     await page.waitForFunction((names) => {
@@ -418,7 +421,9 @@ describe("dashboard", { concurrency: 4 }, () => {
     await expect(heading(page, "Conduit is not answering", 1)).toBeVisible();
     await expect(page.getByText(/This is the last reading, from .* ago\. Start it with conduit serve/)).toBeVisible();
     await expect(button(page, "Reload. Not answering")).toBeVisible();
+    // The last figures stay, whoever the provider is.
     await expect(accountRow(page, "Codex · Pro Max")).toContainText("46%");
+    await expect(accountRow(page, "Claude · Studio")).toContainText(studio);
     await capture(page, "not-answering-desktop");
 
     await accountRow(page, "Codex · Pro Max").click();
@@ -445,7 +450,7 @@ describe("dashboard", { concurrency: 4 }, () => {
     await startAgain();
     await pageButton(page, "Pool").click();
     await button(page, "Try again").click();
-    await expect(heading(page, "Nothing runs out in the next 2 days", 1)).toBeVisible();
+    await expect(lasting(page)).toBeVisible();
     await expect(button(page, "Reload. Not answering")).toHaveCount(0);
   });
 
@@ -560,6 +565,25 @@ describe("dashboard", { concurrency: 4 }, () => {
     await expect(panel).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
+  });
+
+  check("the keyboard keeps its place when a button changes, moves or goes", async ({ open, visit }) => {
+    const page = await open();
+    const press = async (target) => { await target.focus(); await page.keyboard.press("Enter"); };
+    await draw(page, "Table");
+    await press(button(page, "Use only Codex · Pro Max for 1 hour"));
+    await expect(button(page, "Back to automatic for Codex").first()).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(button(page, "Use only Codex · Pro Max for 1 hour")).toBeFocused();
+
+    await visit(page, "settings=general");
+    await press(button(page, "Move Models later"));
+    await expect(button(page, "Move Models earlier")).toBeEnabled();
+    await expect(button(page, "Move Models later")).toBeFocused();
+    // At the end of the list the button goes dead, and the one beside it is the way back.
+    await page.keyboard.press("Enter");
+    await expect(button(page, "Move Models later")).toBeDisabled();
+    await expect(button(page, "Move Models earlier")).toBeFocused();
   });
 
   check("a name typed in search opens it, and never changes routing", async ({ open, rules }) => {
@@ -1029,13 +1053,13 @@ describe("dashboard", { concurrency: 4 }, () => {
       await expect(heading(page, "The next 5 hours", 2)).toBeVisible();
 
       await pace.fill("4");
-      await expect(page.getByText(/^At 4× that pace, .*Claude runs out .+ and .+\.$/)).toBeVisible();
+      await expect(page.getByText(/^At 4× the pace of the last few hours, .*Claude runs out .+ and .+\.$/)).toBeVisible();
       await expect(line("Claude").getByText(/^Runs out /)).toBeVisible();
       await fits(page);
       await capture(page, `forecast-fast-${screen}`);
       // From the keyboard, and with nothing used at all.
       await pace.press("Home");
-      await expect(page.getByText("At 0× that pace, everything lasts the week.")).toBeVisible();
+      await expect(page.getByText("With no requests at all, everything lasts the week.")).toBeVisible();
       await expect(line("Claude").getByText(/^Lasts the week/)).toBeVisible();
       await line("Claude").getByRole("button", { name: /^Studio: In use\. 38% left/ }).press("Enter");
       await expect(dialog(page, "Claude · Studio")).toBeVisible();
@@ -1210,7 +1234,7 @@ describe("dashboard", { concurrency: 4 }, () => {
 
   check("a failover shows the first attempt and the one that answered", async ({ open }) => {
     const page = await open("tab=traffic", { phone: true });
-    await page.getByRole("row").filter({ hasText: "gpt-6-astra" }).filter({ hasText: "after 1 failover" }).getByRole("button").click();
+    await page.getByRole("row").filter({ hasText: "gpt-6-astra" }).filter({ hasText: "after Pro Max was rate limited" }).getByRole("button").click();
     const panel = dialog(page, "gpt-6-astra");
     await expect(panel).toContainText("Answered by Codex · Pro #2");
     await expect(panel.getByRole("list", { name: "Accounts tried" }).getByRole("listitem")).toHaveText([/Codex · Pro Max was rate limited.*HTTP 429/, /Codex · Pro #2 answered/]);
@@ -1272,11 +1296,13 @@ describe("dashboard", { concurrency: 4 }, () => {
       const page = await open("", { phone, readOnly: true });
       const badge = page.getByRole("banner").getByText("Read only", { exact: true });
       await expect(badge).toBeVisible();
-      const firstPaint = () => page.evaluate(() => localStorage.getItem("conduit:appearance"));
-      const before = await firstPaint();
-      await button(page, phone ? "Switch to light theme" : "Switch to dark theme").click();
-      await theme(page, phone ? "light" : "dark");
-      assert.equal(await firstPaint(), before);
+      const wanted = phone ? "light" : "dark";
+      await button(page, `Switch to ${wanted} theme`).click();
+      await theme(page, wanted);
+      // The choice is this device's own, so nothing is sent, and the next visit is drawn in it from the start.
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("conduit:appearance")).appearance), wanted);
+      await visit(page);
+      await theme(page, wanted);
       await expect(page.getByRole("button", { name: /^(Pause|Use only|Rename|Archive|Add|Connect|Sign in)\b|\. Change$/ })).toHaveCount(0);
       await page.keyboard.press("Control+k");
       await searchBox(page).fill("pause studio");

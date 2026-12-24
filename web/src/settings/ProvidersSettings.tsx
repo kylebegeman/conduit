@@ -3,7 +3,7 @@ import { ArchivedAccounts } from "../components/ArchivedAccounts";
 import { MiniDial } from "../components/Gauge";
 import { ProviderDisc } from "../components/Identity";
 import { NameForm } from "../components/NameForm";
-import { accountShortName, plural, PROVIDER_ORDER, providerLabel } from "../format";
+import { accountShortName, plural, PROVIDER_ORDER, providerLabel, withArticle } from "../format";
 import { Button, Icon, SettingsRow, SettingsSection } from "../iris/react";
 import { placeOf } from "../line";
 import { useConduit } from "../store";
@@ -27,7 +27,7 @@ export function ProvidersSettings() {
               control={may ? (
                 <>
                   <Button size="sm" aria-label={`Rename ${label}`} onClick={() => setRenaming(renaming === id ? null : id)}>Rename</Button>
-                  <Button size="sm" variant="outline" aria-label={`Add a ${label} account`} onClick={() => openConnect(id)}>{pool ? "Add" : "Sign in"}</Button>
+                  <Button size="sm" variant="outline" aria-label={`Add ${withArticle(label)} account`} onClick={() => openConnect(id)}>{pool ? "Add" : "Sign in"}</Button>
                 </>
               ) : undefined}>
               {renaming === id ? <NameForm target={{ provider: id }} displayName={providerNames?.[id]} close={() => setRenaming(null)} /> : null}

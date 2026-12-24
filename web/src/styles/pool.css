@@ -81,6 +81,7 @@
 /* The same mark lying across a column. */
 .cd-key i[data-series="time-across"] { height: 2px; border-radius: 1px; background: var(--iris-ui-text); }
 .cd-key i[data-series="dry"] { height: 11px; background: var(--iris-ui-danger-weak); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--iris-ui-danger) 45%, transparent); }
+.cd-key i[data-series="paid"] { height: 11px; background: var(--iris-ui-warn-weak); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--iris-ui-warn) 45%, transparent); }
 .cd-key i[data-series="wait"] { height: 11px; background: var(--cd-river-wait); }
 .cd-key i[data-series="use"] { height: 11px; background: var(--cd-river-use); }
 .cd-key i[data-series="lost"] { height: 11px; background: repeating-linear-gradient(135deg, var(--cd-river-use) 0 2px, #0000 2px 5px); }
@@ -402,6 +403,7 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
 .cd-river-lost-ground { fill: var(--cd-river-ground); }
 .cd-river-lost-line { stroke: var(--cd-river-use); stroke-width: 2.4; }
 .cd-river-dry { fill: var(--iris-ui-danger-weak); }
+.cd-river-dry[data-paid] { fill: var(--iris-ui-warn-weak); }
 .cd-river-now { stroke: var(--iris-ui-text); stroke-width: 1.5; }
 .cd-river-cursor { stroke: var(--iris-ui-text); stroke-dasharray: 2 3; }
 .cd-river-figure { font-weight: 650; letter-spacing: -0.05em; font-variant-numeric: tabular-nums; }
@@ -468,6 +470,7 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
   /* Who is in use, their state, and who follows, one beneath the other. Nothing is cut off. */
   .cd-tile {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     align-content: start;
     gap: 2px;
     width: calc(100% + 16px);
@@ -481,7 +484,7 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
   }
   .cd-tile p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
   .cd-tile strong { font-size: 15px; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
-  .cd-tile small { color: var(--iris-ui-text-2); font-size: 12.5px; line-height: 1.35; }
+  .cd-tile small { color: var(--iris-ui-text-2); font-size: 12.5px; line-height: 1.35; overflow-wrap: anywhere; }
   .cd-tile small[data-tone="accent"] { color: var(--iris-ui-accent-text); font-weight: 650; }
   .cd-tile small[data-tone="warn"] { color: var(--iris-ui-warn); font-weight: 600; }
   .cd-tile small[data-tone="danger"] { color: var(--iris-ui-danger); font-weight: 600; }

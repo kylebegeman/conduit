@@ -339,6 +339,7 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 		{pool.ProviderAntigravity, "Google", geminiModels},
 		{pool.ProviderXAI, "xAI", grokModels},
 	}
+	extra := len(inputs)
 	if crowd, ok := demoCrowds[scenario]; ok {
 		for _, group := range groups {
 			inputs = append(inputs, demoCrowdAccounts(group.provider, group.label, group.models, have[group.provider], crowd[group.provider], &usageAt, now)...)
@@ -402,6 +403,13 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 		decByName[d.Name] = d
 	}
 
+	first := map[pool.Provider]string{}
+	for _, in := range inputs {
+		if d := decByName[in.Name]; d.State == pool.StateReady && (first[in.Provider] == "" || d.Priority > decByName[first[in.Provider]].Priority) {
+			first[in.Provider] = in.Name
+		}
+	}
+
 	accounts := make([]pool.AccountStatus, 0, len(inputs))
 	historyByAcct := make(map[string][]pool.HistoryPoint, len(inputs))
 
@@ -448,6 +456,12 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 		// reader has only just connected has no past to show.
 		if u := in.Usage; u != nil && in.UsageAt == &usageAt {
 			pts := make([]pool.HistoryPoint, 0, 190)
+			// Conduit uses up one account at a time. In a large pool the generated ones that
+			// wait in line have stood still for the hours that a pace is read from.
+			still := 0
+			if _, crowd := demoCrowds[scenario]; crowd && i >= extra && first[in.Provider] != in.Name {
+				still = 6 * 60
+			}
 			for minutes := 167 * 60; minutes >= 0; {
 				at := usageAt.Add(-time.Duration(minutes) * time.Minute)
 				point := pool.HistoryPoint{Account: in.Name, Provider: in.Provider, At: at.UnixMilli()}
@@ -468,7 +482,8 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 						elapsed = max(1, period-int((*reset-usageAt.UnixMilli())/60000))
 					}
 					if minutes < elapsed {
-						return math.Round(current*float64(elapsed-minutes)/float64(elapsed)*100) / 100, reset
+						stood := min(still, elapsed-1)
+						return math.Round(current*float64(elapsed-max(minutes, stood))/float64(elapsed-stood)*100) / 100, reset
 					}
 					prior := minutes - elapsed
 					value := math.Round(80*(1-float64(prior%period)/float64(period))*100) / 100

@@ -6,7 +6,7 @@ import { accountShortName, formatPercent, formatWhen } from "../format";
 import { Icon } from "../iris/react";
 import { historyValue } from "../limits";
 import { placeOf } from "../line";
-import { answersAt, turnWords, weekWords } from "../outlook";
+import { answersAt, paidGap, turnWords, weekWords } from "../outlook";
 import { useConduit } from "../store";
 import type { HistoryPoint, Provider } from "../types";
 import { labelsThatFit, widthOf } from "./axis";
@@ -18,6 +18,19 @@ const BACK = 48;
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 /** How far a day's name stands from the line that begins it. */
 const INDENT = 7;
+
+/** What the colors of the river mean. How a gap is bridged is only explained where there is one. */
+export function RiverKey({ runs, brief }: { runs: readonly Ahead[]; brief?: boolean }) {
+  const { scene } = useConduit();
+  const gaps = runs.flatMap((run) => run.gaps.filter((gap) => gap.from < scene.now + WEEK).map((gap) => paidGap(run, gap, scene)));
+  return (
+    <ul className="cd-key" aria-label="What the colors mean">
+      <li><i data-series="use" />In use</li><li><i data-series="wait" />Waiting in line</li><li><i data-series="lost" />Unused{brief ? "" : " when it resets"}</li>
+      {gaps.includes(true) ? <li><i data-series="paid" />On paid credits</li> : null}
+      {gaps.includes(false) ? <li><i data-series="dry" />Nobody can take requests</li> : null}
+    </ul>
+  );
+}
 
 /** Readings of the last two days for every account, read when a river first needs them. */
 function usePast(): readonly HistoryPoint[] | null {
@@ -183,7 +196,7 @@ function Band({ run, past, width, today, narrow, x, days, alone, most }: {
           </defs>
           <rect className="cd-river-ground" width={width} height={height} />
           {days.map((px) => <line key={px} className="cd-river-day" x1={px} x2={px} y1="0" y2={height} />)}
-          {gaps.filter((gap) => gap.from < now + WEEK).map((gap) => <rect key={gap.from} className="cd-river-dry" x={x(gap.from)} y="0" width={Math.max(2, x(Math.min(gap.to, end)) - x(gap.from))} height={height} />)}
+          {gaps.filter((gap) => gap.from < now + WEEK).map((gap) => <rect key={gap.from} className="cd-river-dry" data-paid={paidGap(run, gap, scene) || undefined} x={x(gap.from)} y="0" width={Math.max(2, x(Math.min(gap.to, end)) - x(gap.from))} height={height} />)}
           {was ? <path className="cd-river-was" d={was} /> : null}
           {wash.map(({ item, d }) => <path key={`${item.cell.account.id}:${item.from}`} className="cd-river-wait" data-hot={accountId === item.cell.account.id || undefined} d={d} />)}
           {used.map(({ item, d }) => <path key={`${item.cell.account.id}:${d.slice(0, 24)}`} className="cd-river-use" d={d} />)}
@@ -279,17 +292,24 @@ function placeLabels(run: Ahead, { x, y, width, height, now, narrow, named }: {
     const joins = !item.fresh && item.from > now;
     const text = item.fresh ? (run.accounts === 1 ? "Resets" : `${name} resets`) : joins ? `${name} is back` : name;
     const more = item.fresh || joins ? formatWhen(item.from, now) : formatPercent(item.cell.weeklyLeft);
-    // From here on the shape is in use, and darker. A label stands on one tone or the other.
-    const used = item.usedFrom === null ? Infinity : x(item.usedFrom);
+    // While it is in use the shape is darker. A label stands on one tone or the other, never across both.
+    const dark = run.turns.filter((turn) => turn.cell === item.cell && turn.from < item.to && turn.to > item.from)
+      .map((turn) => [x(Math.max(turn.from, item.from)), x(Math.min(turn.to, item.to))] as const);
+    const place = (w: number, bare: boolean) => {
+      for (const from of [left, ...dark.flat().map((edge) => edge + 8).filter((at) => at > left && at <= left + w)]) {
+        const under = dark.find(([a, b]) => from < b && from + w > a);
+        if (under && (from < under[0] || from + w > under[1])) continue;
+        // A bare name says nothing that the same name just beneath it does not.
+        if (under && bare && named.some((at) => Math.abs(at - under[0]) < 3)) continue;
+        const top = room(item, from, w, lostHere);
+        if (top !== null && free(from, top, w)) return { x: from, y: top, on: Boolean(under) };
+      }
+      return null;
+    };
     for (const [words, extra] of [[text, more], [name, undefined]] as [string, string | undefined][]) {
-      const w = widthOf(words) + (extra ? widthOf(extra, false) + 5 : 0);
-      const on = used < left + w;
-      const from = on ? Math.max(left, used + 8) : left;
-      // A bare name says nothing that the same name just beneath it does not.
-      if (on && !extra && named.some((at) => Math.abs(at - used) < 3)) continue;
-      const top = room(item, from, w, lostHere);
-      if (top === null || !free(from, top, w)) continue;
-      out.push({ key: `${item.cell.account.id}:${item.from}`, x: from, y: top, text: words, more: extra, on });
+      const spot = place(widthOf(words) + (extra ? widthOf(extra, false) + 5 : 0), !extra);
+      if (!spot) continue;
+      out.push({ key: `${item.cell.account.id}:${item.from}`, ...spot, text: words, more: extra });
       break;
     }
   }

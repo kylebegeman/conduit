@@ -34,8 +34,6 @@ export interface Stretch {
   points: StackPoint[];
   /** It begins with a reset, rather than with today. */
   fresh: boolean;
-  /** When requests first go to it, or null when they never do. */
-  usedFrom: number | null;
   ends: "reset" | "empty" | "beyond";
   /** What is still there when it resets, and so is lost. */
   lost: number;
@@ -140,7 +138,7 @@ function play(runners: Runner[], perMs: number, now: number, until: number): Pic
   let at = now;
   const canRun = (runner: Runner) => runner.joined && runner.outUntil <= at && runner.left > 0;
   const begin = (runner: Runner, fresh: boolean) => {
-    runner.stretch = { cell: runner.cell, from: at, to: until, points: [], fresh, usedFrom: null, ends: "beyond", lost: 0 };
+    runner.stretch = { cell: runner.cell, from: at, to: until, points: [], fresh, ends: "beyond", lost: 0 };
     stretches.push(runner.stretch);
   };
   const end = (runner: Runner, ends: Stretch["ends"]) => {
@@ -187,7 +185,6 @@ function play(runners: Runner[], perMs: number, now: number, until: number): Pic
       turn!.ends = "beyond";
     }
     if (!next && (!gap || gap.back)) gaps.push({ from: at, to: until, back: null, by: null });
-    if (next?.stretch) next.stretch.usedFrom ??= at;
 
     let then = until;
     const soon = (time: number) => { if (time > at) then = Math.min(then, time); };

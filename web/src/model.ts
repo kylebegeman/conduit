@@ -207,6 +207,9 @@ export function serviceByProvider(models: readonly ModelAvailability[] = [], now
 
 const collator = new Intl.Collator();
 
+/** Whether an account has a 5-hour window at all. Every Claude account does, also while it cannot be read. */
+export const hasFiveHours = (cell: Pick<PoolCell, "account" | "session" | "sessionIdle">) => Boolean(cell.session) || cell.sessionIdle || cell.account.provider === "claude";
+
 /**
  * Accounts grouped by provider, each group in burn order. With the gateway's availability the
  * account that is really first in line leads its group; without it, the first ready one does.

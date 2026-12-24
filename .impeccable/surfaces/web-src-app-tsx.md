@@ -21,8 +21,8 @@ may hold one account or dozens.
 - Header: mark and name, the pages, search, the age of the readings, theme, Settings.
 - Pool: the answer in a sentence, up to four figures, the drawing with its accounts in line
   order, then Coming up. The drawing is Dials, Bars, Cells, Timeline or Table.
-- Forecast: the week played forward for each provider, a pace control, what goes unused, banked
-  resets, and the next 5 hours.
+- Forecast: the week played forward for each provider, with the gaps when it is out or on paid
+  credits, a pace control, what goes unused, banked resets, and the next 5 hours.
 - Models: which accounts can run each model. Traffic: who is using the pool, and each request.
   Activity: what changed, by day.
 - Side panel: one account, model, request or sign-in.
@@ -71,7 +71,7 @@ FINISH: Recorded from the shipped code and captures. The system is in DESIGN.md 
 
 ## Open
 
-- The code differs from the contract in a few places. Two editors still use a modal dialog: alert
-  rules and webhooks, and removing an archived account. Table bars do not use quiet or parked
-  tones. When a provider has nobody in line, its inner ring is drawn empty instead of dashed. With
-  figures set to "used", the dials still draw what is left.
+- Two things open a modal dialog on purpose: the editor for an alert rule or a webhook, and
+  removing an archived account for good. Everything else opens beside the page.
+- Conduit reads usage on a timer. After a window resets, its figure waits for the next check, so
+  the page can show the old one for up to one interval.

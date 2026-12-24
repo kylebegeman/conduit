@@ -541,31 +541,89 @@ func writeTrafficTable(w io.Writer, records []telemetry.RequestRecord, usage usa
 	t.write(w, colour)
 }
 
-// Why a request did not simply succeed. The words cover the fixed vocabulary
-// telemetry records; anything newer is shown as it is.
-var trafficReasons = map[string]string{
-	"policy":         "This client may not make this request",
-	"concurrency":    "Too many requests were running",
-	"requests":       "The client's daily request budget is used up. It resets at midnight UTC",
-	"tokens":         "The client's daily token budget is used up. It resets at midnight UTC",
-	"cooldown":       "The model was cooling down",
-	"maintenance":    "Conduit was not taking requests",
-	"authentication": "Conduit did not recognize the client key",
-	"rate-limit":     "Rate limited",
-	"upstream":       "The provider did not answer correctly",
-	"aborted":        "The client stopped the request",
+const (
+	brokeOff = "The provider's connection broke off. " + mayHaveRun
+	// A request the provider may have finished must not be sent again blindly.
+	mayHaveRun = "The request may have run, so check for finished work before trying again"
+)
+
+// requestCause says why a request got no answer, in the dashboard's words
+// (requestCause in web/src/words.ts). They cover the fixed vocabulary telemetry
+// records; anything newer is shown as it is.
+func requestCause(r telemetry.RequestRecord) string {
+	// What became of the provider's connection comes first. It says whether the
+	// request may have run.
+	switch r.ErrorCode {
+	case "upstream_websocket_not_sent":
+		return "The provider's connection closed before the request was sent, so it never ran"
+	case "upstream_websocket_expired":
+		return "The provider's connection reached its time limit. " + mayHaveRun
+	case "upstream_websocket_lost", "upstream_interrupted":
+		return brokeOff
+	}
+	if r.Status == "aborted" {
+		if r.Reason == "timeout" {
+			return "Nothing came through for too long, so Conduit closed the connection"
+		}
+		return "The tool stopped it before the answer was complete"
+	}
+	if r.ErrorCode == "model_not_found" {
+		return "No connected account offers this model"
+	}
+	switch r.Reason {
+	case "", "none":
+		return ""
+	case "policy":
+		switch r.HTTPStatus {
+		case http.StatusUnauthorized:
+			return "The key was not accepted"
+		case http.StatusTooManyRequests:
+			return "Only credits could have run it, and the client may not spend them"
+		case http.StatusBadRequest:
+			return "Conduit could not make sense of the request"
+		case http.StatusRequestTimeout:
+			return "The request did not arrive in time"
+		case http.StatusConflict:
+			return "It came while another answer was running, or without the whole conversation it belongs to"
+		case http.StatusRequestEntityTooLarge:
+			return "The request was too large"
+		}
+		return "Conduit refused it. The client's rules do not allow it, or no account may run the model"
+	case "concurrency":
+		return "The client already had as many requests running as it may"
+	case "requests":
+		return "The client had used its requests for the day. They start again at midnight UTC"
+	case "tokens":
+		return "The client had used its tokens for the day. They start again at midnight UTC"
+	case "cooldown":
+		return "The model was cooling down"
+	case "maintenance":
+		if r.ErrorCode == "pool_starting" {
+			return "Conduit had just started, and had not read its accounts yet"
+		}
+		return "Conduit was finishing its last requests before a restart"
+	case "authentication":
+		if r.Status == "refused" {
+			return "Conduit does not know the client key, or the request had none"
+		}
+		return "The provider refused the sign-in"
+	case "history":
+		return "Conduit no longer had the start of this conversation"
+	case "rate-limit":
+		return "The provider limited the rate, and no other account could take over"
+	case "upstream":
+		if r.HTTPStatus == http.StatusBadGateway {
+			return brokeOff
+		}
+		return "The provider returned an error"
+	}
+	return r.Reason
 }
 
 func trafficNote(r telemetry.RequestRecord, account func(index, upstream string) string) string {
 	var notes []string
 	if r.Status != "success" {
-		var why string
-		if r.Reason != "" && r.Reason != "none" {
-			why = firstNonEmpty(trafficReasons[r.Reason], r.Reason)
-		}
-		if r.Reason == "authentication" && r.Status == "failed" {
-			why = "The provider refused the sign-in"
-		}
+		why := requestCause(r)
 		var codes []string
 		if r.HTTPStatus > 0 {
 			codes = append(codes, fmt.Sprintf("HTTP %d", r.HTTPStatus))
@@ -599,6 +657,20 @@ func trafficNote(r telemetry.RequestRecord, account func(index, upstream string)
 	return strings.Join(notes, " ")
 }
 
+func attemptWord(a telemetry.RouteAttempt) string {
+	switch {
+	case a.Reason == "rate-limit":
+		return "was rate limited"
+	case a.Reason == "authentication" && a.Account != "":
+		return "had its sign-in refused"
+	case a.Reason == "authentication":
+		return "refused the sign-in"
+	case a.Reason == "aborted":
+		return "was stopped"
+	}
+	return "failed"
+}
+
 // attemptsText tells a failover in order: who was tried, what stopped each one,
 // and who answered.
 func attemptsText(attempts []telemetry.RouteAttempt, account func(index, upstream string) string) string {
@@ -606,8 +678,7 @@ func attemptsText(attempts []telemetry.RouteAttempt, account func(index, upstrea
 	for _, a := range attempts {
 		did := "answered"
 		if a.Status == "failed" {
-			did = map[string]string{"rate-limit": "was rate limited", "authentication": "was refused", "aborted": "was stopped"}[a.Reason]
-			did = firstNonEmpty(did, "failed")
+			did = attemptWord(a)
 			if a.ErrorCode != "" {
 				did += " (" + a.ErrorCode + ")"
 			} else if a.HTTPStatus > 0 && a.Reason != "rate-limit" {

@@ -251,7 +251,7 @@ export function ConduitProvider({
   const [hereEdits, setHereEdits] = useState<Partial<Pick<LayoutConfig, HereKey>>>({});
   // Read again after each choice made here. The unsaved copy covers a browser that stores nothing.
   const layout = useMemo(() => normalizeLayout({ ...withHere(shared), ...hereEdits }), [shared, hereEdits]);
-  const rememberAppearance = data != null && !data.readOnly && draftLayout == null;
+  const rememberAppearance = data != null && draftLayout == null;
   useEffect(() => applyLayout(layout, rememberAppearance), [layout, rememberAppearance]);
 
   const cooldowns = useMemo(() => activeCooldowns(data?.cooldowns, now), [data?.cooldowns, now]);
@@ -285,8 +285,9 @@ export function ConduitProvider({
   const names = data?.pool.providerNames;
   const models = useMemo(() => modelRows(data?.availability ?? [], cooldowns), [data?.availability, cooldowns]);
   const pools = useMemo(
-    () => data ? buildPools(data.pool.accounts, now, offline || data.pool.health.stale, names, data.availability) : [],
-    [data, names, now, offline],
+    // When Conduit stops answering, the headline says so. The last figures stay, each until its own reading is too old.
+    () => data ? buildPools(data.pool.accounts, now, data.pool.health.stale, names, data.availability) : [],
+    [data, names, now],
   );
   const rates = useMemo<Rates & { forecasts: readonly Forecast[] }>(() => {
     const accounts = pools.flatMap((pool) => pool.cells.map((cell) => cell.account)), seen = stale ? [] : history ?? [];

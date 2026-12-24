@@ -55,6 +55,36 @@ func TestDemoCrowdScenariosHaveTheStatedSizes(t *testing.T) {
 	}
 }
 
+// Conduit uses up one account at a time, so in a large pool only the generated account in
+// front has been drawn down lately. Otherwise forty paces add up, and nothing lasts a day.
+func TestDemoCrowdWaitsItsTurn(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	data := BuildDemoData("fleet", now)
+	moved := map[pool.Provider]int{}
+	for _, account := range data.Pool.Accounts[8:] {
+		week := func(p pool.HistoryPoint) float64 {
+			if p.WeeklyUsed != nil {
+				return *p.WeeklyUsed
+			}
+			for _, window := range p.Windows {
+				if window.Kind == "weekly" {
+					return window.UsedPercent
+				}
+			}
+			return 0
+		}
+		points := data.HistoryByAcct[account.ID]
+		if last, before := week(points[len(points)-1]), week(points[len(points)-5]); last > before {
+			moved[account.Provider]++
+		}
+	}
+	for provider, n := range moved {
+		if n > 1 {
+			t.Errorf("%d generated %s accounts were used in the last hour", n, provider)
+		}
+	}
+}
+
 func TestDemoCrowdIsTheSameOnEveryRun(t *testing.T) {
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	first, second := BuildDemoData("fleet", now), BuildDemoData("fleet", now)

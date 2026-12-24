@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { changeArchive, rename } from "../src/api.ts";
 import { loginCommand } from "../src/connection.ts";
-import { providerChoice, providerKeywords, providerLabel } from "../src/format.ts";
+import { providerChoice, providerKeywords, providerLabel, withArticle } from "../src/format.ts";
 import { buildHeadline } from "../src/headline.ts";
 import { accountDetails, accountLabel, archiveRestriction, buildPools, findAccount, initials } from "../src/model.ts";
 import { alertDescription } from "../src/settings/alerts.ts";
@@ -10,6 +10,7 @@ import { alertDescription } from "../src/settings/alerts.ts";
 test("a display name changes presentation but retains the provider ID and search terms", () => {
   const names = { antigravity: "Engineering" };
   assert.equal(providerLabel("antigravity"), "Google");
+  assert.deepEqual(["Codex", "Google", "xAI", "OpenAI", "Xenon"].map(withArticle), ["a Codex", "a Google", "an xAI", "an OpenAI", "a Xenon"]);
   assert.equal(providerLabel("antigravity", names), "Engineering");
   assert.equal(providerChoice("antigravity", names), "Engineering (antigravity)");
   assert.equal(providerLabel("claude", names), "Claude");

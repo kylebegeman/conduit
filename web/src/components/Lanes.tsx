@@ -71,7 +71,7 @@ function useWindow(cell: PoolCell, pool: ProviderPool): { points: [at: number, l
     if (left <= 0) return { points: [], says: ["Used up", resets, "warn"] };
     const { standing, text } = placeOf(cell, pool, scene);
     if (standing === "resting") return { points: flat, says: ["Resting", resetsAt ? `back at ${formatWhen(resetsAt, now)}` : ""] };
-    if (cell === next && change && change.at < now + SPAN) return { points: flat, says: [`Takes over ${when(change, now)}`, resets] };
+    if (cell === next && change && change.at < now + SPAN) return { points: flat, says: [`Next, ${when(change, now)}`, resets] };
     return { points: flat, says: [standing === "next" || standing === "ready" ? "Waits its turn" : text, resets] };
   }
   const row = forecasts.find((item) => item.account.id === cell.account.id && item.limit?.key === cell.session?.key);
@@ -79,7 +79,7 @@ function useWindow(cell: PoolCell, pool: ProviderPool): { points: [at: number, l
   // It steps back before its window is over, and what it has then stays there.
   if (change && change.at < end && next && (perHour !== null || change.why === "order")) {
     const kept = change.why === "five" ? RESTING_PERCENT : Math.max(0, left - ((perHour ?? 0) * (change.at - now)) / HOUR);
-    return { points: [[now, left], [change.at, kept], [end, kept]], says: [`${change.why === "five" ? "Rests" : "In use until"} ${when(change, now)}`, `then ${accountShortName(next.account)} takes over`] };
+    return { points: [[now, left], [change.at, kept], [end, kept]], says: [`${change.why === "five" ? "Rests" : "In use until"} ${when(change, now)}`, `then ${accountShortName(next.account)}`] };
   }
   if (perHour === null || !row) return { points: flat, says: [`${formatPercent(left)} left`, "no pace to go by yet"] };
   if (row.exhaustsAt) return { points: [[now, left], [row.exhaustsAt, 0]], says: [`Runs out around ${formatAbout(row.exhaustsAt, now)}`, resets, "warn"] };
@@ -103,7 +103,7 @@ function Lane({ cell, pool, x, ticks }: { cell: PoolCell; pool: ProviderPool; x:
     <li className="cd-lane" data-first={cell.burning || undefined} data-parked={cell.parked || undefined}>
       <span className="cd-lane-who">
         <ProviderDisc provider={pool.provider} size="sm" />
-        <button type="button" className="cd-link cd-cover" data-quiet="" aria-label={`${accountTitle(cell.account)}. ${place.text}. ${says[0]}${says[1] ? `, ${says[1]}` : ""}.${cell.burning ? ` ${nextWords(pool, scene)}.` : ""}`} onClick={() => openAccount(cell.account.id)}>{accountShortName(cell.account)}</button>
+        <button type="button" className="cd-link cd-cover" data-quiet="" aria-label={`${accountTitle(cell.account)}. ${says[0].startsWith(place.word) ? "" : `${place.text}. `}${says[0]}${says[1] ? `, ${says[1]}` : ""}.${cell.burning ? ` ${nextWords(pool, scene)}.` : ""}`} onClick={() => openAccount(cell.account.id)}>{accountShortName(cell.account)}</button>
         <small className="cd-num">{window_ ? formatPercent(cell.sessionLeft) : "?"}</small>
       </span>
       <div className="cd-lane-plot" aria-hidden="true">

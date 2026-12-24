@@ -1,10 +1,10 @@
 import type { CSSProperties, ReactNode } from "react";
-import { accountShortName, accountTitle, formatAbout, formatPercent, formatUntil, formatWhen } from "../format";
+import { accountShortName, accountTitle, formatAbout, formatDay, formatPercent, formatUntil, formatWhen } from "../format";
 import { likelyUnused } from "../headline";
 import { Icon } from "../iris/react";
 import { familyOf } from "../limits";
 import { placeOf } from "../line";
-import { LOW_PERCENT, type PoolCell, type ProviderPool } from "../model";
+import { hasFiveHours, LOW_PERCENT, type PoolCell, type ProviderPool } from "../model";
 import { useConduit } from "../store";
 import { shown } from "./AccountRow";
 import { ProviderDisc } from "./Identity";
@@ -49,16 +49,18 @@ export function AccountTable({ rows, one }: { rows: readonly AccountLine[]; one?
       id: "week", label: `Week ${side}`, sortBy: ({ cell }) => cell.weeklyLeft,
       render: ({ cell }) => (
         <Reading cell={cell} left={cell.tone === "blocked" ? null : cell.weeklyLeft} mark={cell.weeklyTimeLeft} off={cell.tone === "blocked"} showRemaining={layout.showRemaining} series="week"
-          note={<>{cell.weeklyResetAt ? <>Resets {formatWhen(cell.weeklyResetAt, now)}, {formatUntil(cell.weeklyResetAt, now)}</> : cell.weeklyLeft === null ? "" : "No reset time yet"}{cell.plan?.kind === "monthly" ? ". Monthly" : ""}</>} />
+          note={!cell.weeklyResetAt ? (cell.weeklyLeft === null ? "" : "No reset time yet")
+            : cell.plan?.kind === "monthly" ? `Monthly, resets ${formatDay(cell.weeklyResetAt, now)}, ${formatUntil(cell.weeklyResetAt, now)}`
+            : `Resets ${formatWhen(cell.weeklyResetAt, now)}, ${formatUntil(cell.weeklyResetAt, now)}`} />
       ),
     },
-    {
-      id: "five", label: `5 hours ${side}`, sortBy: ({ cell }) => cell.sessionLeft,
-      render: ({ cell }) => cell.sessionIdle ? <span className="cd-subtle">Idle. Starts with the next request</span>
-        : cell.session || cell.account.provider === "claude"
+    ...(rows.some(({ cell }) => hasFiveHours(cell)) ? [{
+      id: "five", label: `5 hours ${side}`, sortBy: ({ cell }: AccountLine) => cell.sessionLeft,
+      render: ({ cell }: AccountLine) => cell.sessionIdle ? <span className="cd-subtle">Idle. Starts with the next request</span>
+        : hasFiveHours(cell)
           ? <Reading cell={cell} left={cell.tone === "blocked" ? null : cell.sessionLeft} off={cell.tone === "blocked"} showRemaining={layout.showRemaining} series="five" note={cell.sessionResetAt ? `Resets ${formatUntil(cell.sessionResetAt, now)}` : ""} />
           : <span className="cd-subtle">No 5-hour window</span>,
-    },
+    }] : []),
     {
       id: "pace", label: "At this pace", minor: true,
       render: (row) => {

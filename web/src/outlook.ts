@@ -1,7 +1,7 @@
 // The forecast in words: what stands beside each provider's drawing, the page's first line, and
 // what a pin would mean. All of it comes from the same run as the drawing (ahead.ts), and where
 // there is no forecast it says what stands in the way.
-import { lookAheadOnly, type Ahead, type Rates } from "./ahead.ts";
+import { lookAheadOnly, type Ahead, type Gap, type Rates } from "./ahead.ts";
 import { accountShortName, formatAbout, formatDuration, formatWhen, plural } from "./format.ts";
 import { onlyPerModel, troubleWords, words } from "./headline.ts";
 import { ownHold, stopOf, type Hold } from "./hold.ts";
@@ -74,12 +74,16 @@ export function turnWords({ turns }: Ahead, now: number): string[] {
   });
 }
 
+/** Whether paid credits carry a provider while nobody has allowance: today's account that spends, or any that may later. */
+export const paidGap = ({ pool }: Ahead, gap: Gap, scene: Scene): boolean =>
+  gap.from <= scene.now ? Boolean(pool.onCredits) : paysOn(pool, scene.creditModels);
+
 /** Who answers at a moment of the run. */
 export function answersAt(run: Ahead, at: number, scene: Scene): string {
   const turn = run.turns.find((item) => at >= item.from && at < item.to);
   if (turn) return `${name(turn.cell)} in use`;
-  const paid = run.gaps[0] && run.gaps[0].from <= scene.now && at < run.gaps[0].to ? Boolean(run.pool.onCredits) : paysOn(run.pool, scene.creditModels);
-  return paid ? "On credits" : "Nobody can take requests";
+  const gap = run.gaps.find((item) => at >= item.from && at < item.to);
+  return gap && paidGap(run, gap, scene) ? "On paid credits" : "Nobody can take requests";
 }
 
 /** The page's first line: who runs out, who is out already, and where there is nothing to go by. */

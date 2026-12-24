@@ -110,6 +110,7 @@ test("a request that moved says who stepped back, or how many did", () => {
   const nameOf = (id) => ({ a: "Pro Max" })[id] ?? "";
   const moved = (failovers, ...attempts) => movedWord({ failovers, routeAttempts: [...attempts, { status: "success", account: "b" }] }, nameOf);
   assert.equal(moved(1, { status: "failed", reason: "rate-limit", account: "a" }), "after Pro Max was rate limited");
+  assert.equal(moved(1, { status: "failed", reason: "authentication", account: "a" }), "after Pro Max had its sign-in refused");
   assert.equal(moved(1, { status: "failed", reason: "rate-limit", account: "unknown" }), "after 1 other account");
   assert.equal(moved(2, { status: "failed", reason: "rate-limit", account: "a" }, { status: "failed", reason: "rate-limit", account: "a" }), "after 2 other accounts");
 });

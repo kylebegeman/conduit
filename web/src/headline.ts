@@ -1,7 +1,7 @@
 // The page's answer in one sentence, and the figures beside it. Worst news first: each
 // problem names what is true, why, and the one thing that fixes it.
 import type { Ahead, AheadByProvider, Gap } from "./ahead.ts";
-import { accountShortName, accountTitle, formatAbout, formatAgo, formatCount, formatDay, formatDuration, formatPercent, formatShort, formatTokens, formatUntil, formatWhen, plural, providerLabel, retryTime } from "./format.ts";
+import { accountShortName, accountTitle, formatAbout, formatAgo, formatCount, formatDay, formatDuration, formatPercent, formatShort, formatTokens, formatUntil, formatWhen, plural, providerLabel, retryTime, withArticle } from "./format.ts";
 import { holdOf, nextCheckOf, READING_MS, stopOf, whyFailed, type Stop } from "./hold.ts";
 import { periodOf } from "./limits.ts";
 import { nextRoom } from "./line.ts";
@@ -280,7 +280,7 @@ function whyOut(pool: ProviderPool, { cell, hold, at }: Stop, now: number): Head
     ? [`${balance ? `${formatCount(Math.round(balance))} credits are` : "Paid credits are"} on hand, but no model may spend them.`, { do: "settings", label: "Choose models", section: "routing" }]
     : signedOut.length ? [`${named(signedOut)} ${signedOut.length === 1 ? "needs" : "need"} you to sign in again.`, { do: "sign-in", label: "Sign in again", provider: pool.provider, account: signedOut[0]!.account.id }]
     : heldBack.length ? [`${named(heldBack)} ${are(heldBack)} held back by your spending rules.`, { do: "settings", label: "Review spending", section: "routing" }]
-    : ["", { do: "sign-in", label: `Add a ${pool.label} account`, provider: pool.provider }];
+    : ["", { do: "sign-in", label: `Add ${withArticle(pool.label)} account`, provider: pool.provider }];
   return { tone: "danger", title: at ? `${pool.label} is out until ${formatWhen(at, now)}` : `${pool.label} is out of allowance`, detail: [why, more].filter(Boolean).join(" "), action };
 }
 
@@ -310,7 +310,7 @@ function whetherItLasts(data: DashboardPayload, pools: readonly ProviderPool[], 
       ].filter(Boolean).join(" "),
       action: parked.length ? { do: "automatic", label: "Back to automatic", providers: [pool.provider] }
         : heldBack.length ? { do: "settings", label: "Review spending", section: "routing" }
-        : { do: "sign-in", label: `Add a ${pool.label} account`, provider: pool.provider },
+        : { do: "sign-in", label: `Add ${withArticle(pool.label)} account`, provider: pool.provider },
     };
   }
   const low = pools.find((pool) => pool.weeklyLeft !== null && pool.weeklyLeft <= LOW_PERCENT);

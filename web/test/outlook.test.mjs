@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { lookAhead } from "../src/ahead.ts";
 import { buildPools } from "../src/model.ts";
-import { aloneWords, answersAt, forecastSummary, turnWords, weekWords } from "../src/outlook.ts";
+import { aloneWords, answersAt, forecastSummary, paidGap, turnWords, weekWords } from "../src/outlook.ts";
 
 const now = Date.parse("2026-12-24T16:00:00Z");
 const hours = (n) => now + n * 3_600_000;
@@ -60,11 +60,14 @@ test("nobody left is a stop with an end, and paid credits are not a stop", () =>
   const paid = outlook([account("Max", { state: "credits", priority: -10, usage })], { codex: 1 }, { creditModels: ["m"] });
   assert.equal(paid.week().who, "Max goes on with its paid credits.");
   assert.match(paid.week().verdict, /^On credits until /);
-  assert.equal(answersAt(paid.runs[0], hours(1), paid.scene), "On credits");
+  assert.equal(answersAt(paid.runs[0], hours(1), paid.scene), "On paid credits");
   // Credits that would carry on later are part of the verdict too.
   const later = outlook([account("Max", { usage: { ...usage, weekly: { usedPercent: 50, resetsAt: hours(60) } } })], { codex: 1 }, { creditModels: ["m"] });
   assert.match(later.week().verdict, /^Runs out .*, then on credits$/);
-  assert.equal(answersAt(later.runs[0], hours(55), later.scene), "On credits");
+  assert.equal(answersAt(later.runs[0], hours(55), later.scene), "On paid credits");
+  assert.ok(later.runs[0].gaps.every((gap) => paidGap(later.runs[0], gap, later.scene)));
+  // The same credits, and no model that may spend them: a stop after all.
+  assert.equal(paidGap(later.runs[0], later.runs[0].gaps[0], { ...later.scene, creditModels: [] }), false);
 });
 
 test("a moment on the drawing names who answers then", () => {

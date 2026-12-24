@@ -2,7 +2,7 @@ import { accountShortName, accountTitle, formatPercent, formatUntil } from "../f
 import { Icon } from "../iris/react";
 import { familyOf } from "../limits";
 import { placeOf } from "../line";
-import { LOW_PERCENT, RESTING_PERCENT, type PoolCell, type ProviderPool } from "../model";
+import { hasFiveHours, LOW_PERCENT, RESTING_PERCENT, type PoolCell, type ProviderPool } from "../model";
 import { useConduitData } from "../store";
 import { MiniDial } from "./Gauge";
 
@@ -40,7 +40,7 @@ export function SmallLimits({ cell }: { cell: PoolCell }) {
   );
   return (
     <>
-      {cell.sessionIdle ? <span>5h idle</span> : cell.session || cell.account.provider === "claude" ? <span>5h {figure(cell.sessionLeft)}</span> : null}
+      {cell.sessionIdle ? <span>5h idle</span> : hasFiveHours(cell) ? <span>5h {figure(cell.sessionLeft)}</span> : null}
       {cell.fable ? <span>Fable {figure(cell.fableLeft)}</span> : null}
       {cell.spent.map((limit) => <span key={limit.key}>{familyOf(limit)} {figure(0)}</span>)}
     </>
