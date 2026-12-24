@@ -283,3 +283,48 @@ func TestLeaseNewTokenLimitRequiresPositiveReservation(t *testing.T) {
 	mustAdmit(t, m, stale, 10).Settle(nil, true)
 	checkCounter(t, m, ClientCounter{Requests: 2, Tokens: 10})
 }
+
+// A client may be called "anonymous", and "local". Neither may share a row with nobody.
+func TestKeylessIsNoClientsName(t *testing.T) {
+	valid := func(name string) error {
+		fc := &config.FileConfig{
+			Upstreams: map[string]config.UpstreamConfig{"pool": {URL: "http://127.0.0.1:1"}},
+			Clients:   map[string]config.ClientConfig{name: {Key: "fixture"}},
+		}
+		fc.ApplyDefaults()
+		return fc.Validate()
+	}
+	if err := valid("anonymous"); err != nil {
+		t.Fatal(err)
+	}
+	if valid(Keyless) == nil {
+		t.Errorf("a client can be called %q", Keyless)
+	}
+
+	fc := &config.FileConfig{StateDir: t.TempDir()}
+	m, err := NewManager(t.Context(), fc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, refusal := m.Admit(nil, 0)
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	lease.Settle(nil, true)
+	if _, _, ledger := m.Snapshot(); len(ledger.Clients) != 1 || ledger.Clients[Keyless].Requests != 1 {
+		t.Errorf("counted as %+v", ledger.Clients)
+	}
+	if client, refusal := m.ClientReadiness(Keyless); client != nil || refusal != nil {
+		t.Errorf("without clients: %v, %v", client, refusal)
+	}
+	fc.Clients = map[string]config.ClientConfig{"anonymous": {Key: "fixture"}}
+	if err := m.ReloadClients(t.Context(), fc); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ledger := m.Snapshot(); ledger.Clients["anonymous"].Requests != 0 {
+		t.Errorf("a client was charged for requests without a key: %+v", ledger.Clients)
+	}
+	if _, refusal := m.ClientReadiness(Keyless); refusal == nil {
+		t.Error("ready without a key where one is needed")
+	}
+}

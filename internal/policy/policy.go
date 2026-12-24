@@ -1157,7 +1157,8 @@ func (client *Client) TokenReserve(bodyBytes int) int64 {
 }
 
 // ClientReadiness checks the same live limits as admission without taking
-// a slot or writing a charge. An empty name checks gateway-wide limits.
+// a slot or writing a charge. An empty name checks gateway-wide limits, and so
+// does Keyless while requests need no key.
 func (m *Manager) ClientReadiness(name string) (*Client, *RefusalError) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1165,7 +1166,7 @@ func (m *Manager) ClientReadiness(name string) (*Client, *RefusalError) {
 		return nil, refusal
 	}
 	var cl *Client
-	if name != "" {
+	if name != "" && (name != Keyless || !m.AllowsAnonymous()) {
 		cl = m.clients[name]
 		if cl == nil {
 			return nil, &RefusalError{Type: "unknown_client", Reason: "unknown_client", Message: fmt.Sprintf("Client %q is not configured.", name)}

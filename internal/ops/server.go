@@ -29,6 +29,7 @@ import (
 	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/proxy"
 	"github.com/kylebegeman/conduit/internal/router"
+	"github.com/kylebegeman/conduit/internal/service"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/kylebegeman/conduit/internal/ui"
 )
@@ -689,20 +690,22 @@ type upstreamSummary struct {
 }
 
 type dashboardResponse struct {
-	AlertCount   int               `json:"alertCount"`
-	ReadOnly     bool              `json:"readOnly"`
-	Service      string            `json:"service"`
-	Version      string            `json:"version"`
-	Demo         bool              `json:"demo"`
-	DemoScenario string            `json:"demoScenario,omitempty"`
-	CSRFToken    string            `json:"csrfToken"`
-	EvaluatedAt  string            `json:"evaluatedAt"`
-	GatewayAddr  string            `json:"gatewayAddr"`
-	ControlAddr  string            `json:"controlAddr"`
-	Command      string            `json:"command,omitempty"`
-	Upstreams    []upstreamSummary `json:"upstreams"`
-	Overrides    []pool.Override   `json:"overrides"`
-	Watches      []pool.ModelWatch `json:"watches"`
+	AlertCount   int    `json:"alertCount"`
+	ReadOnly     bool   `json:"readOnly"`
+	Service      string `json:"service"`
+	Version      string `json:"version"`
+	Demo         bool   `json:"demo"`
+	DemoScenario string `json:"demoScenario,omitempty"`
+	CSRFToken    string `json:"csrfToken"`
+	EvaluatedAt  string `json:"evaluatedAt"`
+	GatewayAddr  string `json:"gatewayAddr"`
+	ControlAddr  string `json:"controlAddr"`
+	Command      string `json:"command,omitempty"`
+	// StartsAtLogin is absent where Conduit has no login service, or may not say.
+	StartsAtLogin *bool             `json:"startsAtLogin,omitempty"`
+	Upstreams     []upstreamSummary `json:"upstreams"`
+	Overrides     []pool.Override   `json:"overrides"`
+	Watches       []pool.ModelWatch `json:"watches"`
 	// DesktopNotices is true where a finished watch also shows a notification on this computer.
 	DesktopNotices bool                       `json:"desktopNotices"`
 	Pool           pool.PoolSnapshot          `json:"pool"`
@@ -720,19 +723,21 @@ type dashboardResponse struct {
 }
 
 type dashboardLiveHeader struct {
-	AlertCount  int               `json:"alertCount"`
-	ReadOnly    bool              `json:"readOnly"`
-	Service     string            `json:"service"`
-	Version     string            `json:"version"`
-	Demo        bool              `json:"demo"`
-	CSRFToken   string            `json:"csrfToken"`
-	EvaluatedAt string            `json:"evaluatedAt"`
-	GatewayAddr string            `json:"gatewayAddr"`
-	ControlAddr string            `json:"controlAddr"`
-	Command     string            `json:"command,omitempty"`
-	Upstreams   []upstreamSummary `json:"upstreams"`
-	Overrides   []pool.Override   `json:"overrides"`
-	Watches     []pool.ModelWatch `json:"watches"`
+	AlertCount  int    `json:"alertCount"`
+	ReadOnly    bool   `json:"readOnly"`
+	Service     string `json:"service"`
+	Version     string `json:"version"`
+	Demo        bool   `json:"demo"`
+	CSRFToken   string `json:"csrfToken"`
+	EvaluatedAt string `json:"evaluatedAt"`
+	GatewayAddr string `json:"gatewayAddr"`
+	ControlAddr string `json:"controlAddr"`
+	Command     string `json:"command,omitempty"`
+	// StartsAtLogin is absent where Conduit has no login service, or may not say.
+	StartsAtLogin *bool             `json:"startsAtLogin,omitempty"`
+	Upstreams     []upstreamSummary `json:"upstreams"`
+	Overrides     []pool.Override   `json:"overrides"`
+	Watches       []pool.ModelWatch `json:"watches"`
 	// DesktopNotices is true where a finished watch also shows a notification on this computer.
 	DesktopNotices bool                       `json:"desktopNotices"`
 	Pool           pool.PoolSnapshot          `json:"pool"`
@@ -762,6 +767,17 @@ func (s *Server) commandFor(r *http.Request) string {
 	return s.command
 }
 
+// startsAtLoginFor says whether the login service is installed on this computer.
+func (s *Server) startsAtLoginFor(r *http.Request) *bool {
+	if s.demo {
+		return new(bool) // The demo tells nothing about the computer it runs on.
+	}
+	if !s.onThisComputer(r) {
+		return nil
+	}
+	return service.StartsAtLogin()
+}
+
 func (s *Server) uiFor(r *http.Request, bundle ui.OverrideBundle) ui.OverrideBundle {
 	if !s.onThisComputer(r) {
 		bundle.OverridesDir = ""
@@ -784,17 +800,18 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		d := s.demoFor(r)
 		s.observeDemoAlerts(d)
 		writeJSONCompressed(w, r, http.StatusOK, &dashboardResponse{
-			AlertCount:   s.alerts.Count(),
-			Service:      s.serviceName,
-			Version:      proxy.Version,
-			Demo:         true,
-			ReadOnly:     s.fc != nil && s.fc.Listeners.Control.ReadOnly,
-			DemoScenario: d.Scenario,
-			CSRFToken:    s.csrfToken,
-			EvaluatedAt:  nowISO,
-			GatewayAddr:  "127.0.0.1:8317",
-			ControlAddr:  cmp.Or(s.demoAddr, "127.0.0.1:8318"),
-			Command:      s.commandFor(r),
+			AlertCount:    s.alerts.Count(),
+			Service:       s.serviceName,
+			Version:       proxy.Version,
+			Demo:          true,
+			ReadOnly:      s.fc != nil && s.fc.Listeners.Control.ReadOnly,
+			DemoScenario:  d.Scenario,
+			CSRFToken:     s.csrfToken,
+			EvaluatedAt:   nowISO,
+			GatewayAddr:   "127.0.0.1:8317",
+			ControlAddr:   cmp.Or(s.demoAddr, "127.0.0.1:8318"),
+			Command:       s.commandFor(r),
+			StartsAtLogin: s.startsAtLoginFor(r),
 			Upstreams: []upstreamSummary{
 				{Name: "cliproxy", Kind: "cliproxyapi", Origin: "http://127.0.0.1:8316"},
 				{Name: "ollama", Kind: "ollama", Origin: "http://127.0.0.1:11434"},
@@ -897,6 +914,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		GatewayAddr:    gwAddr,
 		ControlAddr:    ctrlAddr,
 		Command:        s.commandFor(r),
+		StartsAtLogin:  s.startsAtLoginFor(r),
 		Upstreams:      upstreams,
 		Overrides:      s.currentOverrides(),
 		Watches:        s.currentWatches(),

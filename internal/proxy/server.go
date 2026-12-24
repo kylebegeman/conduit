@@ -1345,7 +1345,7 @@ func (s *Server) recordRefusal(start time.Time, r *http.Request, clientName, dev
 
 func clientLabel(c *policy.Client) string {
 	if c == nil || c.Name == "" {
-		return "local"
+		return policy.Keyless
 	}
 	return c.Name
 }

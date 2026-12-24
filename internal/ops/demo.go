@@ -130,13 +130,15 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 	// as often as a live Conduit asks. In the stale scenario the checks stopped answering.
 	interval := time.Duration(settings.IntervalSeconds) * time.Second
 	stale := scenario == "stale"
-	usageAt := now.Add(-2 * time.Minute)
+	// Whole seconds, like a live Conduit. A page is judged at a whole second too, and a
+	// fraction later would be a reading from the future.
+	usageAt := now.Add(-2 * time.Minute).Truncate(time.Second)
 	usageAt = usageAt.Add(at.Sub(usageAt).Truncate(interval))
 	nextCheck := usageAt.Add(interval)
 	if stale {
-		usageAt = now.Add(-46 * time.Minute)
+		usageAt = now.Add(-46 * time.Minute).Truncate(time.Second)
 	}
-	usageAtISO := usageAt.UTC().Format(time.RFC3339Nano)
+	usageAtISO := usageAt.UTC().Format(time.RFC3339)
 	nextCheckISO := nextCheck.UTC().Format(time.RFC3339)
 
 	appModels := []string{"gpt-6.2-sol", "gemini-4-neon-xhigh"}
@@ -359,8 +361,8 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 			taken[c.Provider]++
 			// It is read on arrival, and with all the others from then on.
 			read := usageAt
-			if c.At.After(read) {
-				read = c.At
+			if arrived := c.At.Truncate(time.Second); arrived.After(read) {
+				read = arrived
 			}
 			var next []pool.AccountInput
 			if scenario == "empty" {
@@ -439,7 +441,7 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 			},
 		}
 		if in.UsageAt != nil {
-			acct.UsageAt = ptrStr(in.UsageAt.UTC().Format(time.RFC3339Nano))
+			acct.UsageAt = ptrStr(in.UsageAt.UTC().Format(time.RFC3339))
 		}
 		if in.Usage != nil && in.Usage.BankedResets > 0 {
 			acct.ResetCredits = &pool.ResetCreditsInfo{
@@ -582,14 +584,15 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 		ev.ID, ev.At = id, ago(d)
 		return ev
 	}
+	clock := func(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.RFC3339) }
 	ended := overrideEnded(pool.Override{Kind: pool.OverridePin, Provider: pool.ProviderCodex}, "Codex · Reserve", nil)
 	ended.ID, ended.At = "ev-6", ago(9*time.Hour+4*time.Minute)
 	activity := []telemetry.ActivityEvent{
-		changed("ev-1", 11*time.Minute, pool.Change{Kind: pool.ChangeLeader, Provider: pool.ProviderCodex, Account: "Codex · Pro Max", From: "Codex · Pro #2", Reason: "weekly resets in 4d"}),
-		changed("ev-2", 68*time.Minute, pool.Change{Kind: pool.ChangeLeader, Provider: pool.ProviderClaude, Account: "Claude · Studio", From: "Claude · Backup", Reason: "5-hour window 90% used, resets in 2h; weekly resets in 6d"}),
+		changed("ev-1", 11*time.Minute, pool.Change{Kind: pool.ChangeLeader, Provider: pool.ProviderCodex, Account: "Codex · Pro Max", From: "Codex · Pro #2", Cause: pool.CauseSooner, Until: clock(h18)}),
+		changed("ev-2", 68*time.Minute, pool.Change{Kind: pool.ChangeLeader, Provider: pool.ProviderClaude, Account: "Claude · Studio", From: "Claude · Backup", Cause: pool.CauseNearlyFull, Until: clock(h1)}),
 		{ID: "ev-3", At: ago(3 * time.Hour), Severity: "warn", Category: "cooldown", Title: "gemini-4-flash had to cool down for 4 minutes", Detail: "The provider asked for a break after too many requests (HTTP 429).", Model: "gemini-4-flash"},
 		{ID: "ev-4", At: ago(5 * time.Hour), Severity: "info", Category: "watch", Title: "gemini-4-flash can run again", Model: "gemini-4-flash"},
-		changed("ev-5", 9*time.Hour, pool.Change{Kind: pool.ChangeCredits, Provider: pool.ProviderCodex, Account: "Codex · Reserve", Reason: "on credits, models allowed: gpt-6-luna, gpt-5.6-luna; weekly resets in 3d"}),
+		changed("ev-5", 9*time.Hour, pool.Change{Kind: pool.ChangeCredits, Provider: pool.ProviderCodex, Account: "Codex · Reserve", Resets: clock(d2), Period: "week", Spend: pool.CreditModels{Known: true, Names: settings.CodexCreditModels}}),
 		ended,
 		{ID: "ev-7", At: ago(26 * time.Hour), Severity: "info", Category: "client", Title: "Client rules were saved"},
 		{ID: "ev-8", At: ago(27 * time.Hour), Severity: "info", Category: "system", Title: "Conduit " + proxy.Version + " started", Detail: "The gateway is at 127.0.0.1:8317, with 2 servers behind it."},

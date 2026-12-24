@@ -69,3 +69,45 @@ func TestDefinitionReplacementAndSystemdPaths(t *testing.T) {
 		t.Fatalf("systemd argument %q", got)
 	}
 }
+
+func TestStartsAtLogin(t *testing.T) {
+	const darwin, linux = "Library/LaunchAgents/dev.conduit.gateway.plist", ".config/systemd/user/conduit.service"
+	yes, no := true, false
+	for name, tc := range map[string]struct {
+		platform string
+		root     string // One file or directory of the system.
+		home     string // The definition, if there is one.
+		more     string
+		want     *bool
+	}{
+		"a Mac with the service":         {platform: "darwin", home: darwin, want: &yes},
+		"a Mac without it":               {platform: "darwin", want: &no},
+		"the other platform's file":      {platform: "darwin", home: linux, want: &no},
+		"Linux with the service":         {platform: "linux", root: "run/systemd/system/x", home: linux, want: &yes},
+		"Linux without it":               {platform: "linux", root: "run/systemd/system/x", want: &no},
+		"Linux without systemd":          {platform: "linux", home: linux},
+		"a Docker container":             {platform: "linux", root: "run/systemd/system/x", more: ".dockerenv", home: linux},
+		"a Podman container":             {platform: "linux", root: "run/systemd/system/x", more: "run/.containerenv", home: linux},
+		"a platform that has no service": {platform: "windows", home: darwin},
+	} {
+		root, home := t.TempDir(), t.TempDir()
+		for dir, files := range map[string][]string{root: {tc.root, tc.more}, home: {tc.home}} {
+			for _, file := range files {
+				if file == "" {
+					continue
+				}
+				path := filepath.Join(dir, file)
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		got := startsAtLogin(tc.platform, root, home)
+		if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}

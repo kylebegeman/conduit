@@ -137,3 +137,39 @@ func TestDemoReadingsKeepUpWithTheClock(t *testing.T) {
 		t.Errorf("the stale demo read itself again: %+v", d.Pool.Health)
 	}
 }
+
+// Readers judge a reading by evaluatedAt, which is a whole second. A reading a fraction later
+// is one from the future, and nobody could take requests until the second is over.
+func TestDemoReadingsAreNeverAheadOfTheirPage(t *testing.T) {
+	drawn := time.Date(2026, 12, 11, 12, 0, 0, 940_000_000, time.UTC)
+	connected := []demoConnection{{Provider: pool.ProviderClaude, At: drawn.Add(4 * time.Minute)}}
+	for _, scenario := range []string{"healthy", "fleet", "empty"} {
+		for wait := time.Duration(0); wait < 8*time.Minute; wait += 7300 * time.Millisecond {
+			at := drawn.Add(wait)
+			var with []demoConnection
+			if !at.Before(connected[0].At) {
+				with = connected
+			}
+			d := buildDemoData(scenario, drawn, with, at)
+			page := at.Truncate(time.Second)
+			for _, account := range d.Pool.Accounts {
+				if account.UsageAt == nil {
+					continue
+				}
+				if read, err := time.Parse(time.RFC3339, *account.UsageAt); err != nil || read.After(page) || read.Nanosecond() != 0 {
+					t.Fatalf("%s after %s: %s was read at %s, and the page is from %s", scenario, wait, account.ID, *account.UsageAt, page)
+				}
+			}
+			for i, model := range pool.ComputeAvailability(d.Pool.Accounts, page) {
+				if model.EligibleCount != d.Availability[i].EligibleCount {
+					t.Fatalf("%s after %s: %s has %d accounts, and %d by the page's clock", scenario, wait, model.ID, d.Availability[i].EligibleCount, model.EligibleCount)
+				}
+			}
+			for name, points := range d.HistoryByAcct {
+				if last := points[len(points)-1].At; last%1000 != 0 || last > page.UnixMilli() {
+					t.Fatalf("%s after %s: the last reading of %s is at %d", scenario, wait, name, last)
+				}
+			}
+		}
+	}
+}
