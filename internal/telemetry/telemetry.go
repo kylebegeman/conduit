@@ -29,7 +29,10 @@ const (
 
 // RouteAttempt records one upstream attempt without prompts or credentials.
 type RouteAttempt struct {
-	Upstream         string `json:"upstream"`
+	Upstream string `json:"upstream"`
+	// Account is the engine's hashed index for the login that was tried. It matches
+	// authIndex in the pool snapshot and holds no name, email or file path.
+	Account          string `json:"account,omitempty"`
 	Status           string `json:"status"` // success | failed
 	Transport        string `json:"transport"`
 	Reason           string `json:"reason"` // none | authentication | rate-limit | upstream | aborted
@@ -68,6 +71,7 @@ type RequestRecord struct {
 	Route            string         `json:"route"`
 	Transport        string         `json:"transport"` // http | websocket
 	Upstream         string         `json:"upstream,omitempty"`
+	Account          string         `json:"account,omitempty"` // The last login tried, as in RouteAttempt.
 	Model            string         `json:"model,omitempty"`
 	Status           string         `json:"status"` // success | failed | refused | aborted
 	HTTPStatus       int            `json:"httpStatus"`
@@ -351,6 +355,34 @@ func (s *Store) TrafficGeneration() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.trafficGen
+}
+
+// LastServed says when each login last answered a request that is still in the traffic
+// log. Logins are named by the engine's hashed index, as in RequestRecord.Account.
+func (s *Store) LastServed() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	served := make(map[string]string)
+	for i := range s.recCount {
+		noteServed(served, &s.records[(s.recHead+i)%len(s.records)])
+	}
+	return served
+}
+
+// LastServedIn is LastServed for a list of records, oldest or newest first.
+func LastServedIn(records []RequestRecord) map[string]string {
+	served := make(map[string]string)
+	for i := range records {
+		noteServed(served, &records[i])
+	}
+	return served
+}
+
+func noteServed(served map[string]string, r *RequestRecord) {
+	// Both times are UTC in one fixed layout, so they compare as text.
+	if r.Account != "" && r.Status == "success" && r.CompletedAt > served[r.Account] {
+		served[r.Account] = r.CompletedAt
+	}
 }
 
 // Records returns a newest-first copy of retained request records.
@@ -1075,6 +1107,10 @@ func AppendRequestRecordJSON(dst []byte, r *RequestRecord) []byte {
 		dst = append(dst, `,"upstream":`...)
 		dst = appendJSONString(dst, r.Upstream)
 	}
+	if r.Account != "" {
+		dst = append(dst, `,"account":`...)
+		dst = appendJSONString(dst, r.Account)
+	}
 	if r.Model != "" {
 		dst = append(dst, `,"model":`...)
 		dst = appendJSONString(dst, r.Model)
@@ -1117,6 +1153,10 @@ func AppendRequestRecordJSON(dst []byte, r *RequestRecord) []byte {
 			a := &r.RouteAttempts[i]
 			dst = append(dst, `{"upstream":`...)
 			dst = appendJSONString(dst, a.Upstream)
+			if a.Account != "" {
+				dst = append(dst, `,"account":`...)
+				dst = appendJSONString(dst, a.Account)
+			}
 			dst = append(dst, `,"status":`...)
 			dst = appendJSONString(dst, a.Status)
 			dst = append(dst, `,"transport":`...)

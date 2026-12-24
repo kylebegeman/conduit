@@ -99,7 +99,10 @@ type Controller struct {
 	metadata       AccountMetadata
 	watchCompleted func(WatchCompletion)
 	watchCooling   func(string) bool
-	desktopAlerts  bool
+	// leaders remembers who served each provider at the last published check.
+	leaders       map[Provider]string
+	poolChanged   func([]Change)
+	desktopAlerts bool
 }
 
 // NewController initializes a pool controller backed by stateDir. It logs an
@@ -802,6 +805,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	completedAt := c.nowFn()
 	nowISO := now.UTC().Format(time.RFC3339)
 	completedISO := completedAt.UTC().Format(time.RFC3339)
+	before := c.snapshot.Accounts
 	settingsChangedMidPass := c.settingsRev != settingsRev
 	c.snapshot = PoolSnapshot{
 		Version:          1,
@@ -845,6 +849,10 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	c.persistRuntimeLocked()
 	completedWatches := c.evaluateWatchesLocked(statuses, completedAt)
 	watchCb := c.watchCompleted
+	leaders := Leaders(c.availabilityLocked(completedAt))
+	changes := changesBetween(before, statuses, c.leaders, leaders, ActiveOverrides(c.overrides, completedAt))
+	c.leaders = leaders
+	changedCb := c.poolChanged
 	c.mu.Unlock()
 	c.accountMu.Unlock()
 	if settingsChangedMidPass {
@@ -854,6 +862,9 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		for _, wc := range completedWatches {
 			watchCb(wc)
 		}
+	}
+	if changedCb != nil && len(changes) > 0 {
+		changedCb(changes)
 	}
 	return nil
 }

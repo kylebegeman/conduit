@@ -488,29 +488,29 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 		{
 			ID: "req-1001", StartedAt: now.Add(-40 * time.Second).UTC().Format(time.RFC3339), CompletedAt: now.Add(-38 * time.Second).UTC().Format(time.RFC3339),
 			LatencyMs: 1840, Client: "t3-code", Device: "workstation", ThreadKey: th1, Method: "POST", Route: "/v1/messages", Transport: "http",
-			Upstream: "cliproxy", Model: "claude-opus-5-5", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
+			Upstream: "cliproxy", Account: "auth-1", Model: "claude-opus-5-5", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
 			InputTokens: ptrI64(4200), OutputTokens: ptrI64(1180), CacheReadTokens: ptrI64(38400), CacheWriteTokens: ptrI64(2100),
 		},
 		{
 			ID: "req-1002", StartedAt: now.Add(-2 * time.Minute).UTC().Format(time.RFC3339), CompletedAt: now.Add(-115 * time.Second).UTC().Format(time.RFC3339),
 			LatencyMs: 4920, Client: "t3-code", Device: "macbook-air", ThreadKey: th2, Method: "GET", Route: "/v1/responses", Transport: "websocket",
-			Upstream: "cliproxy", Model: "gpt-6.2-sol", Status: "success", HTTPStatus: 101, Reason: "none", Attempts: 1,
+			Upstream: "cliproxy", Account: "auth-4", Model: "gpt-6.2-sol", Status: "success", HTTPStatus: 101, Reason: "none", Attempts: 1,
 			InputTokens: ptrI64(18200), OutputTokens: ptrI64(2340), CacheReadTokens: ptrI64(14900),
 		},
 		{
 			ID: "req-1003", StartedAt: now.Add(-5 * time.Minute).UTC().Format(time.RFC3339), CompletedAt: now.Add(-297 * time.Second).UTC().Format(time.RFC3339),
 			LatencyMs: 890, Client: "app-assistant", Method: "POST", Route: "/v1/chat/completions", Transport: "http",
-			Upstream: "cliproxy", Model: "gemini-4-neon-xhigh", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
+			Upstream: "cliproxy", Account: "auth-7", Model: "gemini-4-neon-xhigh", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
 			InputTokens: ptrI64(2600), OutputTokens: ptrI64(640), CacheReadTokens: ptrI64(1200),
 		},
 		{
 			ID: "req-1004", StartedAt: now.Add(-9 * time.Minute).UTC().Format(time.RFC3339), CompletedAt: now.Add(-537 * time.Second).UTC().Format(time.RFC3339),
 			LatencyMs: 2650, Client: "personal", Device: "workstation", ThreadKey: th3, Method: "POST", Route: "/v1/responses", Transport: "http",
-			Upstream: "cliproxy", Model: "gpt-6-astra", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 2, Failovers: 1,
+			Upstream: "cliproxy", Account: "auth-5", Model: "gpt-6-astra", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 2, Failovers: 1,
 			InputTokens: ptrI64(9100), OutputTokens: ptrI64(1420), CacheReadTokens: ptrI64(6800),
 			RouteAttempts: []telemetry.RouteAttempt{
-				{Upstream: "cliproxy", Status: "failed", Transport: "http", Reason: "rate-limit", HTTPStatus: 429, LatencyMs: 310},
-				{Upstream: "cliproxy", Status: "success", Transport: "http", Reason: "none", HTTPStatus: 200, LatencyMs: 2340, InputTokens: ptrI64(9100), OutputTokens: ptrI64(1420), CacheReadTokens: ptrI64(6800)},
+				{Upstream: "cliproxy", Account: "auth-4", Status: "failed", Transport: "http", Reason: "rate-limit", HTTPStatus: 429, LatencyMs: 310},
+				{Upstream: "cliproxy", Account: "auth-5", Status: "success", Transport: "http", Reason: "none", HTTPStatus: 200, LatencyMs: 2340, InputTokens: ptrI64(9100), OutputTokens: ptrI64(1420), CacheReadTokens: ptrI64(6800)},
 			},
 		},
 		{
@@ -521,15 +521,27 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 		{
 			ID: "req-1006", StartedAt: now.Add(-19 * time.Minute).UTC().Format(time.RFC3339), CompletedAt: now.Add(-1138 * time.Second).UTC().Format(time.RFC3339),
 			LatencyMs: 1410, Client: "ci-runner", Method: "POST", Route: "/v1/messages", Transport: "http",
-			Upstream: "cliproxy", Model: "claude-sonnet-5-5", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
+			Upstream: "cliproxy", Account: "auth-1", Model: "claude-sonnet-5-5", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
 			InputTokens: ptrI64(6400), OutputTokens: ptrI64(910), CacheReadTokens: ptrI64(42000), CacheWriteTokens: ptrI64(1800),
 		},
 	}
 
+	// Only events the live server writes, in its words (see activity.go), over a day or so.
+	ago := func(d time.Duration) string { return now.Add(-d).UTC().Format(time.RFC3339) }
+	changed := func(id string, d time.Duration, change pool.Change) telemetry.ActivityEvent {
+		ev := changeEvent(change, nil)
+		ev.ID, ev.At = id, ago(d)
+		return ev
+	}
 	activity := []telemetry.ActivityEvent{
-		{ID: "ev-1", At: now.Add(-2 * time.Minute).UTC().Format(time.RFC3339), Severity: "info", Category: "system", Title: fmt.Sprintf("Burn order reconciled across %d subscription accounts", len(inputs)), Detail: "Claude · Studio (#1) and Codex · Pro Max (#1) lead their pools"},
-		{ID: "ev-2", At: now.Add(-9 * time.Minute).UTC().Format(time.RFC3339), Severity: "warn", Category: "cooldown", Title: "Failover handled on gpt-6-astra", Detail: "Account cooled after HTTP 429; switched cleanly to next ready subscription", Model: "gpt-6-astra"},
-		{ID: "ev-3", At: now.Add(-14 * time.Minute).UTC().Format(time.RFC3339), Severity: "warn", Category: "policy", Title: "Refused forbidden Claude model from app-assistant", Detail: "Client policy restricts app-assistant to non-Claude allowlist", Client: "app-assistant", Model: "claude-opus-5-5"},
+		changed("ev-1", 11*time.Minute, pool.Change{Kind: pool.ChangeLeader, Provider: pool.ProviderCodex, Account: "Codex · Pro Max", From: "Codex · Pro #2", Reason: "weekly resets in 4d"}),
+		changed("ev-2", 68*time.Minute, pool.Change{Kind: pool.ChangeLeader, Provider: pool.ProviderClaude, Account: "Claude · Studio", From: "Claude · Backup", Reason: "5-hour window 90% used, resets in 2h; weekly resets in 6d"}),
+		{ID: "ev-3", At: ago(3 * time.Hour), Severity: "warn", Category: "cooldown", Title: "Model gemini-4-flash entered cooldown (240s)", Detail: "Upstream cliproxy returned HTTP 429", Model: "gemini-4-flash"},
+		{ID: "ev-4", At: ago(5 * time.Hour), Severity: "info", Category: "watch", Title: "Model gemini-4-flash is back (available)", Model: "gemini-4-flash"},
+		changed("ev-5", 9*time.Hour, pool.Change{Kind: pool.ChangeCredits, Provider: pool.ProviderCodex, Account: "Codex · Reserve", Reason: "on credits, models allowed: gpt-6-luna, gpt-5.6-luna; weekly resets in 3d"}),
+		{ID: "ev-6", At: ago(9*time.Hour + 4*time.Minute), Severity: "info", Category: "policy", Title: "Pin on codex-credits.json ended; Codex is back to the automatic order"},
+		{ID: "ev-7", At: ago(26 * time.Hour), Severity: "info", Category: "client", Title: "Client resource policies saved"},
+		{ID: "ev-8", At: ago(27 * time.Hour), Severity: "info", Category: "system", Title: "Conduit " + proxy.Version + " started", Detail: "Gateway 127.0.0.1:8317 · 2 upstream(s)"},
 	}
 	if scenario == "empty" {
 		// The story of a first run: an account arrives, then the first request does.
@@ -545,16 +557,16 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 			traffic = []telemetry.RequestRecord{{
 				ID: "req-first", StartedAt: first.Add(-1800 * time.Millisecond).UTC().Format(time.RFC3339), CompletedAt: first.UTC().Format(time.RFC3339),
 				LatencyMs: 1800, Client: "personal", Device: "workstation", Method: "POST", Route: "/v1/responses", Transport: "http",
-				Upstream: "cliproxy", Model: model, Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
+				Upstream: "cliproxy", Account: "auth-1", Model: model, Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
 				InputTokens: ptrI64(1240), OutputTokens: ptrI64(96), CacheReadTokens: ptrI64(0),
 			}}
 			ledger.Clients["personal"] = policy.ClientCounter{Requests: 1, Tokens: 1336}
 		}
 	}
 	if scenario == "attention" {
-		activity = append([]telemetry.ActivityEvent{{
-			ID: "ev-0", At: nowISO, Severity: "error", Category: "upstream", Title: "Claude · Backup login rejected (HTTP 401)", Detail: "Run `conduit login claude` or click Recheck after fixing billing",
-		}}, activity...)
+		activity = append([]telemetry.ActivityEvent{
+			changed("ev-0", 2*time.Minute, pool.Change{Kind: pool.ChangeSignedOut, Provider: pool.ProviderClaude, Account: "Claude · Backup"}),
+		}, activity...)
 	}
 
 	cooldowns := []proxy.CooldownInfo{}

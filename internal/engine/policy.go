@@ -340,5 +340,6 @@ func (e *Engine) authorize(ctx context.Context, a *auth.Auth, r *executor.Reques
 	if next == nil {
 		return nil, &executor.RequestTerminatedError{HTTPStatus: http.StatusBadGateway}
 	}
+	next.servedBy(a.Index)
 	return next, nil
 }

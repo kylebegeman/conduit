@@ -17,6 +17,7 @@ import (
 // stream must never be attributed to its replacement.
 type attempt struct {
 	turn       *Turn
+	index      string // the SDK's hashed login index, safe to record
 	start      time.Time
 	sentHTTP   bool
 	countOnly  bool
@@ -41,6 +42,18 @@ func (t *Turn) begin(account, tier, transport string) *attempt {
 	return a
 }
 
+// servedBy names the login behind this attempt by its hashed index. The account ID stays
+// in memory: it can be a file name that contains an email address.
+func (a *attempt) servedBy(index string) {
+	t := a.turn
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a.index = index
+	if a == t.current {
+		t.routes[len(t.routes)-1].Account = index
+	}
+}
+
 func (a *attempt) nextLocked(transport string) {
 	t := a.turn
 	if prev := t.current; prev != nil {
@@ -50,7 +63,7 @@ func (a *attempt) nextLocked(transport string) {
 	if len(t.routes) == telemetry.MaxRouteAttempts {
 		t.routes = t.routes[:telemetry.MaxRouteAttempts-1]
 	}
-	t.routes = append(t.routes, telemetry.RouteAttempt{Transport: transport})
+	t.routes = append(t.routes, telemetry.RouteAttempt{Transport: transport, Account: a.index})
 	t.attempts++
 	t.current = a
 	a.start = time.Now()
@@ -205,7 +218,8 @@ func (a *attempt) observe(ctx context.Context, stream *executor.StreamResult) *e
 
 // Finish joins the gateway's delivery outcome and usage to the last attempt.
 // Only the caller retaining socket continuity needs the selected account.
-// Neither that identity nor any SDK errors enter the telemetry snapshot.
+// Neither that identity nor any SDK errors enter the telemetry snapshot, which
+// keeps the login's hashed index instead.
 func (t *Turn) Finish(rec *telemetry.RequestRecord) (account, tier string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -216,6 +230,9 @@ func (t *Turn) Finish(rec *telemetry.RequestRecord) (account, tier string) {
 	}
 	for i := range rec.RouteAttempts {
 		rec.RouteAttempts[i].Upstream = rec.Upstream
+	}
+	if n := len(rec.RouteAttempts); n > 0 {
+		rec.Account = rec.RouteAttempts[n-1].Account
 	}
 	if a := t.current; a != nil {
 		last := &rec.RouteAttempts[len(rec.RouteAttempts)-1]

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -261,6 +262,33 @@ func TestTrafficJournalCrashRecoveryDedupAndFlush(t *testing.T) {
 	}
 }
 
+func TestLastServedSurvivesARestartAndTheRing(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	add := func(s *Store, account, status, at string) {
+		s.RecordRequest(RequestRecord{Account: account, Status: status, CompletedAt: at, RouteAttempts: []RouteAttempt{{Account: account, Status: status}}})
+	}
+	add(s, "a1", "success", "2026-12-11T10:00:00Z")
+	add(s, "b2", "success", "2026-12-11T10:05:00Z")
+	add(s, "b2", "failed", "2026-12-11T10:06:00Z")
+	add(s, "", "refused", "2026-12-11T10:07:00Z")
+	want := map[string]string{"a1": "2026-12-11T10:00:00Z", "b2": "2026-12-11T10:05:00Z"}
+	if got := s.LastServed(); !maps.Equal(got, want) {
+		t.Fatalf("served %v", got)
+	}
+	s.Flush()
+	s = NewStore(dir)
+	if got := s.LastServed(); !maps.Equal(got, want) || s.Records()[0].RouteAttempts[0].Account == "" && s.Records()[1].RouteAttempts[0].Account == "" {
+		t.Fatalf("after a restart: %v", got)
+	}
+	for range MaxTrafficRecords {
+		add(s, "c3", "success", "2026-12-11T11:00:00Z")
+	}
+	if got := s.LastServed(); !maps.Equal(got, map[string]string{"c3": "2026-12-11T11:00:00Z"}) {
+		t.Fatalf("records that left the log still count: %v", got)
+	}
+}
+
 func TestAppendRequestRecordJSONParity(t *testing.T) {
 	inTok, outTok, cr, cw := int64(1234), int64(567), int64(890), int64(0)
 	cases := []RequestRecord{
@@ -273,11 +301,11 @@ func TestAppendRequestRecordJSONParity(t *testing.T) {
 			ID: "r2", StartedAt: "2026-12-11T10:00:00Z", CompletedAt: "2026-12-11T10:00:01Z",
 			LatencyMs: 999, Client: "app", Device: "mac<1>&\"\\\n\r\t\b\f\x00\u2028\u2029é\xff",
 			ThreadKey: "th_abc", Method: "POST", Route: "/v1/messages", Transport: "websocket",
-			Upstream: "cliproxy", Model: "gpt-6.2-sol", Status: "failed", HTTPStatus: 429,
+			Upstream: "cliproxy", Account: "a1<b2", Model: "gpt-6.2-sol", Status: "failed", HTTPStatus: 429,
 			Reason: "rate-limit", Attempts: 2, Failovers: 1,
 			InputTokens: &inTok, OutputTokens: &outTok, CacheReadTokens: &cr, CacheWriteTokens: &cw,
 			RouteAttempts: []RouteAttempt{
-				{Upstream: "u1", Status: "failed", Transport: "http", Reason: "rate-limit", HTTPStatus: 429, LatencyMs: 120},
+				{Upstream: "u1", Account: "a1<b2", Status: "failed", Transport: "http", Reason: "rate-limit", HTTPStatus: 429, LatencyMs: 120},
 				{Upstream: "u2", Status: "success", Transport: "http", Reason: "none", LatencyMs: 300, InputTokens: &inTok, OutputTokens: &outTok},
 			},
 		},

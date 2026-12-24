@@ -156,6 +156,12 @@ func NewServer(opts ServerOptions) *Server {
 			}
 			s.telemetry.RecordActivity(telemetry.ActivityEvent{Severity: "info", Category: "policy", Title: title})
 		})
+		s.pool.OnChanges(func(changes []pool.Change) {
+			names := s.providerNames()
+			for _, change := range changes {
+				s.telemetry.RecordActivity(changeEvent(change, names))
+			}
+		})
 		s.pool.OnWatchCompleted(func(comp pool.WatchCompletion) {
 			s.telemetry.RecordActivity(telemetry.ActivityEvent{
 				Severity: "info",
@@ -698,8 +704,10 @@ type dashboardResponse struct {
 	ClientPolicy policy.MutablePoliciesFile `json:"clientPolicy"`
 	ClientRev    string                     `json:"clientRev"`
 	Ledger       policy.LedgerSnapshot      `json:"ledger"`
-	Activity     []telemetry.ActivityEvent  `json:"activity"`
-	UI           ui.OverrideBundle          `json:"ui"`
+	// Served maps an account's authIndex to when it last answered a request.
+	Served   map[string]string         `json:"served"`
+	Activity []telemetry.ActivityEvent `json:"activity"`
+	UI       ui.OverrideBundle         `json:"ui"`
 }
 
 type dashboardLiveHeader struct {
@@ -722,8 +730,10 @@ type dashboardLiveHeader struct {
 	ClientPolicy policy.MutablePoliciesFile `json:"clientPolicy"`
 	ClientRev    string                     `json:"clientRev"`
 	Ledger       policy.LedgerSnapshot      `json:"ledger"`
-	Activity     []telemetry.ActivityEvent  `json:"activity"`
-	UI           ui.OverrideBundle          `json:"ui"`
+	// Served maps an account's authIndex to when it last answered a request.
+	Served   map[string]string         `json:"served"`
+	Activity []telemetry.ActivityEvent `json:"activity"`
+	UI       ui.OverrideBundle         `json:"ui"`
 }
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -765,6 +775,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			ClientPolicy: d.ClientPols,
 			ClientRev:    d.ClientRev,
 			Ledger:       d.ClientLedger,
+			Served:       telemetry.LastServedIn(d.Traffic),
 			Activity:     d.Activity,
 			UI:           uiBundle,
 		})
@@ -825,8 +836,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	activity := []telemetry.ActivityEvent{}
+	served := map[string]string{}
 	if s.telemetry != nil {
-		activity = s.telemetry.Activity()
+		activity, served = s.telemetry.Activity(), s.telemetry.LastServed()
 	}
 
 	gwAddr := "127.0.0.1:8317"
@@ -860,6 +872,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		ClientPolicy: clientPols,
 		ClientRev:    clientRev,
 		Ledger:       ledger,
+		Served:       served,
 		Activity:     activity,
 		UI:           uiBundle,
 	})
