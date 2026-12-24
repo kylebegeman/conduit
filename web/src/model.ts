@@ -4,17 +4,14 @@ import {
   PROVIDER_ORDER,
   accountShortName,
   accountTitle,
-  formatCount,
-  formatDuration,
-  formatPercent,
-  formatShort,
-  formatTokens,
-  plural,
   providerLabel,
   retryDeadline,
 } from "./format.ts";
 import { currentLimit, hasFreshUsage, limitsFor, planLimit, sharedLimit, validPercent, type Limit } from "./limits.ts";
-import type { AccountStatus, CooldownInfo, DashboardPayload, ModelAvailability, Provider, ProviderNames, RequestRecord, ThreadSummary, TrafficInsights } from "./types";
+import type {
+  AccountStatus, CooldownInfo, DashboardPayload, ModelAccountDecision, ModelAvailability, Provider, ProviderNames,
+  RequestRecord, ThreadSummary, TrafficInsights,
+} from "./types";
 
 /** At or below this much left, an allowance reads as running low. */
 export const LOW_PERCENT = 15;
@@ -51,6 +48,8 @@ export interface PoolCell {
   parked: boolean;
   /** The one account its provider is pinned to. */
   pinned: boolean;
+  /** Why no model can run on this account although it has allowance, in the gateway's own terms. */
+  blockedBy?: ModelAccountDecision;
   tone: CellTone;
 }
 
@@ -94,12 +93,6 @@ export interface UpcomingReset {
   expiring: boolean;
 }
 
-export interface Verdict {
-  tone: "ok" | "warn" | "danger" | "unknown";
-  headline: string;
-  detail: string;
-}
-
 const left = (used: number | null | undefined) =>
   used === null || used === undefined || !Number.isFinite(used) ? null : Math.min(100, Math.max(0, 100 - used));
 
@@ -135,10 +128,60 @@ function cellTone(account: AccountStatus, weeklyLeft: number | null): CellTone {
   return weeklyLeft <= LOW_PERCENT ? "low" : "normal";
 }
 
+/** Who can take a provider's requests, from the gateway's decision for each model. */
+export interface Service {
+  /** The account serving most of the provider's models, or null when none can run. */
+  leader: string | null;
+  /** True when the leader can only spend paid credits. */
+  credit: boolean;
+  /** Accounts that can serve no model at all, with the reason. */
+  blocked: ReadonlyMap<string, ModelAccountDecision>;
+}
+
+/**
+ * Rank says who should go first. Whether an account can go at all depends on holds, the age
+ * of its reading, guards and model lists, which the gateway decides per model. A model with
+ * its own limit can be served elsewhere, so the account serving most models leads.
+ */
+export function serviceByProvider(models: readonly ModelAvailability[] = []): Map<Provider, Service> {
+  const tallies = new Map<Provider, { plan: Map<string, number>; credit: Map<string, number>; able: Set<string>; blocked: Map<string, ModelAccountDecision> }>();
+  for (const model of models) {
+    let tally = tallies.get(model.provider);
+    if (!tally) tallies.set(model.provider, (tally = { plan: new Map(), credit: new Map(), able: new Set(), blocked: new Map() }));
+    if (model.primaryAccount) {
+      const side = model.eligibleCount > 0 ? tally.plan : tally.credit;
+      side.set(model.primaryAccount, (side.get(model.primaryAccount) ?? 0) + 1);
+    }
+    for (const decision of model.accounts ?? []) {
+      if (decision.eligible) tally.able.add(decision.account);
+      else if (!tally.blocked.has(decision.account)) tally.blocked.set(decision.account, decision);
+    }
+  }
+  const out = new Map<Provider, Service>();
+  for (const [provider, { plan, credit, able, blocked }] of tallies) {
+    const side = plan.size ? plan : credit;
+    let leader: string | null = null;
+    for (const [account, count] of side) {
+      const best = leader === null ? -1 : side.get(leader)!;
+      if (count > best || (count === best && account < leader!)) leader = account;
+    }
+    for (const account of able) blocked.delete(account);
+    out.set(provider, { leader, credit: !plan.size && credit.size > 0, blocked });
+  }
+  return out;
+}
+
 const collator = new Intl.Collator();
 
-/** Accounts grouped by provider, each group in the order Conduit will burn them. */
-export function buildPools(accounts: readonly AccountStatus[], now = Date.now(), poolStale = false, names?: ProviderNames): ProviderPool[] {
+/**
+ * Accounts grouped by provider, each group in burn order. With the gateway's availability the
+ * account that is really first in line leads its group; without it, the first ready one does.
+ */
+export function buildPools(
+  accounts: readonly AccountStatus[], now = Date.now(), poolStale = false, names?: ProviderNames,
+  availability?: readonly ModelAvailability[],
+): ProviderPool[] {
+  const services = serviceByProvider(availability);
   const byProvider = new Map<Provider, AccountStatus[]>();
   for (let i = 0; i < accounts.length; i += 1) {
     const account = accounts[i]!;
@@ -158,6 +201,10 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now(),
     if (ordered.length > 1) {
       ordered.sort((a, b) => b.priority - a.priority || collator.compare(accountTitle(a), accountTitle(b)));
     }
+    const service = services.get(provider);
+    const lead = service?.leader ? ordered.findIndex((account) => account.name === service.leader || account.id === service.leader) : -1;
+    // Someone ahead in rank can be on hold. Whoever takes the requests stands in front.
+    if (lead > 0) ordered.unshift(...ordered.splice(lead, 1));
 
     const cells: PoolCell[] = new Array(ordered.length);
     let burningCell: PoolCell | null = null;
@@ -205,10 +252,8 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now(),
       const weeklyResetAt = plan?.resetsAt ?? null;
       const sessionResetAt = session?.resetsAt ?? null;
 
-      let burning = false;
-      if (burningCell === null && account.state === "ready" && usable) {
-        burning = true;
-      }
+      const leads = service ? i === 0 && lead >= 0 : undefined;
+      const burning = burningCell === null && (leads === undefined ? account.state === "ready" && usable : leads && !service!.credit);
 
       const cell: PoolCell = {
         account,
@@ -228,11 +273,12 @@ export function buildPools(accounts: readonly AccountStatus[], now = Date.now(),
         carrying: false,
         parked,
         pinned: account.manual?.kind === "pinned",
+        blockedBy: !burning && usable && account.state === "ready" ? service?.blocked.get(account.name) : undefined,
         tone: cellTone(account, weeklyLeft),
       };
       if (burning) {
         burningCell = cell;
-      } else if (creditCell === null && account.state === "credits" && usable) {
+      } else if (creditCell === null && (leads === undefined ? account.state === "credits" && usable : leads && service!.credit)) {
         creditCell = cell;
       }
       if (!parked) {
@@ -375,170 +421,6 @@ export function gatewayOnly(data: DashboardPayload): boolean {
     && data.upstreams.every((upstream) => upstream.origin !== "embedded");
 }
 
-/** The page's one-line answer, worst news first. */
-export function buildVerdict(data: DashboardPayload, pools: readonly ProviderPool[], now = Date.now(), cooling = activeCooldowns(data.cooldowns, now).size): Verdict {
-  const accounts = data.pool.accounts;
-  if (accounts.length === 0) {
-    if (data.pool.archivedAccounts?.length) {
-      return {
-        tone: "unknown",
-        headline: "All accounts are archived",
-        detail: data.readOnly
-          ? "Restore an account from a writable dashboard to resume routing."
-          : "Restore an account to resume usage checks and routing.",
-      };
-    }
-    if (gatewayOnly(data)) {
-      return cooling
-        ? { tone: "warn", headline: `${plural(cooling, "model")} cooling down`, detail: "Check Models for retry times and Traffic for recent requests." }
-        : { tone: "unknown", headline: `${plural(data.upstreams.length, "upstream")} configured`, detail: "Check Traffic for recent requests or open Connect for client setup." };
-    }
-    return {
-      tone: "unknown",
-      headline: "No accounts connected yet",
-      detail: data.demo
-        ? "This demo pool is empty. Open Connect for sign-in instructions or choose another scenario in Settings."
-        : data.pool.health.enabled
-          ? "Run conduit login codex in a terminal, or open Connect to choose another provider."
-          : "This gateway has no active subscription pool. Open Connect for client setup.",
-    };
-  }
-  // The next reset is one of the headline figures beside the verdict, so it is not said twice.
-  const counts = `${plural(accounts.length, "account")} across ${plural(pools.length, "provider")}.`;
-  const soonestReset = (group: readonly ProviderPool[]) => {
-    let best: UpcomingReset | undefined;
-    for (let i = 0; i < group.length; i += 1) {
-      const reset = group[i]!.nextReset;
-      if (reset && (!best || reset.at < best.at)) best = reset;
-    }
-    return best;
-  };
-  const nextWindow = (reset: UpcomingReset | undefined) =>
-    reset ? `The next ${providerLabel(reset.account.provider, data.pool.providerNames)} window resets in ${formatDuration(reset.at, now)}. ` : "";
-
-  // Old readings come first: they explain every provider a guard is holding back.
-  let held: ProviderPool[] | null = null;
-  for (let i = 0; i < pools.length; i += 1) {
-    if (pools[i]!.held) (held ??= []).push(pools[i]!);
-  }
-  let allStale = true;
-  if (!data.pool.health.stale) {
-    for (let i = 0; i < accounts.length; i += 1) {
-      if (!accounts[i]!.stale) {
-        allStale = false;
-        break;
-      }
-    }
-  }
-  if (data.pool.health.stale || allStale) {
-    return {
-      tone: "warn",
-      headline: "Usage readings are out of date",
-      detail: held
-        ? `${listWords(held.map((pool) => pool.label))} ${held.length === 1 ? "is" : "are"} held back until a fresh reading confirms it is safe to use. Check usage to refresh. ${counts}`
-        : `Conduit is routing on its last reading. Check usage to refresh it. ${counts}`,
-    };
-  }
-  if (held) {
-    return {
-      tone: "warn",
-      headline: `${listWords(held.map((pool) => pool.label))} ${held.length === 1 ? "is" : "are"} held back`,
-      detail: `A routing rule is keeping its accounts out of use. Open Accounts to see why. ${counts}`,
-    };
-  }
-  let down: ProviderPool[] | null = null;
-  for (let i = 0; i < pools.length; i += 1) {
-    const pool = pools[i]!;
-    if (!pool.burning && !pool.onCredits) (down ??= []).push(pool);
-  }
-  if (down) {
-    // A provider the reader has stopped on purpose is not an outage: say what is holding it.
-    let stalled: ProviderPool[] | null = null;
-    for (let i = 0; i < down.length; i += 1) {
-      const pool = down[i]!;
-      for (let j = 0; j < pool.cells.length; j += 1) {
-        const cell = pool.cells[j]!;
-        if (cell.parked && cell.account.state === "ready") {
-          (stalled ??= []).push(pool);
-          break;
-        }
-      }
-    }
-    if (stalled) {
-      return {
-        tone: "warn",
-        headline: `${listWords(stalled.map((pool) => pool.label))} ${stalled.length === 1 ? "is" : "are"} waiting on a manual rule`,
-        detail: `Accounts with allowance left are set aside by you. Go back to automatic routing to use them. ${counts}`,
-      };
-    }
-    return {
-      tone: "danger",
-      headline: `${listWords(down.map((pool) => pool.label))} ${down.length === 1 ? "has" : "have"} no account ready`,
-      detail: `${nextWindow(soonestReset(down))}${counts}`,
-    };
-  }
-  let paying: ProviderPool[] | null = null;
-  for (let i = 0; i < pools.length; i += 1) {
-    if (pools[i]!.onCredits) (paying ??= []).push(pools[i]!);
-  }
-  if (paying) {
-    return {
-      tone: "warn",
-      headline: `${listWords(paying.map((pool) => pool.label))} ${paying.length === 1 ? "is" : "are"} running on credits`,
-      // A pin with credits allowed lifts the model list for that account: say which rule applies.
-      detail: `The weekly allowance is used up, so ${
-        paying.every((pool) => pool.onCredits?.account.manual?.allowCredits)
-          ? "the pinned account is spending credits on every model, as you allowed"
-          : "only the models you allowed can spend credits"
-      }. ${nextWindow(soonestReset(paying))}${counts}`,
-    };
-  }
-  let blockedCount = 0;
-  let firstBlocked: AccountStatus | null = null;
-  for (let i = 0; i < accounts.length; i += 1) {
-    if (isBlocked(accounts[i]!)) {
-      if (blockedCount === 0) firstBlocked = accounts[i]!;
-      blockedCount += 1;
-    }
-  }
-  if (blockedCount > 0) {
-    return {
-      tone: "warn",
-      headline:
-        blockedCount === 1
-          ? `${accountTitle(firstBlocked!)} needs you to sign in again`
-          : `${blockedCount} accounts need you to sign in again`,
-      detail: cooling ? counts : `Everything else is ready. ${counts}`,
-    };
-  }
-  let low: ProviderPool[] | null = null;
-  for (let i = 0; i < pools.length; i += 1) {
-    const pool = pools[i]!;
-    if (pool.weeklyLeft !== null && pool.weeklyLeft <= LOW_PERCENT) (low ??= []).push(pool);
-  }
-  if (low) {
-    const first = low[0]!;
-    return {
-      tone: "warn",
-      headline: `${listWords(low.map((pool) => pool.label))} ${low.length === 1 ? "is" : "are"} running low`,
-      detail: `${formatPercent(first.weeklyLeft)} of the ${first.label} allowance is left. ${counts}`,
-    };
-  }
-  if (cooling) {
-    return {
-      tone: "warn",
-      headline: `${plural(cooling, "model")} cooling down`,
-      detail: `Check Models for retry times. ${counts}`,
-    };
-  }
-  return { tone: "ok", headline: "Everything is ready", detail: counts };
-}
-
-function listWords(words: string[]): string {
-  if (words.length <= 1) return words[0] ?? "";
-  return `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
-}
-
 /** Which provider serves a model, from the availability list, for scoping traffic and events. */
 export function modelProviders(models: readonly ModelAvailability[]): Map<string, Provider> {
   return new Map(models.map((model) => [model.id, model.provider]));
@@ -603,107 +485,6 @@ export function accountLabel(data: DashboardPayload, idOrName: string | undefine
   const account = accountDetails(data, idOrName);
   if (!account) return idOrName ? idOrName.replace(/\.json$/, "") : "None";
   return short ? accountShortName(account) : accountTitle(account);
-}
-
-/** One of the headline figures under the verdict. */
-export interface Kpi {
-  id: string;
-  label: string;
-  value: string;
-  /** Set in smaller type after the value, such as "/ 8". */
-  unit?: string;
-  caption: string;
-  tone?: "warn" | "danger";
-}
-
-/** The four figures worth a glance: who is usable, what resets next, what is about to be lost, what is in reserve. */
-export function buildKpis(data: DashboardPayload, _pools: readonly ProviderPool[], now = Date.now()): Kpi[] {
-  const accounts = data.pool.accounts;
-  const resets = upcomingResets(accounts, data.resetWindows, now);
-  const next = resets[0];
-  const expiring = resets.filter((reset) => reset.expiring);
-  const mostUnused = expiring.reduce<UpcomingReset | undefined>(
-    (best, reset) => !best || reset.unused > best.unused ? reset : best, undefined,
-  );
-
-  let usableCount = 0;
-  let parkedCount = 0;
-  let creditCount = 0;
-  let creditSum = 0;
-
-  for (let i = 0; i < accounts.length; i += 1) {
-    const account = accounts[i]!;
-    const parked = isParked(account);
-    if (parked) {
-      parkedCount += 1;
-    } else if (account.state === "ready" && !isBlocked(account) && !account.excludedModels.includes("*")) {
-      usableCount += 1;
-    }
-    const usage = account.usage;
-    if (!usage) continue;
-    const credit = usage.credits;
-    if (credit && !credit.unlimited && typeof credit.balance === "number") {
-      creditCount += 1;
-      creditSum += credit.balance;
-    }
-  }
-
-  const troubled = accounts.length - usableCount - parkedCount;
-  let requests = 0;
-  let tokens = 0;
-  const ledgerClients = data.ledger?.clients;
-  if (ledgerClients) {
-    for (const key in ledgerClients) {
-      const client = ledgerClients[key]!;
-      requests += client.requests;
-      tokens += client.tokens;
-    }
-  }
-
-  return [
-    {
-      id: "ready",
-      label: "Ready on plan",
-      value: String(usableCount),
-      unit: `/ ${accounts.length}`,
-      caption:
-        [troubled ? `${troubled} on credits, held or signed out` : "", parkedCount ? `${parkedCount} set aside by you` : ""]
-          .filter(Boolean)
-          .join(", ") || "Every account is on its plan allowance",
-      tone: usableCount === 0 && accounts.length ? "danger" : troubled ? "warn" : undefined,
-    },
-    {
-      id: "next",
-      label: "Next reset",
-      value: next ? formatShort(next.at, now) : "None",
-      caption: next
-        ? `${accountTitle(next.account)}, ${next.kind === "scoped" ? `${next.window} limit` : next.window.toLowerCase()}`
-        : "No reset time known yet",
-    },
-    {
-      id: "expiring",
-      label: "Use it or lose it",
-      value: String(expiring.length),
-      unit: expiring.length === 1 ? "window" : "windows",
-      caption: mostUnused
-        ? `${Math.round(mostUnused.unused)}% unused on ${accountTitle(mostUnused.account)}`
-        : "Nothing is about to go unused",
-      tone: expiring.length ? "warn" : undefined,
-    },
-    creditCount
-      ? {
-          id: "credits",
-          label: "Credit reserve",
-          value: formatCount(Math.round(creditSum)),
-          caption: `Across ${plural(creditCount, "account")}, spent only by rule`,
-        }
-      : {
-          id: "today",
-          label: "Requests today",
-          value: formatCount(requests),
-          caption: `${formatTokens(tokens)} tokens through the gateway`,
-        },
-  ];
 }
 
 /** Initials for an identity disc: "Pro Max" gives "PM", "Pro #2" gives "P2", "Studio" gives "S". */

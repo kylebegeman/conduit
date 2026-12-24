@@ -1,20 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fetchAlerts, RevisionConflict, saveAlerts, testWebhook } from "../src/api.ts";
-import { alertDescription, alertErrors, alertUpdate, changeCondition, CONDITIONS, newRule } from "../src/settings/alerts.ts";
+import { alertDescription, alertErrors, alertUpdate, changeCondition, CONDITIONS, newRule, suggestions } from "../src/settings/alerts.ts";
 
 const hook = { id: "hook-1", name: "Sample", host: "example.org" };
-const rule = { ...newRule("rule-1"), name: "Reserve", webhooks: [hook.id] };
+const rule = { ...newRule("rule-1", { kind: "low_credits" }), name: "Reserve", webhooks: [hook.id] };
 const saved = {
   revision: "version-a", rules: [rule], webhooks: [hook], active: [], history: [],
   canEdit: true, desktopAvailable: true, simulated: true,
 };
 
 test("rule defaults and condition changes respect scope, units and recovery", () => {
-  assert.deepEqual(newRule("new"), {
-    id: "new", name: "", enabled: true, kind: "low_credits", provider: "codex", account: "",
-    pinned: false, threshold: 10_000, cooldownMinutes: 0, recovery: false, desktop: false, webhooks: [],
+  // A new rule is complete as it stands: it has a name, and it is heard where that is possible.
+  assert.deepEqual(newRule("new", { kind: "low_credits" }, true), {
+    id: "new", name: "Codex credits run low", enabled: true, kind: "low_credits", provider: "codex", account: "",
+    pinned: false, threshold: 10_000, cooldownMinutes: 0, recovery: false, desktop: true, webhooks: [],
   });
+  assert.deepEqual(alertErrors({ type: "rule", value: newRule("new") }, true), {});
+  // A name nobody chose follows the condition. A chosen one stays.
+  assert.equal(changeCondition(newRule("new"), "stale_pool").name, CONDITIONS.stale_pool.label);
+  assert.equal(changeCondition(rule, "stale_pool").name, "Reserve");
   const account = { ...rule, provider: "claude", kind: "weekly_usage", account: "example.json", recovery: true };
   const pinned = { ...account, account: "", pinned: true };
   const kinds = {
@@ -100,10 +105,20 @@ test("deleting a webhook detaches it from every rule without deleting rules or o
 test("alert descriptions use display names and distinguish a zero observation from a missing value", () => {
   const data = { pool: { accounts: [{ name: "sample.json", displayName: "Codex · Sample" }] } };
   const event = { ...rule, phase: "firing", account: "sample.json" };
-  assert.match(alertDescription(data, event), /^Codex · Sample · Low credits/);
+  assert.match(alertDescription(data, event), /^Codex · Sample · Codex credits run low ≤ 10,000 credits/);
   assert.doesNotMatch(alertDescription(data, event), /Observed|json/);
   assert.match(alertDescription(data, { ...event, value: 0 }), /Observed 0 credits/);
   assert.equal(alertDescription(data, { ...event, phase: "test" }), "Webhook test");
+});
+
+test("suggested rules can be added as they are, and set the credit level from what is there", () => {
+  const data = (balance) => ({ pool: { accounts: [{ usage: { credits: { balance } } }, { usage: null }] } });
+  for (const { why, ...item } of suggestions(data(2390))) {
+    assert.ok(why);
+    assert.deepEqual(alertErrors({ type: "rule", value: newRule("new", item) }, true), {}, item.name);
+  }
+  assert.equal(suggestions(data(2390)).find((item) => item.kind === "low_credits").threshold, 500);
+  assert.equal(suggestions(data(0)).find((item) => item.kind === "low_credits"), undefined);
 });
 
 test("alert reads and writes preserve the scenario and test only a stored webhook ID", async (t) => {

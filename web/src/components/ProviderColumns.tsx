@@ -1,0 +1,137 @@
+import { Fragment, useState, type ReactNode } from "react";
+import { accountShortName, formatCount, formatUntil, plural } from "../format";
+import { AnimatedNumber, useMediaQuery } from "../iris/react";
+import { nextRoom, placeOf, type Standing } from "../line";
+import type { PoolCell, ProviderPool } from "../model";
+import { useConduit } from "../store";
+import { AccountRow, shown } from "./AccountRow";
+import { AccountTable } from "./AccountTable";
+import { ProviderDisc } from "./Identity";
+import { SteerMenu } from "./SteerMenu";
+
+/** A provider opens with this many accounts. One more than this is not worth a fold. */
+const OPENING = 4;
+
+export interface Drawing {
+  pool: ProviderPool;
+  hot: PoolCell | null;
+  onHot: (cell: PoolCell | null) => void;
+}
+
+/**
+ * Providers side by side: name, drawing, then its accounts in line. Every view that draws the
+ * pool shares this, so switching views changes the drawing and nothing else. One provider
+ * alone gets its full table beside the drawing, and a phone gets two drawings to a row.
+ */
+export function ProviderColumns({ draw, drawRow }: { draw: (drawing: Drawing) => ReactNode; drawRow?: (cell: PoolCell, pool: ProviderPool) => ReactNode }) {
+  const { pools, scope } = useConduit();
+  const phone = useMediaQuery("(width < 720px)");
+  const wide = useMediaQuery("(width >= 1100px)");
+  const list = scope ? pools.filter((pool) => pool.provider === scope) : pools;
+  const shape = list.length === 1 ? (wide ? "table" : "list") : phone && list.length > 2 ? "tile" : "list";
+  return (
+    <div className="cd-pool" data-count={list.length}>
+      {list.map((pool) => <ProviderColumn key={pool.provider} pool={pool} draw={draw} drawRow={drawRow} alone={list.length < 3} shape={shape} />)}
+    </div>
+  );
+}
+
+function ProviderColumn({ pool, draw, drawRow, alone, shape }: {
+  pool: ProviderPool; alone: boolean; shape: "list" | "tile" | "table";
+  draw: (drawing: Drawing) => ReactNode; drawRow?: (cell: PoolCell, pool: ProviderPool) => ReactNode;
+}) {
+  const { scope, setScope, accountId, scene, openConnect, data } = useConduit();
+  const [pointed, setPointed] = useState<PoolCell | null>(null);
+  const [open, setOpen] = useState(false);
+  // The account whose panel is open stays picked out in the drawing.
+  const hot = pool.cells.find((cell) => cell.account.id === (pointed?.account.id ?? accountId)) ?? null;
+  const folds = !scope && pool.cells.length > OPENING + 1;
+  const visible = folds && !open ? pool.cells.slice(0, OPENING) : pool.cells;
+  const hidden = pool.cells.slice(visible.length);
+  const room = nextRoom(pool, scene.now);
+  const credits = pool.cells.reduce((sum, cell) => sum + (cell.account.usage?.credits?.balance ?? 0), 0);
+  const banked = pool.cells.reduce((sum, cell) => sum + (cell.account.usage?.bankedResets ?? 0), 0);
+  const lead = pool.burning ?? pool.onCredits;
+  const heading = `cd-provider-${pool.provider}`;
+  return (
+    <section className="cd-provider" aria-labelledby={heading} data-alone={alone || undefined}>
+      <header>
+        <h2 id={heading}>
+          <button type="button" aria-pressed={scope === pool.provider} onClick={() => setScope(scope === pool.provider ? null : pool.provider)}>
+            <ProviderDisc provider={pool.provider} />
+            <span>{pool.label}</span>
+            <span className="cd-sr">{scope ? ". Show every provider" : ". Show only this provider"}</span>
+          </button>
+        </h2>
+        {shape === "tile" ? null : <SteerMenu pool={pool} />}
+      </header>
+      <div className="cd-drawing">
+        {draw({ pool, hot, onHot: setPointed })}
+        <p className="cd-more-room">{room ? <>more <b>{formatUntil(room.at, scene.now)}</b></> : null}</p>
+      </div>
+      {shape === "tile" ? (
+        <button type="button" className="cd-tile" onClick={() => setScope(pool.provider)} aria-label={`${pool.label}: ${lead ? `${accountShortName(lead.account)}, ${placeOf(lead, pool, scene).text}` : "nobody ready"}. Show ${plural(pool.cells.length, "account")}`}>
+          {drawRow ? pool.cells.slice(0, OPENING).map((cell) => <Fragment key={cell.account.id}>{drawRow(cell, pool)}</Fragment>) : null}
+          <strong>{lead ? accountShortName(lead.account) : "Nobody ready"}</strong>
+          <small data-tone={lead ? placeOf(lead, pool, scene).tone : undefined}>{lead ? placeOf(lead, pool, scene).text : "Out of allowance"}</small>
+        </button>
+      ) : (
+        <div className="cd-line">
+          {shape === "table" && !drawRow ? <AccountTable one rows={pool.cells.map((cell, index) => ({ cell, pool, position: index + 1 }))} /> : (
+            <ol aria-label={`${pool.label} accounts in burn order`}>
+              {visible.map((cell) => (
+                <AccountRow key={cell.account.id} cell={cell} pool={pool} hot={hot === cell} onHot={setPointed} drawing={drawRow?.(cell, pool)} />
+              ))}
+            </ol>
+          )}
+          {folds ? (
+            <button type="button" className="cd-link cd-line-more" data-quiet="" aria-expanded={open} onClick={() => setOpen(!open)}>
+              {open ? `Show the first ${OPENING}` : moreWords(hidden, pool)}
+            </button>
+          ) : null}
+          {pool.cells.length === 1 ? (
+            <p className="cd-alone">
+              Nobody takes over from {accountShortName(pool.cells[0]!.account)}.{" "}
+              {data.readOnly ? null : <button type="button" className="cd-link" onClick={() => openConnect(pool.provider)}>Add an account</button>}
+            </p>
+          ) : null}
+          {credits || banked ? (
+            <p className="cd-reserve">
+              {[credits ? `${formatCount(Math.round(credits))} credits in reserve` : "", banked ? plural(banked, "banked reset") : ""].filter(Boolean).join(", ")}
+            </p>
+          ) : null}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** How a fold counts the states worth knowing about. */
+const COUNTED: Partial<Record<Standing, string>> = {
+  resting: "resting", empty: "used up", credits: "on credits", paused: "paused", aside: "set aside", out: "signed out", held: "held back", unknown: "not read", waiting: "waiting",
+};
+
+/** What a fold hides, with the states worth knowing about. */
+function moreWords(hidden: readonly PoolCell[], pool: ProviderPool): string {
+  const counts = new Map<string, number>();
+  for (const cell of hidden) {
+    const word = COUNTED[placeOf(cell, pool, { now: Date.now() }).standing];
+    if (word) counts.set(word, (counts.get(word) ?? 0) + 1);
+  }
+  return [`${hidden.length} more in line`, ...[...counts].map(([word, count]) => `${count} ${word}`)].join(", ");
+}
+
+/** What is left across a provider, or in the account being pointed at. The largest type on the page. */
+export function PoolFigure({ pool, hot, showRemaining }: { pool: ProviderPool; hot: PoolCell | null; showRemaining: boolean }) {
+  const left = hot ? (hot.tone === "blocked" ? null : hot.weeklyLeft) : pool.weeklyLeft;
+  const value = shown(left, showRemaining);
+  const plain = pool.cells.every((cell) => !cell.plan || cell.plan.kind === "weekly");
+  const caption = hot ? accountShortName(hot.account)
+    : value === null ? "no reading yet" : `${showRemaining ? "left" : "used"}${plain ? " this week" : ""}`;
+  return (
+    <p className="cd-figure" data-none={value === null || undefined}>
+      <strong>{value === null ? "?" : <><AnimatedNumber value={value} format={(n) => String(Math.round(n))} /><small>%</small></>}</strong>
+      <span>{caption}</span>
+    </p>
+  );
+}

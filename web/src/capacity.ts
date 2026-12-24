@@ -22,6 +22,8 @@ export interface Forecast {
   usedAfter: number | null;
   /** Only an exhaustion before the current reset can be projected. */
   exhaustsAt: number | null;
+  /** Usage at the moment the window resets, when it lasts that long: the rest goes unused. */
+  usedAtReset: number | null;
 }
 
 export interface Workload {
@@ -59,7 +61,7 @@ function observedPace(points: readonly HistoryPoint[], limit: Limit, readingAt: 
 function project(
   account: AccountStatus, limit: Limit | null, points: readonly HistoryPoint[], now: number, workload: Workload,
 ): Forecast {
-  const base: Forecast = { account, limit, state: "unknown", usedAfter: null, exhaustsAt: null };
+  const base: Forecast = { account, limit, state: "unknown", usedAfter: null, exhaustsAt: null, usedAtReset: null };
   if (!limit || !hasFreshUsage(account, now) || !validPercent(limit.usedPercent)) return base;
   const { usedPercent, resetsAt } = limit;
   if (limit.startsAt !== undefined && limit.startsAt > Date.parse(account.usageAt!)) return base;
@@ -81,6 +83,7 @@ function project(
     ...base, state: "forecast", pace,
     usedAfter: now + workload.hours * HOUR >= resetsAt ? null : Math.min(100, usedNow + rate * workload.hours),
     exhaustsAt: exhaustion < resetsAt ? exhaustion : null,
+    usedAtReset: exhaustion < resetsAt ? null : Math.min(100, usedNow + rate * (resetsAt - now) / HOUR),
   };
 }
 

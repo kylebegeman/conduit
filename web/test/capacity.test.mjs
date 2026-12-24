@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { bankedResetAdvice, capacityForecast } from "../src/capacity.ts";
 import { forecastResult, resetAdviceText } from "../src/format.ts";
-import { buildKpis, buildPools, upcomingResets } from "../src/model.ts";
+import { buildPools, upcomingResets } from "../src/model.ts";
 
 const now = Date.UTC(2026, 5, 4, 10, 0, 9);
 const minute = 60_000;
@@ -172,8 +172,6 @@ test("model limits retain independent readings even with identical reset times",
   const notices = [{ account: google.id, provider: google.provider, window: "scoped", label: "beta", resetsAt: reset }];
   const schedule = upcomingResets([google], notices, now);
   assert.deepEqual(schedule.map((row) => [row.window, row.expiring]), [["alpha", false], ["beta", true]]);
-  const kpis = buildKpis({ pool: { accounts: [google] }, resetWindows: notices }, [], now);
-  assert.equal(kpis.find((kpi) => kpi.id === "expiring").value, "1");
   assert.equal(upcomingResets([{ ...google, stale: true }], notices, now).length, 0);
 });
 

@@ -1,8 +1,7 @@
 /* Conduit's tokens.
-   Iris supplies the palette, the themes and the component styles (../iris/tokens.css).
-   This file holds only what is specific to Conduit. Every value is a custom property, so
-   any of them, and any Iris token, can be overridden without a rebuild in
-   ~/.config/conduit/ui/theme.css. */
+   Iris supplies the palette, the themes and the component styles (../iris/tokens.css). This
+   file holds only what is specific to Conduit. Every value is a custom property, so any of
+   them, and any Iris token, can be changed without a rebuild in ~/.config/conduit/ui/theme.css. */
 :root {
   /* Type. Figtree is bundled; Iris's own Satoshi cannot be redistributed. */
   --iris-font-body: "Figtree", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -12,58 +11,43 @@
   --cd-page-max: 1360px;
   --cd-gutter: clamp(16px, 4vw, 40px);
   --cd-bar-h: 60px;
+  --cd-panel-w: 460px;
 
-  /* Type scale. Fixed sizes: a working screen does not grow with the window. The dial's
-     figure is the largest number in the band after the verdict. */
-  --cd-t-verdict: 44px;
-  --cd-t-dial: 34px;
-  --cd-t-kpi: 28px;
-  --cd-t-figure: 22px;
+  /* Type scale. Fixed sizes: a working screen does not grow with the window. What is left in
+     each pool is the largest thing on the page. */
+  --cd-t-dial: 58px;
+  --cd-t-verdict: 34px;
+  --cd-t-page: 28px;
+  --cd-t-kpi: 26px;
+  --cd-t-figure: 40px;
   --cd-t-section: 18px;
   --cd-t-brand: 17px;
-  --cd-t-name: 15px;
-  --cd-t-stat: 22px;
-  --cd-t-stat-phone: 19px;
+  --cd-t-name: 17px;
+  --cd-t-row: 14.5px;
+  --cd-t-value: 17px;
   --cd-t-code: 12.5px;
 
   /* The drawings */
-  --cd-dial-size: 140px;
-  --cd-dial-stroke: 9;
-  --cd-dial-stroke-inner: 6;
+  --cd-dial-size: 236px;
+  --cd-mini: 36px;
   --cd-plot-h: 176px;
-  --cd-column-w: 24px;
-  --cd-column-w-max: 44px;
-  --cd-column-w-thin: 10px;
-  --cd-column-w-thin-max: 17px;
-  --cd-row-pad: 16px;
-  --cd-row-radius: 14px;
-  --cd-cell-h: 22px;
-  --cd-cell-h-thin: 7px;
-  --cd-cell-radius: 4px;
-  --cd-cell-gap: 3px;
-  --cd-pack-gap: 22px;
-  --cd-lane-h: 30px;
-  --cd-lane-bar: 14px;
-
-  /* Table meters */
-  --cd-meter-w: 72px;
-  --cd-meter-h: 6px;
+  --cd-cell-h: 18px;
+  --cd-cell-h-thin: 5px;
+  --cd-row-pad: 7px;
 }
 
 /* Colors that are built from Iris's. They are declared on every scope that changes the
-   palette or the surface (the page, a nested Iris theme, the band at the top), so each
-   works them out from its own colors. */
-:root {
-  /* The surface a drawing sits on. The band sets its own (app.css). */
-  --cd-surface: var(--iris-ui-canvas);
-}
+   palette or the surface (the page, a nested Iris theme, the drawing area), so each works
+   them out from its own colors. */
 :root,
 .iris-theme {
+  /* The surface a drawing sits on. */
+  --cd-surface: var(--iris-ui-canvas);
   /* Iris's ember, the accent's companion. */
   --cd-ember: var(--iris-ember);
 }
 /* Cobalt's light ember is nearly the same brown as its warning color. Turn it toward red
-   there, so the 5-hour window and a warning never share a color. Dark cobalt is already apart. */
+   there, so the 5-hour window and a warning never share a color. */
 @supports (color: oklch(from red l c h)) {
   :root[data-palette="cobalt"],
   .iris-theme[data-palette="cobalt"] {
@@ -71,37 +55,72 @@
   }
 }
 :root,
-.iris-theme,
-.cd-band {
+.iris-theme {
   /* The empty part of any drawing. */
-  --cd-track: var(--iris-ui-panel-2);
-  /* The weekly allowance: full strength for the account being burned, quieter for those
-     waiting, and still at least 3:1 against the track. */
+  --cd-track: light-dark(
+    color-mix(in oklab, var(--iris-ui-text) 9%, var(--cd-surface)),
+    color-mix(in oklab, var(--iris-ui-text) 14%, var(--cd-surface))
+  );
+  /* The weekly allowance: full strength for the account in use, quieter for those behind it,
+     and still at least 3:1 against the track. */
   --cd-weekly: var(--iris-ui-accent);
-  --cd-weekly-quiet: color-mix(in oklab, var(--iris-ui-accent) 82%, var(--cd-track));
+  --cd-weekly-quiet: color-mix(in oklab, var(--iris-ui-accent) 66%, var(--cd-surface));
   /* The 5-hour window. */
   --cd-session: var(--cd-ember);
-  --cd-session-quiet: color-mix(in oklab, var(--cd-ember) 92%, var(--cd-track));
+  --cd-session-quiet: color-mix(in oklab, var(--cd-ember) 72%, var(--cd-surface));
   /* Nearly gone. */
   --cd-critical: var(--iris-ui-danger);
-  /* An account the reader has parked (paused, or set aside by a pin): its drawing goes
-     neutral, so it reads as out of play without borrowing a warning color. */
-  --cd-parked: color-mix(in oklab, var(--iris-ui-text) 64%, var(--cd-surface));
-  --cd-parked-quiet: color-mix(in oklab, var(--iris-ui-text) 55%, var(--cd-surface));
+  /* An account the reader has parked: its drawing goes neutral, so it reads as out of play
+     without borrowing a warning color. */
+  --cd-parked: color-mix(in oklab, var(--iris-ui-text) 50%, var(--cd-surface));
+  /* The allowance over time: what is in use ahead, what waits, and the ground beneath. */
+  --cd-river-use: color-mix(in oklab, var(--iris-ui-accent) 76%, var(--cd-surface));
+  --cd-river-wait: light-dark(
+    color-mix(in oklab, var(--iris-ui-accent) 27%, var(--cd-surface)),
+    color-mix(in oklab, var(--iris-ui-accent) 33%, var(--cd-surface))
+  );
+  --cd-river-ground: var(--iris-ui-panel);
   /* The dashed outline that stands for "no reading": at least 3:1 on its surface. */
   --cd-outline: color-mix(in oklab, var(--iris-ui-text) 54%, var(--cd-surface));
+  /* The chosen one of several: lighter than its trough in both themes, with an edge. */
+  --cd-chosen: light-dark(var(--iris-ui-panel), color-mix(in oklab, var(--iris-ui-text) 17%, var(--iris-ui-panel-2)));
 }
 
 :root[data-density="compact"] {
-  --cd-t-verdict: 34px;
-  --cd-t-dial: 28px;
-  --cd-t-kpi: 23px;
-  --cd-t-figure: 20px;
-  --cd-dial-size: 112px;
+  --cd-t-dial: 46px;
+  --cd-t-verdict: 28px;
+  --cd-t-kpi: 22px;
+  --cd-t-figure: 32px;
+  --cd-dial-size: 188px;
+  --cd-mini: 30px;
   --cd-plot-h: 132px;
-  --cd-row-pad: 10px;
-  --cd-cell-h: 16px;
-  --cd-cell-h-thin: 5px;
-  --cd-lane-h: 24px;
-  --cd-lane-bar: 12px;
+  --cd-cell-h: 14px;
+  --cd-row-pad: 3px;
+}
+@media (max-width: 760px) {
+  :root {
+    --cd-t-verdict: 27px;
+    --cd-t-page: 24px;
+    --cd-t-kpi: 21px;
+  }
+}
+
+/* High contrast. The drawings are built from these tokens, so naming system colors here keeps
+   every fill, whichever view draws it. */
+@media (forced-colors: active) {
+  :root,
+  .iris-theme {
+    --cd-track: Canvas;
+    --cd-weekly: Highlight;
+    --cd-weekly-quiet: Highlight;
+    --cd-session: LinkText;
+    --cd-session-quiet: LinkText;
+    --cd-critical: Highlight;
+    --cd-parked: GrayText;
+    --cd-river-use: Highlight;
+    --cd-river-wait: GrayText;
+    --cd-river-ground: Canvas;
+    --cd-outline: CanvasText;
+    --cd-chosen: Canvas;
+  }
 }

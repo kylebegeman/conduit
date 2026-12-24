@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { reloadOverrideStylesheets, saveUIConfig } from "../api";
-import { DescriptionList } from "../iris/patterns";
-import { Button, SettingsRow, SettingsSection, TextArea } from "../iris/react";
+import { Button, TextArea } from "../iris/react";
 import { useConduit } from "../store";
 import { useDraft, useUnsavedChanges } from "./useDraft";
 
@@ -11,124 +10,60 @@ const THEME_EXAMPLE = `:root {
   --iris-radius: 8px;
   --iris-font-body: "Satoshi", sans-serif;
 }`;
+const FILES = {
+  theme: { name: "theme.css", about: "Design tokens. The whole dashboard is built from them, in both themes.", rows: 9, example: THEME_EXAMPLE },
+  custom: { name: "custom.css", about: "Any other rule, loaded last. Conduit's own classes start with cd-.", rows: 7, example: ".cd-headline h1 {\n  font-size: 44px;\n}" },
+} as const;
 
-/** The files behind the dashboard's look. They are plain text, made for editing. */
+/** The files behind the look. They are plain text, made for editing here, by hand or by an agent. */
 export function CustomizeSettings() {
-  const { data, notify, reload } = useConduit();
-  const theme = useDraft(data.ui.themeCss, data.ui.overridesDir);
-  const custom = useDraft(data.ui.customCss, data.ui.overridesDir);
-  const [saving, setSaving] = useState<"theme" | "custom" | null>(null);
+  const { data, settings } = useConduit();
   const directory = data.ui.overridesDir || "~/.config/conduit/ui";
-  useUnsavedChanges(theme.dirty || custom.dirty, !!saving);
+  return (
+    <details className="cd-advanced" open={settings === "customize" || undefined}>
+      <summary>Theme tokens and CSS</summary>
+      <p className="cd-say">
+        Everything above is saved in <code className="cd-code">layout.json</code>. For anything else there are two more files, all in <code className="cd-code">{directory}</code>.
+        They win over the built-in styles and take effect without a rebuild.
+      </p>
+      <Editor file="theme" />
+      <Editor file="custom" />
+      <p className="cd-say">To change the dashboard itself, start with <code className="cd-code">web/AGENT_GUIDE.md</code> in the Conduit repository. It says where everything is.</p>
+    </details>
+  );
+}
 
-  async function save(file: "theme" | "custom") {
-    const editor = file === "theme" ? theme : custom;
-    if (data.readOnly || editor.conflict || !editor.dirty || saving) return;
-    setSaving(file);
+function Editor({ file }: { file: keyof typeof FILES }) {
+  const { data, notify, reload } = useConduit();
+  const { name, about, rows, example } = FILES[file];
+  const editor = useDraft(file === "theme" ? data.ui.themeCss : data.ui.customCss, data.ui.overridesDir);
+  const [saving, setSaving] = useState(false);
+  useUnsavedChanges(editor.dirty, saving);
+  const off = data.readOnly || saving;
+  async function save() {
+    if (off || editor.conflict || !editor.dirty) return;
+    setSaving(true);
     try {
-      await saveUIConfig(data.csrfToken, file === "theme" ? { themeCss: theme.draft } : { customCss: custom.draft });
+      await saveUIConfig(data.csrfToken, file === "theme" ? { themeCss: editor.draft } : { customCss: editor.draft });
       reloadOverrideStylesheets();
       await reload();
       editor.discard();
-      notify({ message: `Saved ${file}.css`, tone: "ok" });
+      notify({ message: `${name} is saved`, tone: "ok" });
     } catch (cause) {
-      notify({
-        message: `Could not save ${file}.css`,
-        description: cause instanceof Error ? cause.message : undefined,
-        tone: "danger",
-      });
+      notify({ message: `Could not save ${name}`, description: cause instanceof Error ? cause.message : undefined, tone: "danger" });
     } finally {
-      setSaving(null);
+      setSaving(false);
     }
   }
-
   return (
-    <>
-      <SettingsSection
-        title="Files"
-        description="Conduit reads appearance settings and custom CSS from this directory on reload."
-      >
-        <SettingsRow title={directory} description="Created the first time something is saved.">
-          <DescriptionList>
-              <dt className="cd-code">layout.json</dt>
-              <dd>Title, theme, accent color, density and tabs</dd>
-              <dt className="cd-code">theme.css</dt>
-              <dd>Design tokens: colors, radius, fonts, spacing</dd>
-              <dt className="cd-code">custom.css</dt>
-              <dd>Any other CSS, loaded last</dd>
-          </DescriptionList>
-        </SettingsRow>
-      </SettingsSection>
-
-      <SettingsSection title="Tokens" description="Override any design token. The whole dashboard is built from them.">
-        <SettingsRow title="theme.css">
-          <div className="cd-editor">
-            <TextArea
-              label="theme.css"
-              className="cd-code"
-              rows={9}
-              spellCheck={false}
-              placeholder={THEME_EXAMPLE}
-              value={theme.draft}
-              disabled={data.readOnly || !!saving}
-              onChange={(event) => theme.change(event.target.value)}
-            />
-            <div className="cd-editor-actions">
-              <Button onClick={() => theme.change(THEME_EXAMPLE)} disabled={data.readOnly || !!saving || Boolean(theme.draft.trim())}>
-                Insert example
-              </Button>
-              {theme.conflict ? <span className="cd-row-note" role="alert">File changed on disk. Discard to reload it.</span> : null}
-              {theme.dirty ? <Button disabled={data.readOnly || !!saving} onClick={theme.discard}>Discard</Button> : null}
-              <Button
-                variant="primary"
-                pending={saving === "theme"}
-                pendingLabel="Saving"
-                disabled={data.readOnly || !!saving || !theme.dirty || theme.conflict}
-                onClick={() => void save("theme")}
-              >
-                Save theme.css
-              </Button>
-            </div>
-          </div>
-        </SettingsRow>
-      </SettingsSection>
-
-      <SettingsSection title="Extra CSS" description="Rules for anything tokens cannot reach. Conduit's own classes start with cd-.">
-        <SettingsRow title="custom.css">
-          <div className="cd-editor">
-            <TextArea
-              label="custom.css"
-              className="cd-code"
-              rows={7}
-              spellCheck={false}
-              placeholder={".cd-verdict h1 {\n  font-size: 40px;\n}"}
-              value={custom.draft}
-              disabled={data.readOnly || !!saving}
-              onChange={(event) => custom.change(event.target.value)}
-            />
-            <div className="cd-editor-actions">
-              {custom.conflict ? <span className="cd-row-note" role="alert">File changed on disk. Discard to reload it.</span> : null}
-              {custom.dirty ? <Button disabled={data.readOnly || !!saving} onClick={custom.discard}>Discard</Button> : null}
-              <Button
-                variant="primary"
-                pending={saving === "custom"}
-                pendingLabel="Saving"
-                disabled={data.readOnly || !!saving || !custom.dirty || custom.conflict}
-                onClick={() => void save("custom")}
-              >
-                Save custom.css
-              </Button>
-            </div>
-          </div>
-        </SettingsRow>
-      </SettingsSection>
-
-      <SettingsSection title="Source">
-        <SettingsRow
-          title="Changing the dashboard itself"
-          description="The source lives in web/ in the Conduit repository. web/AGENT_GUIDE.md maps every file, and adding a tab or a settings section is one file plus one line."
-        />
-      </SettingsSection>
-    </>
+    <div className="cd-editor">
+      <TextArea label={name} hint={about} className="cd-code" rows={rows} spellCheck={false} placeholder={example} value={editor.draft} disabled={off} onChange={(event) => editor.change(event.target.value)} />
+      <div>
+        {editor.conflict ? <span className="cd-tone" data-tone="danger" role="alert">The file changed on disk. Discard yours to load it.</span> : null}
+        {!editor.draft.trim() && !off ? <Button onClick={() => editor.change(example)}>Start from an example</Button> : null}
+        {editor.dirty ? <Button disabled={off} onClick={editor.discard}>Discard</Button> : null}
+        {editor.dirty ? <Button variant="primary" pending={saving} pendingLabel="Saving" disabled={data.readOnly || editor.conflict} onClick={() => void save()}>Save {name}</Button> : null}
+      </div>
+    </div>
   );
 }

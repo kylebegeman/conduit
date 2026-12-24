@@ -1,22 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { gatherMarks, gaugePieces, nextInLine, outlook, placeOf } from "../src/line.ts";
+import { lookAhead } from "../src/ahead.ts";
+import { backAt, gatherMarks, gaugePieces, handover, nextInLine, nextRoom, placeOf } from "../src/line.ts";
 import { buildPools } from "../src/model.ts";
 
 const now = Date.parse("2026-12-24T16:00:00Z");
 const hours = (n) => now + n * 3_600_000;
 
 /** One Codex account, first in line unless its priority says otherwise. */
-function account(name, { week = 50, five = 20, priority = 100, ...rest } = {}) {
+function account(name, { week = 50, five = 20, priority = 100, resets = 30, ...rest } = {}) {
   return {
     id: `${name}.json`, name: `${name}.json`, displayName: `Codex · ${name}`, provider: "codex", state: "ready", priority,
     excludedModels: [], models: ["gpt-6-luna"], reason: "", stale: false, usageAt: new Date(now - 60_000).toISOString(),
-    usage: { provider: "codex", weekly: { usedPercent: week, resetsAt: hours(30) }, session: { usedPercent: five, resetsAt: hours(1) } },
+    usage: { provider: "codex", weekly: { usedPercent: week, resetsAt: hours(resets) }, session: { usedPercent: five, resetsAt: hours(1) } },
     ...rest,
   };
 }
 const poolOf = (...accounts) => buildPools(accounts, now)[0];
-const standings = (pool) => pool.cells.map((cell) => placeOf(cell, pool, now).standing);
+const standings = (pool) => pool.cells.map((cell) => placeOf(cell, pool, { now }).standing);
 
 test("every account says where it stands in line, in the server's order", () => {
   const pool = poolOf(
@@ -29,11 +30,11 @@ test("every account says where it stands in line, in the server's order", () => 
     account("Gone", { priority: -100, week: 100, state: "exhausted" }),
     account("Away", { priority: -200, loginRejected: true, usage: null }),
   );
-  assert.deepEqual(standings(pool), ["use", "next", "ready", "resting", "resting", "credits", "empty", "out"]);
+  assert.deepEqual(standings(pool), ["first", "next", "ready", "resting", "resting", "credits", "empty", "out"]);
   assert.equal(nextInLine(pool).account.name, "Second.json");
-  assert.equal(placeOf(pool.cells[3], pool, now).text, "Resting, back in 1h");
-  assert.match(placeOf(pool.cells[3], pool, now).why, /down to 7%.*other Codex accounts go first/);
-  assert.match(placeOf(pool.cells[4], pool, now).why, /5-hour window is full/);
+  assert.equal(placeOf(pool.cells[3], pool, { now }).text, "Resting, back in 1h");
+  assert.match(placeOf(pool.cells[3], pool, { now }).why, /down to 7%.*other Codex accounts go first/);
+  assert.match(placeOf(pool.cells[4], pool, { now }).why, /5-hour window is used up/);
 });
 
 test("a rule the reader set is told in their own terms and never as a problem", () => {
@@ -43,8 +44,8 @@ test("a rule the reader set is told in their own terms and never as a problem", 
     account("Other", { priority: 99, manual: { kind: "sidelined", by: "Chosen.json", until } }),
     account("Rested", { priority: 98, manual: { kind: "paused" } }),
   );
-  const places = pool.cells.map((cell) => placeOf(cell, pool, now));
-  assert.deepEqual(places.map((place) => place.text), ["In use, pinned", "Set aside", "Paused"]);
+  const places = pool.cells.map((cell) => placeOf(cell, pool, { now }));
+  assert.deepEqual(places.map((place) => place.text), ["First in line, pinned", "Set aside", "Paused"]);
   assert.deepEqual(places.map((place) => place.tone), ["accent", "quiet", "quiet"]);
   assert.match(places[2].why, /until you change it/);
   assert.equal(nextInLine(pool), null);
@@ -73,20 +74,66 @@ test("empty, unread and set-aside accounts never add to the gauge", () => {
   assert.equal(pool.weeklyLeft, 30);
 });
 
-test("running out early is only bad news when nobody takes over", () => {
-  const alone = poolOf(account("Solo"));
-  const pair = poolOf(account("Front"), account("Behind", { priority: 99 }));
-  const forecast = (pool, exhaustsAt, state = "forecast") => [{ account: pool.burning.account, limit: pool.burning.plan, state, usedAfter: null, exhaustsAt }];
-  assert.equal(outlook([alone], forecast(alone, hours(10)), now).kind, "dry");
-  assert.match(outlook([alone], forecast(alone, hours(10)), now).text, /Codex · Solo runs out around .*, 20 hours before it refills\. No other account can take over\./);
-  assert.match(outlook([pair], forecast(pair, hours(10)), now).text, /Front runs out around .*, then Codex · Behind takes over\./);
-  assert.equal(outlook([pair], forecast(pair, null), now).kind, "lasts");
-  assert.equal(outlook([pair], forecast(pair, null, "flat"), now).kind, "idle");
-  assert.equal(outlook([pair], forecast(pair, null, "insufficient-history"), now).kind, "learning");
-  assert.equal(outlook([pair], [], now).text, "");
+test("whoever takes the requests leads the line, whatever the rank says", () => {
+  const held = account("Held"), able = account("Able", { priority: 99 });
+  const decide = (eligible, reasonCode, resetsAt = null) => ({ eligible, reasonCode, resetsAt });
+  const availability = ["gpt-6-luna", "gpt-6-astra"].map((id) => ({
+    id, provider: "codex", eligibleCount: 1, creditCount: 0, primaryAccount: "Able.json",
+    accounts: [{ account: "Held.json", ...decide(false, "proxy-cooldown", hours(0.5)) }, { account: "Able.json", ...decide(true, "ready") }],
+  }));
+  const [pool] = buildPools([held, able], now, false, undefined, availability);
+  assert.equal(pool.burning.account.name, "Able.json");
+  assert.deepEqual(pool.cells.map((cell) => placeOf(cell, pool, { now }).text), ["First in line", "Cooling down, back in 30m"]);
+  assert.equal(nextInLine(pool), null);
+  // Without a serving account nothing is in line, even if the state still says ready.
+  const none = availability.map((model) => ({ ...model, eligibleCount: 0, primaryAccount: undefined, accounts: [{ account: "Held.json", ...decide(false, "usage-reading-stale") }] }));
+  const [stopped] = buildPools([held], now, false, undefined, none);
+  assert.equal(stopped.burning, null);
+  assert.equal(placeOf(stopped.cells[0], stopped, { now }).text, "Waiting for a reading");
 });
 
-test("refills that would collide share one mark, placed at the first of them", () => {
+test("an account is in use only while it has been answering", () => {
+  const pool = poolOf(account("Busy", { authIndex: "a1" }));
+  const text = (minutes) => placeOf(pool.cells[0], pool, { now, served: { a1: new Date(now - minutes * 60_000).toISOString() } });
+  assert.equal(text(3).text, "In use");
+  assert.match(text(40).why, /last answered 40m ago/);
+  assert.equal(text(40).text, "First in line");
+});
+
+test("the next account knows when it takes over, by reset, by use or by 5-hour window", () => {
+  const pool = poolOf(account("Front", { week: 90, five: 50 }), account("Behind", { priority: 99, resets: 90 }));
+  const row = (limit, perHour) => ({ account: pool.burning.account, limit, state: "forecast", pace: { perHour, minutes: 60, readings: 5 }, usedAfter: null, exhaustsAt: null });
+  const { plan, session } = pool.burning;
+  const scene = (forecasts, of = pool) => ({ now, forecasts, ahead: new Map([[of.provider, lookAhead(of, forecasts, now)]]) });
+  // 10 points at 1 an hour.
+  assert.deepEqual(handover(pool, scene([row(plan, 1)])), { at: hours(10), why: "empty" });
+  assert.match(placeOf(pool.cells[1], pool, scene([row(plan, 1)])).why, /when Front runs out/);
+  // Slower than that, the week resets first and Front goes to the back of the line.
+  assert.equal(handover(pool, scene([row(plan, 0.01)])).why, "reset");
+  assert.match(placeOf(pool.cells[1], pool, scene([row(plan, 0.01)])).why, /when Front resets/);
+  // 40 points to the resting mark at 80 an hour, counted from the reading a minute ago.
+  const five = handover(pool, scene([row(plan, 1), row(session, 80)]));
+  assert.equal(five.why, "five");
+  assert.equal(five.at, now - 60_000 + 30 * 60_000);
+  // Without a pace the line is known, but not when it moves.
+  assert.equal(handover(pool, scene([])), null);
+  assert.equal(placeOf(pool.cells[1], pool, scene([])).text, "Next in line");
+  const alone = poolOf(account("Alone"));
+  assert.equal(handover(alone, scene([], alone)), null);
+});
+
+test("room and relief come from the limit that is really in the way", () => {
+  const pool = poolOf(
+    account("Spent", { week: 100, state: "exhausted", priority: -100, five: 10 }),
+    account("Tired", { week: 40, five: 100, state: "session-limited", priority: 40 }),
+  );
+  assert.equal(backAt(pool, now).cell.account.name, "Tired.json");
+  assert.equal(backAt(pool, now).at, hours(1));
+  assert.equal(nextRoom(pool, now).at, hours(30));
+  assert.equal(nextRoom(poolOf(account("Full", { week: 0 })), now), null);
+});
+
+test("resets that would collide share one mark, placed at the first of them", () => {
   const marks = gatherMarks([{ left: 40, item: "c" }, { left: 10, item: "a" }, { left: 14, item: "b" }], 8);
   assert.deepEqual(marks, [{ left: 10, items: ["a", "b"] }, { left: 40, items: ["c"] }]);
 });

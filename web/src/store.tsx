@@ -1,24 +1,42 @@
-// One shared state for the whole dashboard. Any component can call useConduit() to read
-// the latest payload, the derived pools and verdict, and the actions that change the page.
+// One shared state for the whole dashboard. Any component can call useConduit() to read the
+// latest payload, everything derived from it, and the actions that change something.
 import { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lookAhead, type AheadByProvider } from "./ahead";
 import * as api from "./api";
-import { retryDeadline, retryTime } from "./format";
+import { capacityForecast, LOOKBACK_HOURS, type Forecast } from "./capacity";
+import { accountTitle, providerLabel, retryDeadline, retryTime } from "./format";
+import { buildFacts, buildHeadline, words, type Fact, type Headline } from "./headline";
 import { ToastRegion, useToast, type ToastOptions } from "./iris/react";
-import { activeCooldowns, buildPools, buildVerdict, modelRows, type ModelRow, type ProviderPool, type Verdict } from "./model";
-import { applyLayout, normalizeLayout } from "./prefs";
-import type { CooldownInfo, DashboardPayload, LayoutConfig, Override, OverrideRequest, Provider } from "./types";
+import type { Scene } from "./line";
+import { activeCooldowns, buildPools, modelRows, type ModelRow, type ProviderPool } from "./model";
+import { NOTHING_OPEN, placeUrl, readPlace, samePlace, type Place } from "./place";
+import { applyLayout, keepHere, normalizeLayout, withHere, type HereKey } from "./prefs";
+import type { CooldownInfo, DashboardPayload, HistoryPoint, LayoutConfig, Override, OverrideRequest, Provider } from "./types";
 
 /** How often the page re-reads Conduit's cached state. This never contacts a provider. */
 const POLL_MS = 15_000;
+/** How long "Check usage" follows a check before it leaves the rest to the next poll. */
+const CHECK_MS = 25_000;
 
 type SettingsState = "clean" | "dirty" | "saving";
 
-export interface Conduit {
+export interface ConduitData {
   data: DashboardPayload;
   pools: ProviderPool[];
   models: readonly ModelRow[];
   cooldowns: ReadonlyMap<string, CooldownInfo>;
-  verdict: Verdict;
+  headline: Headline;
+  facts: Fact[];
+  /** How long each allowance lasts at the pace of the last few hours. */
+  forecasts: readonly Forecast[];
+  /** How each provider's line plays out from here, at that pace. */
+  ahead: AheadByProvider;
+  /** Readings of the last few hours, or null until they have been read. */
+  history: readonly HistoryPoint[] | null;
+  historyFailed: boolean;
+  retryHistory: () => void;
+  /** What the words about an account depend on besides the account. See line.ts. */
+  scene: Scene;
   layout: LayoutConfig;
   now: number;
   /** True while the last read failed and the page is showing an older payload. */
@@ -26,30 +44,32 @@ export interface Conduit {
   /** Demo scenario from the address bar, when running `conduit serve --demo`. */
   scenario: string | undefined;
   setScenario: (scenario: string | undefined) => void;
-  tab: string | null;
   setTab: (tab: string) => void;
-  /** The provider every tab is narrowed to, or null for all of them. */
-  scope: Provider | null;
   setScope: (provider: Provider | null) => void;
-  accountId: string | null;
-  openAccount: (id: string | null) => void;
-  modelId: string | null;
-  openModel: (id: string | null) => void;
-  /** The open settings section, or null while the settings window is closed. */
-  settings: string | null;
+  openAccount: (id: string) => void;
+  openModel: (id: string) => void;
+  openRequest: (id: string) => void;
+  /** Starts a sign-in: to one provider, or with the choice still open. */
+  openConnect: (provider?: Provider) => void;
+  /** Closes whatever is open beside the page. */
+  closePanel: () => void;
   openSettings: (section?: string) => void;
   closeSettings: () => void;
   setSettingsState: (state: SettingsState) => void;
-  paletteOpen: boolean;
   setPaletteOpen: (open: boolean) => void;
   reload: () => Promise<void>;
   checking: boolean;
-  /** Asks the providers for fresh usage. Rate-limited by Conduit. */
+  /** Asks the providers for fresh usage and waits for the answer. Rate-limited by Conduit. */
   checkUsage: () => Promise<void>;
-  saveLayout: (next: LayoutConfig) => Promise<void>;
+  /** The saved layout, before this device's own choices. Settings edits this one. */
+  shared: LayoutConfig;
+  /** Saves the given choices for every device. Anything left out stays as it is. */
+  saveLayout: (patch: Partial<LayoutConfig>) => Promise<void>;
+  /** Changes how this device shows the page, and nothing else. */
+  showHere: (patch: Partial<Pick<LayoutConfig, HereKey>>) => void;
   /** The manual routing rules in force: pins and pauses set by the reader, an agent or the CLI. */
   overrides: Override[];
-  /** Sets or removes a manual routing rule, then says what changed. Resolves true when it took. */
+  /** Sets or removes a manual routing rule, then says what changed and offers to undo it. */
   route: (request: OverrideRequest) => Promise<boolean>;
   rename: (target: api.NameTarget, displayName: string) => Promise<void>;
   changeArchive: (account: string, action: "archive" | "restore") => Promise<void>;
@@ -57,8 +77,8 @@ export interface Conduit {
   copy: (text: string, what: string) => Promise<boolean>;
 }
 
-export type ConduitNav = Pick<Conduit, "tab" | "accountId" | "modelId" | "settings" | "paletteOpen">;
-export type ConduitData = Omit<Conduit, keyof ConduitNav>;
+export type ConduitNav = Place & { paletteOpen: boolean };
+export type Conduit = ConduitData & ConduitNav;
 
 const DataContext = createContext<ConduitData | null>(null);
 const NavContext = createContext<ConduitNav | null>(null);
@@ -81,16 +101,47 @@ export function useConduit(): Conduit {
   return useMemo(() => ({ ...data, ...nav }), [data, nav]);
 }
 
-const param = (name: string) => new URLSearchParams(location.search).get(name);
+/** The reader's place, in step with the address and the Back button. */
+function usePlace(mayLeave: (from: Place, to: Place) => boolean) {
+  const [place, setPlace] = useState(readPlace);
+  const current = useRef(place);
+  const guard = useRef(mayLeave);
+  guard.current = mayLeave;
 
-function writeParams(values: Record<string, string | null | undefined>) {
-  const url = new URL(location.href);
-  for (const [name, value] of Object.entries(values)) {
-    if (value) url.searchParams.set(name, value);
-    else url.searchParams.delete(name);
-  }
-  history.replaceState(null, "", url);
+  const go = useCallback((patch: Partial<Place>, how: "push" | "replace" = "push") => {
+    const from = current.current;
+    const to = { ...from, ...patch };
+    if (samePlace(from, to) || !guard.current(from, to)) return false;
+    // Something opened over a page is one step back. Swapping it for another is not.
+    const opened = how === "push" ? !wasOpen(from) && wasOpen(to) : Boolean(history.state?.opened);
+    if (how === "push") history.pushState({ opened }, "", placeUrl(to));
+    else history.replaceState({ opened }, "", placeUrl(to));
+    current.current = to;
+    // Leaving an editor retires it at once: an edit made while the next page loads would be lost.
+    if (from.settings) setPlace(to);
+    else startTransition(() => setPlace(to));
+    return true;
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => {
+      const from = current.current;
+      const to = readPlace();
+      if (!guard.current(from, to)) {
+        history.pushState({ opened: wasOpen(from) }, "", placeUrl(from));
+        return;
+      }
+      current.current = to;
+      setPlace(to);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  return { place, current, go };
 }
+
+const wasOpen = (place: Place) => Boolean(place.accountId || place.modelId || place.requestId || place.connect);
 
 export function ConduitProvider({
   children,
@@ -105,27 +156,35 @@ export function ConduitProvider({
   const [error, setError] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  const [scenario, setScenarioState] = useState<string | undefined>(() => param("scenario") ?? undefined);
-  const [tab, setTabState] = useState<string | null>(() => param("tab"));
-  const [scope, setScopeState] = useState<Provider | null>(() => param("provider") as Provider | null);
-  const [settings, setSettings] = useState<string | null>(() => param("settings"));
-  const settingsRef = useRef(settings);
-  const settingsState = useRef<SettingsState>("clean");
-  const setSettingsState = useCallback((state: SettingsState) => { settingsState.current = state; }, []);
-  const [accountId, setAccountId] = useState<string | null>(() => param("account"));
-  const [modelId, setModelId] = useState<string | null>(() => param("model"));
+  const [scenario, setScenarioState] = useState<string | undefined>(() => new URLSearchParams(location.search).get("scenario") ?? undefined);
   const [paletteOpen, setPaletteOpenState] = useState(false);
-  const setPaletteOpen = useCallback((open: boolean) => {
-    startTransition(() => setPaletteOpenState(open));
-  }, []);
+  const setPaletteOpen = useCallback((open: boolean) => { startTransition(() => setPaletteOpenState(open)); }, []);
   const [checking, setChecking] = useState(false);
   const [draftLayout, setDraftLayout] = useState<LayoutConfig | null>(null);
   const toasts = useToast();
+  const show = toasts.show;
+  // A failure stays until it has been read. Only good news leaves by itself.
+  const notify = useCallback((options: ToastOptions) => { show(options.tone === "danger" ? { duration: null, ...options } : options); }, [show]);
+
+  const settingsState = useRef<SettingsState>("clean");
+  const setSettingsState = useCallback((state: SettingsState) => { settingsState.current = state; }, []);
+  const { place, current, go } = usePlace((from, to) => {
+    if (!from.settings || to.settings === from.settings) return true;
+    if (settingsState.current === "saving") {
+      notify({ message: "Wait for the save to finish." });
+      return false;
+    }
+    return settingsState.current !== "dirty" || window.confirm("Discard your unsaved changes?");
+  });
+
   const hasData = useRef(false);
+  const latest = useRef<DashboardPayload | null>(null);
+  latest.current = data;
   // Reads are numbered so an older one can never overwrite a newer one. Without this, a
   // poll that started just before a save could land after it and undo the change on screen.
   const lastRequest = useRef(0);
   const lastApplied = useRef(0);
+  const pending = useRef(0);
   // Layout writes are independent of polling. Serialize them so a slow save cannot
   // land on disk after a later edit, or leave a permanent draft when a poll wins.
   const layoutSaves = useRef(Promise.resolve());
@@ -133,6 +192,7 @@ export function ConduitProvider({
 
   const load = useCallback(async () => {
     const request = ++lastRequest.current;
+    pending.current += 1;
     try {
       const next = await api.fetchDashboard(scenario);
       if (request < lastApplied.current) return;
@@ -143,10 +203,11 @@ export function ConduitProvider({
         // A poll started before the layout write may still carry fresher routing,
         // client or usage data. Only preserve the layout field that was just saved.
         if (request < layoutSavedAt.current) {
-          setData((current) => current ? { ...next, ui: { ...next.ui, layout: current.ui.layout } } : next);
+          setData((shown) => shown ? { ...next, ui: { ...next.ui, layout: shown.ui.layout } } : next);
         } else {
           setData(next);
         }
+        latest.current = next;
         setOffline(false);
         setError(null);
         setNow(Date.now());
@@ -158,25 +219,31 @@ export function ConduitProvider({
       setOffline(true);
       if (!hasData.current) setError(cause instanceof Error ? cause.message : "Conduit did not answer.");
       setNow(Date.now());
+    } finally {
+      pending.current -= 1;
     }
   }, [scenario]);
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void load();
-    }, POLL_MS);
-    const onVisible = () => {
-      if (!document.hidden) void load();
+    const poll = () => {
+      if (document.hidden) return;
+      // The clock moves by itself: a stalled read must not freeze the ages on the page.
+      setNow(Date.now());
+      if (!pending.current) void load();
     };
-    document.addEventListener("visibilitychange", onVisible);
+    const timer = window.setInterval(poll, POLL_MS);
+    document.addEventListener("visibilitychange", poll);
     return () => {
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
+      document.removeEventListener("visibilitychange", poll);
     };
   }, [load]);
 
-  const layout = useMemo(() => draftLayout ?? normalizeLayout(data?.ui.layout), [draftLayout, data?.ui.layout]);
+  const shared = useMemo(() => draftLayout ?? normalizeLayout(data?.ui.layout), [draftLayout, data?.ui.layout]);
+  const [hereEdits, setHereEdits] = useState<Partial<Pick<LayoutConfig, HereKey>>>({});
+  // Read again after each choice made here. The unsaved copy covers a browser that stores nothing.
+  const layout = useMemo(() => normalizeLayout({ ...withHere(shared), ...hereEdits }), [shared, hereEdits]);
   const rememberAppearance = data != null && !data.readOnly && draftLayout == null;
   useEffect(() => applyLayout(layout, rememberAppearance), [layout, rememberAppearance]);
 
@@ -190,148 +257,158 @@ export function ConduitProvider({
     return () => window.clearTimeout(timer);
   }, [cooldowns]);
 
+  // One read of the last few hours per usage check. Every forecast on the page comes from it.
+  const [history, setHistory] = useState<readonly HistoryPoint[] | null>(null);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const [historyTry, setHistoryTry] = useState(0);
+  const stale = offline || Boolean(data?.pool.health.stale);
+  const empty = !data?.pool.accounts.length;
+  const checkedAt = data?.pool.updatedAt;
+  useEffect(() => {
+    if (empty || stale) return;
+    let cancelled = false;
+    api.fetchLimitsHistory("", LOOKBACK_HOURS, scenario).then(
+      (points) => { if (!cancelled) startTransition(() => { setHistory(points); setHistoryFailed(false); }); },
+      () => { if (!cancelled) { setHistory(null); setHistoryFailed(true); } },
+    );
+    return () => { cancelled = true; };
+  }, [scenario, checkedAt, empty, stale, historyTry]);
+  const retryHistory = useCallback(() => { setHistoryFailed(false); setHistoryTry((value) => value + 1); }, []);
+
+  const names = data?.pool.providerNames;
   const models = useMemo(() => modelRows(data?.availability ?? [], cooldowns), [data?.availability, cooldowns]);
-  const pools = useMemo(() => (data ? buildPools(data.pool.accounts, now, offline || data.pool.health.stale, data.pool.providerNames) : []), [data, now, offline]);
+  const pools = useMemo(
+    () => data ? buildPools(data.pool.accounts, now, offline || data.pool.health.stale, names, data.availability) : [],
+    [data, names, now, offline],
+  );
+  const forecasts = useMemo(
+    () => capacityForecast(pools.flatMap((pool) => pool.cells.map((cell) => cell.account)), stale ? [] : history ?? [], now, { hours: 24, multiplier: 1 }),
+    [pools, history, now, stale],
+  );
+  const ahead = useMemo<AheadByProvider>(() => new Map(pools.map((pool) => [pool.provider, lookAhead(pool, forecasts, now)])), [pools, forecasts, now]);
+  const scene = useMemo<Scene>(() => ({ now, names, served: data?.served, forecasts, ahead }), [now, names, data?.served, forecasts, ahead]);
+  const headline = useMemo<Headline>(
+    () => data ? buildHeadline(data, pools, { now, ahead, offline }) : { tone: "unknown", title: "", detail: "" },
+    [data, pools, now, ahead, offline],
+  );
+  const facts = useMemo(() => data ? buildFacts(data, pools, ahead, now) : [], [data, pools, ahead, now]);
+
+  const { scope } = place;
   useEffect(() => {
     // Drop an empty filter after archiving the provider's last account. A
     // first check with no results yet should leave bookmarked filters intact.
     if (scope && data?.pool.archivedAccounts?.some((a) => a.provider === scope) && !pools.some((pool) => pool.provider === scope)) {
-      writeParams({ provider: null });
-      setScopeState(null);
+      go({ scope: null }, "replace");
     }
-  }, [scope, data, pools]);
-  const verdict = useMemo<Verdict>(
-    () => (data ? buildVerdict(data, pools, now, cooldowns.size) : { tone: "unknown", headline: "", detail: "" }),
-    [data, pools, now, cooldowns.size],
-  );
-
-  const notify = toasts.show;
-
-  // Navigation setters stay referentially stable so tab/dialog changes never
-  // re-render the masthead or allowance charts, and transitions keep the active
-  // view responsive while a lazy tab or dialog chunk loads.
-  const goToSettings = useCallback((next: string | null) => {
-    const current = settingsRef.current;
-    if (next === current) return;
-    if (current && settingsState.current === "saving") {
-      notify({ message: "Wait for the save to finish." });
-      return;
-    }
-    if (current && settingsState.current === "dirty" && !window.confirm("Discard your unsaved changes?")) return;
-    writeParams({ settings: next });
-    settingsRef.current = next;
-    // Retire an editor immediately after its discard guard. Leaving it usable
-    // while the next section loads could silently drop a subsequent edit.
-    if (current === null) startTransition(() => setSettings(next));
-    else setSettings(next);
-  }, [notify]);
+  }, [scope, data, pools, go]);
 
   const setScenario = useCallback((next: string | undefined) => {
-    writeParams({ scenario: next });
+    history_replaceScenario(current.current, next);
+    setHistory(null);
     setScenarioState(next);
-  }, []);
+  }, [current]);
 
-  const setTab = useCallback((next: string) => {
-    writeParams({ tab: next });
-    startTransition(() => setTabState(next));
-  }, []);
+  const nav = useMemo(() => {
+    const open = (patch: Partial<Place>) => { go({ ...NOTHING_OPEN, ...patch }, wasOpen(current.current) ? "replace" : "push"); };
+    const close = () => {
+      if (!wasOpen(current.current)) return;
+      if (history_wasOpenedHere()) window.history.back();
+      else go(NOTHING_OPEN, "replace");
+    };
+    return {
+      setTab: (tab: string) => { if (go({ ...NOTHING_OPEN, tab, settings: null })) window.scrollTo(0, 0); },
+      setScope: (provider: Provider | null) => {
+        go({ scope: provider });
+        // On a small screen what changed can be above the part being looked at.
+        const area = document.querySelector(".cd-allowance");
+        if (provider && area && area.getBoundingClientRect().top < 0) area.scrollIntoView({ block: "start" });
+      },
+      openAccount: (accountId: string) => open({ accountId }),
+      openModel: (modelId: string) => open({ modelId }),
+      openRequest: (requestId: string) => open({ requestId }),
+      openConnect: (provider?: Provider) => open({ connect: provider ?? "new" }),
+      closePanel: close,
+      openSettings: (section = "general") => { if (go({ ...NOTHING_OPEN, settings: section }, current.current.settings ? "replace" : "push")) window.scrollTo(0, 0); },
+      closeSettings: () => { if (go({ settings: null })) window.scrollTo(0, 0); },
+    };
+  }, [go, current]);
 
-  const setScope = useCallback((next: Provider | null) => {
-    writeParams({ provider: next });
-    setScopeState(next);
-  }, []);
-
-  const openAccount = useCallback((id: string | null) => {
-    writeParams({ account: id });
-    startTransition(() => setAccountId(id));
-  }, []);
-
-  const openModel = useCallback((id: string | null) => {
-    writeParams({ model: id });
-    startTransition(() => setModelId(id));
-  }, []);
-
-  const openSettings = useCallback((section = "general") => goToSettings(section), [goToSettings]);
-  const closeSettings = useCallback(() => goToSettings(null), [goToSettings]);
-
-  const navValue = useMemo<ConduitNav>(
-    () => ({ tab, accountId, modelId, settings, paletteOpen }),
-    [tab, accountId, modelId, settings, paletteOpen],
-  );
+  const navValue = useMemo<ConduitNav>(() => ({
+    ...place, paletteOpen,
+    scope: place.scope && pools.some((pool) => pool.provider === place.scope) ? place.scope : null,
+  }), [place, paletteOpen, pools]);
 
   const dataValue = useMemo<ConduitData | null>(() => {
     if (!data) return null;
+    const send = async (request: OverrideRequest) => api.sendOverride(data.csrfToken, request, scenario);
+    /** Puts back the rules one provider had, whatever is in force now. */
+    const restore = async (provider: Provider, before: readonly Override[]) => {
+      try {
+        await send({ op: "clear", provider });
+        for (const rule of before) {
+          const minutes = rule.until ? Math.max(1, Math.ceil((Date.parse(rule.until) - Date.now()) / 60_000)) : undefined;
+          await send({ op: rule.kind, account: rule.account, allowCredits: rule.allowCredits, minutes });
+        }
+        notify({ message: "Put back as it was", tone: "ok", duration: 2500 });
+      } catch (cause) {
+        notify({ message: "Could not put it back", description: message(cause), tone: "danger" });
+      }
+      await load();
+    };
     return {
-      data,
-      pools,
-      models,
-      cooldowns,
-      verdict,
-      layout,
-      now,
-      offline,
-      scenario,
-      setScenario,
-      setTab,
-      scope: scope && pools.some((pool) => pool.provider === scope) ? scope : null,
-      setScope,
-      openAccount,
-      openModel,
-      setSettingsState,
-      openSettings,
-      closeSettings,
-      setPaletteOpen,
-      reload: load,
-      checking,
+      data, pools, models, cooldowns, headline, facts, forecasts, ahead, history, historyFailed, retryHistory, scene, layout, now, offline,
+      scenario, setScenario, ...nav, setSettingsState, setPaletteOpen, reload: load, checking,
       checkUsage: async () => {
-        if (data.readOnly) return load();
+        if (data.readOnly || offline) return load();
         setChecking(true);
+        const before = data.pool.health.lastCompletedAt;
         try {
           const result = await api.requestRefresh(data.csrfToken, scenario);
-          if (result.accepted) {
-            // Readings arrive a moment after the request is accepted.
-            await new Promise((resolve) => window.setTimeout(resolve, 1200));
-            await load();
-            notify({ message: "Usage checked with your providers", tone: "ok" });
-          } else {
+          if (!result.accepted) {
             notify({
               message: "Usage was checked a moment ago",
-              description: result.nextAllowedAt
-                ? `Conduit spaces out checks. The next one is allowed at ${retryTime(result.nextAllowedAt)}.`
-                : "Conduit spaces out checks so providers are not asked too often.",
+              description: result.nextAllowedAt ? `The next check is allowed at ${retryTime(result.nextAllowedAt)}.` : undefined,
             });
+            return;
           }
+          // The check runs on. Follow it until Conduit says it has finished.
+          const deadline = Date.now() + (data.demo ? 0 : CHECK_MS);
+          do {
+            await new Promise((resolve) => window.setTimeout(resolve, 700));
+            await load();
+          } while (Date.now() < deadline && (latest.current?.pool.health.inFlight || latest.current?.pool.health.lastCompletedAt === before));
+          notify(checkResult(latest.current!, before));
         } catch (cause) {
-          notify({
-            message: "Could not check usage",
-            description: cause instanceof Error ? cause.message : undefined,
-            tone: "danger",
-          });
+          notify({ message: "Could not check usage", description: message(cause), tone: "danger" });
         } finally {
           setChecking(false);
         }
       },
-      saveLayout: (next) => {
+      shared,
+      showHere: (patch) => {
+        const refused: Partial<Pick<LayoutConfig, HereKey>> = {};
+        if (patch.appearance && !keepHere("appearance", patch.appearance, shared)) refused.appearance = patch.appearance;
+        if (patch.view && !keepHere("view", patch.view, shared)) refused.view = patch.view;
+        setHereEdits(refused);
+      },
+      saveLayout: (patch) => {
+        // A choice for every device replaces the one made on this device.
+        if (patch.appearance) keepHere("appearance", patch.appearance, { ...shared, appearance: patch.appearance });
+        if (patch.view) keepHere("view", patch.view, { ...shared, view: patch.view });
+        setHereEdits({});
         // The next preference change must see this choice, even if a chart
         // is still loading. Only the chart itself can lag behind.
-        setDraftLayout(next);
+        setDraftLayout((draft) => normalizeLayout({ ...(draft ?? shared), ...patch }));
         if (data.readOnly) return Promise.resolve();
         const write = layoutSaves.current.then(async () => {
           try {
-            const saved = await api.saveUIConfig(data.csrfToken, { layout: next });
-            if (layoutSaves.current !== write) return;
+            const saved = await api.saveUIConfig(data.csrfToken, { layout: patch });
             layoutSavedAt.current = ++lastRequest.current;
-            startTransition(() => {
-              setData((current) => current ? { ...current, ui: { ...current.ui, layout: saved.layout } } : current);
-              setDraftLayout(null);
-            });
+            setData((shown) => shown ? { ...shown, ui: { ...shown.ui, layout: saved.layout, layoutError: undefined } } : shown);
+            if (layoutSaves.current === write) setDraftLayout(null);
           } catch (cause) {
             if (layoutSaves.current !== write) return;
-            notify({
-              message: "Applied for this session only",
-              description: cause instanceof Error ? cause.message : "The layout could not be saved to disk.",
-              tone: "warn",
-            });
+            notify({ message: "Applied for this session only", description: message(cause), tone: "warn" });
           }
         });
         layoutSaves.current = write;
@@ -353,23 +430,36 @@ export function ConduitProvider({
           // A concurrent CLI change or a lost reply can also change membership.
           await load();
         }
-        notify({ message: action === "archive" ? "Account archived" : "Account restored", tone: "ok", duration: 2200 });
+        const name = accountTitle([...data.pool.accounts, ...(data.pool.archivedAccounts ?? [])].find((item) => item.id === account) ?? { name: account });
+        notify(action === "restore" ? { message: `${name} is back in the pool`, tone: "ok", duration: 3000 } : {
+          message: `${name} is archived`, description: "Its sign-in and history are kept.", tone: "ok", duration: 8000,
+          action: { label: "Undo", onAction: async () => { await api.changeArchive(data.csrfToken, account, "restore", scenario); await load(); } },
+        });
       },
       route: async (request) => {
         if (data.readOnly) return false;
+        const rules = latest.current?.overrides ?? [];
+        const provider = request.provider ?? data.pool.accounts.find((a) => a.id === request.account || a.name === request.account)?.provider;
         try {
-          const result = await api.sendOverride(data.csrfToken, request, scenario);
+          const result = await send(request);
           await load();
+          const before = provider ? rules.filter((rule) => rule.provider === provider) : [];
+          // A rule can leave a provider with nobody. That is worth more than a green tick.
+          const next = latest.current!;
+          const pool = buildPools(next.pool.accounts, Date.now(), next.pool.health.stale, next.pool.providerNames, next.availability).find((item) => item.provider === provider);
+          const stopped = result.changed && request.op !== "clear" && request.op !== "unpin" && pool && !pool.burning && !pool.onCredits;
           notify({
-            message: result.changed ? (result.summary ?? "Routing updated") : "Routing is already automatic",
-            tone: "ok",
+            message: result.changed ? result.summary ?? "Routing updated" : "Routing is already automatic",
+            description: stopped ? `${pool.label} can take no requests while this lasts.` : undefined,
+            tone: stopped ? "warn" : "ok",
+            action: result.changed && provider ? { label: "Undo", onAction: () => restore(provider, before) } : undefined,
+            duration: stopped ? null : 8000,
           });
           return true;
         } catch (cause) {
           notify({
-            message: "Could not change routing",
-            description: cause instanceof Error ? cause.message : undefined,
-            tone: "danger",
+            message: "Could not change routing", description: message(cause), tone: "danger",
+            action: { label: "Try again", onAction: async () => { await send(request); await load(); } },
           });
           return false;
         }
@@ -387,9 +477,8 @@ export function ConduitProvider({
       },
     };
   }, [
-    data, pools, models, cooldowns, verdict, layout, now, offline, scenario, scope, checking, load, notify,
-    setScenario, setTab, setScope, openAccount, openModel, setSettingsState, openSettings, closeSettings,
-    setPaletteOpen,
+    data, pools, models, cooldowns, headline, facts, forecasts, ahead, history, historyFailed, retryHistory, scene, layout, shared, now, offline,
+    scenario, setScenario, nav, setSettingsState, setPaletteOpen, load, checking, notify,
   ]);
 
   return (
@@ -402,4 +491,32 @@ export function ConduitProvider({
       <ToastRegion items={toasts.items} onDismiss={toasts.dismiss} />
     </>
   );
+}
+
+const message = (cause: unknown) => cause instanceof Error ? cause.message : undefined;
+
+// `history` is also the name of the usage history above, so the browser's is reached here.
+const history_wasOpenedHere = () => Boolean(window.history.state?.opened);
+const history_replaceScenario = (place: Place, scenario: string | undefined) =>
+  window.history.replaceState(window.history.state, "", placeUrl(place, { scenario }));
+
+/** What a finished check found, by name. "Checked" alone hides the account that failed. */
+function checkResult(data: DashboardPayload, before: string | undefined): ToastOptions {
+  const { accounts, health, providerNames } = data.pool;
+  if (!data.demo && health.lastCompletedAt === before) {
+    return { message: "The check is still running", description: "The page updates by itself when it is done." };
+  }
+  const waiting = accounts.filter((account) => Date.parse(account.pausedUntil ?? "") > Date.now());
+  const failed = accounts.filter((account) => account.error && !waiting.includes(account));
+  if (health.error || failed.length || waiting.length) {
+    const first = waiting[0];
+    return {
+      message: accounts.length === failed.length + waiting.length ? "No account could be read" : `${accounts.length - failed.length - waiting.length} of ${accounts.length} accounts read`,
+      description: first
+        ? `${providerLabel(first.provider, providerNames)} asked Conduit to wait. ${words(waiting.slice(0, 3).map(accountTitle))} can be read again at ${retryTime(first.pausedUntil!)}.`
+        : failed.length ? `Not read: ${words(failed.slice(0, 3).map(accountTitle))}.` : health.error,
+      tone: "warn", duration: 9000,
+    };
+  }
+  return { message: accounts.length === 1 ? "Your account was read" : `All ${accounts.length} accounts were read`, tone: "ok", duration: 3000 };
 }

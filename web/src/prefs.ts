@@ -17,16 +17,17 @@ export const ACCENTS: readonly { value: string; label: string; color: string }[]
 
 /** The ways the allowance can be drawn. The components live in src/views/. */
 export const VIEWS: readonly { id: AllowanceView; label: string; description: string }[] = [
-  { id: "dials", label: "Dials", description: "Plan allowance outside and 5-hour window inside" },
-  { id: "bars", label: "Bars", description: "Columns per account on one baseline" },
-  { id: "cells", label: "Cells", description: "Each account as a pack of ten cells, in burn order" },
-  { id: "timeline", label: "Timeline", description: "When each plan allowance resets" },
+  { id: "dials", label: "Dials", description: "One gauge per provider, burning down from the account in use" },
+  { id: "bars", label: "Bars", description: "Every account as a column on one baseline" },
+  { id: "cells", label: "Cells", description: "Every account as a pack of ten cells" },
+  { id: "timeline", label: "Timeline", description: "When each allowance resets, and what is left until then" },
+  { id: "table", label: "Table", description: "Exact figures, with a filter and archived accounts" },
 ];
 
 export const isHexColor = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
 
 export const DEFAULT_LAYOUT: LayoutConfig = {
-  version: 3,
+  version: 4,
   title: "Conduit",
   appearance: "system",
   accent: "plum",
@@ -39,6 +40,9 @@ export const DEFAULT_LAYOUT: LayoutConfig = {
   defaultTab: "accounts",
 };
 
+/** Until version 4 every save wrote the whole layout, so this order is a default, not a choice. */
+const OLD_TABS = "accounts,models,resets,traffic,activity";
+
 /** Fills anything a hand-written or older layout.json leaves out. */
 export function normalizeLayout(input: Partial<LayoutConfig> | null | undefined): LayoutConfig {
   const layout = { ...DEFAULT_LAYOUT, ...(input ?? {}) };
@@ -50,11 +54,50 @@ export function normalizeLayout(input: Partial<LayoutConfig> | null | undefined)
   // version 3 carries the old default rather than a choice, so it takes the new one.
   if (layout.masthead !== "dark" || (input?.version ?? 3) < 3) layout.masthead = "match";
   layout.version = DEFAULT_LAYOUT.version;
-  if (!Array.isArray(layout.tabs)) layout.tabs = [];
+  if (!Array.isArray(layout.tabs) || ((input?.version ?? 4) < 4 && layout.tabs.join() === OLD_TABS)) layout.tabs = [];
   if (!Array.isArray(layout.hiddenTabs)) layout.hiddenTabs = [];
   if (typeof layout.title !== "string" || !layout.title.trim()) layout.title = DEFAULT_LAYOUT.title;
   return layout;
 }
+
+/** The choices the header and the view switch make. They belong to the device they are made on. */
+export type HereKey = "appearance" | "view";
+type Here = { [K in HereKey]?: { value: LayoutConfig[K]; over: LayoutConfig[K] } };
+const HERE = "conduit:here";
+
+function readHere(): Here {
+  try {
+    const here = JSON.parse(localStorage.getItem(HERE) ?? "{}") as Here;
+    return here && typeof here === "object" ? here : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The saved layout with this device's own choices on top. A choice stands only over the shared
+ * value it was made against, so a later change in Settings or in layout.json wins again.
+ */
+export function withHere(layout: LayoutConfig): LayoutConfig {
+  const here = readHere();
+  const own = (key: HereKey) => here[key]?.over === layout[key] ? { [key]: here[key]!.value } : {};
+  return normalizeLayout({ ...layout, ...own("appearance"), ...own("view") });
+}
+
+/** Keeps a choice on this device. Returns false when the browser refuses to store it. */
+export function keepHere<K extends HereKey>(key: K, value: LayoutConfig[K], shared: LayoutConfig): boolean {
+  const here: Here = { ...readHere(), [key]: { value, over: shared[key] } };
+  if (value === shared[key]) delete here[key];
+  try {
+    localStorage.setItem(HERE, JSON.stringify(here));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** True while this device shows something other than the shared choice. */
+export const isOwn = (key: HereKey, shared: LayoutConfig) => { const own = readHere()[key]; return Boolean(own && own.over === shared[key] && own.value !== shared[key]); };
 
 /** Apply the current appearance, caching only saved preferences for first paint. */
 export function applyLayout(layout: LayoutConfig, remember: boolean) {
@@ -64,7 +107,6 @@ export function applyLayout(layout: LayoutConfig, remember: boolean) {
   applyAccent(root, layout.accent);
   if (layout.density === "compact") root.dataset.density = "compact";
   else delete root.dataset.density;
-  document.title = layout.title;
   if (!remember) return;
   try {
     localStorage.setItem(

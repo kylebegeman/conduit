@@ -6,16 +6,15 @@ import { useConduit } from "../store";
 import type { AlertRule, AlertsPayload } from "../types";
 import { AlertEditor, type AlertSession } from "./AlertEditor";
 import { AlertEvents } from "./AlertEvents";
-import { alertDescription, alertUpdate, newRule, type AlertChange, type AlertEdit } from "./alerts";
+import { alertDescription, alertUpdate, newRule, suggestions, type AlertChange, type AlertEdit } from "./alerts";
 import { useUnsavedChanges } from "./useDraft";
 
 type View = "rules" | "webhooks" | "history";
 type Action = AlertChange | { type: "test"; id: string };
 
 export function AlertsSettings() {
-  const { scenario, settings } = useConduit();
-  // Settings retains its last section while closed. Stop reading and release drafts on exit.
-  return settings === "alerts" ? <AlertsPanel key={scenario} /> : null;
+  const { scenario } = useConduit();
+  return <AlertsPanel key={scenario} />;
 }
 
 function AlertsPanel() {
@@ -54,7 +53,7 @@ function AlertsPanel() {
 
   const warning = stale && (
     <Notice tone="warn" role="alert" action={<Button variant="outline" size="sm" onClick={() => void refresh()}>Try again</Button>}>
-      {alerts ? "Alerts could not refresh. Showing the last update." : stale}
+      {alerts ? "Alerts could not be read again. These are from the last read." : stale}
     </Notice>
   );
   if (!alerts) return warning || <Skeleton lines={5} height="24px" />;
@@ -62,9 +61,9 @@ function AlertsPanel() {
   const readOnly = data.readOnly || !alerts.canEdit;
   const disabled = !!busy || !!stale || !alerts.revision;
   const conflict = rejected || (editor && editor.base.revision !== alerts.revision);
-  const blocked = conflict ? "Alerts changed elsewhere. Discard this draft to load the latest settings."
-    : readOnly ? "Alerts are read only on this connection."
-    : stale || !alerts.revision ? "Waiting for the latest alert settings before saving." : undefined;
+  const blocked = conflict ? "Alerts changed elsewhere. Discard yours to load them."
+    : readOnly ? "Alerts cannot be changed from here."
+    : stale || !alerts.revision ? "Waiting for the latest alerts before saving." : undefined;
 
   function start(initial: AlertEdit) {
     if (!alerts || readOnly || disabled) return;
@@ -123,13 +122,13 @@ function AlertsPanel() {
   return (
     <div className="cd-alerts">
       {warning}
-      {readOnly && <p className="cd-subtle">Alerts are read only on this connection.</p>}
-      {alerts.simulated && <p className="cd-subtle">Demo mode simulates deliveries. No notifications leave Conduit.</p>}
+      {readOnly && !data.readOnly && <p className="cd-subtle">Alerts cannot be changed from here.</p>}
+      {alerts.simulated && <p className="cd-subtle">This is the demo, so nothing is really sent.</p>}
       {!editor && failure && <Notice tone="danger" role="alert">{failure}</Notice>}
       <AlertEvents active events={alerts.active} />
       <div className="cd-alert-controls">
         <SegmentedControl<View>
-          label="Alert settings" value={view} fit="content"
+          label="Alerts shown" value={view} fit="content"
           options={[
             { value: "rules", label: "Rules" },
             { value: "webhooks", label: "Webhooks" },
@@ -145,19 +144,24 @@ function AlertsPanel() {
       </div>
       {view === "rules" && (
         <SettingsSection
-          title="Alert rules"
-          description={ruleLimit ? "All 64 rules are in use. Delete a rule to add another." : "Choose when to flag a change and where to send it."}
+          title="Tell me when"
+          description={ruleLimit ? "All 64 rules are in use. Delete one to add another." : "Every alert shows on the dashboard. A rule can also notify this computer or a webhook."}
           action={!readOnly && (
             <Button variant="outline" size="sm" disabled={disabled || ruleLimit}
-              onClick={() => start({ type: "rule", value: newRule(crypto.randomUUID()) })}>
+              onClick={() => start({ type: "rule", value: newRule(crypto.randomUUID(), {}, alerts.desktopAvailable) })}>
               <Icon name="plus" size={14} /> Add rule
             </Button>
           )}
         >
-          {!alerts.rules.length && <SettingsRow title="No rules yet" description="A rule can warn you before credits run out or when a provider has no models left." />}
+          {!readOnly && !ruleLimit && suggestions(data).filter((item) => !alerts.rules.some((rule) => rule.kind === item.kind)).map(({ why, ...item }) => (
+            <SettingsRow key={item.kind} title={item.name} description={why} status={alerts.rules.length ? <p>Suggested</p> : null}
+              control={<Button size="sm" variant="outline" disabled={disabled} aria-label={`Add rule: ${item.name}`}
+                onClick={() => void run({ type: "rule", value: newRule(crypto.randomUUID(), item, alerts.desktopAvailable) }, "Rule added")}>Add</Button>} />
+          )).slice(0, alerts.rules.length ? 1 : 4)}
+          {readOnly && !alerts.rules.length && <SettingsRow title="No rules yet" />}
           {alerts.rules.map((rule) => (
             <SettingsRow key={rule.id} title={rule.name} description={alertDescription(data, rule)}
-              status={<p>{rule.enabled ? "Enabled" : "Paused"} · {ruleDelivery(rule, alerts)}</p>}
+              status={<p>{rule.enabled ? "" : "Paused. "}{ruleDelivery(rule, alerts)}</p>}
               control={!readOnly && (
                 <>
                   <Button size="sm" disabled={disabled} aria-label={`${rule.enabled ? "Pause" : "Resume"} rule ${rule.name}`}
@@ -177,8 +181,8 @@ function AlertsPanel() {
       )}
       {view === "webhooks" && (
         <SettingsSection
-          title="Signed webhooks"
-          description={hookLimit ? "All 12 destinations are in use. Delete a webhook to add another." : "Save a destination, test it, then select it in a rule."}
+          title="Webhooks"
+          description={hookLimit ? "All 12 are in use. Delete one to add another." : "Add one, test it, then choose it in a rule. Conduit signs everything it sends."}
           action={!readOnly && (
             <Button variant="outline" size="sm" disabled={disabled || hookLimit}
               onClick={() => start({ type: "webhook", value: { id: crypto.randomUUID(), name: "" } })}>
@@ -186,7 +190,7 @@ function AlertsPanel() {
             </Button>
           )}
         >
-          {!alerts.webhooks.length && <SettingsRow title="No webhooks yet" description="Conduit signs each delivery with the destination’s secret." />}
+          {!alerts.webhooks.length && <SettingsRow title="No webhooks yet" description="A webhook sends alerts to an address of yours, such as a chat or a paging service." />}
           {alerts.webhooks.map(({ id, name, host }) => (
             <SettingsRow key={id} title={name} description={host} control={!readOnly && (
               <>
@@ -222,11 +226,11 @@ function AlertsPanel() {
 
 function ruleDelivery(rule: AlertRule, alerts: AlertsPayload) {
   const destinations = alerts.webhooks.filter(({ id }) => rule.webhooks.includes(id)).map(({ name }) => name);
-  if (rule.desktop) destinations.unshift("Desktop");
+  if (rule.desktop) destinations.unshift("this computer");
   return [
-    destinations.length ? destinations.join(", ") : "Dashboard only",
-    rule.cooldownMinutes ? `${plural(rule.cooldownMinutes, "minute")} between incidents` : "",
-    rule.recovery ? "Notify on recovery" : "",
-    rule.quietStart ? `Quiet from ${rule.quietStart} to ${rule.quietEnd} ${alerts.timeZone ?? ""}` : "",
-  ].filter(Boolean).join(" · ");
+    destinations.length ? `Sent to ${destinations.join(", ")}` : "Dashboard only",
+    rule.cooldownMinutes ? `at most every ${plural(rule.cooldownMinutes, "minute")}` : "",
+    rule.recovery ? "and again once it is over" : "",
+    rule.quietStart ? `quiet from ${rule.quietStart} to ${rule.quietEnd} ${alerts.timeZone ?? ""}` : "",
+  ].filter(Boolean).join(", ");
 }

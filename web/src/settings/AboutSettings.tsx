@@ -5,11 +5,12 @@ import { Icon, SegmentedControl, SettingsRow, SettingsSection } from "../iris/re
 import { useConduit } from "../store";
 
 const SCENARIOS = [
-  { value: "healthy", label: "Healthy" },
+  { value: "healthy", label: "8 accounts" },
+  { value: "fleet", label: "40 accounts" },
   { value: "credits", label: "On credits" },
-  { value: "attention", label: "Needs attention" },
-  { value: "stale", label: "Stale" },
-  { value: "empty", label: "Empty" },
+  { value: "attention", label: "Signed out" },
+  { value: "stale", label: "Old readings" },
+  { value: "empty", label: "First visit" },
 ] as const;
 
 /** Running version, usage checks and a private snapshot for offline replay. */
@@ -19,23 +20,23 @@ export function AboutSettings() {
   const snapshot = `/api/snapshot${scenario ? `?scenario=${encodeURIComponent(scenario)}` : ""}`;
   return (
     <>
-      <SettingsSection title="Installation">
-        <SettingsRow title={`Conduit ${data.version}`}>
+      <SettingsSection title="This Conduit">
+        <SettingsRow title={`Version ${data.version}`}>
           <DescriptionList>
             <dt>Gateway</dt>
             <dd className="cd-code">{data.gatewayAddr}</dd>
-            <dt>Control</dt>
+            <dt>Dashboard</dt>
             <dd className="cd-code">{data.controlAddr}</dd>
             {data.upstreams.map((upstream) => (
               <Fragment key={upstream.name}>
-                <dt>Upstream</dt>
+                <dt>Server</dt>
                 <dd>
                   {upstream.name} <span className="cd-subtle">({upstream.kind})</span>
                 </dd>
               </Fragment>
             ))}
             <dt>Licenses</dt>
-            <dd><a href="/dashboard-notices.txt" download>Download dashboard notices</a></dd>
+            <dd><a href="/dashboard-notices.txt" download>Download the notices</a></dd>
           </DescriptionList>
         </SettingsRow>
       </SettingsSection>
@@ -45,13 +46,13 @@ export function AboutSettings() {
           title={health.enabled ? "Running" : "Off"}
           description={
             health.enabled
-              ? `Checks every ${plural(data.pool.settings.intervalSeconds, "second")}.`
-              : "No pool upstream is configured, so there is nothing to check."
+              ? `Every ${data.pool.settings.intervalSeconds % 60 ? plural(data.pool.settings.intervalSeconds, "second") : data.pool.settings.intervalSeconds === 60 ? "minute" : plural(data.pool.settings.intervalSeconds / 60, "minute")}, each provider is asked what is left.`
+              : "There is no subscription pool, so there is nothing to check."
           }
           status={
             health.enabled ? (
               <StatusLabel
-                word={health.stale ? "Stale" : health.consecutiveFailures ? "Retrying" : "Healthy"}
+                word={health.stale ? "Out of date" : health.consecutiveFailures ? "Trying again" : "Working"}
                 tone={health.stale || health.consecutiveFailures ? "warn" : "ok"}
                 reason={health.error || undefined}
               />
@@ -60,7 +61,7 @@ export function AboutSettings() {
         >
           {health.enabled ? (
             <DescriptionList>
-              <dt>Last success</dt>
+              <dt>Last checked</dt>
               <dd>{health.lastSuccessAt ? `${formatAgo(health.lastSuccessAt, now)}, ${formatWhen(health.lastSuccessAt, now)}` : "Never"}</dd>
               <dt>Next check</dt>
               <dd>{health.nextScheduledAt ? formatWhen(health.nextScheduledAt, now) : "Not scheduled"}</dd>
@@ -72,10 +73,10 @@ export function AboutSettings() {
       </SettingsSection>
 
       {data.demo ? (
-        <SettingsSection title="Demo" description="This is synthetic data. Nothing here is a real account.">
-          <SettingsRow title="Scenario" description="Switch the sample pool to see how each state looks.">
+        <SettingsSection title="Demo" description="Everything here is made up. No provider is contacted.">
+          <SettingsRow title="Show" description="How the dashboard looks in other situations.">
             <SegmentedControl
-              label="Demo scenario"
+              label="Demo situation"
               value={(scenario ?? data.demoScenario ?? "healthy") as (typeof SCENARIOS)[number]["value"]}
               fit="content"
               options={SCENARIOS}
@@ -85,10 +86,10 @@ export function AboutSettings() {
         </SettingsSection>
       ) : null}
 
-      <SettingsSection title="Offline replay">
+      <SettingsSection title="Snapshot">
         <SettingsRow
           title="Pool snapshot"
-          description="Keep this file private. It includes usage, models and routing settings. Use demo data for bug reports."
+          description="Try routing settings offline with conduit replay. The file is private: it holds your usage, models and rules. For a bug report, use the demo's."
           control={
             <a className="iris-btn iris-outline" href={snapshot} download="conduit-snapshot.json" aria-label="Download pool snapshot">
               <Icon name="download" size={15} />

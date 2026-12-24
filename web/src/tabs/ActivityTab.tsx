@@ -1,62 +1,69 @@
 import { useMemo, useState } from "react";
 import { formatAgo, plural, providerLabel } from "../format";
-import { EventList, type EventListItem } from "../iris/dashboard";
-import { StatusDot } from "../iris/patterns";
-import { EmptyState, Icon, SegmentedControl } from "../iris/react";
+import { Button, Icon, SegmentedControl, type IconName } from "../iris/react";
 import { inferProviderFromModel, modelProviders } from "../model";
 import { useConduit } from "../store";
+import type { ActivityEvent } from "../types";
 
-const DOT = { info: "note", warn: "warn", error: "danger" } as const;
+const ICONS: Record<string, IconName> = {
+  routing: "arrow-down-up", cooldown: "clock", watch: "bell", account: "user-round", policy: "pin", client: "users", system: "zap", alert: "bell", settings: "settings",
+};
+const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const dayName = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
 
-/** What Conduit decided and what went wrong, newest first. */
-export function ActivityTab() {
-  const { data, scope, now } = useConduit();
+/** What changed, newest first and by day: handovers, sign-ins, rules, holds and restarts. */
+export default function ActivityTab() {
+  const { data, scope, now, openModel, openSettings } = useConduit();
   const [show, setShow] = useState<"all" | "problems">("all");
-
-  const items = useMemo<EventListItem[]>(() => {
-    const providers = modelProviders(data.availability);
-    return data.activity
-      .filter((event) => show === "all" || event.severity !== "info")
-      // An event about no particular model belongs to every provider.
-      .filter((event) => !scope || !event.model || inferProviderFromModel(event.model, providers) === scope)
-      .map((event) => ({
-        id: event.id,
-        marker: <StatusDot tone={DOT[event.severity]} />,
-        title: event.title,
-        description: event.detail,
-        meta: [formatAgo(event.at, now), event.model, event.client].filter(Boolean).join(" · "),
-      }));
-  }, [data.activity, data.availability, scope, show, now]);
-
+  const providers = useMemo(() => modelProviders(data.availability), [data.availability]);
+  // An event about no particular model belongs to every provider.
+  const events = data.activity.filter((event) => !scope || !event.model || inferProviderFromModel(event.model, providers) === scope);
+  const problems = events.filter((event) => event.severity !== "info");
+  const listed = show === "all" ? events : problems;
+  const days: { name: string; events: ActivityEvent[] }[] = [];
+  const today = new Date(now).toDateString(), yesterday = new Date(now - 86_400_000).toDateString();
+  for (const event of listed) {
+    const at = new Date(event.at), key = at.toDateString();
+    const name = key === today ? "Today" : key === yesterday ? "Yesterday" : dayName.format(at);
+    if (days.at(-1)?.name !== name) days.push({ name, events: [] });
+    days.at(-1)!.events.push(event);
+  }
+  const latest = problems[0];
   return (
-    <div className="cd-panel">
-      <div className="cd-panel-head">
-        <p>
-          {plural(items.length, "event")}
-          {scope ? ` for ${providerLabel(scope, data.pool.providerNames)} and Conduit itself` : ""}, newest first.
-        </p>
-        <div className="cd-panel-tools">
-          <SegmentedControl
-            label="Events shown"
-            value={show}
-            fit="content"
-            options={[
-              { value: "all", label: "Everything" },
-              { value: "problems", label: "Problems" },
-            ]}
-            onChange={setShow}
-          />
+    <>
+      <header className="cd-pagehead">
+        <div>
+          <h1>Activity</h1>
+          <p>{!events.length ? "Handovers, sign-ins, rules and holds are listed here as they happen."
+            : latest ? `${plural(problems.length, "problem")} since ${dayName.format(new Date(events.at(-1)!.at))}. The latest was ${formatAgo(latest.at, now)}.`
+            : `No problems${scope ? ` at ${providerLabel(scope, data.pool.providerNames)}` : ""} since ${dayName.format(new Date(events.at(-1)!.at))}.`}</p>
         </div>
-      </div>
-      <EventList
-        label="Recent activity"
-        items={items}
-        empty={
-          <EmptyState icon={<Icon name="list-checks" size={22} />} title="Nothing to report" heading="h3">
-            {show === "problems" ? "No warnings or errors in the recent history." : "Routing decisions and failures will be listed here."}
-          </EmptyState>
-        }
-      />
-    </div>
+        {events.length ? (
+          <div className="cd-controls">
+            <SegmentedControl label="Events shown" fit="content" value={show} onChange={setShow} options={[{ value: "all", label: "Everything" }, { value: "problems", label: `Problems (${problems.length})` }]} />
+            {data.readOnly ? null : <Button variant="outline" onClick={() => openSettings("alerts")}><Icon name="bell" size={15} />Alerts</Button>}
+          </div>
+        ) : null}
+      </header>
+      {days.map((day) => (
+        <section key={day.name} className="cd-day" aria-label={day.name}>
+          <h2>{day.name}</h2>
+          <ol>
+            {day.events.map((event) => (
+              <li key={event.id} data-severity={event.severity}>
+                <time dateTime={event.at} className="cd-num">{clock.format(new Date(event.at))}</time>
+                <span className="cd-event-icon" aria-hidden="true"><Icon name={event.severity === "info" ? ICONS[event.category] ?? "circle-dot" : "triangle-alert"} size={15} /></span>
+                <div>
+                  <p><strong>{event.title}</strong>{event.severity !== "info" ? <span className="cd-sr"> ({event.severity === "error" ? "error" : "warning"})</span> : null}</p>
+                  {event.detail ? <p className="cd-subtle">{event.detail}</p> : null}
+                </div>
+                {event.model ? <button type="button" className="cd-link cd-code" data-quiet="" onClick={() => openModel(event.model!)}>{event.model}</button> : event.client ? <span className="cd-subtle">{event.client}</span> : null}
+              </li>
+            ))}
+          </ol>
+        </section>
+      ))}
+      {events.length && !listed.length ? <div className="cd-empty"><h2>No problems</h2><p>Nothing went wrong in the kept history.</p><Button variant="outline" onClick={() => setShow("all")}>Show everything</Button></div> : null}
+    </>
   );
 }

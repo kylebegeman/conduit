@@ -80,6 +80,10 @@ export interface AccountStatus {
   resetCredits?: ResetCreditsInfo | null;
   /** Set when a manual routing rule bears on this account. */
   manual?: ManualRule | null;
+  /** The engine's hashed index for this login. Traffic names accounts by it. */
+  authIndex?: string;
+  /** Usage checks are paused until then, because the provider asked Conduit to wait. */
+  pausedUntil?: string;
 }
 
 export type ArchivedAccount = Pick<AccountStatus, "id" | "name" | "displayName" | "provider" | "email"> & {
@@ -342,7 +346,7 @@ export interface AlertsUpdate {
 export type Appearance = "system" | "light" | "dark";
 export type Density = "comfortable" | "compact";
 /** How the allowance is drawn at the top of the page. */
-export type AllowanceView = "dials" | "bars" | "cells" | "timeline";
+export type AllowanceView = "dials" | "bars" | "cells" | "timeline" | "table";
 
 /** Mirrors internal/ui LayoutConfig, saved as ~/.config/conduit/ui/layout.json. */
 export interface LayoutConfig {
@@ -371,6 +375,8 @@ export interface UIOverrideBundle {
   customCss: string;
   hasThemeCss: boolean;
   hasCustomCss: boolean;
+  /** Why layout.json was left out, when it could not be read. */
+  layoutError?: string;
 }
 
 export interface UpstreamSummary {
@@ -389,6 +395,8 @@ export interface DashboardPayload {
   evaluatedAt: string;
   gatewayAddr: string;
   controlAddr: string;
+  /** How to run Conduit in a terminal on this computer. Only sent to a dashboard opened there. */
+  command?: string;
   upstreams: UpstreamSummary[];
   pool: PoolSnapshot;
   /** The manual routing rules in force. Absent on servers older than the rules. */
@@ -401,12 +409,25 @@ export interface DashboardPayload {
   clientPolicy: MutablePoliciesFile;
   clientRev: string;
   ledger: LedgerSnapshot;
+  /** When each account last answered a request, by authIndex. Absent on older servers. */
+  served?: Record<string, string>;
+  /** Models someone asked to be told about once they can run again. */
+  watches?: ModelWatch[];
   activity: ActivityEvent[];
   ui: UIOverrideBundle;
 }
 
+export interface ModelWatch {
+  model: string;
+  createdAt: string;
+  note?: string;
+  allowCredits?: boolean;
+}
+
 export interface RouteAttempt {
   upstream: string;
+  /** The login that was tried, as its authIndex. Absent on records from before 0.3.5. */
+  account?: string;
   status: string;
   transport: string;
   reason: string;
@@ -431,6 +452,8 @@ export interface RequestRecord {
   route: string;
   transport: string;
   upstream?: string;
+  /** The last login tried, as its authIndex. */
+  account?: string;
   model?: string;
   status: "success" | "failed" | "refused" | "aborted";
   httpStatus: number;
@@ -494,6 +517,7 @@ export interface HistoryPoint {
   weeklyResetsAt?: number | null;
   windows?: SubscriptionWindow[];
   scoped?: ScopedLimit[];
+  creditBalance?: number;
 }
 
 export interface PolicyPreview {

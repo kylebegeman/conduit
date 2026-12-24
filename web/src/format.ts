@@ -170,6 +170,18 @@ export function formatWhen(at: number | string | null | undefined, now = Date.no
   return Math.abs(ms - now) < 6 * 86_400_000 ? dayClock.format(date) : dateClock.format(date);
 }
 
+const hourOnly = new Intl.DateTimeFormat(undefined, { hour: "numeric" });
+const dayHour = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric" });
+const dateOnly = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+/** An estimated time, to the hour: a guess that names a minute claims more than it knows. */
+export function formatAbout(at: number, now = Date.now()): string {
+  if (at - now < 90 * 60_000) return clock.format(Math.round(at / 600_000) * 600_000);
+  const date = new Date(Math.round(at / 3_600_000) * 3_600_000);
+  if (date.toDateString() === new Date(now).toDateString()) return hourOnly.format(date);
+  return at - now < 6 * 86_400_000 ? dayHour.format(date) : dateOnly.format(date);
+}
+
 /** "just now", "2m ago", "3h ago". */
 export function formatAgo(at: string | number | null | undefined, now = Date.now()): string {
   if (at === null || at === undefined) return "never";

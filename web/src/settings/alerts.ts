@@ -15,52 +15,67 @@ const usage = { unit: "%", initial: 80, max: 100, comparison: "≥" } as const;
 
 export const CONDITIONS: Record<AlertKind, Condition> = {
   low_credits: {
-    label: "Low credits", scope: "codex", hint: "Codex credits fall to this balance or below.",
+    label: "Codex credits run low", scope: "codex", hint: "The balance falls to this many credits or fewer.",
     limit: { unit: "credits", initial: 10_000, max: 1e9, comparison: "≤" },
   },
   depletion: {
-    label: "Credit depletion", scope: "codex", hint: "At the current pace, Codex credits will run out within this time.",
+    label: "Codex credits will run out soon", scope: "codex", hint: "At the recent pace, the credits last no longer than this.",
     limit: { unit: "minutes", initial: 20, max: 1_440, comparison: "≤" },
   },
   weekly_usage: {
-    label: "Weekly usage", scope: "account", hint: "Weekly usage reaches this percentage or higher.", limit: usage,
+    label: "Week used", scope: "account", hint: "This much of an account's week is used, or more.", limit: usage,
   },
   session_usage: {
-    label: "Session usage", scope: "account", hint: "Session usage reaches this percentage or higher.", limit: usage,
+    label: "5-hour window used", scope: "account", hint: "This much of an account's 5-hour window is used, or more.", limit: usage,
   },
   reset_available: {
-    label: "Reset available", scope: "codex", hint: "A banked Codex reset is available.",
+    label: "Banked reset available", scope: "codex", hint: "A Codex account has a banked reset you could use.",
   },
   reset_expiring: {
-    label: "Reset expiring", scope: "codex", hint: "A banked Codex reset expires within this time.",
+    label: "Banked reset expires soon", scope: "codex", hint: "A banked Codex reset expires within this time.",
     limit: { unit: "hours", initial: 24, max: 8_760, comparison: "≤" },
   },
   reset_confirmed: {
-    label: "Reset confirmed", scope: "account", hint: "Weekly usage drops by at least 50 percentage points between readings.",
+    label: "Week was reset", scope: "account", hint: "An account has its allowance back: its use drops by 50 points or more between two readings.",
   },
   credit_spend: {
-    label: "Credit spend", scope: "codex", hint: "The Codex credit balance drops.",
+    label: "Codex credits are being spent", scope: "codex", hint: "The balance goes down.",
   },
   account_unavailable: {
-    label: "Account unavailable", scope: "account", hint: "An account signs out or its proxy becomes unavailable.",
+    label: "Account cannot be used", scope: "account", hint: "An account is signed out, or the server behind it stops answering.",
   },
   pool_exhausted: {
-    label: "Pool exhausted", scope: "provider", hint: "A provider has no eligible model left.",
+    label: "Provider has nobody left", scope: "provider", hint: "No account of a provider can take requests.",
   },
   stale_pool: {
-    label: "Stale pool", scope: "global", hint: "The controller’s usage readings are stale.",
+    label: "Readings are out of date", scope: "global", hint: "Conduit has not been able to check usage for 30 minutes.",
   },
   error_rate: {
-    label: "Upstream error rate", scope: "global", hint: "At least 10 recent requests finished in five minutes and failures reach this percentage.",
+    label: "Requests are failing", scope: "global", hint: "This share of the requests of the last five minutes failed, out of at least 10.",
     limit: { ...usage, initial: 5 },
   },
 };
 
-export function newRule(id: string): AlertRule {
+/** A new rule starts complete: named, and heard on this computer where that is possible. */
+export function newRule(id: string, start: Partial<AlertRule> = {}, desktop = false): AlertRule {
+  const kind = start.kind ?? "pool_exhausted";
   return {
-    id, name: "", enabled: true, kind: "low_credits", provider: "codex", account: "", pinned: false,
-    threshold: CONDITIONS.low_credits.limit!.initial, cooldownMinutes: 0, recovery: false, desktop: false, webhooks: [],
+    id, name: CONDITIONS[kind].label, enabled: true, provider: CONDITIONS[kind].scope === "codex" ? "codex" : "", account: "", pinned: false,
+    threshold: CONDITIONS[kind].limit?.initial ?? 0, cooldownMinutes: 0, recovery: false, desktop, webhooks: [], ...start, kind,
   };
+}
+
+/** What most people want to be told, ready to add with one press. */
+export function suggestions(data: DashboardPayload): (Partial<AlertRule> & { kind: AlertKind; name: string; why: string })[] {
+  const credits = data.pool.accounts.reduce((sum, account) => sum + (account.usage?.credits?.balance ?? 0), 0);
+  // A fifth of what is there now, as a round number.
+  const low = credits > 0 ? Number((credits / 5).toPrecision(1)) : 0;
+  return [
+    { kind: "pool_exhausted", name: "A provider has nobody left", why: "No account of a provider can take requests." },
+    { kind: "account_unavailable", name: "An account needs me to sign in", why: "A provider no longer accepts a sign-in." },
+    { kind: "weekly_usage", name: "A week is 90% used", threshold: 90, why: "Any account, once 90% of its week is used." },
+    ...(low >= 1 ? [{ kind: "low_credits" as const, name: "Codex credits run low", threshold: low, why: `The balance falls to ${formatCount(low)}. There are ${formatCount(Math.round(credits))} now.` }] : []),
+  ];
 }
 
 /** Don't carry an account filter, unit or recovery action into a condition that cannot use it. */
@@ -71,6 +86,8 @@ export function changeCondition(rule: AlertRule, kind: AlertKind): AlertRule {
   const keepAccount = accounts && (scope !== "codex" || rule.provider === "codex");
   return {
     ...rule, kind, threshold: limit?.initial ?? 0,
+    // A name nobody chose follows the condition it was taken from.
+    name: rule.name === CONDITIONS[rule.kind].label ? CONDITIONS[kind].label : rule.name,
     provider: scope === "codex" ? "codex" : scope === "global" || previous === "codex" ? "" : rule.provider,
     account: keepAccount ? rule.account : "",
     pinned: accounts && rule.pinned,
@@ -168,7 +185,7 @@ export function alertDescription(data: DashboardPayload, item: AlertRule | Alert
   const limit = condition?.limit;
   const subject = item.account ? accountLabel(data, item.account)
     : [item.provider ? providerLabel(item.provider, data.pool.providerNames) : condition?.scope === "global" ? "" : "All providers",
-      "pinned" in item && item.pinned ? "Pinned account" : ""].filter(Boolean).join(" · ");
+      "pinned" in item && item.pinned ? "the pinned account" : ""].filter(Boolean).join(" · ");
   const threshold = limit ? ` ${limit.comparison} ${reading(item.threshold, limit.unit)}` : "";
   let measured = "";
   if ("value" in item && item.value != null) {

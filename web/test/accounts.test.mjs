@@ -3,7 +3,8 @@ import test from "node:test";
 import { changeArchive, rename } from "../src/api.ts";
 import { loginCommand } from "../src/connection.ts";
 import { providerChoice, providerKeywords, providerLabel } from "../src/format.ts";
-import { accountDetails, accountLabel, archiveRestriction, buildPools, buildVerdict, findAccount, initials } from "../src/model.ts";
+import { buildHeadline } from "../src/headline.ts";
+import { accountDetails, accountLabel, archiveRestriction, buildPools, findAccount, initials } from "../src/model.ts";
 import { alertDescription } from "../src/settings/alerts.ts";
 
 test("a display name changes presentation but retains the provider ID and search terms", () => {
@@ -32,10 +33,10 @@ test("archived names remain available to details and history only", () => {
   assert.equal(accountLabel(data, archived.id), archived.displayName);
   assert.equal(accountLabel(data, "missing.json"), "missing");
   assert.match(alertDescription(data, { kind: "account_unavailable", account: archived.id }), /Former team/);
-  assert.equal(buildVerdict(data, []).headline, "All accounts are archived");
-  assert.match(buildVerdict({ ...data, readOnly: true }, []).detail, /writable dashboard/);
+  assert.equal(buildHeadline(data, []).title, "All accounts are archived");
+  assert.match(buildHeadline({ ...data, readOnly: true }, []).detail, /writable dashboard/);
   delete data.pool.archivedAccounts;
-  assert.equal(buildVerdict(data, []).headline, "No accounts connected yet");
+  assert.equal(buildHeadline(data, []).title, "No accounts connected yet");
 });
 
 test("archive actions require a saved sign-in and a writable pool", () => {
@@ -86,7 +87,7 @@ test("a gateway cooldown expires independently of account eligibility", async ()
   assert.equal(external.id, model.id);
   assert.deepEqual(external.accounts, []);
   assert.equal(external.provider, undefined);
-  assert.match(buildVerdict(data, [], now).headline, /cooling down/);
+  assert.match(buildHeadline(data, [], { now }).title, /cooling down/);
   assert.equal(activeCooldowns(data.cooldowns, now + 7800).size, 0);
-  assert.equal(buildVerdict(data, [], now + 7800).tone, "ok");
+  assert.equal(buildHeadline(data, [], { now: now + 7800 }).tone, "ok");
 });

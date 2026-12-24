@@ -12,9 +12,12 @@ export function endpoint(address: string, protocol = "http:") {
   return url.origin;
 }
 
-export function loginCommand(provider: Provider, control: string) {
+/** How to run Conduit, quoted for a shell when its path has spaces. */
+const runs = (command: string) => /\s/.test(command) ? `"${command}"` : command;
+
+export function loginCommand(provider: Provider, control: string, command = "conduit") {
   const target = control === "http://127.0.0.1:8318" ? "" : ` --control "${control}"`;
-  return `conduit login ${provider}${target}`;
+  return `${runs(command)} login ${provider}${target}`;
 }
 
 const clientName = /^[a-z][a-z0-9-]{0,31}$/;
@@ -26,8 +29,10 @@ export function canConnectT3(client: ClientSummary) {
 
 // T3 splits these into arguments for codex app-server. Single quotes preserve
 // the TOML strings. The helper runs on the host and supplies the key privately.
-export function t3LaunchArgs(address: string, client: string) {
+export function t3LaunchArgs(address: string, client: string, command = "conduit") {
   if (!clientName.test(client)) throw new Error("Invalid client name.");
   const gateway = endpoint(address);
-  return `-c 'model_provider="conduit"' -c 'model_providers.conduit={name="Conduit",base_url="${gateway}/v1",wire_api="responses",auth={command="conduit",args=["key","--client","${client}"]}}'`;
+  // A path that would need escaping inside both quotings is left to PATH instead.
+  const run = /^[\w./ +@-]+$/.test(command) ? command : "conduit";
+  return `-c 'model_provider="conduit"' -c 'model_providers.conduit={name="Conduit",base_url="${gateway}/v1",wire_api="responses",auth={command="${run}",args=["key","--client","${client}"]}}'`;
 }

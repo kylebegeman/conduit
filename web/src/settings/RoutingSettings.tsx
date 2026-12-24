@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { previewPolicy, RevisionConflict, savePolicy } from "../api";
-import { accountState, accountTitle, plural } from "../format";
-import { Button, ChangeBar, Notice, SettingsRow, SettingsSection, Switch } from "../iris/react";
+import { accountState, accountTitle, formatWhen, plural } from "../format";
+import { Button, ChangeBar, Icon, SegmentedControl, Select, SettingsRow, SettingsSection, Switch } from "../iris/react";
 import { accountLabel, findAccount } from "../model";
 import { useConduit } from "../store";
 import { commaList, modelText } from "./drafts";
@@ -10,10 +10,12 @@ import type { PolicyPreview, PolicySettings } from "../types";
 
 /** The rules behind the burn order. Nothing here is saved until Save is pressed. */
 export function RoutingSettings() {
-  const { data, scenario, notify, reload, overrides, route } = useConduit();
+  const { data, scenario, notify, reload, overrides, route, now } = useConduit();
   const editor = useDraft(data.pool.settings, data.pool.settingsRevision);
   const { draft, dirty, conflict } = editor;
   const [rawCredits, setRawCredits] = useState<string>();
+  /** "Some models" was chosen, although none is picked yet. */
+  const [chosen, setChosen] = useState(false);
   const [preview, setPreview] = useState<PolicyPreview | null>(null);
   const [busy, setBusy] = useState<"preview" | "save" | null>(null);
   useUnsavedChanges(dirty, busy === "save");
@@ -25,6 +27,7 @@ export function RoutingSettings() {
   const discard = () => {
     editor.discard();
     setRawCredits(undefined);
+    setChosen(false);
     setPreview(null);
   };
 
@@ -38,7 +41,7 @@ export function RoutingSettings() {
         await savePolicy(data.csrfToken, draft, editor.revision, scenario);
         await reload();
         discard();
-        notify({ message: "Routing rules saved", tone: "ok" });
+        notify({ message: "The rules are saved", tone: "ok" });
       }
     } catch (cause) {
       if (cause instanceof RevisionConflict) {
@@ -47,7 +50,7 @@ export function RoutingSettings() {
         return;
       }
       notify({
-        message: kind === "save" ? "Could not save the routing rules" : "Could not preview the change",
+        message: kind === "save" ? "Could not save the rules" : "Could not work out the change",
         description: cause instanceof Error ? cause.message : undefined,
         tone: "danger",
       });
@@ -56,184 +59,113 @@ export function RoutingSettings() {
     }
   }
 
+  const embedded = data.upstreams.some((up) => up.origin === "embedded");
+  const seconds = draft.intervalSeconds;
+  const times = [30, 60, 120, 300, 600, 900, 1800];
+  const known = data.availability.filter((model) => model.provider === "codex").map((model) => model.id);
+  const every = draft.codexCreditModels.includes("*");
+  const mode = every ? "every" : draft.codexCreditModels.length || chosen ? "some" : "none";
+  const others = draft.codexCreditModels.filter((model) => model !== "*" && !known.includes(model));
+  const spend = (models: string[]) => patch({ codexCreditModels: [...new Set(models)] });
   return (
     <>
       <fieldset disabled={data.readOnly || !!busy} className="cd-draft">
-        <SettingsSection
-          title="Manual routing"
-          description="Conduit sets the burn order itself. To overrule it for a while, open an account and pin it (so its provider uses no other account) or pause it, or use the Routing column in the Accounts tab."
-        >
-          <SettingsRow
-            title={overrides.length ? `${overrides.length === 1 ? "One manual rule is" : `${overrides.length} manual rules are`} in force` : "Routing is automatic"}
-            description={
-              overrides.length
-                ? overrides
-                    .map((rule) => {
-                      // The same names the band and the tables use, never the file id.
-                      const account = findAccount(data, rule.account);
-                      const name = account ? accountTitle(account) : rule.account.replace(/\.json$/, "");
-                      return `${rule.kind === "pin" ? "Pinned:" : "Paused:"} ${name}${rule.kind === "pin" && rule.allowCredits ? " (credits allowed)" : ""}`;
-                    })
-                    .join(", ")
-                : "No account is pinned or paused."
-            }
-            control={
-              overrides.length ? (
-                <Button variant="outline" onClick={() => void route({ op: "clear" })}>
-                  Back to automatic for everything
-                </Button>
-              ) : undefined
-            }
-          />
+        <SettingsSection title="Paid usage" description="Conduit uses what your subscriptions include. It pays for nothing unless you allow it here.">
+          {data.pool.accounts.some((account) => account.provider === "codex") || draft.codexCreditModels.length ? (
+            <SettingsRow title="Codex credits" description="What may spend them once a Codex account's allowance is used up."
+              control={<SegmentedControl label="Models that may spend Codex credits" fit="content" value={mode}
+                options={[{ value: "none", label: "Nothing" }, { value: "some", label: "Some models" }, { value: "every", label: "Every model" }]}
+                onChange={(next) => { setChosen(next === "some"); setRawCredits(undefined); spend(next === "every" ? ["*"] : []); }} />}>
+              {mode === "some" ? (
+                <div className="cd-credit-models">
+                  <div role="group" aria-label="Codex models">
+                    {known.map((model) => {
+                      const on = draft.codexCreditModels.includes(model);
+                      return <button key={model} type="button" className="cd-chip" aria-pressed={on} onClick={() => spend(on ? draft.codexCreditModels.filter((item) => item !== model) : [...draft.codexCreditModels, model])}>{on ? <Icon name="check" size={14} /> : null}{model}</button>;
+                    })}
+                  </div>
+                  <label className="cd-field-line"><span>Other models, separated by commas</span>
+                    <input className="iris-field" value={modelText(rawCredits, others)} placeholder="None"
+                      onChange={(event) => { setRawCredits(event.target.value); spend([...draft.codexCreditModels.filter((model) => known.includes(model)), ...commaList(event.target.value)]); }} /></label>
+                </div>
+              ) : null}
+            </SettingsRow>
+          ) : null}
+          <SettingsRow title="Skip Claude accounts that could bill extra" description="Uses a Claude account only while a fresh reading confirms that its paid extra usage is off."
+            control={<Switch label="Skip Claude accounts that could bill extra" checked={draft.claudeRequireExtraUsageDisabled} onCheckedChange={(claudeRequireExtraUsageDisabled) => patch({ claudeRequireExtraUsageDisabled })} />} />
         </SettingsSection>
 
-        <SettingsSection title="Usage checks" description="How often Conduit asks each provider what is left.">
-          <SettingsRow
-            title="Check every"
-            description="Between 30 seconds and a day. Shorter is fresher; longer is gentler on providers."
-            control={
-              <label className="cd-unit">
-                <input
-                  className="iris-field cd-input cd-input-num"
-                  type="number"
-                  min={30}
-                  max={86400}
-                  aria-label="Seconds between usage checks"
-                  value={draft.intervalSeconds}
-                  onChange={(event) => patch({ intervalSeconds: Math.max(0, Number(event.target.value) || 0) })}
-                />
-                <span>seconds</span>
-              </label>
-            }
-          />
-          <SettingsRow
-            title="Flag allowance about to expire"
-            description="Point out windows that will reset with allowance still unused."
-            control={
-              <Switch
-                label="Flag allowance about to expire"
-                checked={draft.resetWindowAlerts}
-                onCheckedChange={(resetWindowAlerts) => patch({ resetWindowAlerts })}
-              />
-            }
-          >
+        <SettingsSection title="Pins and pauses" description="Conduit orders accounts by itself: the one that resets soonest goes first. A pin or a pause overrules that for a while."
+          action={overrides.length > 1 ? <Button variant="outline" size="sm" onClick={() => void route({ op: "clear" })}>Back to automatic for all</Button> : undefined}>
+          {overrides.length ? overrides.map((rule) => {
+            const account = findAccount(data, rule.account);
+            const name = account ? accountTitle(account) : rule.account.replace(/\.json$/, "");
+            return (
+              <SettingsRow key={`${rule.kind}:${rule.account}`} title={rule.kind === "pin" ? `Only ${name} is used` : `${name} is paused`}
+                description={`${rule.until ? `Ends ${formatWhen(rule.until, now)}` : "No end"}${rule.kind === "pin" && rule.allowCredits ? ". May spend credits on every model" : ""}`}
+                control={<Button size="sm" variant="outline" onClick={() => void route(rule.kind === "pin" ? { op: "unpin", provider: rule.provider } : { op: "resume", account: rule.account })}>{rule.kind === "pin" ? "Back to automatic" : "Resume"}</Button>} />
+            );
+          }) : <SettingsRow title="Routing is automatic" description="Pin or pause an account from its panel, from the menu beside its provider, or with conduit pin." />}
+        </SettingsSection>
+
+        <SettingsSection title="Usage checks">
+          <SettingsRow title="Ask each provider what is left" description="More often is fresher. Less often is easier on the providers. Conduit does not route on a reading older than 30 minutes."
+            control={<Select label="How often to check usage" className="cd-bare-select" value={String(seconds)} onChange={(value) => patch({ intervalSeconds: Number(value) })}
+              options={[...new Set([...times, seconds])].sort((x, y) => x - y).map((value) => ({ value: String(value), label: value < 60 || value % 60 ? `Every ${value} seconds` : value === 60 ? "Every minute" : `Every ${value / 60} minutes` }))} />} />
+          <SettingsRow title="Point out allowance about to be lost" description="Lists it, and can notify you, when a window is about to reset with a good part unused."
+            control={<Switch label="Point out allowance about to be lost" checked={draft.resetWindowAlerts} onCheckedChange={(resetWindowAlerts) => patch({ resetWindowAlerts })} />}>
             {draft.resetWindowAlerts ? (
-              <div className="cd-inline-fields">
-                <label className="cd-unit">
-                  <span>Within</span>
-                  <input
-                    className="iris-field cd-input cd-input-num"
-                    type="number"
-                    min={1}
-                    max={1440}
-                    aria-label="Minutes before a reset"
-                    value={draft.resetWindowMinutes}
-                    onChange={(event) => patch({ resetWindowMinutes: Math.max(0, Number(event.target.value) || 0) })}
-                  />
-                  <span>minutes of a reset,</span>
-                </label>
-                <label className="cd-unit">
-                  <span>with at least</span>
-                  <input
-                    className="iris-field cd-input cd-input-num"
-                    type="number"
-                    min={1}
-                    max={100}
-                    aria-label="Percent unused"
-                    value={draft.resetMinRemainingPercent}
-                    onChange={(event) => patch({ resetMinRemainingPercent: Math.max(0, Number(event.target.value) || 0) })}
-                  />
-                  <span>percent unused</span>
-                </label>
-              </div>
+              <p className="cd-sentence">
+                When a window resets within
+                <input className="iris-field" type="number" min={1} max={1440} aria-label="Minutes before a reset" value={draft.resetWindowMinutes} onChange={(event) => patch({ resetWindowMinutes: Math.max(0, Number(event.target.value) || 0) })} />
+                minutes and at least
+                <input className="iris-field" type="number" min={1} max={100} aria-label="Percent unused" value={draft.resetMinRemainingPercent} onChange={(event) => patch({ resetMinRemainingPercent: Math.max(0, Number(event.target.value) || 0) })} />
+                percent of it is left.
+              </p>
             ) : null}
           </SettingsRow>
-        </SettingsSection>
-
-        <SettingsSection title="Paid usage" description="Conduit never falls back to paid billing unless a rule here allows it.">
-          <SettingsRow
-            title="Models that may spend Codex credits"
-            description="Once a Codex account's weekly allowance is gone, only these models may use its credits. Leave it empty to spend none, or enter * to allow every model."
-          >
-            <input
-              className="iris-field cd-input cd-input-wide"
-              aria-label="Models that may spend Codex credits"
-              placeholder="None"
-              value={modelText(rawCredits, draft.codexCreditModels)}
-              onChange={(event) => {
-                setRawCredits(event.target.value);
-                patch({ codexCreditModels: commaList(event.target.value) });
-              }}
-            />
-          </SettingsRow>
-          <SettingsRow
-            title="Skip Claude accounts that could bill extra"
-            description="Use a Claude account only when a fresh reading confirms its paid extra usage is off."
-            control={
-              <Switch
-                label="Skip Claude accounts that could bill extra"
-                checked={draft.claudeRequireExtraUsageDisabled}
-                onCheckedChange={(claudeRequireExtraUsageDisabled) => patch({ claudeRequireExtraUsageDisabled })}
-              />
-            }
-          />
-        </SettingsSection>
-
-        <SettingsSection title="Applying the order">
-          {data.upstreams.some((up) => up.origin === "embedded") ? (
-            <SettingsRow title="Embedded routing" description="Conduit applies saved rules directly when it selects an account. Preview changes before saving." />
-          ) : (
-            <SettingsRow
-              title="Dry run"
-              description="Show the proposed burn order without applying it to the pool."
-              control={<Switch label="Dry run" checked={draft.dryRun} onCheckedChange={(dryRun) => patch({ dryRun })} />}
-            />
-          )}
+          {embedded ? null : <SettingsRow title="Dry run" description="Work out the order without applying it to the external pool."
+            control={<Switch label="Dry run" checked={draft.dryRun} onCheckedChange={(dryRun) => patch({ dryRun })} />} />}
         </SettingsSection>
       </fieldset>
 
-      {preview && !conflict ? (
-        <Notice tone="info" role="status" className="cd-preview">
-          {preview.changes.length === 0 ? (
-            "These rules would leave the burn order as it is."
-          ) : (
-            <>
-              <strong>{plural(preview.changes.length, "account")} would change.</strong>
-              <ul className="cd-plainlist">
-                {preview.changes.map((change) => (
-                  <li key={change.account}>
-                    <span className="cd-strong">{accountLabel(data, change.account)}</span>
-                    <span>
-                      {accountState({ state: change.before.state }).word} to {accountState({ state: change.after.state }).word}
-                      {change.after.reason ? `: ${change.after.reason}` : ""}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </Notice>
-      ) : null}
-
       {dirty ? (
-        <ChangeBar
-          label="Routing changes"
-          status={conflict
-            ? "Routing changed elsewhere. Discard this draft to load the latest rules."
-            : !editor.revision ? "Routing rules are unavailable. Reload before saving." : "You have unsaved routing changes."}
-          actions={
-            <>
-              <Button disabled={!!busy} onClick={discard}>Discard</Button>
-              <Button variant="outline" disabled={data.readOnly || conflict || !editor.revision || busy === "save"} pending={busy === "preview"} pendingLabel="Previewing" onClick={() => void run("preview")}>
-                Preview
-              </Button>
-              <Button variant="primary" disabled={data.readOnly || conflict || !editor.revision || busy === "preview"} pending={busy === "save"} pendingLabel="Saving" onClick={() => void run("save")}>
-                Save
-              </Button>
-            </>
-          }
-        />
+        <div className="cd-savebar">
+          {preview && !conflict ? (
+            <div role="status" className="cd-preview">
+              {preview.changes.length === 0 ? <p>The order stays as it is.</p> : (
+                <>
+                  <p><strong>{plural(preview.changes.length, "account")} would change</strong></p>
+                  <ul>{preview.changes.map((change) => (
+                    <li key={change.account}><strong>{accountLabel(data, change.account)}</strong> {changeWords(change)}</li>
+                  ))}</ul>
+                </>
+              )}
+            </div>
+          ) : null}
+          <ChangeBar label="Routing changes"
+            status={conflict ? "The rules changed elsewhere. Discard yours to load them." : !editor.revision ? "The rules cannot be saved right now. Reload the page first." : "Not saved yet."}
+            actions={
+              <>
+                <Button disabled={!!busy} onClick={discard}>Discard</Button>
+                <Button variant="outline" disabled={data.readOnly || conflict || !editor.revision || busy === "save"} pending={busy === "preview"} pendingLabel="Working it out" onClick={() => void run("preview")}>Preview</Button>
+                <Button variant="primary" disabled={data.readOnly || conflict || !editor.revision || busy === "preview"} pending={busy === "save"} pendingLabel="Saving" onClick={() => void run("save")}>Save</Button>
+              </>
+            } />
+        </div>
       ) : null}
     </>
   );
+}
+
+/** What a rule change does to one account, in words. */
+function changeWords({ before, after }: PolicyPreview["changes"][number]): string {
+  const was = accountState(before), is = accountState(after);
+  const lost = after.excludedModels.filter((model) => !before.excludedModels.includes(model)).filter((model) => model !== "*");
+  const gained = before.excludedModels.filter((model) => !after.excludedModels.includes(model)).filter((model) => model !== "*");
+  const parts = [
+    was.word !== is.word ? `goes from ${was.word.toLowerCase()} to ${is.word.toLowerCase()}` : "",
+    gained.length ? `may run ${gained.join(", ")}` : "", lost.length ? `may no longer run ${lost.join(", ")}` : "",
+  ].filter(Boolean);
+  return parts.length ? parts.join(", and ") : after.priority > before.priority ? "moves up the line" : after.priority < before.priority ? "moves down the line" : "changes its rules";
 }

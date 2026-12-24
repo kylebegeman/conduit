@@ -1,83 +1,70 @@
 import { formatAgo } from "../format";
-import { Badge, Button, Icon, IconButton, KeyboardShortcut, Tooltip, useMediaQuery } from "../iris/react";
-import { useConduitData } from "../store";
-import { bandProps } from "./Hero";
+import { Badge, Icon, KeyboardShortcut, Tooltip, useMediaQuery } from "../iris/react";
+import { visibleTabs } from "../prefs";
+import { useConduit } from "../store";
+import { TAB_META } from "../tabs/meta";
 import { Mark } from "./Mark";
 
-/**
- * The bar across the top. Left: the name. Beside it: search, which is also Command-K.
- * Right: three things only. How fresh the readings are, which is also the button that
- * checks them again; the theme; and Settings.
- */
-export function TopBar() {
-  const { data, layout, now, offline, checking, checkUsage, openSettings, setPaletteOpen, saveLayout } = useConduitData();
+/** Left: the name and the pages. Right: search, how fresh the readings are, the theme, Settings. */
+export function TopBar({ active }: { active: string | null }) {
+  const { data, layout, now, offline, checking, checkUsage, openSettings, setPaletteOpen, showHere, setTab, settings } = useConduit();
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   // The theme follows the system until this button is pressed; after that it is a plain swap.
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
   const dark = layout.appearance === "dark" || (layout.appearance === "system" && systemDark);
   const swap = dark ? "Switch to light theme" : "Switch to dark theme";
-  const health = data.pool.health;
-  // One short phrase for the control, one full sentence for its tooltip and for assistive technology.
-  const fresh = offline ? "Not answering" : health.enabled ? `Checked ${formatAgo(health.lastSuccessAt, now)}` : "Checks are off";
-  const freshness = offline
-    ? "Conduit is not answering. Showing the last reading."
-    : health.enabled
-      ? `Usage checked ${formatAgo(health.lastSuccessAt, now)}`
-      : "Usage checks are off";
+  const { health } = data.pool;
+  const age = offline ? "Not answering" : health.enabled ? (health.lastSuccessAt ? `Checked ${formatAgo(health.lastSuccessAt, now)}` : "Not checked yet") : "Checks are off";
   const canCheck = data.readOnly || health.enabled || data.demo || offline;
-  const checkLabel = data.readOnly ? "Reload cached usage" : "Check usage";
-  const checkHelp = data.readOnly ? "Reload cached usage without contacting providers." : "Press to ask your providers again.";
+  const check = data.readOnly || offline ? "Reload" : "Check usage";
+  const shown = visibleTabs(layout, TAB_META.map((tab) => tab.id));
   return (
-    <header {...bandProps(layout, "cd-bar")}>
+    <header className="cd-bar">
       <div className="cd-bar-inner">
         <div className="cd-brand">
-          <Mark accent={layout.accent} />
-          <span>{layout.title}</span>
-          {data.readOnly ? <Badge>Read only</Badge> : data.demo ? (
-            <Tooltip content="Synthetic accounts for trying Conduit. Nothing here is real." placement="bottom">
-              <span className="cd-demo" tabIndex={0}>
-                <Badge tone="accent">
-                  Demo<span className="cd-demo-more"> data</span>
-                </Badge>
-              </span>
-            </Tooltip>
-          ) : null}
+          <button type="button" onClick={() => setTab(shown[0]!)} aria-label={`${layout.title}, first page`}>
+            <Mark accent={layout.accent} />
+            <span>{layout.title}</span>
+          </button>
+          {data.readOnly ? <Badge>Read only</Badge> : data.demo ? <Badge tone="accent">Demo</Badge> : null}
         </div>
-        <button type="button" className="cd-bar-search" aria-label="Search and commands" onClick={() => setPaletteOpen(true)}>
-          <Icon name="search" size={16} />
-          <span>Search</span>
-          <KeyboardShortcut keys={[mac ? "⌘K" : "Ctrl K"]} />
-        </button>
-        <div className="cd-bar-actions">
-          <Tooltip content={canCheck ? `${freshness}. ${checkHelp}` : `${freshness}.`} placement="bottom">
+        <nav className="cd-nav" aria-label="Pages">
+          {shown.map((id) => TAB_META.find((tab) => tab.id === id)!).map((tab) => (
+            <button key={tab.id} type="button" aria-current={active === tab.id ? "page" : undefined} onClick={() => setTab(tab.id)}>
+              <Icon name={tab.icon} size={20} />
+              {tab.label}
+            </button>
+          ))}
+        </nav>
+        <div className="cd-tools">
+          <button type="button" className="cd-tool" aria-label="Search" onClick={() => setPaletteOpen(true)}>
+            <Icon name="search" size={17} />
+            <KeyboardShortcut keys={[mac ? "⌘K" : "Ctrl K"]} />
+          </button>
+          <Tooltip content={canCheck ? `${check}. ${age}.` : `${age}.`} placement="bottom">
             <button
-              type="button"
-              className="cd-bar-check"
-              aria-label={canCheck ? `${checkLabel}. ${freshness}` : freshness}
-              aria-busy={checking || undefined}
-              data-tone={offline || health.stale ? "warn" : undefined}
-              disabled={checking || !canCheck}
-              onClick={() => void checkUsage()}
+              type="button" className="cd-tool" data-tone={offline || health.stale ? "warn" : undefined}
+              aria-label={canCheck ? `${check}. ${age}` : age} aria-busy={checking || undefined} aria-disabled={checking || !canCheck || undefined}
+              onClick={() => { if (!checking && canCheck) void checkUsage(); }}
             >
-              <Icon name="refresh-cw" size={15} />
-              <span role="status">{checking ? "Checking" : fresh}</span>
+              <Icon name="refresh-cw" size={16} />
+              <span>{checking ? "Checking" : age}</span>
             </button>
           </Tooltip>
           <Tooltip content={swap} placement="bottom">
-            <IconButton
-              label={swap}
-              className="cd-bar-theme"
-              onClick={() => void saveLayout({ ...layout, appearance: dark ? "light" : "dark" })}
-            >
-              <Icon name={dark ? "sun" : "moon"} size={18} />
-            </IconButton>
+            <button type="button" className="cd-tool" aria-label={swap} onClick={() => showHere({ appearance: dark ? "light" : "dark" })}>
+              <Icon name={dark ? "sun" : "moon"} size={17} />
+            </button>
           </Tooltip>
-          <Button variant="primary" className="cd-bar-settings" aria-label="Settings" onClick={() => openSettings()}>
-            <Icon name="settings" size={16} />
-            <span>Settings</span>
-          </Button>
+          <Tooltip content="Settings" placement="bottom">
+            <button type="button" className="cd-tool" aria-label="Settings" aria-current={settings ? "page" : undefined} onClick={() => openSettings()}>
+              <Icon name="settings" size={17} />
+            </button>
+          </Tooltip>
         </div>
       </div>
+      {/* Only a change of condition is announced, never the passing minutes. */}
+      <p className="cd-sr" role="status">{checking ? "Checking usage" : offline ? "Conduit is not answering" : health.stale ? "Usage readings are out of date" : ""}</p>
     </header>
   );
 }

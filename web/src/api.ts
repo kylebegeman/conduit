@@ -4,6 +4,7 @@ import type {
   DashboardPayload,
   HistoryPoint,
   LayoutConfig,
+  ModelWatch,
   MutablePoliciesFile,
   Override,
   OverrideRequest,
@@ -13,6 +14,9 @@ import type {
   TrafficPayload,
   UIOverrideBundle,
 } from "./types";
+
+/** A read that takes longer than this has stalled. The page says so instead of waiting. */
+const READ_MS = 10_000;
 
 function scenarioQuery(scenario?: string): string {
   return scenario ? `?scenario=${encodeURIComponent(scenario)}` : "";
@@ -37,7 +41,7 @@ async function parseJSON<T>(res: Response): Promise<T> {
 }
 
 export async function fetchDashboard(scenario?: string): Promise<DashboardPayload> {
-  const res = await fetch(`/api/dashboard${scenarioQuery(scenario)}`, { cache: "no-store" });
+  const res = await fetch(`/api/dashboard${scenarioQuery(scenario)}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
   const data = await parseJSON<DashboardPayload>(res);
   if (typeof data.csrfToken !== "string" || !data.csrfToken ||
       typeof data.gatewayAddr !== "string" || typeof data.controlAddr !== "string" ||
@@ -51,7 +55,7 @@ export async function fetchDashboard(scenario?: string): Promise<DashboardPayloa
 }
 
 export async function fetchTraffic(scenario?: string): Promise<TrafficPayload> {
-  const res = await fetch(`/api/traffic${scenarioQuery(scenario)}`, { cache: "no-store" });
+  const res = await fetch(`/api/traffic${scenarioQuery(scenario)}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
   const data = await parseJSON<TrafficPayload>(res);
   if (!Array.isArray(data.records) || !data.insights || !data.retention) {
     throw new Error("Conduit returned incomplete traffic data.");
@@ -97,7 +101,7 @@ export async function fetchLimitsHistory(
   const q = new URLSearchParams({ hours: String(hours) });
   if (account) q.set("account", account);
   if (scenario) q.set("scenario", scenario);
-  const res = await fetch(`/api/limits/history?${q}`, { cache: "no-store" });
+  const res = await fetch(`/api/limits/history?${q}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
   const out = await parseJSON<{ points: HistoryPoint[] }>(res);
   return out.points ?? [];
 }
@@ -148,6 +152,64 @@ export function changeArchive(csrf: string, account: string, action: "archive" |
   return postMutation<{ accepted: boolean }>("/api/accounts/connect", csrf, { action, account }, scenario);
 }
 
+export type SignInStart = {
+  provider: Provider;
+  state: string;
+  /** The provider's own sign-in page. Empty in the demo. */
+  authUrl?: string;
+  /** For a provider that asks for a code instead of sending the browser back. */
+  userCode?: string;
+  /** How the sign-in returns: by itself, by pasting the address, with a code, or pretended. */
+  callback: "automatic" | "paste" | "device" | "demo";
+};
+
+export interface SignInStatus {
+  /** "wait" while it is pending; anything else is final. */
+  status: string;
+  account: string;
+  confirmed: boolean;
+  /** The provider gave back an account that was already here. */
+  known?: boolean;
+  reason?: "" | "timed-out" | "other-account" | "not-eligible" | "exchange" | "not-saved" | "denied";
+}
+
+export function startSignIn(csrf: string, provider: Provider, scenario?: string) {
+  return postMutation<SignInStart>("/api/accounts/connect", csrf, { action: "start", provider, receive: true }, scenario);
+}
+
+export function signInStatus(csrf: string, state: string, scenario?: string) {
+  return postMutation<SignInStatus>("/api/accounts/connect", csrf, { action: "status", state }, scenario);
+}
+
+/** Hands over the address the browser ended on. In the demo it approves the pretend sign-in. */
+export function finishSignIn(csrf: string, provider: Provider, state: string, callbackUrl: string, scenario?: string) {
+  return postMutation<{ accepted: boolean }>("/api/accounts/connect", csrf, { action: "callback", provider, state, callbackUrl }, scenario);
+}
+
+export function cancelSignIn(csrf: string, state: string, scenario?: string) {
+  return postMutation<{ accepted: boolean }>("/api/accounts/connect", csrf, { action: "cancel", state }, scenario);
+}
+
+/** Deletes the saved sign-in. The account can only come back by signing in again. */
+export function removeAccount(csrf: string, account: string, scenario?: string) {
+  return postMutation<{ accepted: boolean }>("/api/accounts/connect", csrf, { action: "remove", account }, scenario);
+}
+
+/** Asks to be told once a model can run again. */
+export function watchModel(csrf: string, model: string, on: boolean, scenario?: string) {
+  if (on) return postMutation<{ watches: ModelWatch[] }>("/api/v1/watches", csrf, { model }, scenario);
+  return fetch(`/api/v1/watches?${new URLSearchParams({ model, ...(scenario ? { scenario } : {}) })}`, {
+    method: "DELETE", redirect: "error", headers: { "X-Conduit-CSRF": csrf },
+  }).then(parseJSON<{ watches: ModelWatch[] }>);
+}
+
+/** Whether one client could use one model right now, and the reason if not. */
+export async function readiness(model: string, client: string, scenario?: string) {
+  const q = new URLSearchParams({ model, client, ...(scenario ? { scenario } : {}) });
+  const res = await fetch(`/api/v1/readiness?${q}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
+  return parseJSON<{ ready: boolean; reasonCode: string; explanation: string }>(res);
+}
+
 /** Sets or removes a manual routing rule. The server answers with the rules now in force. */
 export function sendOverride(csrf: string, request: OverrideRequest, scenario?: string) {
   return postMutation<{ accepted: boolean; changed: boolean; summary?: string; overrides: Override[] }>(
@@ -190,7 +252,7 @@ export async function saveClients(csrf: string, policies: MutablePoliciesFile, r
 
 export function saveUIConfig(
   csrf: string,
-  payload: { layout?: LayoutConfig; themeCss?: string; customCss?: string },
+  payload: { layout?: Partial<LayoutConfig>; themeCss?: string; customCss?: string },
 ) {
   return postMutation<UIOverrideBundle>("/api/ui/config", csrf, payload);
 }
