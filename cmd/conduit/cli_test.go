@@ -70,6 +70,9 @@ func TestFilterTrafficRecords(t *testing.T) {
 func TestTrafficTableDiagnostics(t *testing.T) {
 	var out strings.Builder
 	zero := int64(0)
+	usage := usageReply{Accounts: []pool.AccountStatus{
+		{AuthIndex: "one", DisplayName: "Codex · Pro Max"}, {AuthIndex: "two", DisplayName: "Codex · Pro #2"},
+	}}
 	writeTrafficTable(&out, []telemetry.RequestRecord{
 		{
 			Transport: "websocket", Status: "failed", LatencyMs: 42, Reason: "upstream",
@@ -77,29 +80,73 @@ func TestTrafficTableDiagnostics(t *testing.T) {
 			RouteAttempts: []telemetry.RouteAttempt{{ErrorCode: "previous_response_not_found"}},
 		},
 		{
-			Status: "success", HTTPStatus: 200, LatencyMs: 90, Reason: "none", Recovery: "succeeded",
-			RouteAttempts: []telemetry.RouteAttempt{{ErrorCode: "invalid_encrypted_content"}, {Status: "success"}},
+			Status: "success", HTTPStatus: 200, LatencyMs: 90, Reason: "none", Recovery: "succeeded", Account: "one",
+			RouteAttempts: []telemetry.RouteAttempt{{Account: "one", Status: "failed", ErrorCode: "invalid_encrypted_content"}, {Account: "one", Status: "success"}},
 		},
 		{Status: "refused", HTTPStatus: 403, LatencyMs: 1, Reason: "policy"},
 		{Status: "aborted", Reason: "aborted", ErrorCode: "interrupted", OutputTokens: &zero},
-		{Status: "failed", HTTPStatus: 403, Reason: "authentication", Attempts: 1, InputTokens: &zero},
-	})
-	rows := strings.Split(strings.TrimSpace(out.String()), "\n")
-	want := []string{
-		"failed Unknown 42ms Unknown upstream · previous_response_not_found · continuation · full-context retry requested",
-		"success 200 90ms Unknown attempt 1 (invalid_encrypted_content) · full-context retry succeeded",
-		"refused 403 1ms Unknown policy · no upstream attempt",
-		"aborted Unknown 0ms ?/0 aborted · interrupted",
-		"failed 403 0ms 0/? authentication",
-	}
-	if len(rows) != len(want)+1 {
-		t.Fatalf("unexpected traffic table:\n%s", out.String())
-	}
-	for i, expected := range want {
-		if got := strings.Join(strings.Fields(rows[i+1]), " "); got != expected {
-			t.Errorf("traffic row %d = %q, want %q", i, got, expected)
+		{Status: "failed", HTTPStatus: 403, Reason: "authentication", Attempts: 1, InputTokens: &zero, Account: "gone"},
+		{
+			Status: "success", HTTPStatus: 200, LatencyMs: 2650, Reason: "none", Account: "two", Attempts: 2, Failovers: 1,
+			RouteAttempts: []telemetry.RouteAttempt{{Account: "one", Status: "failed", Reason: "rate-limit", HTTPStatus: 429}, {Account: "two", Status: "success"}},
+		},
+		{Status: "success", HTTPStatus: 200, Upstream: "ollama"},
+	}, usage, false)
+	contains(t, "traffic", out.String(),
+		"- failed 42 ms Unknown The provider did not answer correctly (previous_response_not_found). Continued an earlier response. Conduit asked the client to send the full conversation again.",
+		"Codex · Pro Max success 90 ms Unknown Codex · Pro Max failed (invalid_encrypted_content), then Codex · Pro Max answered. Sending the full conversation again succeeded.",
+		"- refused 1 ms Unknown This client may not make this request (HTTP 403). Nothing was sent to a provider.",
+		"- aborted 0 ms ?/0 The client stopped the request (interrupted).",
+		"Unknown failed 0 ms 0/? The provider refused the sign-in (HTTP 403).",
+		"Codex · Pro #2 success 2.6 s Unknown Codex · Pro Max was rate limited, then Codex · Pro #2 answered.",
+		"ollama success 0 ms Unknown")
+}
+
+func TestManualRulesSayWhatRemains(t *testing.T) {
+	work := codexAccount("Work", 100, pool.StateReady, 0, 0)
+	work.Provider, work.DisplayName, work.Name, work.ID = pool.ProviderClaude, "Claude · Work", "claude-work.json", "claude-work.json"
+	spent := codexAccount("Spent", -100, pool.StateExhausted, 0, 100)
+	usage := reply(work, spent, codexAccount("Pro", 100, pool.StateReady, 0, 0))
+	pause := pool.Override{Kind: pool.OverridePause, Account: "claude-work.json", Provider: pool.ProviderClaude}
+	pin := pool.Override{Kind: pool.OverridePin, Account: "Pro.json", Provider: pool.ProviderCodex, AllowCredits: true, Until: fixtureNow.Add(2 * time.Hour).Format(time.RFC3339)}
+	for _, tc := range []struct {
+		op, target string
+		changed    bool
+		rules      []pool.Override
+		wants      []string
+	}{
+		{"unpin", "", false, []pool.Override{pause}, []string{"No pins to remove. In force now:", "Paused Claude · Work when you undo it conduit resume claude-work.json"}},
+		{"unpin", "codex", false, nil, []string{"Codex has no pin to remove."}},
+		{"unpin", "Pro.json", true, nil, []string{"Removed the Codex pin."}},
+		{"pin", "codex · pro", true, []pool.Override{pin}, []string{"Codex now uses only Codex · Pro.", "Pinned Codex · Pro in 2h, ", "conduit unpin codex Every model may spend its credits."}},
+		{"pin", "Spent", true, nil, []string{"Codex now uses only Codex · Spent. It cannot take requests yet: used up."}},
+		{"pause", "claude-work.json", true, nil, []string{"Paused Claude · Work."}},
+		{"resume", "claude-work.json", true, nil, []string{"Claude · Work is back in the burn order."}},
+		{"clear", "", true, nil, []string{"Every provider is back to automatic."}},
+		{"clear", "codex", false, nil, []string{"Codex was already automatic."}},
+	} {
+		var out strings.Builder
+		writeOverrides(&out, tc.op, tc.target, overrideResult{Changed: tc.changed, Overrides: tc.rules}, usage)
+		contains(t, tc.op+" "+tc.target, out.String(), tc.wants...)
+		if len(tc.rules) == 0 && strings.Contains(out.String(), "In force") {
+			t.Errorf("%s listed rules that do not exist", tc.op)
 		}
 	}
+}
+
+func TestClientsUseTheSameNumbersAsTheDashboard(t *testing.T) {
+	models, none := []string{"gpt-6.2-sol", "gemini-4-neon-xhigh"}, []string{}
+	var out strings.Builder
+	writeClients(&out, []policy.ClientSummary{
+		{Name: "app", Credits: "preserve", AllowedModels: &models, MaxConcurrent: 4, RequestsPerDay: 500, TokensPerDay: 5000000},
+		{Name: "personal", Interactive: true, Credits: "inherit"},
+		{Name: "off", Credits: "inherit", AllowedModels: &none},
+	}, policy.MutablePoliciesFile{MaxConcurrent: 16, InteractiveReserved: 4}, policy.LedgerSnapshot{Day: "2026-12-24", Clients: map[string]policy.ClientCounter{
+		"app": {Requests: 34, Tokens: 412000}, "personal": {Requests: 48, Tokens: 1420000, Active: 1},
+	}})
+	contains(t, "clients", out.String(), "app no preserve 0 of 4 34 of 500 412K of 5M Only gpt-6.2-sol, gemini-4-neon-xhigh", "personal yes inherit 1 48 1.42M",
+		"May use no models.", "Up to 16 requests at once, 4 of them kept for interactive clients.")
+	assertWidth(t, "clients", out.String())
 }
 
 func TestDiffClientPolicies(t *testing.T) {

@@ -226,7 +226,7 @@ func TestStreamingModelsAuthCooldownAndZeroBodyLogging(t *testing.T) {
 	req2.Header.Set("Authorization", "Bearer local-client-key-987")
 	rec2 := httptest.NewRecorder()
 	srv.ServeHTTP(rec2, req2)
-	if rec2.Code != http.StatusTooManyRequests || upstreamHits.Load() != 1 || !strings.Contains(rec2.Body.String(), "No silent fallback") {
+	if rec2.Code != http.StatusTooManyRequests || upstreamHits.Load() != 1 || !strings.Contains(rec2.Body.String(), "cool-model is cooling down after a rate limit (HTTP 429). Try again in 45s.") {
 		t.Fatalf("second 429 = %d hits=%d body=%s", rec2.Code, upstreamHits.Load(), rec2.Body.String())
 	}
 

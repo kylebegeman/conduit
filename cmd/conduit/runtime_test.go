@@ -515,6 +515,62 @@ func TestPrivateCLIEndpointsStayOutOfDiagnostics(t *testing.T) {
 	}
 }
 
+// Each way of failing to reach Conduit has its own sentence, and none of them
+// repeats the private parts of the address.
+func TestUnreachableAndSwappedAddresses(t *testing.T) {
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nobody := "http://" + closed.Addr().String()
+	closed.Close()
+	dashboard := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			io.WriteString(w, `{"service":"conduit"}`)
+			return
+		}
+		io.WriteString(w, "<!doctype html>")
+	}))
+	defer dashboard.Close()
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			io.WriteString(w, `{"service":"conduit"}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer gateway.Close()
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "<html>") }))
+	defer page.Close()
+	for _, tc := range []struct {
+		target string
+		args   []string
+		wants  []string
+	}{
+		{nobody, []string{"status"}, []string{"Conduit is not answering at " + nobody + ". Start it with conduit serve, or run conduit doctor"}},
+		{nobody, []string{"models"}, []string{"not answering at " + nobody, "conduit serve"}},
+		{nobody, []string{"pause", "x"}, []string{"not answering at " + nobody, "conduit serve"}},
+		{dashboard.URL, []string{"models"}, []string{dashboard.URL + " is the dashboard address", "8317"}},
+		{gateway.URL, []string{"burn"}, []string{gateway.URL + " is the gateway address", "8318"}},
+		{gateway.URL, []string{"reload"}, []string{gateway.URL + " is the gateway address"}},
+		{page.URL, []string{"status"}, []string{"not as Conduit"}},
+		{page.URL, []string{"models"}, []string{"not with a list of models"}},
+	} {
+		base := strings.Replace(tc.target, "://", "://fixture:fixture-private@", 1)
+		cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-test.run=^TestCommandProcess$", "--"}, tc.args...)...)
+		cmd.Env = []string{"HOME=" + t.TempDir(), "CONDUIT_TEST_CHILD=1", "GORACE=atexit_sleep_ms=0", "CONDUIT_URL=" + base, "CONDUIT_CONTROL_URL=" + base}
+		out, err := cmd.CombinedOutput()
+		if err == nil || bytes.Contains(out, []byte("fixture-private")) || bytes.Count(out, []byte("\n")) != 1 {
+			t.Errorf("%v: %v, %s", tc.args, err, out)
+		}
+		for _, want := range tc.wants {
+			if !bytes.Contains(out, []byte(want)) {
+				t.Errorf("%v: missing %q in %s", tc.args, want, out)
+			}
+		}
+	}
+}
+
 func TestCLILaunchDestinations(t *testing.T) {
 	home := t.TempDir()
 	// Use inert local executables instead of launching an editor or browser.
