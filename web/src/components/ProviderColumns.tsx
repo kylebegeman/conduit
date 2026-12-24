@@ -3,7 +3,7 @@ import { bankedResetAdvice } from "../capacity";
 import { accountShortName, formatCount, formatEnd, formatPercent, formatUntil, plural } from "../format";
 import { AnimatedNumber, useMediaQuery } from "../iris/react";
 import { familyOf, hasFreshUsage } from "../limits";
-import { nextRoom, nextWords, placeOf, planForecast, whyNobody, type Standing } from "../line";
+import { isLow, nextRoom, nextWords, placeOf, planForecast, standing, whyNobody, type Standing } from "../line";
 import type { PoolCell, ProviderPool } from "../model";
 import { useConduit } from "../store";
 import { AccountRow, shown } from "./AccountRow";
@@ -77,15 +77,15 @@ function ProviderColumn({ pool, draw, drawRow, alone, shape }: {
       </div>
       {shape === "tile" ? (
         <button type="button" className="cd-tile" onClick={() => setScope(pool.provider)}
-          aria-label={`${pool.label}: ${lead ? `${accountShortName(lead.account)}, ${placeOf(lead, pool, scene).text}. ${nextWords(pool, scene)}` : whyNobody(pool, scene).text}. Show ${plural(pool.cells.length, "account")}`}>
+          aria-label={`${pool.label}: ${lead ? `${accountShortName(lead.account)}, ${standing(lead, pool, scene).text}. ${nextWords(pool, scene)}` : whyNobody(pool, scene).text}. Show ${plural(pool.cells.length, "account")}`}>
           {drawRow ? pool.cells.slice(0, OPENING).map((cell) => (
             <span key={cell.account.id} className="cd-tile-row">
               <strong>{accountShortName(cell.account)}</strong>
-              {cell === lead ? <small data-tone={placeOf(cell, pool, scene).tone}>{placeOf(cell, pool, scene).text}</small> : null}
+              {cell === lead ? <small data-tone={standing(cell, pool, scene).tone}>{standing(cell, pool, scene).text}</small> : null}
               <b className="cd-num">{cell.tone === "blocked" ? "Off" : cell.weeklyLeft === null ? "?" : formatPercent(shown(cell.weeklyLeft, layout.showRemaining))}</b>
               {drawRow(cell, pool)}
             </span>
-          )) : lead ? <p><strong>{accountShortName(lead.account)}</strong><small data-tone={placeOf(lead, pool, scene).tone}>{placeOf(lead, pool, scene).text}</small></p> : null}
+          )) : lead ? <p><strong>{accountShortName(lead.account)}</strong><small data-tone={standing(lead, pool, scene).tone}>{standing(lead, pool, scene).text}</small></p> : null}
           {drawRow && pool.cells.length > OPENING ? <small>{moreWords(pool.cells.slice(OPENING), pool)}</small> : null}
           {lead ? <small>{nextWords(pool, scene)}</small> : <small data-tone={whyNobody(pool, scene).tone}>{whyNobody(pool, scene).text}</small>}
         </button>
@@ -129,7 +129,7 @@ const COUNTED: Partial<Record<Standing, string>> = {
 function moreWords(hidden: readonly PoolCell[], pool: ProviderPool): string {
   const counts = new Map<string, number>();
   for (const cell of hidden) {
-    const word = COUNTED[placeOf(cell, pool, { now: Date.now() }).standing];
+    const word = COUNTED[placeOf(cell, pool, { now: Date.now() }).standing] ?? (isLow(cell) ? "low" : undefined);
     if (word) counts.set(word, (counts.get(word) ?? 0) + 1);
   }
   return [`${hidden.length} more in line`, ...[...counts].map(([word, count]) => `${count} ${word}`)].join(", ");

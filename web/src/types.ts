@@ -63,6 +63,8 @@ export interface AccountStatus {
   name: string;
   runtimeOnly?: boolean;
   displayName?: string;
+  /** What the page calls an account nobody has named. Worked out here, never sent. See nameUnnamed. */
+  label?: string;
   provider: Provider;
   email?: string;
   state: AccountState;
@@ -88,7 +90,7 @@ export interface AccountStatus {
   rateLimited?: boolean;
 }
 
-export type ArchivedAccount = Pick<AccountStatus, "id" | "name" | "displayName" | "provider" | "email"> & {
+export type ArchivedAccount = Pick<AccountStatus, "id" | "name" | "displayName" | "label" | "provider" | "email"> & {
   archivedAt: string;
 };
 
@@ -413,6 +415,10 @@ export interface DashboardPayload {
   ledger: LedgerSnapshot;
   /** When each account last answered a request, by authIndex. Absent on older servers. */
   served?: Record<string, string>;
+  /** Requests of the ledger's day that Conduit refused or a provider failed. */
+  unanswered?: number;
+  /** Whether Conduit starts by itself at login. Absent where the page may not know. */
+  startsAtLogin?: boolean;
   /** Models someone asked to be told about once they can run again. */
   watches?: ModelWatch[];
   /** Whether Conduit also sends notifications to this computer's desktop. */

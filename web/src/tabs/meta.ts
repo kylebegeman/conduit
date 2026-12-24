@@ -14,9 +14,12 @@ export interface TabMeta {
 }
 
 export const TAB_META: TabMeta[] = [
-  { id: "accounts", label: "Pool", icon: "layers", description: "What is left, who is first in line and who is next", keywords: ["accounts", "home", "allowance", "burn order", "limits", "usage"] },
+  { id: "accounts", label: "Pool", icon: "layers", description: "What is left, who is first in line and who is next", keywords: ["accounts", "home", "allowance", "burn order", "limits", "usage", "weekly", "week", "signed out"] },
   { id: "resets", label: "Forecast", icon: "clock", description: "How long it lasts, when it resets and what goes unused", keywords: ["resets", "capacity", "pace", "schedule", "banked", "timeline"] },
   { id: "models", label: "Models", icon: "sparkles", description: "What can run, and which accounts can serve it", keywords: ["availability", "cooldown"] },
   { id: "traffic", label: "Traffic", icon: "arrow-down-up", description: "Who is using the pool, and what happened to each request", keywords: ["requests", "latency", "failed", "errors", "clients", "threads", "tokens"] },
   { id: "activity", label: "Activity", icon: "activity", description: "What changed: handovers, sign-ins, rules and holds", keywords: ["events", "log", "history"] },
 ];
+
+/** What a page is called now, for a sentence that sends someone there. */
+export const tabLabel = (id: string) => TAB_META.find((tab) => tab.id === id)?.label ?? id;

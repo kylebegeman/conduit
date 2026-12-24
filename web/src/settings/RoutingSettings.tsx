@@ -118,8 +118,10 @@ export function RoutingSettings() {
             : "More often is fresher. Less often is easier on the providers. Conduit does not route on a reading older than 30 minutes."}
             control={<Select label="How often to check usage" className="cd-bare-select" value={String(seconds)} onChange={(value) => patch({ intervalSeconds: Number(value) })}
               options={times.map((value) => ({ value: String(value), label: value < 60 || value % 60 ? `Every ${value} seconds` : value === 60 ? "Every minute" : `Every ${value / 60} minutes` }))} />} />
-          <SettingsRow title="Point out allowance about to be lost" description="Lists it, and can notify you, when a window is about to reset with a good part unused."
-            control={<Switch label="Point out allowance about to be lost" checked={draft.resetWindowAlerts} onCheckedChange={(resetWindowAlerts) => patch({ resetWindowAlerts })} />}>
+          <SettingsRow title="Notice before allowance is lost" description={`${data.desktopNotices === false
+            ? "Desktop notifications are off in config.yaml, so this does nothing for now."
+            : "Notifies the computer Conduit runs on when a window is about to reset with a good part unused."} The dashboard shows it either way.`}
+            control={<Switch label="Notice before allowance is lost" checked={draft.resetWindowAlerts} onCheckedChange={(resetWindowAlerts) => patch({ resetWindowAlerts })} />}>
             {draft.resetWindowAlerts ? (
               <p className="cd-sentence">
                 When a window resets within

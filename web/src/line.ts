@@ -9,7 +9,7 @@ import type { AheadByProvider } from "./ahead.ts";
 import type { Forecast } from "./capacity.ts";
 import { accountShortName, formatAbout, formatAgo, formatCount, formatUntil, formatWhen, providerLabel } from "./format.ts";
 import { holdOf, READING_MS, stopOf, whyFailed, type Hold } from "./hold.ts";
-import { RESTING_PERCENT, type PoolCell, type ProviderPool } from "./model.ts";
+import { LOW_PERCENT, RESTING_PERCENT, type PoolCell, type ProviderPool } from "./model.ts";
 import type { ProviderNames } from "./types";
 
 /** An account counts as in use for this long after it answered a request. */
@@ -55,6 +55,16 @@ export function nextInLine(pool: ProviderPool, ahead?: AheadByProvider): PoolCel
   }
   const able = pool.cells.filter((cell) => cell !== pool.burning && cell.able && !cell.parked);
   return able.find((cell) => !isResting(cell)) ?? able[0] ?? null;
+}
+
+/** True for an account that can run but has little left, so its place in line is not the whole story. */
+export const isLow = (cell: PoolCell) => cell.weeklyLeft !== null && cell.weeklyLeft > 0 && cell.weeklyLeft <= LOW_PERCENT && cell.tone !== "blocked" && !cell.parked;
+
+/** Where an account stands, with a word of warning where it has little left. */
+export function standing(cell: PoolCell, pool: ProviderPool, scene: Scene): Pick<Place, "text" | "tone" | "why" | "standing"> {
+  const place = placeOf(cell, pool, scene);
+  const calm = !place.tone || place.tone === "accent";
+  return isLow(cell) && calm ? { ...place, text: place.standing === "resting" ? place.text : `Low. ${place.text}`, tone: "warn" } : place;
 }
 
 /** True while an account waits for its 5-hour window behind the others, although it has allowance left. */

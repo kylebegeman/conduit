@@ -189,8 +189,8 @@ body {
 .cd-scope button { display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 50%; background: none; }
 .cd-scope button:hover { background: color-mix(in oklab, var(--iris-ui-accent) 18%, transparent); }
 
-/* One of several, chosen. Iris's trough and thumb, with an edge that can be seen. */
-.iris-seg-thumb, .iris-tab-thumb { background: var(--cd-chosen); box-shadow: 0 0 0 1px var(--iris-ui-border-strong); }
+/* One of several, chosen. Iris's trough and thumb, with an edge of at least 3:1. */
+.iris-seg-thumb, .iris-tab-thumb { background: var(--cd-chosen); box-shadow: 0 0 0 1px var(--cd-outline); }
 .iris-seg button[aria-pressed="true"] { font-weight: 650; }
 /* The palette's chosen row is what Enter will run. */
 .iris-command-option[aria-selected="true"] { background: var(--iris-ui-accent-weak); box-shadow: inset 0 0 0 1.5px var(--iris-ui-accent); }
@@ -254,6 +254,8 @@ body {
 .cd-table th button:hover { background: var(--iris-ui-hover); }
 .cd-table [data-numeric] { text-align: right; font-variant-numeric: tabular-nums; }
 .cd-table tbody tr { position: relative; }
+/* What the keyboard reaches stops below the headings, which stay in view. */
+.cd-table tbody :is(button, a) { scroll-margin-top: 48px; }
 .cd-table tbody tr:hover { background: color-mix(in oklab, var(--iris-ui-hover) 60%, transparent); }
 .cd-table tr[data-group] td { border-top: 1px solid var(--iris-ui-border-strong); }
 /* The whole row opens its detail; the name carries the link for the keyboard. */
@@ -370,7 +372,7 @@ body:has(.cd-savebar) .iris-toast-region { bottom: 96px; }
   /* A row of choices too wide for the screen takes a second row, so the chosen one marks itself. */
   .iris-seg:not(.cd-viewswitch) { display: flex; flex-wrap: wrap; max-width: 100%; border-radius: 23px; }
   .iris-seg:not(.cd-viewswitch) .iris-seg-thumb { display: none; }
-  .iris-seg:not(.cd-viewswitch) button[aria-pressed="true"] { background: var(--cd-chosen); box-shadow: 0 0 0 1px var(--iris-ui-border-strong); }
+  .iris-seg:not(.cd-viewswitch) button[aria-pressed="true"] { background: var(--cd-chosen); box-shadow: 0 0 0 1px var(--cd-outline); }
 }
 @media (prefers-reduced-motion: reduce) {
   .cd-tool[aria-busy="true"] > svg { animation-duration: 3s; }
@@ -382,4 +384,5 @@ body:has(.cd-savebar) .iris-toast-region { bottom: 96px; }
   .iris-switch { border: 1px solid ButtonText; }
   .iris-switch[aria-checked="true"], .iris-switch[data-checked="true"] { background: Highlight; }
   .cd-read-bar { border: 1px solid CanvasText; }
+  .iris-command-option[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
 }

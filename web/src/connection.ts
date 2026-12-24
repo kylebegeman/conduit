@@ -13,7 +13,7 @@ export function endpoint(address: string, protocol = "http:") {
 }
 
 /** How to run Conduit, quoted for a shell when its path has spaces. */
-const runs = (command: string) => /\s/.test(command) ? `"${command}"` : command;
+export const runs = (command = "conduit") => /\s/.test(command) ? `"${command}"` : command;
 
 export function loginCommand(provider: Provider, control: string, command = "conduit") {
   const target = control === "http://127.0.0.1:8318" ? "" : ` --control "${control}"`;

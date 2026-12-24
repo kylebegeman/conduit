@@ -1,5 +1,5 @@
 import type { Forecast, ResetAdvice } from "./capacity";
-import type { AccountStatus, CooldownInfo, ModelAvailability, Provider, ProviderNames, RequestRecord } from "./types";
+import type { AccountStatus, ArchivedAccount, CooldownInfo, ModelAvailability, Provider, ProviderNames, RequestRecord } from "./types";
 
 export type Tone = "ok" | "warn" | "danger" | "accent";
 
@@ -30,21 +30,40 @@ export function providerChoice(provider: Provider, names?: ProviderNames): strin
   return names?.[provider] ? `${names[provider]} (${provider})` : providerLabel(provider);
 }
 
+/**
+ * Names the accounts nobody has named. A sign-in is kept in a file called after the provider, a
+ * hash, the whole address and the plan. What stands before the @ is enough for a name, with the
+ * rest of the address only where two would be alike.
+ */
+export function nameUnnamed({ accounts, archivedAccounts = [] }: { accounts: AccountStatus[]; archivedAccounts?: ArchivedAccount[] }): void {
+  const unnamed = [...accounts, ...archivedAccounts].flatMap((account) => {
+    const local = account.displayName?.trim() ? undefined : /^(?:(?:claude|codex|antigravity|xai)-)?(?:[0-9a-f]{8}-)?([^\s@]+)@/.exec(account.name)?.[1];
+    return local ? [{ account, label: `${providerLabel(account.provider)} · ${local}` }] : [];
+  });
+  for (const { account, label } of unnamed) {
+    if (unnamed.filter((other) => other.label === label).length === 1) account.label = label;
+    else if (account.email) account.label = `${providerLabel(account.provider)} · ${account.email}`;
+  }
+}
+
 /** The account's full name: "Claude · Studio". */
-export function accountTitle(account: Pick<AccountStatus, "name" | "displayName">): string {
-  const display = account.displayName?.trim();
+export function accountTitle(account: Pick<AccountStatus, "name" | "displayName" | "label">): string {
+  const display = account.displayName?.trim() || account.label;
   if (display) return display;
   return account.name.endsWith(".json") ? account.name.slice(0, -5) : account.name;
 }
 
 /** Avoid repeating the provider on accounts already named "Claude · Studio". */
-export function accountProvider(account: Pick<AccountStatus, "name" | "displayName" | "provider">, names?: ProviderNames) {
+export function accountProvider(account: Pick<AccountStatus, "name" | "displayName" | "label" | "provider">, names?: ProviderNames) {
   const label = providerLabel(account.provider, names);
   return accountTitle(account).startsWith(`${label} · `) ? "" : label;
 }
 
+/** Whoever sent a request. The gateway writes "anonymous" for one that came without a key. */
+export const clientName = (name: string) => name === "anonymous" ? "Without a key" : name;
+
 /** The name without its provider, for places that already show the provider: "Studio". */
-export function accountShortName(account: Pick<AccountStatus, "name" | "displayName" | "provider">): string {
+export function accountShortName(account: Pick<AccountStatus, "name" | "displayName" | "label" | "provider">): string {
   const title = accountTitle(account);
   const prefix = `${providerLabel(account.provider)} · `;
   return title.startsWith(prefix) ? title.slice(prefix.length) : title;
@@ -276,12 +295,12 @@ export function forecastResult(row: Forecast, now: number): string {
 export function resetAdviceText(advice: ResetAdvice, now: number): string {
   const time = formatWhen(advice.at, now);
   switch (advice.action) {
-    case "refresh": return "Check usage to confirm the weekly allowance and banked balance.";
+    case "refresh": return "Check usage to confirm what is left and how many are banked.";
     case "verify": return "Confirm the balance and expiry with Codex before using a reset.";
-    case "use": return `Weekly allowance is exhausted until ${time}. Use one now if work is waiting.`;
-    case "consider": return `At the recent pace, weekly allowance runs out around ${time}. Recheck then before using one.`;
-    case "review-expiry": return "Review before expiry. This reset expires before the weekly allowance renews.";
-    case "save": return `Save a reset if work can wait. Weekly allowance renews at ${time}.`;
-    case "hold": return `Hold for now. Weekly allowance renews at ${time}, and there is no reliable pace estimate yet.`;
+    case "use": return `The week is used up until ${time}. Use one now if work is waiting.`;
+    case "consider": return `At the recent pace, the week is used up around ${time}. Check again then, before using one.`;
+    case "review-expiry": return "Decide before it expires. That is before the week resets by itself.";
+    case "save": return `Save a reset if work can wait. The week resets by itself at ${time}.`;
+    case "hold": return `Hold for now. The week resets by itself at ${time}, and there is no reliable pace yet.`;
   }
 }

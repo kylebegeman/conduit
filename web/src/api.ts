@@ -118,40 +118,32 @@ export async function fetchLimitsHistory(
   return out.points ?? [];
 }
 
-async function postMutation<T>(path: string, csrf: string, body: unknown, scenario?: string): Promise<T> {
-  const res = await ask(`${path}${scenarioQuery(scenario)}`, {
-    method: "POST",
-    redirect: "error",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Conduit-CSRF": csrf,
-    },
-    body: JSON.stringify(body),
-  });
-  return parseJSON<T>(res);
-}
+const send = (path: string, csrf: string, body: unknown, scenario?: string) => ask(`${path}${scenarioQuery(scenario)}`, {
+  method: "POST",
+  redirect: "error",
+  headers: { "Content-Type": "application/json", "X-Conduit-CSRF": csrf },
+  body: JSON.stringify(body),
+});
 
-export async function requestRefresh(
-  csrf: string,
-  scenario?: string,
-): Promise<{ accepted: boolean; nextAllowedAt?: string }> {
-  const res = await ask(`/api/v1/refresh${scenarioQuery(scenario)}`, {
-    method: "POST",
-    redirect: "error",
-    headers: { "Content-Type": "application/json", "X-Conduit-CSRF": csrf },
-    body: "{}",
-  });
-  // 429 is an answer, not a failure: Conduit spaces out its checks and says when the next is allowed.
+const postMutation = async <T>(path: string, csrf: string, body: unknown, scenario?: string): Promise<T> =>
+  parseJSON<T>(await send(path, csrf, body, scenario));
+
+interface CheckReply { accepted: boolean; nextAllowedAt?: string }
+
+/** Asks for a check. 429 is an answer, not a failure: Conduit spaces its checks out and says when the next is allowed. */
+async function requestCheck(path: string, csrf: string, body: unknown, scenario?: string): Promise<CheckReply> {
+  const res = await send(path, csrf, body, scenario);
   if (res.status === 429) {
-    const body = (await res.json().catch(() => null)) as { nextAllowedAt?: string } | null;
-    return { accepted: false, nextAllowedAt: body?.nextAllowedAt };
+    const reply = (await res.json().catch(() => null)) as { nextAllowedAt?: string } | null;
+    return { accepted: false, nextAllowedAt: reply?.nextAllowedAt };
   }
   return parseJSON(res);
 }
 
-export function requestRecheck(csrf: string, account: string, scenario?: string) {
-  return postMutation<{ accepted: boolean }>("/api/v1/recheck", csrf, { account }, scenario);
-}
+export const requestRefresh = (csrf: string, scenario?: string) => requestCheck("/api/v1/refresh", csrf, {}, scenario);
+
+/** Tries the sign-in of one signed-out account again. */
+export const requestRecheck = (csrf: string, account: string, scenario?: string) => requestCheck("/api/v1/recheck", csrf, { account }, scenario);
 
 export type NameTarget = { provider: Provider } | { account: string };
 

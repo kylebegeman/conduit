@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { labelsThatFit, NOW, useWidth, widthOf } from "../components/axis";
 import { ProviderDisc } from "../components/Identity";
 import { Table, type Column } from "../components/Table";
-import { accountShortName, formatAgo, formatCount, formatLatency, formatTokens, formatWhen, plural } from "../format";
+import { accountShortName, clientName, formatAgo, formatCount, formatLatency, formatTokens, formatWhen, plural } from "../format";
 import { Button, Icon, Notice, SearchField, SegmentedControl, Skeleton } from "../iris/react";
 import { computeScopedInsights, inferProviderFromModel, modelProviders, requestMatches } from "../model";
 import { useConduit } from "../store";
@@ -17,10 +17,10 @@ const hourOf = new Intl.DateTimeFormat(undefined, { hour: "numeric" });
 
 /** Who is using the pool today, and what became of each request. Prompts and answers are never kept. */
 export default function TrafficTab() {
-  const { data, pools, scope, now, setScope, openSettings, openRequest } = useConduit();
+  const { data, pools, scope, now, show, setShow, setScope, openSettings, openRequest } = useConduit();
   const { traffic, failed } = useTraffic();
   const answeredBy = useAnsweredBy();
-  const [view, setView] = useState<"requests" | "problems" | "threads">("requests");
+  const view = show === "problems" || show === "threads" ? show : "requests";
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(PAGE);
   const providers = useMemo(() => modelProviders(data.availability), [data.availability]);
@@ -62,7 +62,7 @@ export default function TrafficTab() {
         return <span className="cd-who">{provider ? <ProviderDisc provider={provider} size="sm" /> : null}<span className="cd-code">{record.model ?? "No model"}</span></span>;
       },
     },
-    { id: "client", label: "Client", render: (record) => record.client },
+    { id: "client", label: "Client", render: (record) => clientName(record.client) },
     {
       id: "result", label: "Result",
       render: (record) => {
@@ -81,7 +81,7 @@ export default function TrafficTab() {
   ];
   const threadColumns: Column<ThreadSummary>[] = [
     { id: "thread", label: "Thread", render: (thread) => <span className="cd-code">{thread.threadKey}</span> },
-    { id: "client", label: "Client", render: (thread) => thread.client },
+    { id: "client", label: "Client", render: (thread) => clientName(thread.client) },
     { id: "requests", label: "Requests", numeric: true, sortBy: (thread) => thread.requests, render: (thread) => formatCount(thread.requests) },
     { id: "in", label: "In", numeric: true, sortBy: (thread) => thread.inputTokens, render: (thread) => formatTokens(thread.inputTokens) },
     { id: "out", label: "Out", numeric: true, sortBy: (thread) => thread.outputTokens, render: (thread) => formatTokens(thread.outputTokens) },
@@ -95,6 +95,7 @@ export default function TrafficTab() {
         {insights.totalRequests ? null : elsewhere ? <Button variant="outline" onClick={() => setScope(null)}>Show every provider</Button>
           : <Button variant="primary" onClick={() => openSettings("connect")}>Connect a tool</Button>}
       </header>
+      <p className="cd-sr" role="status">{needle && view !== "threads" ? `${plural(records.length, "request")} found` : ""}</p>
       <Clients records={scoped} />
       {scoped.length ? (
         <section className="cd-section" aria-labelledby="cd-requests">
@@ -102,7 +103,7 @@ export default function TrafficTab() {
             <h2 id="cd-requests">Requests</h2>
             <div className="cd-controls">
               {view === "threads" ? null : <SearchField label="Filter requests" placeholder="Filter requests" value={query} onChange={(event) => { setQuery(event.target.value); setLimit(PAGE); }} onClear={() => setQuery("")} />}
-              <SegmentedControl label="Requests shown" fit="content" value={view} onChange={(next) => { setView(next); setLimit(PAGE); }}
+              <SegmentedControl label="Requests shown" fit="content" value={view} onChange={(next) => { setShow(next === "requests" ? null : next); setLimit(PAGE); }}
                 options={[{ value: "requests", label: "All" }, { value: "problems", label: `Problems (${problems.length})` }, { value: "threads", label: "By thread" }]} />
             </div>
           </header>
@@ -152,14 +153,14 @@ function Clients({ records }: { records: readonly RequestRecord[] }) {
   if (!shown.length) return null;
   return (
     <section className="cd-clients" aria-labelledby="cd-clients">
-      <header><h2 id="cd-clients">Who is using it</h2>{idle.length ? <p className="cd-subtle">{idle.length > 3 ? plural(idle.length, "client") : idle.join(", ")} not used today</p> : null}</header>
+      <header><h2 id="cd-clients">Who is using it</h2>{idle.length ? <p className="cd-subtle">{idle.length > 3 ? plural(idle.length, "client") : idle.map(clientName).join(", ")} not used today</p> : null}</header>
       <div className="cd-client cd-client-axis" aria-hidden="true"><span /><div className="cd-client-plot" ref={axis}>{hours.map((hour) => <b key={hour.at} style={{ left: `${x(hour.at)}%` }}>{hour.text}</b>)}<b data-now="">Now</b></div><span>{scope ? "Today, every provider" : "Today"}</span></div>
       <ul>
         {shown.map((name) => {
           const mine = records.filter((record) => record.client === name && endOf(record) > now - span);
           return (
             <li key={name} className="cd-client">
-              <button type="button" className="cd-link" data-quiet="" onClick={() => openSettings("clients")}>{name}</button>
+              <button type="button" className="cd-link" data-quiet="" onClick={() => openSettings("clients")}>{clientName(name)}</button>
               <div className="cd-client-plot">
                 {ticks.map((at) => <i key={at} style={{ left: `${x(at)}%` }} />)}
                 {mine.map((record) => (
@@ -193,7 +194,7 @@ function Day({ client, used }: { client?: ClientSummary; used?: ClientCounter })
     <div className="cd-client-day">
       <span><b className="cd-num">{formatCount(requests)}</b> {requests === 1 ? "request" : "requests"}{limits[0] ? ` ${limits[0].text}` : ""}</span>
       <span><b className="cd-num">{formatTokens(spent)}</b> tokens{limits[1] ? ` ${limits[1].text}` : ""}</span>
-      {used?.active ? <span className="cd-tone" data-tone="accent">{used.active} running</span> : null}
+      {used?.active ? <span className="cd-tone" data-tone="accent">{used.active} running{used.reservedTokens ? `, ${formatTokens(used.reservedTokens)} held` : ""}</span> : null}
       {limits[0] || limits[1] ? <i aria-hidden="true" data-full={most >= 0.9 || undefined}><b style={{ width: `${Math.min(100, most * 100)}%` }} /></i> : null}
     </div>
   );

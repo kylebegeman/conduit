@@ -46,6 +46,7 @@ export default function ModelsTab() {
             <SearchField label="Filter models" placeholder="Filter models" value={query} onChange={(event) => setQuery(event.target.value)} onClear={() => setQuery("")} />
           </div>
         ) : !direct && !data.readOnly ? <Button variant="primary" onClick={() => openConnect()}>Connect an account</Button> : null}
+        <p className="cd-sr" role="status">{needle ? `${plural(rows.length, "model")} found` : ""}</p>
       </header>
       {groups.length ? (
         <ul className="cd-key cd-matrix-key" aria-hidden="true">

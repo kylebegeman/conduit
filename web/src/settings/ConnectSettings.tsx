@@ -2,10 +2,13 @@ import { useState } from "react";
 import { checkConnection } from "../api";
 import { CopyLine } from "../components/CopyLine";
 import { ToolSetup } from "../connect/ToolSetup";
-import { endpoint } from "../connection";
+import { endpoint, runs } from "../connection";
 import { plural } from "../format";
 import { Button, SettingsRow, SettingsSection, StatusLabel } from "../iris/react";
 import { useConduit } from "../store";
+
+/** What a server speaks, in words. Anything new is shown as config.yaml has it. */
+const KINDS: Record<string, string> = { cliproxyapi: "CLIProxyAPI", openai: "OpenAI format", anthropic: "Anthropic format", ollama: "Ollama" };
 
 /** Everything a tool needs to talk to Conduit, and a way to see that Conduit answers. */
 export function ConnectSettings() {
@@ -22,7 +25,7 @@ export function ConnectSettings() {
         : health.stale ? "Its usage readings are out of date." : !health.accounts ? "No account is connected yet." : "";
       setResult({ word: "Conduit answers", reason: issue || `${plural(health.accounts, "account")} and ${plural(health.models, "model")} are ready to be used.`, tone: issue ? "warn" : "ok" });
     } catch (error) {
-      setResult({ word: "No answer", tone: "danger", reason: `${error instanceof Error ? error.message : ""} Run conduit doctor on the computer Conduit runs on.`.trim() });
+      setResult({ word: "No answer", tone: "danger", reason: `${error instanceof Error ? error.message : ""} Run ${runs(data.command)} doctor on the computer Conduit runs on.`.trim() });
     } finally {
       setChecking(false);
     }
@@ -42,7 +45,7 @@ export function ConnectSettings() {
       </SettingsSection>
       <SettingsSection title="Where requests go" description="Set in config.yaml.">
         {data.upstreams.map((upstream) => (
-          <SettingsRow key={upstream.name} title={upstream.name} description={upstream.origin === "embedded" ? "The subscription pool inside Conduit" : upstream.origin} control={<span className="cd-subtle">{upstream.kind}</span>} />
+          <SettingsRow key={upstream.name} title={upstream.name} description={upstream.origin === "embedded" ? "The subscription pool inside Conduit" : upstream.origin} control={upstream.origin === "embedded" ? undefined : <span className="cd-subtle">{KINDS[upstream.kind] ?? upstream.kind}</span>} />
         ))}
       </SettingsSection>
     </>

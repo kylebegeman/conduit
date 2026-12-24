@@ -1,11 +1,13 @@
 // The page's answer in one sentence, and the figures beside it. Worst news first: each
 // problem names what is true, why, and the one thing that fixes it.
 import type { Ahead, AheadByProvider, Gap } from "./ahead.ts";
-import { accountShortName, accountTitle, formatAbout, formatAgo, formatCount, formatDay, formatDuration, formatPercent, formatShort, formatTokens, formatUntil, formatWhen, plural, providerLabel, retryTime, withArticle } from "./format.ts";
+import { runs } from "./connection.ts";
+import { accountShortName, accountTitle, clientName, formatAbout, formatAgo, formatCount, formatDay, formatDuration, formatPercent, formatShort, formatTokens, formatUntil, formatWhen, plural, providerLabel, retryTime, withArticle } from "./format.ts";
 import { holdOf, nextCheckOf, READING_MS, stopOf, whyFailed, type Stop } from "./hold.ts";
 import { periodOf } from "./limits.ts";
 import { nextRoom } from "./line.ts";
 import { LOW_PERCENT, WEEK_MS, activeCooldowns, gatewayOnly, isBlocked, paysOn, type PoolCell, type ProviderPool } from "./model.ts";
+import { tabLabel } from "./tabs/meta.ts";
 import type { DashboardPayload, Provider } from "./types";
 
 export type HeadlineAction =
@@ -37,7 +39,7 @@ export function buildHeadline(
   if (offline) {
     return {
       tone: "warn", title: "Conduit is not answering",
-      detail: `${read ? `This is the last reading, from ${read}. ` : ""}Start it with conduit serve, or run conduit doctor to see what is wrong.`,
+      detail: `${read ? `This is the last reading, from ${read}. ` : ""}Start it with ${runs(data.command)} serve, or run ${runs(data.command)} doctor to see what is wrong.`,
     };
   }
   if (accounts.length === 0) return withoutAccounts(data, archivedAccounts?.length ?? 0, holds.size);
@@ -111,7 +113,7 @@ function withoutAccounts(data: DashboardPayload, archived: number, cooling: numb
   }
   if (gatewayOnly(data)) {
     return cooling
-      ? { tone: "warn", title: `${plural(cooling, "model")} cooling down`, detail: "Models shows when each one can be tried again.", action: { do: "tab", label: "Show models", tab: "models" } }
+      ? { tone: "warn", title: `${plural(cooling, "model")} cooling down`, detail: `${tabLabel("models")} shows when each one can be tried again.`, action: { do: "tab", label: "Show models", tab: "models" } }
       : { tone: "unknown", title: `${plural(data.upstreams.length, "server")} configured`, detail: `Requests go straight to ${words(data.upstreams.map((up) => up.name))}.` };
   }
   return { tone: "unknown", title: "No accounts connected yet", detail: "Connect a subscription to start." };
@@ -383,7 +385,11 @@ export interface Fact {
   value: string;
   label: string;
   caption: string;
+  /** Something about this figure that needs a look. */
+  alert?: string;
   tab: string;
+  /** Which of the page's lists explains it. */
+  show?: string;
 }
 
 export function buildFacts(data: DashboardPayload, pools: readonly ProviderPool[], ahead: AheadByProvider, now: number): Fact[] {
@@ -412,11 +418,14 @@ export function buildFacts(data: DashboardPayload, pools: readonly ProviderPool[
     running += use.active;
     requests += use.requests;
     tokens += use.tokens;
-    if (use.active) busy.push(name);
+    if (use.active) busy.push(clientName(name));
   }
   facts.push(
     { id: "running", value: formatCount(running), label: "running now", caption: words(busy.length > 2 ? [busy[0]!, `${busy.length - 1} more`] : busy) || "Nothing at the moment", tab: "traffic" },
-    { id: "today", value: formatCount(requests), label: requests === 1 ? "request today" : "requests today", caption: `${formatTokens(tokens)} tokens`, tab: "traffic" },
+    {
+      id: "today", value: formatCount(requests), label: requests === 1 ? "request today" : "requests today", caption: `${formatTokens(tokens)} tokens`, tab: "traffic",
+      ...(data.unanswered ? { alert: `${formatCount(data.unanswered)} not answered`, show: "problems" } : {}),
+    },
   );
   return facts;
 }
@@ -425,9 +434,9 @@ export function buildFacts(data: DashboardPayload, pools: readonly ProviderPool[
 export function likelyUnused(ahead: AheadByProvider, now: number, within = NEWS_MS, least = 20) {
   const out: { cell: PoolCell; percent: number; at: number }[] = [];
   for (const run of ahead.values()) {
-    for (const { cell, ends, to, lost } of run.stretches) {
-      // What a paused account has is lost at any pace.
-      if ((run.perHour !== null || cell.parked) && ends === "reset" && to - now <= within && lost >= least) out.push({ cell, percent: lost, at: to });
+    for (const { cell, ends, to, lost, fresh } of run.stretches) {
+      // The allowance after a reset has not been touched, so it says nothing about today's. What a paused account has is lost at any pace.
+      if (!fresh && (run.perHour !== null || cell.parked) && ends === "reset" && to - now <= within && lost >= least) out.push({ cell, percent: lost, at: to });
     }
     for (const cell of run.pool.cells) {
       const at = cell.weeklyResetAt;

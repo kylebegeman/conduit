@@ -41,6 +41,8 @@ export function PoolTab() {
   const listed = pools.length > 0 || Boolean(data.pool.archivedAccounts?.length);
   const shown = scope ? pools.filter((pool) => pool.provider === scope) : pools;
   const timed = view === "bars" || view === "table";
+  // The large figure is a plain average, whatever the plans are worth, and the page says so.
+  const averaged = view !== "table" && shown.some((pool) => pool.cells.filter((cell) => !cell.parked).length > 1);
   return (
     <>
       <div className="cd-answer"><Headline />{pools.length ? <Facts /> : null}</div>
@@ -55,7 +57,7 @@ export function PoolTab() {
               <RiverKey runs={shown.flatMap((pool) => ahead.get(pool.provider) ?? [])} brief={narrow} />
             ) : (
               <ul className="cd-key" aria-label="What the colors mean">
-                <li><i data-series="week" />Week {layout.showRemaining ? "left" : "used"}</li>
+                <li><i data-series="week" />Week {layout.showRemaining ? "left" : "used"}{averaged ? `, the average of ${narrow ? "its" : "a provider's"} accounts` : ""}</li>
                 {shown.some((pool) => pool.cells.some(hasFiveHours)) ? <li><i data-series="five" />{view === "dials" && !narrow ? "5-hour window of the first account" : "5-hour window"}</li> : null}
                 {timed ? <li><i data-series={view === "bars" ? "time-across" : "time"} />{narrow ? "Time left" : "Time left in the week"}</li> : null}
               </ul>
@@ -70,7 +72,7 @@ export function PoolTab() {
                 options={VIEWS.map((item) => ({ value: item.id, label: item.label, icon: ICONS[item.id] }))}
                 onChange={(next) => showHere({ view: next })}
               />
-              {data.readOnly ? null : <Button variant="outline" onClick={() => openConnect()}><Icon name="plus" size={15} />Add account</Button>}
+              {data.readOnly ? null : <Button variant="outline" aria-label="Add account" onClick={() => openConnect()}><Icon name="plus" size={15} />{narrow ? "Add" : "Add account"}</Button>}
             </div>
           </div>
           {pools.length ? <View /> : <TableView />}

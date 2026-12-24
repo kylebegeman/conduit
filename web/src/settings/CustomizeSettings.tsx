@@ -4,7 +4,8 @@ import { Button, TextArea } from "../iris/react";
 import { useConduit } from "../store";
 import { useDraft, useUnsavedChanges } from "./useDraft";
 
-const THEME_EXAMPLE = `:root {
+const THEME_EXAMPLE = `/* The second name is the drawing area while it is kept dark. */
+:root, .iris-theme {
   /* Any Iris token can be set here. */
   --iris-accent: #0a6b5c;
   --iris-radius: 8px;

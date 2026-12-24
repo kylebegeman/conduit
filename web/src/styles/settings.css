@@ -33,6 +33,8 @@
 .cd-bare-select .iris-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .cd-bare-select { min-width: 190px; }
 .cd-own { padding: 6px 0 0; }
+.cd-own:empty { padding: 0; }
+.cd-row-full { display: block; }
 .cd-draft { min-width: 0; margin: 0; padding: 0; border: 0; }
 .cd-row-usage { font-variant-numeric: tabular-nums; }
 

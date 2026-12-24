@@ -44,10 +44,11 @@ Settings and never written over, so nothing can be saved there until it is corre
 change only the device they are pressed on. That choice stands until the shared value it was
 made against changes, so an edit to `layout.json` is always seen.
 
-`theme.css`:
+`theme.css` (`.iris-theme` is the drawing area while Settings keeps it dark; without it, that area
+keeps its own colors):
 
 ```css
-:root {
+:root, .iris-theme {
   --iris-accent: #0a6b5c;      /* accent color */
   --iris-radius-lg: 10px;
   --iris-font-body: "Satoshi", sans-serif;
@@ -67,9 +68,11 @@ selection, the drawings, and a faint tint in the surfaces. `plum` (the default) 
 are Iris's own palettes. Any other color keeps its hue and strength, while lightness is set
 per role so text and drawings stay readable in both themes; the rules are in
 `src/styles/accent.css` and `src/styles/theme.css`. The presets in Settings are the `ACCENTS`
-list in `src/prefs.ts`. Green, amber and red mark status, so they make poor accents.
+list in `src/prefs.ts`. Green, amber, orange and red already mean something, so they make poor
+accents, and Settings says so when one is picked (`accentClash`).
 
-To set exact colors instead, override the tokens themselves in `theme.css`:
+To set exact colors instead, override the tokens themselves in `theme.css`, on
+`:root, .iris-theme`:
 `--iris-accent`, `--iris-accent-hover`, `--iris-accent-soft` and `--iris-accent-ink`.
 
 Iris tokens are listed in `src/iris/tokens.css`. Conduit's own are in `src/styles/theme.css`.
@@ -81,6 +84,7 @@ Everything can be linked, and Back returns to where the reader was:
 | Address | Opens |
 | --- | --- |
 | `/?tab=traffic` | A page: `accounts` (Pool), `resets` (Forecast), `models`, `traffic`, `activity` |
+| `/?tab=traffic&show=problems` | One of a page's lists. Traffic has `problems` and `threads` |
 | `/?provider=claude` | Every page narrowed to one provider |
 | `/?account=<id>`, `/?model=<id>`, `/?request=<id>` | An account, a model or a request in the panel beside the page |
 | `/?connect=claude` or `/?connect=new` | A sign-in, or the choice of provider |

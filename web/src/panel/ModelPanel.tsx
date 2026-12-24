@@ -5,6 +5,7 @@ import { ProviderDisc } from "../components/Identity";
 import { accountTitle, providerLabel } from "../format";
 import { Button, Icon } from "../iris/react";
 import { useConduitData } from "../store";
+import { tabLabel } from "../tabs/meta";
 import { decisionWhy, modelPlace } from "../words";
 import { SidePanel } from "./SidePanel";
 
@@ -33,7 +34,7 @@ export default function ModelPanel({ id }: { id: string }) {
       await reload();
       notify({
         message: watched ? `No longer watching ${model.id}`
-          : data.desktopNotices ? `You will be told when ${model.id} can run again` : `This page and Activity will say when ${model.id} can run again`,
+          : data.desktopNotices ? `You will be told when ${model.id} can run again` : `This page and ${tabLabel("activity")} will say when ${model.id} can run again`,
         tone: "ok", duration: 4000,
       });
     } catch (cause) {

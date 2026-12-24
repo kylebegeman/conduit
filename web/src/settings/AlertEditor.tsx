@@ -3,7 +3,7 @@ import { accountTitle, providerChoice, PROVIDER_ORDER } from "../format";
 import { Button, Checkbox, ChoiceGroup, Dialog, Field, Notice, Select } from "../iris/react";
 import { useConduit } from "../store";
 import type { AlertKind, AlertRule, AlertsPayload, WebhookInput } from "../types";
-import { alertErrors, changeCondition, CONDITIONS, type AlertEdit } from "./alerts";
+import { alertErrors, changeCondition, CONDITIONS, creditsNow, suggestions, type AlertEdit } from "./alerts";
 import { useUnsavedChanges } from "./useDraft";
 
 export interface AlertSession {
@@ -105,11 +105,11 @@ function RuleFields({ base, rule, errors, change }: {
       <Select
         label="When" value={rule.kind} hint={hint} className={limit ? "" : "cd-form-wide"}
         options={(Object.keys(CONDITIONS) as AlertKind[]).map((value) => ({ value, label: CONDITIONS[value].label }))}
-        onChange={(kind) => change(changeCondition(rule, kind))}
+        onChange={(kind) => change(changeCondition(rule, kind, suggestions(data).find((item) => item.kind === kind)?.threshold))}
       />
       {limit && (
         <Field type="number" label={limit.unit === "%" ? "Percent" : limit.unit[0]!.toUpperCase() + limit.unit.slice(1)} min={0} max={limit.max} step="any" required
-          value={Number.isFinite(rule.threshold) ? rule.threshold : ""} error={errors.threshold}
+          value={Number.isFinite(rule.threshold) ? rule.threshold : ""} error={errors.threshold} hint={creditsNow(data, rule) || undefined}
           onChange={(event) => patch({ threshold: event.target.valueAsNumber })} />
       )}
       {(scope === "account" || scope === "provider") && (

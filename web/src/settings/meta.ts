@@ -23,13 +23,13 @@ export const SETTINGS_META: SettingsMeta[] = [
   },
   {
     id: "providers", label: "Accounts", icon: "users", description: "Subscriptions, their names, and the archive",
-    finds: [["Add account", "connect", "sign in", "login", "subscription"], ["Provider names", "rename", "label", "alias"], ["Archived accounts", "restore", "remove", "delete"]],
+    finds: [["Add account", "connect", "sign in", "signed out", "login", "subscription"], ["Provider names", "rename", "label", "alias"], ["Archived accounts", "restore", "remove", "delete"]],
   },
   {
     id: "routing", label: "Routing and spending", icon: "arrow-down-up", description: "What Conduit may spend, and how often it checks",
     finds: [
-      ["Codex credits", "paid", "money", "spend", "billing"], ["Claude extra usage", "paid", "billing", "overage", "held back"], ["How often to check usage", "interval", "poll", "refresh"],
-      ["Point out allowance about to be lost", "expire", "reset", "unused"], ["Pins and pauses", "manual", "automatic", "rules"], ["Dry run", "preview"],
+      ["Codex credits", "paid", "money", "spend", "billing", "allow"], ["Claude extra usage", "paid", "billing", "overage", "held back"], ["How often to check usage", "interval", "poll", "refresh"],
+      ["Notice before allowance is lost", "expire", "reset", "unused", "notify"], ["Pins and pauses", "manual", "automatic", "rules"], ["Dry run", "preview"],
     ],
   },
   {
@@ -38,17 +38,20 @@ export const SETTINGS_META: SettingsMeta[] = [
   },
   {
     id: "connect", label: "Connect a tool", icon: "link-2", description: "Set up T3 Code, Claude Code, Codex or anything else",
-    finds: [["T3 Code", "launch arguments", "setup"], ["Claude Code", "cli", "terminal"], ["Codex", "cli", "config.toml"], ["Addresses", "gateway", "base url", "port", "endpoint", "control"], ["Client key", "api key", "token"], ["Check the connection", "test", "health"], ["Browser access", "cors", "origin"]],
+    finds: [["T3 Code", "launch arguments", "setup"], ["Claude Code", "cli", "terminal"], ["Codex", "cli", "config.toml"], ["Your own code", "sdk", "openai", "anthropic", "python", "javascript", "curl", "anything else"], ["Addresses", "gateway", "base url", "port", "endpoint", "control"], ["Client key", "api key", "token"], ["Check the connection", "test", "health"], ["Browser access", "cors", "origin"]],
   },
   {
     id: "alerts", label: "Alerts", icon: "bell", description: "When to be told, and where",
     finds: [["Alert rules", "notify", "notification", "desktop"], ["Webhooks", "slack", "destination", "signed"], ["Alert history", "deliveries"], ["Quiet hours", "do not disturb"]],
   },
   {
-    id: "about", label: "System", icon: "info", description: "Version, usage checks, and a snapshot for offline tests",
-    finds: [["Version", "about", "update", "release"], ["Usage checks", "health", "failures", "next check"], ["Pool snapshot", "download", "export", "replay"], ["Licenses", "notices", "open source"], ["Demo scenario", "sample data"]],
+    id: "about", label: "System", icon: "info", description: "Version, whether it keeps running, and the latest usage check",
+    finds: [["Version", "about", "update", "release"], ["Guide", "help", "documentation", "docs", "readme", "manual"], ["Start at login", "service", "background", "keep running", "reboot"], ["Latest usage check", "health", "failures", "next check"], ["Pool snapshot", "download", "export", "replay"], ["Licenses", "notices", "open source"], ["Demo scenario", "sample data"]],
   },
 ];
+
+/** What a section is called now, for a sentence that sends someone there. */
+export const settingsLabel = (id: string) => SETTINGS_META.find((section) => section.id === id)?.label ?? id;
 
 /** Sections that have moved. Their old addresses still open the right place. */
 export const MOVED: Record<string, string> = { customize: "general" };

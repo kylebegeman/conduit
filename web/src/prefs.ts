@@ -26,6 +26,21 @@ export const VIEWS: readonly { id: AllowanceView; label: string; description: st
 
 export const isHexColor = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
 
+/** What a color already means on the page, or null for one that is free. The drawings use the accent, so a clash blurs them. */
+export function accentClash(hex: string): string | null {
+  if (!isHexColor(hex)) return null;
+  // To OKLCH, where a hue is a hue whatever its lightness.
+  const [r, g, b] = [1, 3, 5].map((at) => { const v = parseInt(hex.slice(at, at + 2), 16) / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }) as [number, number, number];
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, d = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  // A gray has no hue to mix up.
+  if (Math.hypot(a, d) < 0.04) return null;
+  const hue = ((Math.atan2(d, a) * 180) / Math.PI + 360) % 360;
+  return hue < 30 || hue > 352 ? "the red of a problem" : hue < 60 ? "the orange of the 5-hour window" : hue < 115 ? "the amber of a warning" : hue > 125 && hue < 170 ? "the green that means all is well" : null;
+}
+
 export const DEFAULT_LAYOUT: LayoutConfig = {
   version: 4,
   title: "Conduit",

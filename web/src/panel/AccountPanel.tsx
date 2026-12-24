@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { fetchLimitsHistory, requestRecheck } from "../api";
+import { fetchLimitsHistory } from "../api";
 import { shown } from "../components/AccountRow";
 import { ArchivedActions } from "../components/ArchivedAccounts";
 import { MiniDial } from "../components/Gauge";
@@ -85,21 +85,12 @@ function Detail({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
 }
 
 function SignedOut({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
-  const { data, scenario, reload, notify, openConnect } = useConduitData();
+  const { data, checkSignIn, openConnect } = useConduitData();
   const [busy, setBusy] = useState(false);
   const recheck = async () => {
     setBusy(true);
-    try {
-      await requestRecheck(data.csrfToken, cell.account.id, scenario);
-      // Give the check it started a moment to finish.
-      await new Promise((resolve) => window.setTimeout(resolve, 1200));
-      await reload();
-      notify({ message: `${accountTitle(cell.account)} was checked again`, tone: "ok" });
-    } catch (cause) {
-      notify({ message: "Could not check the sign-in", description: cause instanceof Error ? cause.message : undefined, tone: "danger" });
-    } finally {
-      setBusy(false);
-    }
+    await checkSignIn(cell.account.id);
+    setBusy(false);
   };
   return (
     <section>
@@ -109,7 +100,7 @@ function SignedOut({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
       {data.readOnly ? null : (
         <div className="cd-panel-do cd-standing">
           <Button variant="primary" onClick={() => openConnect(pool.provider)}>Sign in again</Button>
-          <Button variant="outline" pending={busy} onClick={() => void recheck()}>Check it again</Button>
+          <Button variant="outline" pending={busy} pendingLabel="Checking" onClick={() => void recheck()}>Check it again</Button>
         </div>
       )}
     </section>

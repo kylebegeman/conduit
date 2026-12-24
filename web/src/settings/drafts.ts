@@ -1,5 +1,6 @@
-import type { MutableClientPolicy, MutablePoliciesFile } from "../types";
-import { formatCount } from "../format.ts";
+import type { ClientCounter, MutableClientPolicy, MutablePoliciesFile } from "../types";
+import { formatCount, formatTokens, plural } from "../format.ts";
+import { settingsLabel } from "./meta.ts";
 
 export interface Draft<T> {
   value: T;
@@ -38,13 +39,24 @@ interface ClientChange {
 
 const limit = (value: number) => value ? formatCount(value) : "Unlimited";
 const models = (value: string[] | null) => value === null ? "Every model" : value.join(", ") || "No models";
-const credits = (value: string) => value === "preserve" ? "Never spend" : "Follow routing rules";
+const credits = (value: string) => value === "preserve" ? "Never spend" : `As in ${settingsLabel("routing")}`;
 const budgets = {
   maxConcurrent: "Requests at once",
   requestsPerDay: "Requests per day",
   tokensPerDay: "Tokens per day",
   maxOutputTokens: "Longest reply in tokens",
 } satisfies Partial<Record<keyof MutableClientPolicy, string>>;
+
+/** What a client has used of a day that these limits do not go beyond, so that it gets nothing more until the next. */
+export function usedUp(policy: MutableClientPolicy, used: ClientCounter | undefined): string {
+  return [
+    policy.requestsPerDay > 0 && used && used.requests >= policy.requestsPerDay ? plural(used.requests, "request") : "",
+    policy.tokensPerDay > 0 && used && used.tokens >= policy.tokensPerDay ? `${formatTokens(used.tokens)} tokens` : "",
+  ].filter(Boolean).join(" and ");
+}
+
+/** Daily limits start again at midnight UTC. */
+export const nextDay = (now: number) => new Date(now).setUTCHours(24, 0, 0, 0);
 
 /** Compare only mutable fields. Keys, routes and usage counters never enter this preview. */
 export function clientDiff(base: MutablePoliciesFile, draft: MutablePoliciesFile): ClientChange[] {

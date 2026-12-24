@@ -1,8 +1,8 @@
 import { accountShortName, accountTitle, formatPercent, formatUntil } from "../format";
 import { Icon } from "../iris/react";
 import { familyOf } from "../limits";
-import { placeOf } from "../line";
-import { hasFiveHours, LOW_PERCENT, RESTING_PERCENT, type PoolCell, type ProviderPool } from "../model";
+import { isLow, placeOf, standing } from "../line";
+import { hasFiveHours, RESTING_PERCENT, type PoolCell, type ProviderPool } from "../model";
 import { useConduitData } from "../store";
 import { MiniDial } from "./Gauge";
 
@@ -19,7 +19,7 @@ export function useAccountSummary() {
     const say = (label: string, left: number | null, at: number | null | undefined) =>
       left === null ? `${label} unknown` : `${formatPercent(shown(left, layout.showRemaining))} of the ${label} ${side}${at ? `, resets ${formatUntil(at, scene.now)}` : ""}`;
     const parts = [
-      cell.weeklyLeft !== null && cell.weeklyLeft > 0 && cell.weeklyLeft <= LOW_PERCENT ? `${place.text}, running low` : place.text,
+      isLow(cell) ? `${place.text}, running low` : place.text,
       say(`${cell.plan?.label ?? "Weekly"} allowance`, cell.weeklyLeft, cell.weeklyResetAt),
     ];
     if (cell.session) parts.push(say(`${cell.session.label} window`, cell.sessionLeft, cell.sessionResetAt));
@@ -58,8 +58,7 @@ export function AccountRow({ cell, pool, hot, onHot, drawing }: {
 }) {
   const { layout, scene, openAccount } = useConduitData();
   const summarize = useAccountSummary();
-  const place = placeOf(cell, pool, scene);
-  const low = cell.weeklyLeft !== null && cell.weeklyLeft > 0 && cell.weeklyLeft <= LOW_PERCENT && !place.tone;
+  const place = standing(cell, pool, scene);
   return (
     <li>
       <button
@@ -72,7 +71,7 @@ export function AccountRow({ cell, pool, hot, onHot, drawing }: {
         {drawing ? null : <MiniDial cell={cell} />}
         <span className="cd-account-who">
           <strong>{cell.pinned ? <Icon name="pin" size={12} /> : null}{accountShortName(cell.account)}</strong>
-          <small className="cd-tone" data-tone={low ? "warn" : place.tone}>{low && place.standing !== "resting" ? `Low. ${place.text}` : place.text}</small>
+          <small className="cd-tone" data-tone={place.tone}>{place.text}</small>
         </span>
         <span className="cd-account-left cd-num">
           <strong data-none={cell.weeklyLeft === null || undefined}>{cell.tone === "blocked" ? "Off" : cell.weeklyLeft === null ? "?" : formatPercent(shown(cell.weeklyLeft, layout.showRemaining))}</strong>

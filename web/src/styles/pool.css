@@ -58,6 +58,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.cd-facts small[data-tone="warn"] { color: var(--iris-ui-warn); font-weight: 600; }
 
 /* ---------- The drawing area ---------- */
 
@@ -446,12 +447,15 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
   .cd-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 8px 14px; }
   .cd-facts button { align-content: start; min-height: 44px; }
   .cd-facts span { font-size: 12.5px; font-weight: 500; line-height: 1.25; }
-  .cd-facts small { display: none; }
+  .cd-facts small:not([data-tone]) { display: none; }
+  .cd-facts small[data-tone] { overflow: visible; font-size: 12px; line-height: 1.25; white-space: normal; }
   /* The switch comes first, and what the colors mean reads on into the drawings. */
   .cd-allowance-head > span:first-child { display: none; }
   .cd-allowance-head > .cd-key { order: 1; flex: 1 0 100%; gap: 4px 14px; font-size: 12px; }
   .cd-allowance-head > .cd-key li { gap: 6px; }
   .cd-allowance-head .cd-controls { justify-content: space-between; }
+  /* Five marks alone would have to be guessed, so the chosen one carries its name. */
+  .cd-viewswitch button[aria-pressed="true"] .iris-seg-label { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; clip-path: none; }
   .cd-river-band h2 button { min-height: 44px; }
 
   /* Three or more providers: two gauges to a row, so the whole pool is on the first screen.

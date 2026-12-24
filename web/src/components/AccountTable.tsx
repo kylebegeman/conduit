@@ -3,7 +3,7 @@ import { accountShortName, accountTitle, formatAbout, formatDay, formatPercent, 
 import { likelyUnused } from "../headline";
 import { Icon } from "../iris/react";
 import { familyOf } from "../limits";
-import { placeOf } from "../line";
+import { isLow, standing } from "../line";
 import { hasFiveHours, LOW_PERCENT, type PoolCell, type ProviderPool } from "../model";
 import { useConduit } from "../store";
 import { shown } from "./AccountRow";
@@ -30,7 +30,9 @@ export function AccountTable({ rows, one }: { rows: readonly AccountLine[]; one?
     {
       id: "account", label: "Account", sortBy: ({ cell }) => accountTitle(cell.account),
       render: ({ cell, pool, position }) => {
-        const place = placeOf(cell, pool, scene);
+        const place = standing(cell, pool, scene);
+        // The reset has a column of its own here.
+        const text = place.standing !== "ready" ? place.text : isLow(cell) ? "Low" : "Ready";
         return (
           <span className="cd-line-who">
             <span className="cd-num cd-subtle" aria-label={`Place ${position} in line`}>{position}</span>
@@ -39,7 +41,7 @@ export function AccountTable({ rows, one }: { rows: readonly AccountLine[]; one?
               <button type="button" className="cd-link cd-cover" data-quiet="" onClick={() => openAccount(cell.account.id)}>
                 {cell.pinned ? <Icon name="pin" size={12} /> : null}{one ? accountShortName(cell.account) : accountTitle(cell.account)}
               </button>
-              <span className="cd-tone" data-tone={place.tone} title={place.why}>{place.standing === "ready" ? place.word : place.text}</span>
+              <span className="cd-tone" data-tone={place.tone} title={place.why}>{text}</span>
             </span>
           </span>
         );

@@ -185,7 +185,12 @@ function Band({ run, past, width, today, narrow, x, days, alone, most }: {
         className="cd-river-plot" style={{ height }}
         onPointerMove={(event) => { const px = event.clientX - event.currentTarget.getBoundingClientRect().left; setCursor(px > today && px < width ? px : null); }}
         onPointerLeave={() => setCursor(null)}
-        onClick={(event) => { const hit = under_(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect()); if (hit) openAccount(hit.cell.account.id); }}
+        onClick={(event) => {
+          // On a phone an account is too thin to hit among others. Its provider opens first, and there it is wide enough.
+          if (narrow && !alone && run.accounts > 1) return setScope(pool.provider);
+          const hit = under_(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect());
+          if (hit) openAccount(hit.cell.account.id);
+        }}
       >
         <svg width={width} height={height} aria-hidden="true">
           <defs>

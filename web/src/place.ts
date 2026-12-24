@@ -4,6 +4,8 @@ import type { Provider } from "./types";
 export interface Place {
   /** The page, by its id in tabs/meta.ts. Null opens the reader's own first page. */
   tab: string | null;
+  /** Which of its lists a page shows, where it has several. Null is the first of them. */
+  show: string | null;
   /** The provider every page is narrowed to, or null for all of them. */
   scope: Provider | null;
   /** One of these is open beside the page at a time. */
@@ -17,7 +19,7 @@ export interface Place {
 }
 
 const PARAMS: Record<keyof Place, string> = {
-  tab: "tab", scope: "provider", accountId: "account", modelId: "model", requestId: "request", connect: "connect", settings: "settings",
+  tab: "tab", show: "show", scope: "provider", accountId: "account", modelId: "model", requestId: "request", connect: "connect", settings: "settings",
 };
 const KEYS = Object.keys(PARAMS) as (keyof Place)[];
 

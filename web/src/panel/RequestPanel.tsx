@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { readiness } from "../api";
 import { ProviderDisc } from "../components/Identity";
-import { accountTitle, formatLatency, formatTokens, formatWhen, retryTime } from "../format";
+import { accountTitle, clientName, formatLatency, formatTokens, formatWhen, retryTime } from "../format";
 import { Button, DescriptionList } from "../iris/react";
 import { inferProviderFromModel, modelProviders } from "../model";
 import { useConduitData } from "../store";
@@ -26,7 +26,7 @@ export default function RequestPanel({ id }: { id: string }) {
   return (
     <SidePanel
       resetKey={id} title={record.model ?? "Request"} lead={provider ? <ProviderDisc provider={provider} /> : undefined}
-      note={`${record.client}, ${formatWhen(record.completedAt || record.startedAt, now)}`}
+      note={`${clientName(record.client)}, ${formatWhen(record.completedAt || record.startedAt, now)}`}
     >
       <Story record={record} />
       <section>
@@ -36,7 +36,7 @@ export default function RequestPanel({ id }: { id: string }) {
             ? "Not reported"
             : `${formatTokens(record.inputTokens)} in, ${formatTokens(record.outputTokens)} out, ${formatTokens(record.cacheReadTokens)} from cache`}</dd>
           <dt>Took</dt><dd>{formatLatency(record.latencyMs)}</dd>
-          <dt>Client</dt><dd>{[record.client, record.device].filter(Boolean).join(" on ")}</dd>
+          <dt>Client</dt><dd>{[clientName(record.client), record.device].filter(Boolean).join(" on ")}</dd>
           {record.threadKey ? <><dt>Thread</dt><dd className="cd-code">{record.threadKey}</dd></> : null}
           {record.continuation ? <><dt>Kind</dt><dd>Continuation of an earlier answer</dd></> : null}
           {record.recovery ? <><dt>Recovery</dt><dd>{record.recovery === "requested" ? "Conduit asked the client to send the full conversation again" : `The client sent the full conversation again, ${record.recovery === "succeeded" ? "which worked" : "which failed"}`}</dd></> : null}

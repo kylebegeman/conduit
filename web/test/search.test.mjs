@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { search } from "../src/search.ts";
+import { SETTINGS_META } from "../src/settings/meta.ts";
+import { TAB_META } from "../src/tabs/meta.ts";
 
 const USE = ["use", "only", "pin"], PAUSE = ["pause", "stop"];
 const entries = [
@@ -35,6 +37,15 @@ test("other words, descriptions, slips and accents all find things", () => {
   assert.equal(ids("stuido")[0], "account:studio");
   assert.equal(ids("STÜDIO")[0], "account:studio");
   assert.deepEqual(ids("zebra"), []);
+});
+
+test("the words people use for pages and settings lead to them", () => {
+  const places = [
+    ...TAB_META.map((tab) => ({ ...tab, group: "Pages" })),
+    ...SETTINGS_META.flatMap((section) => section.finds.map(([label, ...keywords]) => ({ id: `${section.id}/${label}`, group: "Settings", label, description: `In ${section.label}`, keywords }))),
+  ];
+  const found = { sdk: "connect/Your own code", openai: "connect/Your own code", "allow credits": "routing/Codex credits", weekly: "accounts", "signed out": "accounts", help: "about/Guide", reboot: "about/Start at login", interval: "routing/How often to check usage" };
+  for (const [words, id] of Object.entries(found)) assert.equal(search(places, words)[0]?.id, id, words);
 });
 
 test("before anything is typed only the starting points show", () => {

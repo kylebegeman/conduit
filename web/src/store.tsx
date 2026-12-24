@@ -5,13 +5,13 @@ import { lookAhead, type AheadByProvider, type Rates } from "./ahead";
 import * as api from "./api";
 import { capacityForecast, gapFor, LOOKBACK_HOURS, providerPaces, type Forecast } from "./capacity";
 import { skewOf } from "./clock";
-import { accountTitle, retryDeadline, retryTime } from "./format";
+import { accountTitle, nameUnnamed, retryDeadline, retryTime } from "./format";
 import { buildFacts, buildHeadline, type Fact, type Headline } from "./headline";
 import { nextCheckOf } from "./hold";
 import { ToastRegion, useToast, type ToastOptions } from "./iris/react";
 import type { Scene } from "./line";
-import { activeCooldowns, buildPools, modelRows, type ModelRow, type ProviderPool } from "./model";
-import { checkResult, runsAgain } from "./notices";
+import { activeCooldowns, buildPools, findAccount, modelRows, type ModelRow, type ProviderPool } from "./model";
+import { checkResult, routeResult, runsAgain, signInResult } from "./notices";
 import { NOTHING_OPEN, placeUrl, readPlace, samePlace, type Place } from "./place";
 import { applyLayout, keepHere, normalizeLayout, withHere, type HereKey } from "./prefs";
 import type { CooldownInfo, DashboardPayload, HistoryPoint, LayoutConfig, Override, OverrideRequest, Provider } from "./types";
@@ -47,7 +47,10 @@ export interface ConduitData {
   /** Demo scenario from the address bar, when running `conduit serve --demo`. */
   scenario: string | undefined;
   setScenario: (scenario: string | undefined) => void;
-  setTab: (tab: string) => void;
+  /** Opens a page, and one of its lists where it has several. See Place.show. */
+  setTab: (tab: string, show?: string) => void;
+  /** Changes which list the open page shows. */
+  setShow: (show: string | null) => void;
   setScope: (provider: Provider | null) => void;
   openAccount: (id: string) => void;
   openModel: (id: string) => void;
@@ -65,6 +68,8 @@ export interface ConduitData {
   checking: boolean;
   /** Asks the providers for fresh usage and waits for the answer. Rate-limited by Conduit. */
   checkUsage: () => Promise<void>;
+  /** Tries the sign-in of an account that was turned away, and says what came of it. */
+  checkSignIn: (account: string) => Promise<void>;
   /** The saved layout, before this device's own choices. Settings edits this one. */
   shared: LayoutConfig;
   /** Saves the given choices for every device. Anything left out stays as it is. */
@@ -206,6 +211,7 @@ export function ConduitProvider({
     try {
       const next = await api.fetchDashboard(scenario);
       if (request < lastApplied.current) return;
+      nameUnnamed(next.pool);
       lastApplied.current = request;
       const wasLoaded = hasData.current;
       hasData.current = true;
@@ -355,7 +361,8 @@ export function ConduitProvider({
       else go(NOTHING_OPEN, "replace");
     };
     return {
-      setTab: (tab: string) => { if (go({ ...NOTHING_OPEN, tab, settings: null })) window.scrollTo(0, 0); },
+      setTab: (tab: string, show?: string) => { if (go({ ...NOTHING_OPEN, tab, show: show ?? null, settings: null })) window.scrollTo(0, 0); },
+      setShow: (show: string | null) => { go({ show }, "replace"); },
       setScope: (provider: Provider | null) => {
         go({ scope: provider });
         // On a small screen what changed can be above the part being looked at.
@@ -380,19 +387,42 @@ export function ConduitProvider({
   const dataValue = useMemo<ConduitData | null>(() => {
     if (!data) return null;
     const send = async (request: OverrideRequest) => api.sendOverride(data.csrfToken, request, scenario);
+    /** Sets rules again, each for the time it still had. */
+    const again = async (rules: readonly Override[]) => {
+      for (const rule of rules) {
+        const left = rule.until ? Date.parse(rule.until) - clock() : null;
+        if (left !== null && left <= 0) continue;
+        await send({ op: rule.kind, account: rule.account, allowCredits: rule.allowCredits, minutes: left === null ? undefined : Math.ceil(left / 60_000) });
+      }
+    };
+    /** Brings an archived account back with the rules it had. A pin made since then stays. */
+    const unarchive = async (account: string, rules: readonly Override[]) => {
+      try {
+        await api.changeArchive(data.csrfToken, account, "restore", scenario);
+        const pinned = (latest.current?.overrides ?? []).filter((rule) => rule.kind === "pin").map((rule) => rule.provider);
+        await again(rules.filter((rule) => rule.kind !== "pin" || !pinned.includes(rule.provider)));
+      } finally {
+        await load();
+      }
+    };
     /** Puts back the rules one provider had, whatever is in force now. */
     const restore = async (provider: Provider, before: readonly Override[]) => {
       try {
         await send({ op: "clear", provider });
-        for (const rule of before) {
-          const minutes = rule.until ? Math.max(1, Math.ceil((Date.parse(rule.until) - clock()) / 60_000)) : undefined;
-          await send({ op: rule.kind, account: rule.account, allowCredits: rule.allowCredits, minutes });
-        }
+        await again(before);
         notify({ message: "Put back as it was", tone: "ok", duration: 2500 });
       } catch (cause) {
         notify({ message: "Could not put it back", description: message(cause), tone: "danger" });
       }
       await load();
+    };
+    /** Reads the page again until Conduit says that the check it began has finished. */
+    const follow = async (before: string | undefined) => {
+      const deadline = Date.now() + (data.demo ? 0 : CHECK_MS);
+      do {
+        await new Promise((resolve) => window.setTimeout(resolve, 700));
+        await load();
+      } while (Date.now() < deadline && (latest.current?.pool.health.inFlight || latest.current?.pool.health.lastCompletedAt === before));
     };
     return {
       data, pools, models, cooldowns, headline, facts, forecasts, rates, ahead, history, historyFailed, retryHistory, scene, layout, now, offline,
@@ -410,17 +440,29 @@ export function ConduitProvider({
             });
             return;
           }
-          // The check runs on. Follow it until Conduit says it has finished.
-          const deadline = Date.now() + (data.demo ? 0 : CHECK_MS);
-          do {
-            await new Promise((resolve) => window.setTimeout(resolve, 700));
-            await load();
-          } while (Date.now() < deadline && (latest.current?.pool.health.inFlight || latest.current?.pool.health.lastCompletedAt === before));
+          await follow(before);
           notify(checkResult(latest.current!, before, clock()));
         } catch (cause) {
           notify({ message: "Could not check usage", description: message(cause), tone: "danger" });
         } finally {
           setChecking(false);
+        }
+      },
+      checkSignIn: async (account) => {
+        const before = data.pool.health.lastCompletedAt;
+        try {
+          const result = await api.requestRecheck(data.csrfToken, account, scenario);
+          if (!result.accepted) {
+            notify({
+              message: "This sign-in was tried a moment ago",
+              description: result.nextAllowedAt ? `The next try is allowed at ${retryTime(result.nextAllowedAt)}. Signing in again works at any time.` : undefined,
+            });
+            return;
+          }
+          await follow(before);
+          notify(signInResult(latest.current!, account, before));
+        } catch (cause) {
+          notify({ message: "Could not check the sign-in", description: message(cause), tone: "danger" });
         }
       },
       shared,
@@ -463,6 +505,9 @@ export function ConduitProvider({
       },
       changeArchive: async (account, action) => {
         if (data.readOnly) throw new Error("This dashboard is read only.");
+        // The gateway drops the rules of an account it archives, so Undo has to set them again.
+        const held = findAccount(data, account);
+        const rules = (latest.current?.overrides ?? []).filter((rule) => rule.account === held?.name || rule.account === held?.id);
         try {
           await api.changeArchive(data.csrfToken, account, action, scenario);
         } finally {
@@ -472,7 +517,7 @@ export function ConduitProvider({
         const name = accountTitle([...data.pool.accounts, ...(data.pool.archivedAccounts ?? [])].find((item) => item.id === account) ?? { name: account });
         notify(action === "restore" ? { message: `${name} is back in the pool`, tone: "ok", duration: 3000 } : {
           message: `${name} is archived`, description: "Its sign-in and history are kept.", tone: "ok", duration: 8000,
-          action: { label: "Undo", onAction: async () => { await api.changeArchive(data.csrfToken, account, "restore", scenario); await load(); } },
+          action: { label: "Undo", onAction: () => unarchive(account, rules) },
         });
       },
       route: async (request) => {
@@ -483,16 +528,9 @@ export function ConduitProvider({
           const result = await send(request);
           await load();
           const before = provider ? rules.filter((rule) => rule.provider === provider) : [];
-          // A rule can leave a provider with nobody. That is worth more than a green tick.
-          const next = latest.current!;
-          const pool = buildPools(next.pool.accounts, clock(), next.pool.health.stale, next.pool.providerNames, next.availability).find((item) => item.provider === provider);
-          const stopped = result.changed && request.op !== "clear" && request.op !== "unpin" && pool && !pool.burning && !pool.onCredits;
           notify({
-            message: result.changed ? result.summary ?? "Routing updated" : "Routing is already automatic",
-            description: stopped ? `${pool.label} can take no requests while this lasts.` : undefined,
-            tone: stopped ? "warn" : "ok",
+            ...(result.changed ? routeResult(request, result.summary, data, latest.current!, clock()) : { message: "Routing is already automatic", tone: "ok" as const, duration: 8000 }),
             action: result.changed && provider ? { label: "Undo", onAction: () => restore(provider, before) } : undefined,
-            duration: stopped ? null : 8000,
           });
           return true;
         } catch (cause) {

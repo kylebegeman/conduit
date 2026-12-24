@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkResult, runsAgain } from "../src/notices.ts";
+import { checkResult, routeResult, runsAgain, signInResult } from "../src/notices.ts";
 
 const now = Date.parse("2026-12-24T16:00:00Z");
 const iso = (minutes) => new Date(now + minutes * 60_000).toISOString();
@@ -34,6 +34,38 @@ test("a check that did not finish says so, and one still running is not a result
   assert.equal(broken.message, "No account could be read");
   assert.match(broken.description, /^The check did not finish\. The next one is at /);
   assert.equal(check([account("Studio")], {}, iso(0)).message, "The check is still running");
+});
+
+test("trying a sign-in again says whether it works", () => {
+  const tried = (patch, health) => signInResult(payload([account("Studio"), account("Work", patch)], health), "Work", iso(-5));
+  assert.deepEqual([tried({}).message, tried({}).tone], ["Claude · Work works again", "ok"]);
+  const out = tried({ state: "signed-out", loginRejected: true });
+  assert.deepEqual([out.message, out.tone], ["Claude · Work is still signed out", "warn"]);
+  assert.match(out.description, /^Claude turned the sign-in down again\./);
+  assert.equal(tried({ error: "usage: upstream HTTP 429", rateLimited: true }).message, "Claude · Work could not be read");
+  assert.equal(signInResult(payload([account("Work")]), "Work", iso(0)).message, "The check is still running");
+});
+
+test("a pin or a pause says when it ends and what cannot run while it lasts", () => {
+  const usage = (usedPercent) => ({ weekly: { usedPercent, resetsAt: now + 40 * 3_600_000 } });
+  const codex = (name, patch) => account(name, { provider: "codex", displayName: `Codex · ${name}`, excludedModels: [], models: ["sol", "luna"], usageAt: iso(-1), priority: 100, usage: usage(20), ...patch });
+  const pool = (accounts, states, overrides = []) => ({
+    ...payload(accounts), overrides,
+    availability: Object.entries(states).map(([id, state]) => ({ id, provider: "codex", state, eligibleCount: 1, creditCount: 0, primaryAccount: accounts[0].name, accounts: [{ account: accounts[0].name, eligible: true }] })),
+  });
+  const before = pool([codex("Pro"), codex("Reserve")], { sol: "available", luna: "available" });
+  const rule = { kind: "pin", account: "Reserve", provider: "codex", until: iso(60) };
+  const pin = (states, overrides = [rule]) => routeResult({ op: "pin", account: "Reserve" }, "Codex · Reserve is the only Codex account in use", before, pool([codex("Reserve"), codex("Pro")], states, overrides), now);
+  const fine = pin({ sol: "available", luna: "available" });
+  assert.equal(fine.tone, "ok");
+  assert.match(fine.description, /^Ends .*\d\.$|^Ends .*M\.$/);
+  assert.equal(pin({ sol: "available", luna: "available" }, [{ ...rule, until: undefined }]).description, "It stays until you change it.");
+  // An account with nothing but credits, and only one model may spend them.
+  const costly = pin({ sol: "unavailable", luna: "restricted" });
+  assert.deepEqual([costly.tone, costly.duration], ["warn", null]);
+  assert.match(costly.description, /^sol cannot run while this lasts\. Ends /);
+  // Ending a rule costs nothing.
+  assert.equal(routeResult({ op: "clear", provider: "codex" }, "Codex is back to automatic", before, before, now).description, undefined);
 });
 
 test("a watch ends with one message, and only when the model runs again", () => {

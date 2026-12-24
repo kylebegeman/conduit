@@ -7,7 +7,8 @@ import { Mark } from "./Mark";
 
 /** Left: the name and the pages. Right: search, how fresh the readings are, the theme, Settings. */
 export function TopBar({ active }: { active: string | null }) {
-  const { data, layout, now, offline, checking, checkUsage, openSettings, setPaletteOpen, showHere, setTab, settings } = useConduit();
+  const { data, pools, scope, layout, now, offline, checking, checkUsage, openSettings, setPaletteOpen, showHere, setTab, settings } = useConduit();
+  const only = pools.find((pool) => pool.provider === scope)?.label;
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   // The theme follows the system until this button is pressed; after that it is a plain swap.
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
@@ -64,7 +65,7 @@ export function TopBar({ active }: { active: string | null }) {
         </div>
       </div>
       {/* Only a change of condition is announced, never the passing minutes. */}
-      <p className="cd-sr" role="status">{checking ? "Checking usage" : offline ? "Conduit is not answering" : health.stale ? "Usage readings are out of date" : ""}</p>
+      <p className="cd-sr" role="status">{checking ? "Checking usage" : offline ? "Conduit is not answering" : health.stale ? "Usage readings are out of date" : only ? `Only ${only} is shown` : ""}</p>
     </header>
   );
 }

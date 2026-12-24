@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchAlerts, RevisionConflict, saveAlerts, testWebhook } from "../api";
 import { plural } from "../format";
-import { Button, Icon, IconButton, Notice, SegmentedControl, SettingsRow, SettingsSection, Skeleton } from "../iris/react";
+import { Button, Dialog, Icon, IconButton, Notice, SegmentedControl, SettingsRow, SettingsSection, Skeleton } from "../iris/react";
 import { useConduit } from "../store";
 import type { AlertRule, AlertsPayload } from "../types";
 import { AlertEditor, type AlertSession } from "./AlertEditor";
@@ -18,7 +18,7 @@ export function AlertsSettings() {
 }
 
 function AlertsPanel() {
-  const { data, now, scenario, reload } = useConduit();
+  const { data, now, scenario, reload, notify } = useConduit();
   const [view, setView] = useState<View>("rules");
   const [alerts, setAlerts] = useState<AlertsPayload>();
   const [editor, setEditor] = useState<AlertSession>();
@@ -27,12 +27,17 @@ function AlertsPanel() {
   const [failure, setFailure] = useState("");
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState<Action>();
+  /** The webhook about to be deleted. It stays while the question closes. */
+  const [doomed, setDoomed] = useState<{ id: string; name: string }>();
+  const [asking, setAsking] = useState(false);
   useUnsavedChanges(false, !!busy && !editor);
 
   // Ride the dashboard clock, including visibility changes. A write invalidates
   // earlier reads and excludes new ones until its own snapshot has arrived.
   const request = useRef(0);
   const writing = useRef(false);
+  /** Undo can come much later, and has to start from the settings as they are then. */
+  const runLatest = useRef<(action: Action, message: string) => Promise<boolean>>(async () => false);
   const refresh = useCallback(async () => {
     if (writing.current) return;
     const ticket = ++request.current;
@@ -110,15 +115,21 @@ function AlertsPanel() {
     }
   }
 
+  runLatest.current = run;
+
   const ruleLimit = alerts.rules.length >= 64;
   const hookLimit = alerts.webhooks.length >= 12;
-  const remove = (kind: "rule" | "webhook", id: string, name: string) => {
-    const affected = alerts.rules.filter((rule) => rule.webhooks.includes(id)).length;
-    const detail = kind === "webhook" && affected
-      ? ` This removes the destination from ${plural(affected, "rule")}. Those rules will still appear on the dashboard.` : "";
-    if (!window.confirm(`Delete ${kind} “${name}”?${detail}`)) return;
-    void run({ type: kind === "rule" ? "deleteRule" : "deleteWebhook", id }, kind === "rule" ? "Rule deleted" : "Webhook deleted");
+  // A rule can be put back as it was, so it goes at once. A webhook's secret cannot, so that asks first.
+  const removeRule = async (rule: AlertRule) => {
+    if (!await run({ type: "deleteRule", id: rule.id }, "")) return;
+    notify({
+      message: `“${rule.name}” is deleted`, tone: "ok",
+      action: { label: "Undo", onAction: async () => {
+        if (!await runLatest.current({ type: "rule", value: rule }, "Rule put back")) throw new Error("The rule could not be put back.");
+      } },
+    });
   };
+  const affected = doomed ? alerts.rules.filter((rule) => rule.webhooks.includes(doomed.id)).length : 0;
   return (
     <div className="cd-alerts">
       {warning}
@@ -170,7 +181,7 @@ function AlertsPanel() {
                   </Button>
                   <Button size="sm" variant="outline" disabled={disabled} aria-label={`Edit rule ${rule.name}`}
                     onClick={() => start({ type: "rule", value: rule })}>Edit</Button>
-                  <IconButton label={`Delete rule ${rule.name}`} disabled={disabled} onClick={() => remove("rule", rule.id, rule.name)}>
+                  <IconButton label={`Delete rule ${rule.name}`} disabled={disabled} onClick={() => void removeRule(rule)}>
                     <Icon name="trash-2" size={16} />
                   </IconButton>
                 </>
@@ -201,7 +212,7 @@ function AlertsPanel() {
                 </Button>
                 <Button size="sm" variant="outline" disabled={disabled} aria-label={`Edit webhook ${name}`}
                   onClick={() => start({ type: "webhook", value: { id, name } })}>Edit</Button>
-                <IconButton label={`Delete webhook ${name}`} disabled={disabled} onClick={() => remove("webhook", id, name)}>
+                <IconButton label={`Delete webhook ${name}`} disabled={disabled} onClick={() => { setDoomed({ id, name }); setAsking(true); }}>
                   <Icon name="trash-2" size={16} />
                 </IconButton>
               </>
@@ -210,6 +221,22 @@ function AlertsPanel() {
         </SettingsSection>
       )}
       {view === "history" && <AlertEvents events={alerts.history} />}
+      <Dialog
+        size="sm" open={asking} title={`Delete ${doomed?.name ?? "this webhook"}?`} closeLabel="Cancel"
+        onClose={() => { if (!busy) setAsking(false); }}
+        footer={<>
+          <Button disabled={!!busy} onClick={() => setAsking(false)}>Cancel</Button>
+          <Button variant="danger" pending={busy?.type === "deleteWebhook"} pendingLabel="Deleting" onClick={async () => {
+            if (doomed) await run({ type: "deleteWebhook", id: doomed.id }, "Webhook deleted");
+            setAsking(false);
+          }}>Delete webhook</Button>
+        </>}
+      >
+        <p className="cd-say">
+          Its address and signing secret are forgotten, so adding it again needs both.
+          {affected ? ` ${affected === 1 ? "One rule sends" : `${affected} rules send`} to it and will show on the dashboard only, or go to ${affected === 1 ? "its" : "their"} other places.` : ""}
+        </p>
+      </Dialog>
       {editor && (
         <AlertEditor session={editor} saving={!!busy} blocked={blocked} failure={failure}
           save={(edit) => run(edit, edit.type === "rule" ? "Rule saved" : "Webhook saved")}

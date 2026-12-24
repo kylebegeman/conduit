@@ -8,6 +8,7 @@ import {
   retryDeadline,
 } from "./format.ts";
 import { currentLimit, hasFreshUsage, limitsFor, openLimit, planLimit, sharedLimit, validPercent, type Limit } from "./limits.ts";
+import { settingsLabel } from "./settings/meta.ts";
 import type {
   AccountStatus, CooldownInfo, DashboardPayload, ModelAccountDecision, ModelAvailability, Provider, ProviderNames,
   RequestRecord, ThreadSummary, TrafficInsights,
@@ -527,7 +528,7 @@ export function accountDetails(data: DashboardPayload, idOrName: string | undefi
 export function archiveRestriction(data: DashboardPayload, account?: AccountStatus): string | undefined {
   if (account?.runtimeOnly) return "Only accounts with a saved sign-in can be archived. Use Pause to stop routing.";
   if (!data.demo && data.pool.settings.dryRun && !data.upstreams.some((up) => up.origin === "embedded")) {
-    return "Turn off dry run in Settings under Routing to archive or restore accounts.";
+    return `Turn off dry run in Settings, under ${settingsLabel("routing")}, to archive or restore accounts.`;
   }
 }
 

@@ -51,10 +51,11 @@ export function Facts() {
     <ul className="cd-facts" aria-label="At a glance">
       {facts.map((fact) => (
         <li key={fact.id}>
-          <button type="button" onClick={() => setTab(fact.tab)}>
+          <button type="button" onClick={() => setTab(fact.tab, fact.show)}>
             <strong>{fact.value}</strong>
             <span>{fact.label}</span>
             <small>{fact.caption}</small>
+            {fact.alert ? <small data-tone="warn">{fact.alert}</small> : null}
           </button>
         </li>
       ))}

@@ -1,15 +1,18 @@
 import { useState } from "react";
 import { RevisionConflict, saveClients } from "../api";
-import { formatCount, formatTokens, plural } from "../format";
+import { runs } from "../connection";
+import { formatCount, formatTokens, formatWhen, plural } from "../format";
+import { words } from "../headline";
 import { Button, ChangeBar, SegmentedControl, SettingsRow, SettingsSection } from "../iris/react";
 import { useConduit } from "../store";
-import { clientDiff, commaList, modelText } from "./drafts";
+import { clientDiff, commaList, modelText, nextDay, usedUp } from "./drafts";
+import { settingsLabel } from "./meta";
 import { useDraft, useUnsavedChanges } from "./useDraft";
 import type { ClientSummary, MutableClientPolicy, MutablePoliciesFile } from "../types";
 
 /** Who may use the gateway, which models they get, and how much per day. */
 export function ClientsSettings() {
-  const { data, scenario, notify, reload } = useConduit();
+  const { data, scenario, notify, reload, now } = useConduit();
   const saved: MutablePoliciesFile = {
     ...(data.clientPolicy ?? { version: 1, maxConcurrent: 0, interactiveReserved: 0 }),
     clients: { ...data.clientPolicy?.clients },
@@ -31,6 +34,11 @@ export function ClientsSettings() {
   useUnsavedChanges(dirty, saving);
   const changes = clientDiff(editor.base, draft);
   const invalid = !!badLimit || draft.interactiveReserved > draft.maxConcurrent;
+  const again = formatWhen(nextDay(now), now);
+  const usedBy = (name: string) => data.ledger?.clients?.[name];
+  /** Clients that would get nothing more today once this is saved, and still do now. */
+  const stops = data.clients.map((client) => client.name)
+    .filter((name) => usedUp(policyFor(draft, name, data.clients), usedBy(name)) && !usedUp(policyFor(saved, name, data.clients), usedBy(name)));
 
   const discard = () => {
     editor.discard();
@@ -115,14 +123,16 @@ export function ClientsSettings() {
           />
         </SettingsSection>
 
-        <SettingsSection title="Each client" description="A client is a tool with its own key. Daily limits start again at midnight UTC.">
+        <SettingsSection title="Each client" description={`A client is a tool with its own key. Daily limits start again at midnight UTC, which is ${again} here. To add a client, edit config.yaml and run ${runs(data.command)} reload.`}>
           {data.clients.length === 0 ? (
-            <SettingsRow title="No clients yet" description="Add them to config.yaml to give each tool its own key, models and daily limits." />
+            <SettingsRow title="No clients yet" description="With clients, each tool has its own key, models and daily limits." />
           ) : (
             data.clients.map((client) => {
               const policy = policyFor(draft, client.name, data.clients);
-              const used = data.ledger?.clients?.[client.name];
+              const limits = policyFor(saved, client.name, data.clients);
+              const used = usedBy(client.name);
               const open = editing === client.name;
+              const full = usedUp(policy, used);
 
               return (
                 <SettingsRow
@@ -131,8 +141,9 @@ export function ClientsSettings() {
                   description={describe(client, policy)}
                   status={
                     <p className="cd-row-usage">
-                      {usedOf(used?.requests ?? 0, policy.requestsPerDay, "request")} and {tokensOf(used?.tokens ?? 0, policy.tokensPerDay)} today{used?.active ? `, ${used.active} running now` : ""}
+                      {usedOf(used?.requests ?? 0, limits.requestsPerDay, "request")} and {tokensOf(used?.tokens ?? 0, limits.tokensPerDay)} today{used?.active ? `, ${used.active} running now${used.reservedTokens ? `, with ${formatTokens(used.reservedTokens)} tokens held for ${used.active === 1 ? "it" : "them"}` : ""}` : ""}
                       {changes.some((change) => change.setting.startsWith(`${client.name} · `)) ? <strong className="cd-tone" data-tone="warn"> Not saved yet</strong> : null}
+                      {full ? <span className="cd-tone cd-row-full" data-tone="warn">It has used {full} today, so {stops.includes(client.name) ? "this limit stops it" : "it is stopped"} until {again}.</span> : null}
                     </p>
                   }
                   control={
@@ -188,7 +199,7 @@ export function ClientsSettings() {
                           value={policy.credits === "preserve" ? "preserve" : "inherit"}
                           fit="content"
                           options={[
-                            { value: "inherit", label: "As in Routing and spending" },
+                            { value: "inherit", label: `As in ${settingsLabel("routing")}` },
                             { value: "preserve", label: "Never spend" },
                           ]}
                           onChange={(credits) => patchClient(client.name, { credits })}
@@ -242,6 +253,7 @@ export function ClientsSettings() {
               : !editor.revision ? "The rules cannot be saved right now. Reload the page first."
               : badLimit ? `Enter a whole number from 0 to 9,007,199,254,740,991 for ${badLimit}.`
               : invalid ? "Keeping places free needs a limit on requests at once that is at least as high."
+              : stops.length ? `Not saved yet. ${words(stops)} would get nothing more until ${again}.`
               : "Not saved yet."}
             actions={
               <>

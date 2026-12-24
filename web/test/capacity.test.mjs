@@ -244,7 +244,7 @@ test("Codex advice uses actual weekly pace regardless of selected multiplier", (
   assert.equal(result.action, "consider");
   assert.equal(result.at, forecast().exhaustsAt);
   assert.notEqual(result.at, fast.exhaustsAt);
-  assert.match(resetAdviceText(result, now), /Recheck/);
+  assert.match(resetAdviceText(result, now), /Check again then/);
   assert.equal(bankedResetAdvice(account, now).action, "hold");
   assert.equal(bankedResetAdvice({ ...account, provider: "claude" }, now), null);
   assert.equal(bankedResetAdvice({ ...account, usage: { ...account.usage, bankedResets: 0 }, resetCredits: null }, now), null);

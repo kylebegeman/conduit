@@ -65,13 +65,27 @@ export function newRule(id: string, start: Partial<AlertRule> = {}, desktop = fa
   };
 }
 
+/** The credits each account has, most first. */
+const balances = (data: DashboardPayload) => data.pool.accounts.flatMap((account) => {
+  const credits = account.usage?.credits;
+  return credits && !credits.unlimited && credits.balance !== null ? [{ account, balance: credits.balance }] : [];
+}).sort((a, b) => b.balance - a.balance);
+
+/** What the accounts a credit rule watches have now, and which of them are at its level already. */
+export function creditsNow(data: DashboardPayload, rule: AlertRule): string {
+  const held = balances(data).filter(({ account }) => rule.pinned ? account.manual?.kind === "pinned" : !rule.account || account.name === rule.account);
+  const most = held[0], least = held.at(-1);
+  if (rule.kind !== "low_credits" || !most || !least) return "";
+  const figure = (balance: number) => formatCount(Math.round(balance));
+  const now = held.length === 1 ? `${accountLabel(data, most.account.name)} has ${figure(most.balance)} now.` : `The accounts have ${figure(least.balance)} to ${figure(most.balance)} now.`;
+  const there = held.filter(({ balance }) => balance <= rule.threshold);
+  return !there.length ? now : `${now} ${held.length === 1 ? "It is" : there.length === held.length ? "All of them are" : there.length === 1 ? `${accountLabel(data, there[0]!.account.name)} is` : `${there.length} of them are`} that low already, so this alerts at once.`;
+}
+
 /** What most people want to be told, ready to add with one press. */
 export function suggestions(data: DashboardPayload): (Partial<AlertRule> & { kind: AlertKind; name: string; why: string })[] {
   // The rule judges every account by itself, so its level is a fifth of the largest balance, as a round number.
-  const held = data.pool.accounts.flatMap((account) => {
-    const credits = account.usage?.credits;
-    return credits && !credits.unlimited && credits.balance !== null ? [{ account, balance: credits.balance }] : [];
-  }).sort((a, b) => b.balance - a.balance);
+  const held = balances(data);
   const most = held[0];
   const low = most?.balance > 0 ? Number((most.balance / 5).toPrecision(1)) : 0;
   // Accounts that are down there already would all alert at once. Then only the one with the most is watched.
@@ -88,14 +102,14 @@ export function suggestions(data: DashboardPayload): (Partial<AlertRule> & { kin
   ];
 }
 
-/** Don't carry an account filter, unit or recovery action into a condition that cannot use it. */
-export function changeCondition(rule: AlertRule, kind: AlertKind): AlertRule {
+/** Don't carry an account filter, unit or recovery action into a condition that cannot use it. `level` replaces the usual one. */
+export function changeCondition(rule: AlertRule, kind: AlertKind, level?: number): AlertRule {
   const { scope, limit } = CONDITIONS[kind];
   const previous = CONDITIONS[rule.kind].scope;
   const accounts = scope === "account" || scope === "codex";
   const keepAccount = accounts && (scope !== "codex" || rule.provider === "codex");
   return {
-    ...rule, kind, threshold: limit?.initial ?? 0,
+    ...rule, kind, threshold: level ?? limit?.initial ?? 0,
     // A name nobody chose follows the condition it was taken from.
     name: rule.name === CONDITIONS[rule.kind].label ? CONDITIONS[kind].label : rule.name,
     provider: scope === "codex" ? "codex" : scope === "global" || previous === "codex" ? "" : rule.provider,

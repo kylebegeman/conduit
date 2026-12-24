@@ -1,4 +1,5 @@
-import { Fragment } from "react";
+import { CopyLine } from "../components/CopyLine";
+import { runs } from "../connection";
 import { formatAgo, formatWhen, plural } from "../format";
 import { DescriptionList, StatusLabel } from "../iris/patterns";
 import { Icon, SegmentedControl, SettingsRow, SettingsSection } from "../iris/react";
@@ -13,7 +14,7 @@ const SCENARIOS = [
   { value: "empty", label: "First visit" },
 ] as const;
 
-/** Running version, usage checks and a private snapshot for offline replay. */
+/** The version, whether it keeps running, the latest usage check and a private snapshot for offline replay. */
 export function AboutSettings() {
   const { data, now, scenario, setScenario } = useConduit();
   const health = data.pool.health;
@@ -26,25 +27,22 @@ export function AboutSettings() {
       <SettingsSection title="This Conduit">
         <SettingsRow title={`Version ${data.version}`}>
           <DescriptionList>
-            <dt>Gateway</dt>
-            <dd className="cd-code">{data.gatewayAddr}</dd>
-            <dt>Dashboard</dt>
-            <dd className="cd-code">{data.controlAddr}</dd>
-            {data.upstreams.map((upstream) => (
-              <Fragment key={upstream.name}>
-                <dt>Server</dt>
-                <dd>
-                  {upstream.name} <span className="cd-subtle">({upstream.kind})</span>
-                </dd>
-              </Fragment>
-            ))}
+            <dt>Guide</dt>
+            <dd><a href="https://github.com/kylebegeman/conduit#readme" target="_blank" rel="noreferrer">Read it on GitHub</a></dd>
             <dt>Licenses</dt>
             <dd><a href="/dashboard-notices.txt" download>Download the notices</a></dd>
           </DescriptionList>
         </SettingsRow>
+        {data.startsAtLogin === undefined ? null : data.startsAtLogin ? (
+          <SettingsRow title="Starts at login" description="Conduit comes back by itself after a restart, without a terminal." />
+        ) : (
+          <SettingsRow title="Runs until its terminal closes" description="To have it start by itself whenever you log in, run this on the computer Conduit runs on.">
+            <CopyLine label="the command" value={`${runs(data.command)} service install`} />
+          </SettingsRow>
+        )}
       </SettingsSection>
 
-      <SettingsSection title="Usage checks">
+      <SettingsSection title="Latest usage check">
         <SettingsRow
           title={health.enabled ? "Running" : "Off"}
           description={

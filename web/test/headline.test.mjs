@@ -170,6 +170,21 @@ test("accounts the reader took out are not counted as used up", () => {
   assert.ok(buildFacts(data, pools, ahead, now).length);
 });
 
+test("what goes unused is counted for the week that is running, never for the one after it", () => {
+  // Studio is used up before its reset in 30 hours. Of what it gets then, much is left a week later.
+  const { ahead } = scene([account("claude", "Studio", { week: 80, resets: 30 }), account("claude", "Spare", { week: 0, resets: 160, priority: 90 })], { paces: { claude: 0.8 } });
+  assert.ok(ahead.get("claude").stretches.some((stretch) => stretch.fresh && stretch.ends === "reset" && stretch.lost > 5), "the case has allowance after a reset that would be lost");
+  assert.ok(!likelyUnused(ahead, now, Infinity, 5).some((item) => item.cell.account.name === "Studio.json"));
+});
+
+test("requests that got no answer show beside the day's count, and lead to the list of them", () => {
+  const { data, pools, ahead } = scene([account("claude", "Studio")], { ledger: { clients: { t3: { requests: 40, tokens: 9000, active: 0, reservedTokens: 0 } } } });
+  const today = (unanswered) => buildFacts({ ...data, unanswered }, pools, ahead, now).find((fact) => fact.id === "today");
+  assert.deepEqual([today(3).alert, today(3).show], ["3 not answered", "problems"]);
+  // Nothing to say, or a gateway from before it was counted.
+  for (const none of [0, undefined]) assert.deepEqual([today(none).alert, today(none).show], [undefined, undefined]);
+});
+
 test("paid credits that would carry on are part of the warning", () => {
   const usage = { provider: "codex", weekly: { usedPercent: 50, resetsAt: hours(30) }, credits: { hasCredits: true, unlimited: false, balance: 140 } };
   const said = (settings) => scene([account("codex", "Solo", { usage })], { paces: { codex: 5 }, settings }).say().detail;

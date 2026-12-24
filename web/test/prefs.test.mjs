@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_LAYOUT, isOwn, keepHere, normalizeLayout, orderedTabs, visibleTabs, withHere } from "../src/prefs.ts";
+import { accentClash, ACCENTS, DEFAULT_LAYOUT, isOwn, keepHere, normalizeLayout, orderedTabs, visibleTabs, withHere } from "../src/prefs.ts";
 
 const KNOWN = ["accounts", "resets", "models", "traffic", "activity"];
 /** A browser's storage, or one that refuses to keep anything. */
@@ -55,4 +55,13 @@ test("a browser that stores nothing says so, and a broken record is ignored", ()
   storage();
   localStorage.setItem("conduit:here", "{not json");
   assert.deepEqual(withHere(DEFAULT_LAYOUT), DEFAULT_LAYOUT);
+});
+
+test("a chosen accent that already means something is named, and none of the offered ones does", () => {
+  for (const { color, label } of ACCENTS) assert.equal(accentClash(color), null, label);
+  assert.equal(accentClash("#c0392b"), "the red of a problem");
+  assert.equal(accentClash("#b44417"), "the orange of the 5-hour window");
+  assert.equal(accentClash("#f2d34c"), "the amber of a warning");
+  assert.equal(accentClash("#2e8b57"), "the green that means all is well");
+  for (const free of ["#888888", "#0a6b5c", "cobalt", ""]) assert.equal(accentClash(free), null, free);
 });

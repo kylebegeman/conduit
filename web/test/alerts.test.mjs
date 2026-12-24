@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fetchAlerts, RevisionConflict, saveAlerts, testWebhook } from "../src/api.ts";
-import { alertDescription, alertErrors, alertUpdate, changeCondition, CONDITIONS, newRule, suggestions } from "../src/settings/alerts.ts";
+import { alertDescription, alertErrors, alertUpdate, changeCondition, CONDITIONS, creditsNow, newRule, suggestions } from "../src/settings/alerts.ts";
 
 const hook = { id: "hook-1", name: "Sample", host: "example.org" };
 const rule = { ...newRule("rule-1", { kind: "low_credits" }), name: "Reserve", webhooks: [hook.id] };
@@ -132,6 +132,19 @@ test("suggested rules can be added as they are, and set the credit level from wh
   assert.deepEqual([one.threshold, one.account], [500, "codex-2.json"]);
   assert.equal(one.why, "Codex · Sample 2, once it has 500 credits or fewer. Now it has 2,390.");
   for (const none of [[], [0], [null], [0, null]]) assert.equal(credits(...none), undefined);
+});
+
+test("a credit rule says what the accounts have, and whether it would alert at once", () => {
+  const data = { pool: { accounts: [[239, "Reserve"], [0, "Pro"], [140, "Max"]].map(([balance, name]) => ({ name: `${name}.json`, displayName: `Codex · ${name}`, usage: { credits: { balance } } })) } };
+  const rule = (patch) => ({ ...newRule("new", { kind: "low_credits" }), ...patch });
+  assert.equal(creditsNow(data, rule({ threshold: 30 })), "The accounts have 0 to 239 now. Codex · Pro is that low already, so this alerts at once.");
+  assert.equal(creditsNow(data, rule({ threshold: 10_000 })), "The accounts have 0 to 239 now. All of them are that low already, so this alerts at once.");
+  assert.equal(creditsNow(data, rule({ threshold: 30, account: "Reserve.json" })), "Codex · Reserve has 239 now.");
+  assert.equal(creditsNow(data, rule({ kind: "weekly_usage", threshold: 80 })), "");
+  assert.equal(creditsNow({ pool: { accounts: [] } }, rule({})), "");
+  // Choosing the condition starts at the level suggested for these accounts, where there is one.
+  assert.equal(changeCondition(rule({ kind: "pool_exhausted" }), "low_credits", 50).threshold, 50);
+  assert.equal(changeCondition(rule({ kind: "pool_exhausted" }), "low_credits").threshold, 10_000);
 });
 
 test("alert reads and writes preserve the scenario and test only a stored webhook ID", async (t) => {
