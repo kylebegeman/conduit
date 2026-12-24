@@ -17,7 +17,9 @@ export function Popup({ label, className, trigger, children }: {
   const [open, setOpen] = useState(false);
   useAnchoredPopup(anchor, popup, open);
   const close = useCallback(() => {
-    if (popup.current?.contains(document.activeElement)) anchor.current?.focus();
+    // A choice goes dead while it is carried out, and the browser then drops focus on the body.
+    const { activeElement } = document;
+    if (activeElement === document.body || popup.current?.contains(activeElement)) anchor.current?.focus();
     setOpen(false);
   }, []);
   useEffect(() => {

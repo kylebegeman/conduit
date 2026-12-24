@@ -19,18 +19,25 @@ export function SidePanel({ title, note, lead, resetKey, children }: {
   const body = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
-    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) opener.current = document.activeElement;
-    return () => {
-      // The row may have been redrawn since. Its twin carries the same label.
-      const back = opener.current;
-      if (back?.isConnected) back.focus({ preventScroll: true });
-      else document.getElementById("cd-main")?.focus({ preventScroll: true });
-    };
+  useEffect(() => () => {
+    // Focus that has already moved on, such as to the next account in line, stays where it is.
+    if (document.activeElement !== document.body) return;
+    opener.current?.focus({ preventScroll: true });
+    // What opened it may be gone by now. The page itself is the next best place.
+    if (document.activeElement === document.body) document.getElementById("cd-main")?.focus({ preventScroll: true });
   }, []);
   useEffect(() => {
     body.current?.scrollTo({ top: 0 });
-    panel.current?.focus({ preventScroll: true });
+    const enter = () => {
+      const from = document.activeElement;
+      if (!opener.current && from instanceof HTMLElement && from !== document.body && !panel.current?.contains(from)) opener.current = from;
+      panel.current?.focus({ preventScroll: true });
+    };
+    // Search keeps the page out of reach until it has faded out, and then hands focus back. The panel takes it from there.
+    const search = document.querySelector("dialog[open]");
+    if (!search) return enter();
+    search.addEventListener("close", enter, { once: true });
+    return () => search.removeEventListener("close", enter);
   }, [resetKey]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
