@@ -1087,7 +1087,8 @@ func runLogin(args []string) {
 	}
 }
 
-func openBrowser(target string) {
+// openBrowser reports false where Conduit has no way to open one.
+func openBrowser(target string) bool {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
@@ -1095,9 +1096,9 @@ func openBrowser(target string) {
 	case "linux":
 		cmd = exec.Command("xdg-open", target)
 	default:
-		return
+		return false
 	}
-	_ = cmd.Start()
+	return cmd.Start() == nil
 }
 
 // --- conduit key ---

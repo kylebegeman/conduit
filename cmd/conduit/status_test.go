@@ -259,7 +259,7 @@ func TestInitEndsWithTheWayToAnAnswer(t *testing.T) {
 	writeFirstSteps(&out, "t3-code", "/s/config.yaml", "/s/config.yaml")
 	text := out.String()
 	last := -1
-	for _, step := range []string{"conduit serve", "conduit dashboard", "conduit login codex", "conduit run codex"} {
+	for _, step := range []string{"conduit setup", "conduit login codex", "conduit run codex"} {
 		if i := strings.Index(text, step); i <= last {
 			t.Errorf("%q is missing or out of order:\n%s", step, text)
 		} else {

@@ -10,7 +10,7 @@ web
 
 Developers who manage several AI subscriptions and want one endpoint for their
 coding tools. They run Conduit on their own computer and can start it at login.
-Between tasks, they check the dashboard to see which accounts have capacity.
+Between tasks, they glance at the dashboard to see how much is left and what comes next.
 
 ## Product Purpose
 
@@ -45,10 +45,13 @@ change. Local runners and direct browser access are secondary use cases.
 - Burn order: soonest-expiring weekly allowance first, nearly full 5-hour windows held
   back, credits protected by model allowlists, Claude paid extra usage fail-closed.
 - Model availability with a per-account explanation of why a model can or cannot run.
-- Reset windows, including headroom that is about to expire unused.
+- A forecast that plays the week forward by the routing rules: who takes over when, how
+  much faster a provider could go, and what a reset will throw away.
+- Sign-in from the browser, from the first visit on. `conduit setup` leads there.
 - Privacy-safe traffic: the last 500 requests with latency, failovers, cache use and
   usage by thread. Prompts and responses are never recorded.
 - Named clients with keys, model allowlists, concurrency and daily UTC budgets.
+- Theme and drawing choices made on a device stay on it. Settings holds the shared ones.
 - Refresh reads cached state. Checking usage upstream is a separate, rate-limited action.
 - Runtime customization lives in `~/.config/conduit/ui/` and applies without a rebuild.
 - The dashboard must be dead simple for a coding agent to change.

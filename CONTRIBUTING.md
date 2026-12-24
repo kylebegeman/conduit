@@ -21,7 +21,7 @@ CGO_ENABLED=0 go build -trimpath -o bin/conduit ./cmd/conduit
 CONDUIT_STATE_DIR="$(mktemp -d)" ./bin/conduit serve --demo --control-addr 127.0.0.1:18318
 ```
 
-Open [the demo](http://127.0.0.1:18318) and confirm **Demo data**. This runs the dashboard on sample accounts without sign-in, provider traffic or an inference listener. Stop with Ctrl+C. Use an unused loopback port and a temporary state directory for each test instance. Keep real account directories outside the checkout.
+Open [the demo](http://127.0.0.1:18318) and check for the **Demo** label. This runs the dashboard on sample accounts without sign-in, provider traffic or an inference listener. Stop with Ctrl+C. Use an unused loopback port and a temporary state directory for each test instance. Keep real account directories outside the checkout.
 
 Build the dashboard **before** compiling or testing Go, including after changes in `web/`. Go embeds the generated files from `internal/ui/dist/`. Leave generated assets, dependencies and binaries out of Git.
 

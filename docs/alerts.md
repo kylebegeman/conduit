@@ -4,12 +4,14 @@ Open **Settings > Alerts** on the primary local dashboard. Rules are off until y
 
 ## Get a low-credit warning
 
-1. Choose **Rules > Add rule** and name the rule.
-2. Select **Low credits** and enter a balance, for example 10,000.
-3. Under **Codex account**, choose **Currently pinned account** to follow the pin, or select a specific account to keep watching it after routing changes.
-4. Select **Desktop notification** to get a message on the gateway host. Choose **Save rule**.
+The page suggests a few rules, and **Add** saves one as it stands. The one for credits starts at a fifth of what your Codex accounts hold now. To set your own:
 
-An alert fires on the first fresh balance at or below the threshold, including zero. An unlimited or unknown balance does not trigger it. A weekly refill can leave credits unchanged, so a low balance stays low until the balance itself rises. Add a **Reset confirmed** rule to learn about weekly refills separately. Conduit never redeems a reset or changes routing in response to an alert.
+1. Choose **Add rule**. It already has a name, which you can change.
+2. Under **When**, select **Codex credits run low** and enter a balance, for example 10,000.
+3. Under **Codex account**, choose **Whichever is pinned** to follow the pin, or select a specific account to keep watching it after routing changes.
+4. Leave **Notify this computer** on to get a message on the gateway host. Choose **Save rule**.
+
+An alert fires on the first fresh balance at or below the threshold, including zero. An unlimited or unknown balance does not trigger it. A weekly refill can leave credits unchanged, so a low balance stays low until the balance itself rises. Add a **Week was reset** rule to learn about weekly refills separately. Conduit never redeems a reset or changes routing in response to an alert.
 
 The dashboard shows an active count. Select it to review the affected accounts. **History** shows the opening reading, recoveries, tests and delivery results. A reset confirmation is a one-time event in history. Use **Pause** to stop a rule and cancel queued attempts. Resuming evaluates current readings again.
 
@@ -17,21 +19,21 @@ The dashboard shows an active count. Select it to review the affected accounts. 
 
 | Condition | Evidence |
 | --- | --- |
-| Low credits | A finite Codex balance at or below the threshold |
-| Credit depletion | Estimated minutes remaining at the recent Codex spending rate |
-| Credit spend | A decrease between consecutive Codex balances |
-| Weekly usage or Session usage | Percentage used at or above the threshold for the corresponding window |
-| Reset available | At least one banked Codex reset |
-| Reset expiring | A confirmed Codex reset expires within the selected number of hours. The expiry check must be less than ten minutes old and match the count. |
-| Reset confirmed | Weekly usage fell by at least 50 percentage points between readings. This cannot distinguish a manual reset from a scheduled refill. |
-| Account unavailable | A rejected login, signed-out account or unavailable proxy |
-| Pool exhausted | No eligible route remains for a provider with accounts, including eligible credit routes |
-| Stale pool | A failed controller pass, a stale snapshot or a pool update older than 30 minutes |
-| Upstream error rate | Failed final outcomes as a percentage of successes and failures in the last five minutes. At least ten outcomes are required. Local refusals, client disconnects and confirmed client stops are excluded. |
+| Codex credits run low | A finite Codex balance at or below the threshold |
+| Codex credits will run out soon | Estimated minutes remaining at the recent Codex spending rate |
+| Codex credits are being spent | A decrease between consecutive Codex balances |
+| Week used or 5-hour window used | Percentage used at or above the threshold for the corresponding window |
+| Banked reset available | At least one banked Codex reset |
+| Banked reset expires soon | A confirmed Codex reset expires within the selected number of hours. The expiry check must be less than ten minutes old and match the count. |
+| Week was reset | Weekly usage fell by at least 50 percentage points between readings. This cannot distinguish a manual reset from a scheduled refill. |
+| Account cannot be used | A rejected login, signed-out account or unavailable proxy |
+| Provider has nobody left | No eligible route remains for a provider with accounts, including eligible credit routes |
+| Readings are out of date | A failed controller pass, a stale snapshot or a pool update older than 30 minutes |
+| Requests are failing | Failed final outcomes as a percentage of successes and failures in the last five minutes. At least ten outcomes are required. Local refusals, client disconnects and confirmed client stops are excluded. |
 
 Credit spend, depletion and refill checks use the last hour of account history. Keep provider checks less than 15 minutes apart. Gaps over 15 minutes break the series. Depletion needs at least two successive balance drops over at least five minutes. It divides the latest balance by the observed spend per minute. A scheduled refill that could restore plan usage before depletion prevents a forecast. A session reset alone cannot restore an exhausted week. Estimates change with workload and reporting lag.
 
-Rules track each matching account or provider separately. Missing or stale evidence leaves an open incident unchanged. A healthy reading clears it. Removing an account from scope drops its incident without announcing recovery. A continuing breach fires once. **Cooldown** sets the earliest time a new incident may open after the previous one started. **Notify on recovery** also sends the recovery to the rule’s destinations. **Quiet hours** skip outbound notifications and retries during the selected hours in the gateway’s local time. Muted events stay in history and are never replayed.
+Rules track each matching account or provider separately. Missing or stale evidence leaves an open incident unchanged. A healthy reading clears it. Removing an account from scope drops its incident without announcing recovery. A continuing breach fires once. **Minutes between two alerts** sets the earliest time a new incident may open after the previous one started. **Tell me again when it is over** also sends the recovery to the rule’s destinations. **Quiet hours** skip outbound notifications and retries during the selected hours in the gateway’s local time. Muted events stay in history and are never replayed.
 
 ## Deliver notifications
 

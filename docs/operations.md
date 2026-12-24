@@ -17,11 +17,13 @@ If a provider requires API access, use its approved API directly or configure a 
 
 The examples assume `conduit` is on your `PATH`. From a source checkout, use `./bin/conduit`.
 
-Run `conduit init --preset t3-code` once, then `conduit serve`. Initialization writes `~/.config/conduit/config.yaml` and stores a generated client key in the OS secret store or an owner-only file. It leaves an existing configuration alone. The starter requires a gateway key, uses the embedded engine, and leaves the list of models allowed to spend Codex credits empty. A prior installation keeps its saved policy. Check **Settings > Routing** before your first request. The extra-usage guard for Claude requires affirmative evidence that extra usage is off. Check the provider's terms and billing settings before connecting any account.
+Run `conduit init --preset t3-code` once, then `conduit serve`. Initialization writes `~/.config/conduit/config.yaml` and stores a generated client key in the OS secret store or an owner-only file. It leaves an existing configuration alone. The starter requires a gateway key, uses the embedded engine, and leaves the list of models allowed to spend Codex credits empty. A prior installation keeps its saved policy. Check **Settings > Routing and spending** before your first request. The extra-usage guard for Claude requires affirmative evidence that extra usage is off. Check the provider's terms and billing settings before connecting any account.
 
-Use `conduit login codex --name Work` on the host, for example. Complete sign-in in the browser. If the redirect fails, paste the full callback URL only into the waiting CLI. A sign-in is complete once the engine has adopted the exact credential. To recover an expired login, sign in with the same provider account, check the account identity in `conduit accounts list` and wait for a fresh allowance reading. Do not delete the old account until the replacement has been verified.
+`conduit setup` does both and opens the dashboard. It never replaces an existing configuration, and only opens the dashboard if Conduit is already running.
 
-The gateway defaults to loopback port 8317. The control API and dashboard use 8318. CLI commands use the local gateway and primary control listener from the selected configuration. Set `CONDUIT_URL` or `CONDUIT_CONTROL_URL` to override these destinations. **Settings > Connect** checks cached control data and shows recipes for clients. Verify the gateway independently with `conduit models`. Use `conduit key --client personal --copy` to copy the configured key. Without `--copy`, this command prints the key to standard output. Keep it out of logs, browser code and shell arguments.
+Sign in from the dashboard with **Add account**, or with `conduit login codex --name Work` on the host. From a dashboard opened on the host itself, the browser returns to the page by itself: Conduit listens on the provider's fixed loopback port for up to five minutes and accepts one callback for that attempt. From another device, or if the port is taken, the dashboard asks for the address the browser ended on. Paste a callback URL only into the waiting dashboard panel or CLI. A sign-in is complete once the engine has adopted the exact credential. To recover an expired login, sign in with the same provider account, check the account identity in `conduit accounts list` and wait for a fresh allowance reading. The dashboard says when a provider returned an account you already have. Do not delete the old account until the replacement has been verified.
+
+The gateway defaults to loopback port 8317. The control API and dashboard use 8318. CLI commands use the local gateway and primary control listener from the selected configuration. Set `CONDUIT_URL` or `CONDUIT_CONTROL_URL` to override these destinations. **Settings > Connect a tool** checks cached control data and shows the lines each tool needs. Verify the gateway independently with `conduit models`. Use `conduit key --client personal --copy` to copy the configured key. Without `--copy`, this command prints the key to standard output. Keep it out of logs, browser code and shell arguments.
 
 CLI diagnostics omit private URL paths, credentials and raw error pages. For `conduit dashboard` and `conduit run`, use HTTP or HTTPS addresses without embedded credentials. The gateway base for `conduit run` can include a path but must omit the query and fragment. Commands report HTTP failures and applicable retry waits. A response over 4 MiB fails the command instead of producing partial output.
 
@@ -45,7 +47,7 @@ Use the computer running **T3 Code’s server and the Codex CLI**. On a phone or
 
 ### Copy the launch arguments
 
-In v0.3.2 or newer, with the default configuration and `conduit` on the T3 server’s `PATH`, open **Settings → Connect → T3 Code** in Conduit. Choose the client and copy **Launch arguments**. The [README](../README.md#connect-t3-code) has the same starter line for v0.3.1.
+In v0.3.2 or newer, with the default configuration and `conduit` on the T3 server’s `PATH`, open **Settings → Connect a tool → T3 Code** in Conduit. Choose the client and copy **Launch arguments**. The [README](../README.md#connect-t3-code) has the same starter line for v0.3.1.
 
 For a downloaded binary, a custom configuration or a device key, use the `t3-code` command in v0.3.2 or newer. Run one of these from the directory containing your executable.
 
@@ -58,7 +60,7 @@ The command prints one line. Add `--copy` for clipboard support on macOS or Linu
 
 1. In [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-codex.md), choose **Settings → Providers → Add provider → Codex → Configure manually**. Name the instance **Conduit**.
 2. Paste the line into **Launch arguments** and save. Leave **CODEX_HOME path** and **Shadow home path** blank to use the usual Codex home. A separate home is optional for isolated sessions.
-3. Start a new thread with **Conduit** and a model from `./conduit models`. Send a short message. Look for the chosen client and model in Conduit’s **Traffic** tab.
+3. Start a new thread with **Conduit** and a model from `./conduit models`. Send a short message. Look for the chosen client and model in Conduit’s **Traffic** page.
 
 Codex uses [command-backed authentication](https://learn.chatgpt.com/docs/config-file/config-advanced#custom-model-providers). It invokes `conduit key` privately when it needs a token. Keep the executable in a trusted location and run T3 Code as a user who can access the client’s key store. If T3 Code cannot find `conduit`, use the generated line with absolute paths. If a server administrator set `T3CODE_CODEX_LAUNCH_ARGS`, that value overrides per-provider arguments.
 
@@ -71,7 +73,7 @@ Codex uses [command-backed authentication](https://learn.chatgpt.com/docs/config
 If Codex rejects the provider’s `auth` setting, update the CLI or use the configuration below. Existing setups can keep working unchanged. Use only one method per instance.
 
 1. Configure a Codex provider manually. Leave **Launch arguments** and **Shadow home path** blank. Set **CODEX_HOME path** to the absolute path of a new directory.
-2. Save the following as `config.toml` in that directory. Conduit also shows it under **Settings → Connect → T3 Code (config file)**.
+2. Save the following as `config.toml` in that directory. Conduit also shows it under **Settings → Connect a tool → T3 Code → Use a config file**.
 
 ```toml
 model_provider = "conduit"
@@ -205,11 +207,11 @@ Client permissions, credentials, resources and model routes can change live. Lis
 
 Supply each JSON field only once in control requests and client policy files. Conduit rejects repeated fields, including case variants, before applying changes.
 
-Use **Settings > Clients > Preview** to compare your draft with the rules you started with. The editor refuses a stale save. Discard the draft to load the latest revision. Routing settings have separate revision protection. Saved client edits survive reloads for unchanged YAML fields. Editing a field in YAML supersedes that field in a saved client snapshot that has a recorded configuration baseline. Older snapshots keep their overrides until saved with a baseline. Persisted pool settings take precedence over startup defaults. Inspect the live policy after updating either source.
+Use **Settings > Clients > Show changes** to compare your draft with the rules you started with. The editor refuses a stale save. Discard the draft to load the latest revision. Routing settings have separate revision protection. Saved client edits survive reloads for unchanged YAML fields. Editing a field in YAML supersedes that field in a saved client snapshot that has a recorded configuration baseline. Older snapshots keep their overrides until saved with a baseline. Persisted pool settings take precedence over startup defaults. Inspect the live policy after updating either source.
 
 ## Account selection and limits
 
-Use `conduit burn` to see the account order and `conduit explain <model>` to check eligibility. Conduit favors earlier resets and moves accounts that have used at least 90% of their five-hour allowance behind those with more room.
+Use `conduit burn` to see the burn order and `conduit explain <model>` to check eligibility. Conduit favors earlier resets and moves accounts that have used at least 90% of their five-hour allowance behind those with more room.
 
 Use an ID from `conduit accounts list` with `conduit pin <account> --for 1h` or `conduit pause <account> --until-reset`. Rules survive restarts. Without an expiry they stay active until cleared. Use `conduit unpin <provider>` or `conduit resume <account>` to end one early. `conduit auto` clears all manual rules.
 
@@ -229,14 +231,14 @@ Enable `compress_tool_images` on a client to shrink large inline PNGs in functio
 
 ## Provider names and archived accounts
 
-Use **Settings > Providers** or `conduit providers list` to see each provider ID and display name. Set a name with `conduit providers rename codex "Engineering"` and clear it with `conduit providers reset codex`. Login, routing, alert rules and API fields continue to use the original IDs. Google’s provider ID is `antigravity`.
+Use **Settings > Accounts** to rename a provider, or `conduit providers list` to see each provider ID and display name. Set a name with `conduit providers rename codex "Engineering"` and clear it with `conduit providers reset codex`. Login, routing, alert rules and API fields continue to use the original IDs. Google’s provider ID is `antigravity`.
 
 Open an account for **Rename** or run `conduit accounts rename <account> "Work"`. A blank name restores the default. Names accept up to 60 characters. Account commands accept exact IDs, filenames without the `.json` suffix, emails or names. An exact ID wins. If a name matches several accounts, use the ID from `conduit accounts list` or `conduit accounts list --archived`.
 
 Use **Pause** to stop routing temporarily while keeping usage checks. Use **Archive** to take the account out of the pool until you restore it.
 
-1. Run `conduit accounts archive <account>` or open the account and choose **Archive**. Conduit disables the saved credential and clears that account’s pin, pause and any pin-specific credit permission. The sign-in, display name, retained usage history and provider backoff stay in place. Existing requests may finish. Archiving does not revoke credentials with the provider.
-2. Find saved accounts under **Accounts > Archived** or **Settings > Providers**. The latter works even if the Accounts tab is hidden. `conduit auto` and `conduit resume` leave the archive alone.
+1. Run `conduit accounts archive <account>` or open the account and choose **Archive**. **Undo** restores it for a few seconds afterwards. Conduit disables the saved credential and clears that account’s pin, pause and any pin-specific credit permission. The sign-in, display name, retained usage history and provider backoff stay in place. Existing requests may finish. Archiving does not revoke credentials with the provider.
+2. Find saved accounts under **Settings > Accounts**, or in the **Table** drawing on **Pool**. `conduit auto` and `conduit resume` leave the archive alone.
 3. Choose **Restore** or run `conduit accounts restore <account>`. Conduit requests a fresh check and applies current routing rules. An expired login still needs sign-in. You can also use `conduit archive <account>` and `conduit restore <account>`.
 
 Only file-backed accounts archived by this installation appear in the archive. Conduit leaves credentials disabled elsewhere alone. Back up the account directory and `state/account-metadata.json` under the state directory together. External CLIProxyAPI pools need credential status and policy writes enabled. Changing archive membership is unavailable during external dry runs. Demo changes last until the demo stops.
@@ -268,11 +270,11 @@ An external legacy engine that validates signed identities can use `native_ident
 
 ## Read quota and traffic evidence
 
-- **Resets > Capacity forecast** uses up to six hours of readings. An estimate needs at least 20 minutes of continuous history in one reset window, with no gap over 15 minutes. Changing workload or horizon changes only the projection. Predictions stop at reset boundaries. A reset time alone cannot confirm a refill.
+- **Forecast** uses up to six hours of readings. An estimate needs at least 20 minutes of continuous history in one reset window, with no gap over 15 minutes. It adds up the pace of every account at a provider and plays the week forward by the routing rules: the account that resets soonest goes first, the next one takes over when it is used up, and an account whose week resets goes to the back of the line. It assumes a steady pace, counts every account's week as equal, and leaves out 5-hour windows beyond the current one. Changing **Pace** changes only the projection. **The next 5 hours** shows the current windows.
 - **Banked resets** compares the earliest confirmed expiry with the weekly reset and observed pace. Advice never spends a reset. A missing or stale balance needs a fresh provider check.
 - **Traffic** shows the observable attempts, status, transport and latency. An account change counts as failover. Internal SDK retries invisible to the gateway cannot be counted individually. Traffic retention is bounded to 500 records. Treat device names, model names, account labels and operational snapshots as sensitive.
-- **Settings > About > Pool snapshot** and `conduit snapshot` export the active pool for offline replay. Conduit replaces account names and email addresses. Model IDs, usage, balances, timestamps and routing settings remain in the file. Keep it private and reproduce public bug reports with demo data.
-- **Settings > Alerts** lets you [set a low-credit warning, watch for refills and send signed webhooks](alerts.md). Rules, desktop delivery and webhook destinations are opt-in. Rules work independently of the desktop monitor below.
+- **Settings > System > Pool snapshot** and `conduit snapshot` export the active pool for offline replay. Conduit replaces account names and email addresses. Model IDs, usage, balances, timestamps and routing settings remain in the file. Keep it private and reproduce public bug reports with demo data.
+- **Settings > Alerts** lets you [set a low-credit warning, watch for resets and send signed webhooks](alerts.md). Rules, desktop delivery and webhook destinations are opt-in. Rules work independently of the desktop monitor below.
 - Set `notifications.desktop: true` in a desktop session to opt into local macOS or Linux alerts. These use `osascript` or `notify-send` and depend on OS permissions. The monitor reads cached state every 15 seconds, retries failed delivery and remembers confirmed watch completions for up to 30 minutes. Messages omit account names and model identifiers. The Activity view also records watch completions.
 
 ### Diagnose a failed turn
@@ -281,7 +283,7 @@ Start with `conduit traffic --limit 500` to see the entire retained window. The 
 
 | Result | What to check |
 | --- | --- |
-| Refused, HTTP 403, no upstream attempt | Conduit blocked the turn locally. Check the client’s routes and model permissions in **Settings > Clients**, then run `conduit explain <model>` to check eligible accounts and pins. |
+| Refused, HTTP 403, no upstream attempt | Conduit blocked the turn locally. Open the request in **Traffic** to see whether it would still be refused. Check the client’s routes and model permissions in **Settings > Clients**, then run `conduit explain <model>` to check eligible accounts and pins. |
 | Failed, HTTP 403 after an attempt | Check authorization for that provider account and model. |
 | Failed, HTTP 429 or 503 after an attempt | The provider reported a limit or temporary overload. Check `Retry-After` and the exact model ID in **Models**. |
 | Refused, HTTP 429, reason `cooldown` | The gateway is waiting for a prior limit or overload to clear. This turn made zero inference attempts. Other 429 refusals can indicate client budgets or credit policy. |

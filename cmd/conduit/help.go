@@ -14,6 +14,7 @@ var helpGroups = []struct {
 	entries []helpEntry
 }{
 	{"Set up", []helpEntry{
+		{"setup", "Configure, start and open the dashboard in one go"},
 		{"init [--preset t3-code|local]", "Create config.yaml"},
 		{"serve", "Start Conduit"},
 		{"dashboard", "Open the dashboard, where you can connect accounts"},
@@ -60,7 +61,7 @@ var helpGroups = []struct {
 
 // commandNames are the words main dispatches on, for suggesting the closest one.
 var commandNames = []string{
-	"serve", "init", "doctor", "status", "burn", "explain", "preflight", "pin", "unpin", "pause", "resume", "auto",
+	"setup", "serve", "init", "doctor", "status", "burn", "explain", "preflight", "pin", "unpin", "pause", "resume", "auto",
 	"clients", "traffic", "watch", "accounts", "providers", "archive", "restore", "login", "migrate", "upgrade", "rollback",
 	"reload", "rotate-key", "key", "t3-code", "snapshot", "replay", "models", "dashboard", "run", "service", "version", "help",
 }
@@ -75,7 +76,7 @@ func printUsage(w io.Writer) {
 	}
 	fmt.Fprint(w, `
 Add --help to a command for its options, and --json to most of them for scripts.
-New here? conduit init, then conduit serve, then conduit dashboard.
+New here? conduit setup.
 `)
 }
 

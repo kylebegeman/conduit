@@ -49,6 +49,8 @@ func main() {
 	switch args[0] {
 	case "serve":
 		runServe(args[1:])
+	case "setup":
+		runSetup(args[1:])
 	case "init":
 		runInit(args[1:])
 	case "doctor":
@@ -630,14 +632,25 @@ func runInit(args []string) {
 		fatalf("init: unknown preset %q (choose t3-code or local)", *preset)
 	}
 
-	dir := config.ExpandPath(*stateDir)
-	cfgPath := filepath.Join(dir, "config.yaml")
+	cfgPath, created := initConfig(*preset, *stateDir, *force)
+	if !created {
+		fmt.Printf("%s already exists and was left alone. To replace it, add --force.\n", cfgPath)
+		return
+	}
+	fmt.Printf("Created %s\n\n", cfgPath)
+	writeFirstSteps(os.Stdout, *preset, cfgPath, config.DefaultConfigPath())
+}
+
+// initConfig writes the starter configuration for a preset. It reports false when one is
+// already there and force does not say to replace it.
+func initConfig(preset, stateDir string, force bool) (cfgPath string, created bool) {
+	dir := config.ExpandPath(stateDir)
+	cfgPath = filepath.Join(dir, "config.yaml")
 	uiDir := filepath.Join(dir, "ui")
 
 	if info, err := os.Lstat(cfgPath); err == nil {
-		if !*force {
-			fmt.Printf("%s already exists and was left alone. To replace it, add --force.\n", cfgPath)
-			return
+		if !force {
+			return cfgPath, false
 		}
 		if !info.Mode().IsRegular() {
 			fatalf("config.yaml must be a regular file")
@@ -653,7 +666,7 @@ func runInit(args []string) {
 	}
 
 	var yamlText string
-	if *preset == "local" {
+	if preset == "local" {
 		yamlText = fmt.Sprintf(`version: 1
 state_dir: %q
 
@@ -734,12 +747,10 @@ clients:
 `, dir, uiDir, keyRef)
 	}
 
-	if err := writeStarterConfig(cfgPath, []byte(yamlText), *force); err != nil {
+	if err := writeStarterConfig(cfgPath, []byte(yamlText), force); err != nil {
 		fatalf("write config: %v", err)
 	}
-
-	fmt.Printf("Created %s\n\n", cfgPath)
-	writeFirstSteps(os.Stdout, *preset, cfgPath, config.DefaultConfigPath())
+	return cfgPath, true
 }
 
 // writeFirstSteps is the shortest true path from a new config to an answer.
@@ -749,14 +760,15 @@ func writeFirstSteps(w io.Writer, preset, cfgPath, defaultPath string) {
 		// Every later command would otherwise read a different configuration.
 		steps = append(steps, "Use this configuration in each terminal:  export CONDUIT_CONFIG="+shellWord(cfgPath))
 	}
-	steps = append(steps, "Start Conduit and leave it running:       conduit serve")
 	if preset == "local" {
 		steps = append(steps,
+			"Start Conduit and leave it running:       conduit serve",
 			"See the models Ollama offers:             conduit models",
 			"Point a tool at Conduit:                  http://127.0.0.1:8317/v1")
 	} else {
 		steps = append(steps,
-			"Open the dashboard and connect an account: conduit dashboard\n     On a computer without a browser, use conduit login codex (or claude, antigravity, xai).",
+			"Start Conduit and open its dashboard:     conduit setup",
+			"Connect an account and a tool there.\n     On a computer without a browser, use conduit login codex (or claude, antigravity, xai).",
 			"Ask something:                            conduit run codex, or conduit run claude")
 	}
 	fmt.Fprintln(w, "To get a first answer:")
@@ -1227,25 +1239,13 @@ func runDashboard(args []string) {
 	if err != nil {
 		fatalf("invalid dashboard URL. Use HTTP or HTTPS without credentials")
 	}
-	fallback := func() {
-		if _, ok := config.ParseHTTPOrigin(*target); ok {
-			fmt.Println("Open in browser:", *target)
-		} else {
-			fmt.Println("Open the configured dashboard URL in your browser.")
-		}
-	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", u.String())
-	case "linux":
-		cmd = exec.Command("xdg-open", u.String())
-	default:
-		fallback()
+	if openBrowser(u.String()) {
 		return
 	}
-	if err := cmd.Start(); err != nil {
-		fallback()
+	if _, ok := config.ParseHTTPOrigin(*target); ok {
+		fmt.Println("Open in browser:", *target)
+	} else {
+		fmt.Println("Open the configured dashboard URL in your browser.")
 	}
 }
 

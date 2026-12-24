@@ -602,3 +602,80 @@ func TestCLILaunchDestinations(t *testing.T) {
 		}
 	}
 }
+
+// Setup is one command for a first run, and harmless to run again.
+func TestSetupStartsOnceAndThenOnlyPointsAtTheDashboard(t *testing.T) {
+	root := t.TempDir()
+	var addrs []string
+	for range 2 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addrs = append(addrs, l.Addr().String())
+		l.Close()
+	}
+	path := filepath.Join(root, "config.yaml")
+	text := fmt.Sprintf("version: 1\nstate_dir: %q\nlisteners:\n  local: {addr: %q}\n  control: {addr: %q, dashboard: true}\nupstreams:\n  local: {kind: openai, url: \"http://127.0.0.1:1/v1\"}\n", root, addrs[0], addrs[1])
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := func(ctx context.Context, env string) *exec.Cmd {
+		bin, args := os.Args[0], []string{"-test.run=^TestCommandProcess$", "--", "setup", "--no-browser"}
+		if compiled := os.Getenv("CONDUIT_TEST_BINARY"); compiled != "" {
+			bin, args = compiled, []string{"setup", "--no-browser"}
+		}
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Env = []string{"CONDUIT_TEST_CHILD=1", "HOME=" + root, "CONDUIT_STATE_DIR=" + root, "CONDUIT_CONFIG=" + env}
+		return cmd
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	// A path that leads nowhere is a mistake to point out, not a place to write a new setup.
+	missing := filepath.Join(root, "elsewhere", "conduit.yaml")
+	if out, err := command(ctx, missing).CombinedOutput(); err == nil || !strings.Contains(string(out), "does not exist") {
+		t.Fatalf("missing config: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(missing); err == nil {
+		t.Fatal("setup wrote a config at the missing path")
+	}
+
+	first := command(ctx, path)
+	var out lockedBuffer
+	first.Stdout, first.Stderr = &out, &out
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = first.Process.Signal(os.Interrupt)
+		_ = first.Wait()
+	}()
+	want := "connect your first account: http://" + addrs[1]
+	for start := time.Now(); !strings.Contains(out.String(), want); time.Sleep(20 * time.Millisecond) {
+		if time.Since(start) > 15*time.Second {
+			t.Fatalf("setup never pointed at the dashboard:\n%s", out.String())
+		}
+	}
+	again, err := command(ctx, path).CombinedOutput()
+	if err != nil || !strings.Contains(string(again), "already running") || !strings.Contains(string(again), want) {
+		t.Fatalf("a second setup: %v\n%s", err, again)
+	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
