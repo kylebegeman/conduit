@@ -93,6 +93,8 @@ type ResetCreditsInfo struct {
 	NextCreditID   string `json:"nextCreditId,omitempty"`
 	NextExpiresAt  string `json:"nextExpiresAt,omitempty"`
 	Error          string `json:"error,omitempty"`
+	// askedAt is when a later question went unanswered, so that it is not asked at every check.
+	askedAt time.Time
 }
 
 // Usage normalizes allowance readings across Claude, Codex, Antigravity, and xAI.

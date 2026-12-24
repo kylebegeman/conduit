@@ -21,6 +21,18 @@ var start = time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
 
 const private = "private@example.invalid"
 
+// What the messages below say about the fixture's Codex account, or its Claude one.
+var (
+	login       = signInAgain(pool.ProviderCodex)
+	reset       = resetsSoon(pool.ProviderCodex)
+	unavailable = NobodyLeft(pool.ProviderCodex)
+	available   = RunningAgain(pool.ProviderCodex)
+	recovered   = modelBack(pool.ProviderCodex)
+	credits     = modelOnCredits(pool.ProviderCodex)
+	paidRisk    = paidOn(pool.ProviderClaude)
+	staleUsage  = unchecked(pool.ProviderClaude)
+)
+
 func snapshot(now time.Time) pool.PoolSnapshot {
 	ts := now.Format(time.RFC3339)
 	return pool.PoolSnapshot{
@@ -235,10 +247,11 @@ func TestWatchNeedsFreshEligibleRouteAndCreditConsent(t *testing.T) {
 	w := []pool.ModelWatch{{Model: private, CreatedAt: s.UpdatedAt}}
 	s.Accounts[0].State = pool.StateCredits
 	m.poll(t.Context(), s, w, start)
-	f.want(t, unavailable)
+	f.want(t, onlyCredits(pool.ProviderCodex))
 	w[0].AllowCredits = true
 	s.Accounts[0].Applied = &pool.AppliedPolicy{ExcludedModels: []string{"*"}}
 	m.poll(t.Context(), s, w, start)
+	f.want(t, unavailable) // The credits are out of reach too now.
 	s.Accounts[0].Applied = nil
 	s.Accounts[0].ProxyUnavailable = true
 	m.poll(t.Context(), s, w, start)
@@ -303,7 +316,7 @@ func TestUnhealthyPoolAndRecoveryNeedEvidence(t *testing.T) {
 	now := start.Add(failureDelay)
 	m = f.monitor(t, dir)
 	m.poll(t.Context(), s, nil, now)
-	f.want(t, stalePool)
+	f.want(t, CannotCheck)
 	m = f.monitor(t, dir)
 	for _, bad := range []string{"", "invalid", now.Add(-time.Hour).Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339)} {
 		s = snapshot(now)
@@ -312,11 +325,11 @@ func TestUnhealthyPoolAndRecoveryNeedEvidence(t *testing.T) {
 	}
 	f.want(t)
 	m.poll(t.Context(), snapshot(now), nil, now)
-	f.want(t, freshPool)
+	f.want(t, CanCheck)
 	s = snapshot(now)
 	s.Health.ConsecutiveFailures = 3
 	m.poll(t.Context(), s, nil, now)
-	f.want(t, stalePool)
+	f.want(t, CannotCheck)
 	checkPrivacy(t, m, &f)
 }
 
@@ -344,7 +357,7 @@ func TestPaidRiskAndUsageGrace(t *testing.T) {
 	a.Error = ""
 	a.UsageAt = &s.UpdatedAt
 	m.poll(t.Context(), s, nil, now)
-	f.want(t, paidSafe, freshUsage)
+	f.want(t, paidOff(pool.ProviderClaude), checkedAgain(pool.ProviderClaude))
 
 	a.Usage = nil
 	a.UsageAt = nil
@@ -354,7 +367,7 @@ func TestPaidRiskAndUsageGrace(t *testing.T) {
 	m.poll(t.Context(), s, nil, now.Add(failureDelay))
 	f.want(t)
 	m.poll(t.Context(), s, nil, now.Add(pool.StaleUsageMaxAge))
-	f.want(t, paidRisk, staleUsage)
+	f.want(t, paidUnknown(pool.ProviderClaude), staleUsage)
 }
 
 func TestBoundedMemoryAndInvalidFile(t *testing.T) {
@@ -451,4 +464,54 @@ func TestPrivateNotificationState(t *testing.T) {
 	if f.monitor(t, dir).Health.Reported {
 		t.Error("restored shared notification state")
 	}
+}
+
+func TestMessagesNameTheProviderAndNothingElse(t *testing.T) {
+	for got, want := range map[string]string{
+		signInAgain(pool.ProviderClaude):       "A Claude account needs you to sign in again.",
+		unchecked(pool.ProviderXAI):            "An xAI account's usage has not been checked for 30 minutes.",
+		checkedAgain(pool.ProviderAntigravity): "A Google account's usage can be checked again.",
+		NobodyLeft(pool.ProviderClaude):        "No Claude account can take requests.",
+		RunningAgain(pool.ProviderClaude):      "Claude can take requests again.",
+		onlyCredits(pool.ProviderCodex):        "Codex can only run on credits now.",
+		withoutCredits(pool.ProviderCodex):     "Codex can run without credits again.",
+		paidOn(pool.ProviderClaude):            "A Claude account has paid extra usage on. Requests may cost money.",
+		paidUnknown(pool.ProviderClaude):       "Conduit cannot tell whether a Claude account has paid extra usage on.",
+		paidOff(pool.ProviderClaude):           "A Claude account has paid extra usage off.",
+		resetsSoon(pool.ProviderCodex):         "A Codex account has allowance left that resets soon.",
+		modelBack(pool.ProviderXAI):            "An xAI model you are waiting for can run again.",
+		modelOnCredits(pool.ProviderCodex):     "A Codex model you are waiting for can run again, but only on credits.",
+		// A file can say anything. Its words do not reach the lock screen.
+		NobodyLeft(private):   "No account can take requests.",
+		RunningAgain(private): "Conduit can take requests again.",
+		Account(private):      "An account",
+	} {
+		if got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}
+
+// Running on credits and having nobody left are two different things to hear about.
+func TestCreditsOnlyThenNobodyThenBack(t *testing.T) {
+	dir := t.TempDir()
+	var f fake
+	m := f.monitor(t, dir)
+	step := func(state pool.AccountState, want ...string) {
+		t.Helper()
+		s := snapshot(start)
+		s.Accounts[0].State = state
+		m.poll(t.Context(), s, nil, start)
+		m = f.monitor(t, dir)
+		m.poll(t.Context(), s, nil, start)
+		f.want(t, want...)
+	}
+	step(pool.StateCredits, onlyCredits(pool.ProviderCodex))
+	step(pool.StateReady, withoutCredits(pool.ProviderCodex))
+	step(pool.StateCredits, onlyCredits(pool.ProviderCodex))
+	step(pool.StateExhausted, unavailable)
+	step(pool.StateCredits)
+	step(pool.StateReady, available)
+	step(pool.StateReady)
+	checkPrivacy(t, m, &f)
 }

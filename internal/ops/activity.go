@@ -12,28 +12,27 @@ import (
 )
 
 // changeEvent words a pool change for the activity log. The log is read days later, so it
-// names the account and the reason instead of pointing at the current state.
+// names the account, the reason and the time, instead of pointing at the current state.
 func changeEvent(c pool.Change, names pool.ProviderNames) telemetry.ActivityEvent {
 	provider := names.Label(c.Provider)
 	// "Claude moved to Work", not "Claude moved to Claude · Work".
 	short := func(name string) string {
 		return strings.TrimPrefix(name, pool.ProviderNames(nil).Label(c.Provider)+" · ")
 	}
-	ev := telemetry.ActivityEvent{Severity: "info", Category: "routing", Detail: sentence(c.Reason)}
+	ev := telemetry.ActivityEvent{Severity: "info", Category: "routing"}
 	switch c.Kind {
 	case pool.ChangeLeader:
-		ev.Title = fmt.Sprintf("%s moved to %s", provider, short(c.Account))
-		if c.From != "" && c.Reason != "" {
-			ev.Detail = fmt.Sprintf("%s stepped back: %s", short(c.From), c.Reason)
-		}
+		ev.Title, ev.Detail = fmt.Sprintf("%s moved to %s", provider, short(c.Account)), causeSentence(c, short)
 	case pool.ChangeStopped:
-		ev.Severity, ev.Title = "error", fmt.Sprintf("No %s account can take requests", provider)
+		ev.Severity, ev.Title, ev.Detail = "error", fmt.Sprintf("No %s account can take requests", provider), causeSentence(c, short)
 	case pool.ChangeRunning:
 		ev.Title, ev.Detail = fmt.Sprintf("%s is running again", provider), short(c.Account)+" takes new requests."
 	case pool.ChangeUsedUp:
 		ev.Category, ev.Severity, ev.Title = "account", "warn", c.Account+" is used up"
+		ev.Detail = resetSentence(c)
 	case pool.ChangeCredits:
 		ev.Category, ev.Severity, ev.Title = "account", "warn", c.Account+" is on credits"
+		ev.Detail = strings.TrimSpace(spendSentence(c.Spend) + " " + resetSentence(c))
 	case pool.ChangeSignedOut:
 		ev.Category, ev.Severity, ev.Title = "account", "error", c.Account+" is signed out"
 		ev.Detail = fmt.Sprintf("Sign in again from the dashboard, or run conduit login %s.", c.Provider)
@@ -41,6 +40,74 @@ func changeEvent(c pool.Change, names pool.ProviderNames) telemetry.ActivityEven
 		ev.Category, ev.Title = "account", c.Account+" is back"
 	}
 	return ev
+}
+
+// causeSentence says why requests left an account. It is empty when Conduit does not know.
+func causeSentence(c pool.Change, short func(string) string) string {
+	if c.From == "" {
+		return ""
+	}
+	from, until := short(c.From), ""
+	if c.Until != "" {
+		until = " until " + localTime(c.Until)
+	}
+	switch c.Cause {
+	case pool.CauseUsedUp:
+		return from + " is used up" + until + "."
+	case pool.CauseNearlyFull:
+		return from + " is resting" + until + ": its 5-hour window is nearly full."
+	case pool.CauseWindowFull:
+		return from + " is resting" + until + ": its 5-hour window is used up."
+	case pool.CauseSignedOut:
+		return from + " is signed out."
+	case pool.CausePaused:
+		return from + " is paused" + until + "."
+	case pool.CauseSetAside:
+		return from + " is set aside" + until + ", because another account is pinned."
+	case pool.CauseUnread:
+		return "Conduit could not read " + from + "'s usage."
+	case pool.CausePaidOn:
+		return from + " is held back because paid extra usage is on."
+	case pool.CausePaidUnknown:
+		return from + " is held back because Conduit cannot tell whether paid extra usage is off."
+	case pool.CauseCooling:
+		return from + " is cooling down" + until + "."
+	case pool.CauseSooner:
+		return short(c.Account) + " resets sooner, " + localTime(c.Until) + ", so it goes first."
+	}
+	return ""
+}
+
+func resetSentence(c pool.Change) string {
+	switch {
+	case c.Resets == "":
+		return ""
+	case c.Period == "":
+		return "It resets " + localTime(c.Resets) + "."
+	}
+	return "Its " + c.Period + " resets " + localTime(c.Resets) + "."
+}
+
+// maxNamedModels keeps a line of the log a line.
+const maxNamedModels = 4
+
+// spendSentence follows a title that ends in "is on credits".
+func spendSentence(spend pool.CreditModels) string {
+	names := spend.Names
+	switch n := len(names); {
+	case !spend.Known:
+		return ""
+	case spend.Every:
+		return "Every model may spend them."
+	case n == 0:
+		return "No model may spend them."
+	case n == 1:
+		return "Only " + names[0] + " may spend them."
+	case n > maxNamedModels:
+		return fmt.Sprintf("Only %d of its models may spend them.", n)
+	default:
+		return "Only " + strings.Join(names[:n-1], ", ") + " and " + names[n-1] + " may spend them."
+	}
 }
 
 // overrideEnded words a pin or a pause that ran out by itself.

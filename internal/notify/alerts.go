@@ -8,23 +8,6 @@ import (
 	"github.com/kylebegeman/conduit/internal/pool"
 )
 
-// Desktop notifications can appear on a locked screen. Keep all text static,
-// even for strings such as model IDs that normally look harmless.
-const (
-	stalePool   = "Pool updates are stale or failing. Check Conduit before relying on saved availability."
-	freshPool   = "Conduit is receiving fresh pool updates again."
-	login       = "An account needs a new sign-in. Open Conduit to reconnect it."
-	staleUsage  = "Account usage readings are stale. Check sign-in and connectivity in Conduit."
-	freshUsage  = "Fresh account usage readings are available again."
-	paidRisk    = "Paid extra usage may be enabled. Check your provider settings to avoid extra charges."
-	paidSafe    = "A fresh reading confirms paid extra usage is disabled."
-	unavailable = "A provider has no available plan routes. Check limits and credit settings in Conduit."
-	available   = "A provider has a plan route available again."
-	reset       = "Unused allowance resets soon. Review limits and routing in Conduit."
-	recovered   = "A watched model is available again. Review routing in Conduit."
-	credits     = "A watched model is available on credits only. Review costs before using it."
-)
-
 const failureDelay = 5 * time.Minute
 
 type sendNotice func(string) bool
@@ -62,7 +45,7 @@ func (m *memory) observe(snap pool.PoolSnapshot, watches []pool.ModelWatch, now 
 	if h.ConsecutiveFailures >= 3 {
 		delay = 0
 	}
-	m.Health.update(!fresh, now, now, delay, stalePool, freshPool, send)
+	m.Health.update(!fresh, now, now, delay, CannotCheck, CanCheck, send)
 
 	active := m.rememberWatches(watches)
 	// RecentRecoveries supplies the completion time as CreatedAt. Enforce
@@ -109,7 +92,7 @@ func (m *memory) observe(snap pool.PoolSnapshot, watches []pool.ModelWatch, now 
 				break
 			}
 			id := key(string(w.Provider), w.Account, w.Window, w.Label, strconv.FormatInt(w.ResetsAt, 10))
-			if _, known := m.Windows[id]; !known && send(reset) {
+			if _, known := m.Windows[id]; !known && send(resetsSoon(w.Provider)) {
 				m.Windows[id] = w.ResetsAt
 			}
 		}
@@ -119,7 +102,7 @@ func (m *memory) observe(snap pool.PoolSnapshot, watches []pool.ModelWatch, now 
 
 func (a *account) observe(status pool.AccountStatus, at, now time.Time, send sendNotice) {
 	if status.LoginRejected || status.State == pool.StateSignedOut {
-		a.Login = a.Login || send(login)
+		a.Login = a.Login || send(signInAgain(status.Provider))
 		return // Sign-out cannot establish that usage or billing has recovered.
 	}
 	if !status.Stale {
@@ -128,9 +111,13 @@ func (a *account) observe(status pool.AccountStatus, at, now time.Time, send sen
 	if at.IsZero() || at.After(now) {
 		at = now
 	}
-	a.Usage.update(status.Stale, at, now, pool.StaleUsageMaxAge, staleUsage, freshUsage, send)
+	a.Usage.update(status.Stale, at, now, pool.StaleUsageMaxAge, unchecked(status.Provider), checkedAgain(status.Provider), send)
 	if status.Provider == pool.ProviderClaude {
-		risk := status.Stale || status.Usage == nil || status.Usage.ExtraUsageEnabled == nil || *status.Usage.ExtraUsageEnabled
+		unknown := status.Stale || status.Usage == nil || status.Usage.ExtraUsageEnabled == nil
+		risk, alert := unknown || *status.Usage.ExtraUsageEnabled, paidOn(status.Provider)
+		if unknown {
+			alert = paidUnknown(status.Provider)
+		}
 		delay := failureDelay
 		if status.PausedUntil != nil {
 			// Honor a scheduled retry, but repeated backoff must not hide risk forever.
@@ -138,7 +125,7 @@ func (a *account) observe(status pool.AccountStatus, at, now time.Time, send sen
 				delay = pool.StaleUsageMaxAge
 			}
 		}
-		a.Paid.update(risk, now, now, delay, paidRisk, paidSafe, send)
+		a.Paid.update(risk, now, now, delay, alert, paidOff(status.Provider), send)
 	}
 }
 
@@ -165,7 +152,7 @@ func (m *memory) rememberWatches(watches []pool.ModelWatch) map[string]bool {
 }
 
 func (m *memory) routes(accounts []pool.AccountStatus, active map[string]bool, updated, now time.Time, send sendNotice) {
-	type routes struct{ ready, uncertain bool }
+	type routes struct{ ready, credits, uncertain bool }
 	providers := make(map[pool.Provider]routes)
 	for i := range accounts {
 		a := &accounts[i]
@@ -180,13 +167,14 @@ func (m *memory) routes(accounts []pool.AccountStatus, active map[string]bool, u
 		a.Stale = unconfirmed || a.ProxyUnavailable || len(a.Models) == 0
 	}
 
-	eligible := make(map[string]string)
+	eligible := make(map[string]pool.ModelAvailability)
 	for _, model := range pool.ComputeAvailability(accounts, now) {
-		if model.State == "available" {
-			providers[model.Provider] = routes{ready: true}
-		}
+		r := providers[model.Provider]
+		r.ready = r.ready || model.State == "available"
+		r.credits = r.credits || model.State == "restricted"
+		providers[model.Provider] = r
 		if len(m.Watches) > 0 && (model.State == "available" || model.State == "restricted") {
-			eligible[key(model.ID)] = model.State
+			eligible[key(model.ID)] = model
 		}
 	}
 	next := make(map[string]bool)
@@ -194,26 +182,41 @@ func (m *memory) routes(accounts []pool.AccountStatus, active map[string]bool, u
 		if !pool.IsValidProvider(string(p)) {
 			continue
 		}
-		id := key(string(p))
-		reported := m.Unavailable[id]
+		// Running on credits only has an entry of its own beside the first, so that losing
+		// the credits as well is told, and what is over is named.
+		id, creditsID := key(string(p)), key(string(p), "credits")
+		reported, onCredits := m.Unavailable[id], m.Unavailable[creditsID]
 		switch {
 		case r.ready && reported:
-			reported = !send(available)
-		case !r.ready && !r.uncertain && !reported:
-			reported = send(unavailable)
+			body := RunningAgain(p)
+			if onCredits {
+				body = withoutCredits(p)
+			}
+			reported = !send(body)
+		case r.ready || r.uncertain:
+		case r.credits && !reported:
+			reported = send(onlyCredits(p))
+			onCredits = reported
+		case !r.credits && (!reported || onCredits):
+			if send(NobodyLeft(p)) {
+				reported, onCredits = true, false
+			}
 		}
 		if reported {
 			next[id] = true
+			if onCredits {
+				next[creditsID] = true
+			}
 		}
 	}
 	m.Unavailable = next
 	for id, w := range m.Watches {
-		state := eligible[id]
-		ready := state == "available" || (w.AllowCredits && state == "restricted")
+		model := eligible[id]
+		ready := model.State == "available" || (w.AllowCredits && model.State == "restricted")
 		if !w.Reported && ready && updated.UnixMilli() >= w.CreatedAt {
-			body := recovered
-			if state == "restricted" {
-				body = credits
+			body := modelBack(model.Provider)
+			if model.State == "restricted" {
+				body = modelOnCredits(model.Provider)
 			}
 			w.Reported = send(body)
 			// On restart the embedded controller invalidates cached usage

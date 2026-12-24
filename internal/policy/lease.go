@@ -7,6 +7,11 @@ import (
 	"time"
 )
 
+// Keyless is who a request without a client key counts for, in the counters and in the
+// request records. Configuration never accepts a space in a client's name, so no client can
+// share it, as one could with a plain word like "anonymous".
+const Keyless = "no key"
+
 // Lease represents one logical turn, including any refreshes or internal retries.
 // Its state, like the counters it owns, is protected by mgr.mu.
 type Lease struct {
@@ -135,7 +140,7 @@ func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalEr
 		return nil, clientUnavailable()
 	}
 	l := &Lease{&leaseState{
-		mgr: m, clientName: "anonymous", anonymous: client == nil, interactive: true, day: m.ledger.Day,
+		mgr: m, clientName: Keyless, anonymous: client == nil, interactive: true, day: m.ledger.Day,
 	}}
 	if client != nil {
 		l.clientName = client.Name

@@ -172,11 +172,17 @@ func TestEvaluateResetMetadata(t *testing.T) {
 	checkObservations(t, eval(), Observation{"codex", "a", true, true, new(2.0)})
 	info.NextExpiresAt = evalNow.Add(3 * time.Hour).Format(time.RFC3339Nano)
 	checkObservations(t, eval(), Observation{"codex", "a", true, false, new(3.0)})
+	// The provider is asked again after ten minutes, but only at the next check. What was
+	// read holds until then.
+	info.CheckedAt = evalNow.Add(-pool.StaleUsageMaxAge).Format(time.RFC3339Nano)
+	checkObservations(t, eval(), Observation{"codex", "a", true, false, new(3.0)})
 	for _, change := range []func(*pool.ResetCreditsInfo){
 		func(m *pool.ResetCreditsInfo) { m.Error = "metadata unavailable" },
 		func(m *pool.ResetCreditsInfo) { m.AvailableCount = 1 },
 		func(m *pool.ResetCreditsInfo) { m.CheckedAt = "" },
-		func(m *pool.ResetCreditsInfo) { m.CheckedAt = evalNow.Add(-10 * time.Minute).Format(time.RFC3339Nano) },
+		func(m *pool.ResetCreditsInfo) {
+			m.CheckedAt = evalNow.Add(-pool.StaleUsageMaxAge - time.Second).Format(time.RFC3339Nano)
+		},
 		func(m *pool.ResetCreditsInfo) { m.CheckedAt = evalNow.Add(time.Second).Format(time.RFC3339Nano) },
 		func(m *pool.ResetCreditsInfo) { m.NextExpiresAt = evalNow.Format(time.RFC3339Nano) },
 		func(m *pool.ResetCreditsInfo) { m.NextExpiresAt = "" },
@@ -461,5 +467,35 @@ func TestDepletionClearsAfterResetOrSustainedPause(t *testing.T) {
 		points := evalHistory()
 		change(points)
 		checkObservations(t, Evaluate(r, evalSnapshot(a), points, nil, evalNow), Observation{Provider: "codex", Account: "a", Known: true})
+	}
+}
+
+// The dashboard offers a check every 15 minutes. One lands that long after the last, and as
+// much later as the check itself takes.
+func TestPaceSurvivesEveryIntervalTheDashboardOffers(t *testing.T) {
+	for _, tc := range []struct {
+		interval int
+		apart    time.Duration
+		known    bool
+	}{
+		{180, 3 * time.Minute, true},
+		{180, 15 * time.Minute, true},
+		{180, 15*time.Minute + 4*time.Second, false},
+		{900, 15*time.Minute + 4*time.Second, true},
+		{900, 26 * time.Minute, true}, // The check between them failed.
+		{600, 26 * time.Minute, false},
+	} {
+		snap := evalSnapshot(evalAccount(pool.ProviderCodex, "a"))
+		snap.Settings.IntervalSeconds = tc.interval
+		points := evalHistory()
+		for i := range points {
+			points[i].At = evalNow.Add(time.Duration(i-2) * tc.apart).UnixMilli()
+		}
+		for kind, threshold := range map[string]float64{"credit_spend": 0, "depletion": 60} {
+			got := Evaluate(Rule{Kind: kind, Threshold: threshold}, snap, points, nil, evalNow)
+			if len(got) != 1 || got[0].Known != tc.known || tc.known && *got[0].Value <= 0 {
+				t.Errorf("%s every %d s with readings %s apart: %+v, want known=%v", kind, tc.interval, tc.apart, got, tc.known)
+			}
+		}
 	}
 }

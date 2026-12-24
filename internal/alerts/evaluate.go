@@ -201,7 +201,7 @@ func (c *evalContext) recentPointsFor(idx int, a *pool.AccountStatus, at time.Ti
 	}
 	c.tailReady[idx] = true
 	raw := c.recentByAcct[accountHistoryKey{provider: a.Provider, account: a.Name}]
-	tail := recentTail(raw, at, c.now)
+	tail := recentTail(raw, at, c.now, readingGap(c.snap.Settings.IntervalSeconds))
 	c.tailByAcctIdx[idx] = tail
 	return tail
 }
@@ -442,9 +442,9 @@ func resetExpiry(a *pool.AccountStatus, now time.Time, threshold float64) Observ
 	if count < 1 || info == nil || info.Error != "" || info.AvailableCount != count {
 		return Observation{}
 	}
-	// Match the controller's ten-minute lifetime for reset metadata.
+	// Trusted for as long as a usage reading, as the controller does.
 	checked, err := time.Parse(time.RFC3339, info.CheckedAt)
-	if err != nil || checked.After(now) || now.Sub(checked) >= 10*time.Minute {
+	if err != nil || checked.After(now) || now.Sub(checked) > pool.StaleUsageMaxAge {
 		return Observation{}
 	}
 	expires, err := time.Parse(time.RFC3339, info.NextExpiresAt)
@@ -455,12 +455,17 @@ func resetExpiry(a *pool.AccountStatus, now time.Time, threshold float64) Observ
 	return Observation{Known: true, Active: hours <= threshold, Value: &hours}
 }
 
-const maxReadingGap = 15 * time.Minute
+// Readings further apart than this say nothing about the time between them. A gateway that
+// checks less often gets more, so that one missed check is no gap yet. The dashboard's
+// forecast uses the same rule (gapFor in web/src/capacity.ts).
+func readingGap(intervalSeconds int) time.Duration {
+	return max(15*time.Minute, time.Duration(intervalSeconds)*time.Second*5/2)
+}
 
 // recentTail extracts the uninterrupted tail from an account's 1h history
 // points (never mutating caller's history slice). The snapshot rounds UsageAt
 // down to seconds, while history stores ms.
-func recentTail(points []*pool.HistoryPoint, at, now time.Time) []*pool.HistoryPoint {
+func recentTail(points []*pool.HistoryPoint, at, now time.Time, maxGap time.Duration) []*pool.HistoryPoint {
 	if len(points) < 2 {
 		return nil
 	}
@@ -468,7 +473,7 @@ func recentTail(points []*pool.HistoryPoint, at, now time.Time) []*pool.HistoryP
 	slices.SortFunc(points, func(x, y *pool.HistoryPoint) int { return cmp.Compare(x.At, y.At) })
 	end := now.UnixMilli()
 	last := points[len(points)-1]
-	if last.At/1000 != at.Unix() || end-last.At > maxReadingGap.Milliseconds() {
+	if last.At/1000 != at.Unix() || end-last.At > maxGap.Milliseconds() {
 		return nil
 	}
 	for i := len(points) - 1; i > 0; i-- {
@@ -477,7 +482,7 @@ func recentTail(points []*pool.HistoryPoint, at, now time.Time) []*pool.HistoryP
 			// Conflicting observations at one timestamp cannot establish order.
 			return points[i+1:]
 		}
-		if gap > maxReadingGap.Milliseconds() {
+		if gap > maxGap.Milliseconds() {
 			return points[i:]
 		}
 	}

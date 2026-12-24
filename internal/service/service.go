@@ -56,13 +56,8 @@ func uninstall(ctx context.Context, platform string, run commandRunner) error {
 	if err != nil {
 		return err
 	}
-	var path string
-	switch platform {
-	case "darwin":
-		path = filepath.Join(home, "Library", "LaunchAgents", DarwinLabel+".plist")
-	case "linux":
-		path = filepath.Join(home, ".config", "systemd", "user", LinuxUnit)
-	default:
+	path := definitionPath(platform, home)
+	if path == "" {
 		return fmt.Errorf("service uninstall is not supported on %s", platform)
 	}
 	if _, err := os.Lstat(path); err != nil {
@@ -95,27 +90,64 @@ func uninstall(ctx context.Context, platform string, run commandRunner) error {
 	return nil
 }
 
+// definitionPath is where the login service of a platform is written, or empty where
+// Conduit has none.
+func definitionPath(platform, home string) string {
+	switch platform {
+	case "darwin":
+		return filepath.Join(home, "Library", "LaunchAgents", DarwinLabel+".plist")
+	case "linux":
+		return filepath.Join(home, ".config", "systemd", "user", LinuxUnit)
+	}
+	return ""
+}
+
+// StartsAtLogin reports whether the login service is installed. It is nil where there can be
+// none. It only looks for files, so it is cheap enough to ask at every poll.
+func StartsAtLogin() *bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	return startsAtLogin(runtime.GOOS, "/", home)
+}
+
+func startsAtLogin(platform, root, home string) *bool {
+	path := definitionPath(platform, home)
+	if path == "" || platform == "linux" && !hasSystemd(root) {
+		return nil
+	}
+	installed := exists(path)
+	return &installed
+}
+
+// A container has no login, though it can hold parts of systemd. Docker and Podman each
+// leave a file that says what it is. A systemd that runs has a directory of its own.
+func hasSystemd(root string) bool {
+	return exists(filepath.Join(root, "run", "systemd", "system")) &&
+		!exists(filepath.Join(root, ".dockerenv")) && !exists(filepath.Join(root, "run", ".containerenv"))
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
 // Status reports whether the start-on-login user service is installed and loaded.
 func Status(ctx context.Context) (installed bool, running bool, path string) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return false, false, ""
 	}
+	path = definitionPath(runtime.GOOS, home)
+	installed = path != "" && exists(path)
 	switch runtime.GOOS {
 	case "darwin":
-		path = filepath.Join(home, "Library", "LaunchAgents", DarwinLabel+".plist")
-		if _, err := os.Stat(path); err == nil {
-			installed = true
-		}
 		domain := fmt.Sprintf("gui/%d", os.Getuid())
 		if err := exec.CommandContext(ctx, "launchctl", "print", domain+"/"+DarwinLabel).Run(); err == nil {
 			running = true
 		}
 	case "linux":
-		path = filepath.Join(home, ".config", "systemd", "user", LinuxUnit)
-		if _, err := os.Stat(path); err == nil {
-			installed = true
-		}
 		if err := exec.CommandContext(ctx, "systemctl", "--user", "is-active", "--quiet", LinuxUnit).Run(); err == nil {
 			running = true
 		}

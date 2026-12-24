@@ -79,6 +79,7 @@ type Controller struct {
 	histHead       int
 	histCount      int
 	histSorted     bool
+	histThinned    time.Time
 	historyDirty   bool
 	stateDirReady  bool
 	lastRefreshReq time.Time
@@ -850,7 +851,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	completedWatches := c.evaluateWatchesLocked(statuses, completedAt)
 	watchCb := c.watchCompleted
 	leaders := Leaders(c.availabilityLocked(completedAt))
-	changes := changesBetween(before, statuses, c.leaders, leaders, ActiveOverrides(c.overrides, completedAt))
+	changes := changesBetween(before, statuses, c.leaders, leaders, ActiveOverrides(c.overrides, completedAt), completedAt)
 	c.leaders = leaders
 	changedCb := c.poolChanged
 	c.mu.Unlock()
@@ -1097,6 +1098,9 @@ func (c *Controller) setHistoryLocked(pts []HistoryPoint) {
 }
 
 func (c *Controller) appendHistoryLocked(name string, prov Provider, u *Usage, now time.Time) {
+	if since := now.Sub(c.histThinned); since >= thinEvery || since < 0 {
+		c.thinHistoryLocked(now)
+	}
 	atMs := now.UnixMilli()
 	pt := HistoryPoint{
 		Account:  name,
@@ -1294,6 +1298,7 @@ func (c *Controller) loadStateLocked() error {
 		return err
 	}
 	c.setHistoryLocked(hist)
+	c.thinHistoryLocked(c.nowFn())
 	if err := readPoolFile(dir, "overrides.json", &c.overrides); err != nil {
 		return err
 	}
