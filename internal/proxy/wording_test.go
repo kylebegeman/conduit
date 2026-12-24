@@ -12,6 +12,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/pool"
+	"github.com/kylebegeman/conduit/internal/router"
 )
 
 // The sentences a person reads inside their editor. Types, codes, statuses and
@@ -177,26 +178,45 @@ func TestMissingAccountIsNamedBeforeAnythingIsSent(t *testing.T) {
 }
 
 func TestGatewayRootPointsAtTheDashboard(t *testing.T) {
-	srv, err := NewServer(config.Config{ListenAddr: "127.0.0.1:0", UpstreamURL: "http://127.0.0.1:1/v1"}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	get := func(method, path string) *httptest.ResponseRecorder {
-		w := httptest.NewRecorder()
-		srv.ServeHTTP(w, httptest.NewRequest(method, path, nil))
-		return w
-	}
-	root, other := get("GET", "/"), get("GET", "/nothing-here")
-	if root.Code != 404 || !strings.Contains(root.Body.String(), "conduit dashboard") || strings.Contains(other.Body.String(), "dashboard") {
-		t.Errorf("root %d %q, other %q", root.Code, root.Body, other.Body)
-	}
-	for name := range other.Header() {
-		if root.Header().Get(name) != other.Header().Get(name) {
-			t.Errorf("%s changed to %q", name, root.Header().Get(name))
-		}
-	}
-	if get("POST", "/").Code != 404 {
-		t.Error("another method on the root changed status")
+	off := false
+	for name, tc := range map[string]struct {
+		controls []config.ControlListenerConfig
+		want     string
+	}{
+		"dashboard":         {[]config.ControlListenerConfig{{Addr: "127.0.0.1:1"}}, "To see the dashboard, run conduit dashboard."},
+		"another dashboard": {[]config.ControlListenerConfig{{}, {Addr: "127.0.0.1:1"}}, "To see the dashboard, run conduit dashboard."},
+		"control API only":  {[]config.ControlListenerConfig{{Addr: "127.0.0.1:1", Dashboard: &off}}, "There is no dashboard here. To get one, stop Conduit and run conduit setup."},
+		"no control":        {[]config.ControlListenerConfig{{}}, "There is no dashboard here. To get one, stop Conduit and run conduit setup."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fc := config.FromSimpleConfig(config.Config{ListenAddr: "127.0.0.1:0", UpstreamURL: "http://127.0.0.1:1/v1"})
+			fc.Listeners.Control, fc.Listeners.AdditionalControls = tc.controls[0], tc.controls[1:]
+			rtr, err := router.New(t.Context(), fc, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv, err := NewGateway(GatewayOptions{Config: fc, Router: rtr})
+			if err != nil {
+				t.Fatal(err)
+			}
+			get := func(method, path string) *httptest.ResponseRecorder {
+				w := httptest.NewRecorder()
+				srv.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+				return w
+			}
+			root, other := get("GET", "/"), get("GET", "/nothing-here")
+			if root.Code != 404 || root.Body.String() != "This is the Conduit gateway, for tools. "+tc.want+"\n" || strings.Contains(other.Body.String(), "dashboard") {
+				t.Errorf("root %d %q, other %q", root.Code, root.Body, other.Body)
+			}
+			for name := range other.Header() {
+				if root.Header().Get(name) != other.Header().Get(name) {
+					t.Errorf("%s changed to %q", name, root.Header().Get(name))
+				}
+			}
+			if get("POST", "/").Code != 404 {
+				t.Error("another method on the root changed status")
+			}
+		})
 	}
 }
 

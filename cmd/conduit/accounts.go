@@ -28,7 +28,7 @@ func accountMutation(origin, path string, body map[string]string, asJSON bool, s
 	if status >= 300 {
 		fatalf("%s", extractAPIError(out))
 	}
-	fmt.Println(success)
+	fmt.Println(asTyped(success))
 }
 
 func runProviders(args []string) {
@@ -36,7 +36,7 @@ func runProviders(args []string) {
 	fs := flag.NewFlagSet("providers", flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprintln(fs.Output(), usage); fs.PrintDefaults() }
 	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
+	asJSON := jsonFlag(fs, "Output raw JSON")
 	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true})
 	_ = fs.Parse(flags)
 	origin := strings.TrimRight(*ctrl, "/")
@@ -77,7 +77,7 @@ func runAccounts(args []string) {
 	fs := flag.NewFlagSet("accounts", flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprintln(fs.Output(), usage); fs.PrintDefaults() }
 	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
+	asJSON := jsonFlag(fs, "Output raw JSON")
 	archived := fs.Bool("archived", false, "List archived accounts instead of the active pool")
 	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true})
 	_ = fs.Parse(flags)
@@ -155,7 +155,7 @@ func listAccounts(origin string, archived, asJSON bool) {
 		if archived {
 			fmt.Println("No archived accounts.")
 		} else {
-			fmt.Println("No accounts. Connect one with conduit dashboard, or see archived ones with conduit accounts list --archived.")
+			fmt.Println(asTyped("No accounts. Connect one with conduit dashboard, or see archived ones with conduit accounts list --archived."))
 		}
 		return
 	}
@@ -187,6 +187,6 @@ func listAccounts(origin string, archived, asJSON bool) {
 	}
 	t.write(os.Stdout, useColour(os.Stdout))
 	if archived {
-		fmt.Println("Bring one back: conduit accounts restore <id>")
+		fmt.Println(asTyped("Bring one back: conduit accounts restore <id>"))
 	}
 }

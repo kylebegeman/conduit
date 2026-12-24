@@ -27,7 +27,7 @@ func migrate(args []string, out io.Writer) error {
 	fs.StringVar(&opts.PersonalClient, "personal-client", "", "Interactive resource name, required with clients.json")
 	fs.StringVar(&opts.Accounts, "accounts", "", "Opt in to reading a separate private OAuth export directory")
 	dryRun := fs.Bool("dry-run", false, "Validate without writing (the default). Cannot be combined with --stage")
-	asJSON := fs.Bool("json", false, "Print only aggregate counts and warnings as JSON")
+	asJSON := jsonFlag(fs, "Print only aggregate counts and warnings as JSON")
 	if err := fs.Parse(args); err == flag.ErrHelp {
 		fmt.Fprintln(out, "Usage: conduit migrate --source DIR [--personal-client NAME] [--accounts DIR] [--stage NEW_DIR] [--json]")
 		fs.SetOutput(out)

@@ -255,7 +255,7 @@ func runClients(args []string) {
 	fs := flag.NewFlagSet("clients", flag.ExitOnError)
 	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
 	revision := fs.String("revision", "", "Expected policy revision hash for optimistic locking on apply")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
+	asJSON := jsonFlag(fs, "Output raw JSON")
 	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true, "revision": true})
 	_ = fs.Parse(flags)
 
@@ -435,7 +435,7 @@ func runTraffic(args []string) {
 	status := fs.String("status", "", "Filter by status (success|failed|refused|aborted)")
 	model := fs.String("model", "", "Filter by model ID substring")
 	limit := fs.Int("limit", 50, "Maximum number of records to display")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
+	asJSON := jsonFlag(fs, "Output raw JSON")
 	flags, _ := splitOverrideArgs(args, map[string]bool{"control": true, "client": true, "status": true, "model": true, "limit": true})
 	_ = fs.Parse(flags)
 	if s := strings.ToLower(strings.TrimSpace(*status)); s != "" && !slices.Contains(trafficStatuses, s) {
@@ -820,7 +820,7 @@ func writePreflight(w io.Writer, res preflightResult, now time.Time, colour bool
 	case res.ReasonCode == "provider_unavailable":
 		why = "None of its accounts can take requests now. See each one: conduit burn"
 	}
-	fmt.Fprintf(w, "%s\n", strings.TrimSpace(fmt.Sprintf("%s is %s. %s", target, state, why)))
+	fmt.Fprintln(w, strings.TrimSpace(fmt.Sprintf("%s is %s. %s", target, state, asTyped(why))))
 	if len(res.Alternatives) > 0 {
 		fmt.Fprintf(w, "Can run instead: %s\n", strings.Join(res.Alternatives, ", "))
 	}
@@ -832,7 +832,7 @@ func runPreflight(args []string) {
 	client := fs.String("client", "", "Client profile name to evaluate policy & budgets against")
 	provider := fs.String("provider", "", "Optional provider scope (claude|codex|antigravity|xai)")
 	snapshotFile := fs.String("snapshot", "", "Evaluate offline against a snapshot JSON file")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
+	asJSON := jsonFlag(fs, "Output raw JSON")
 	flags, rest := splitOverrideArgs(args, map[string]bool{
 		"control": true, "client": true, "provider": true, "snapshot": true,
 	})
@@ -896,7 +896,7 @@ func runWatch(args []string) {
 	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
 	credits := fs.Bool("credits", false, "Complete watch even if only credit-backed capacity returns")
 	note := fs.String("note", "", "Optional note attached to the watch")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
+	asJSON := jsonFlag(fs, "Output raw JSON")
 	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true, "note": true})
 	_ = fs.Parse(flags)
 
@@ -1032,7 +1032,7 @@ func runLogin(args []string) {
 		if !submit(st, strings.TrimSpace(*callback)) {
 			fatalf("sign-in callback was rejected")
 		}
-		fmt.Println("Submitted OAuth callback. Check it with conduit accounts.")
+		fmt.Println(asTyped("Submitted OAuth callback. Check it with conduit accounts."))
 		return
 	}
 
@@ -1125,22 +1125,22 @@ func runLogin(args []string) {
 				"action": "cancel",
 				"state":  started.State,
 			})
-			fatalf("login canceled or timed out")
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				fatalf("%s", loginFailure(provider, "timed-out"))
+			}
+			fatalf("the sign-in was cancelled")
 		case <-ticker.C:
 			stOut, stStatus, stErr := doControlMutation(http.MethodPost, origin, "/api/accounts/connect", map[string]any{
 				"action": "status",
 				"state":  started.State,
 			})
 			if stStatus == http.StatusBadRequest {
-				fatalf("invalid or expired sign-in state")
+				fatalf("%s", loginFailure(provider, "lost"))
 			}
 			if stErr != nil || stStatus >= 300 {
 				continue
 			}
-			var stResp struct {
-				Status  string `json:"status"`
-				Account string `json:"account"`
-			}
+			var stResp loginResult
 			if err := json.Unmarshal(stOut, &stResp); err != nil {
 				continue
 			}
@@ -1149,13 +1149,73 @@ func runLogin(args []string) {
 				if stResp.Account == "" || stResp.Status == "unconfirmed" {
 					fatalf("sign-in finished but the saved account could not be confirmed. Check `conduit accounts`")
 				}
-				fmt.Printf("Connected %s account: %s\n", provider, stResp.Account)
+				var usage usageReply
+				if stResp.Known {
+					usage, _ = readUsage(origin)
+				}
+				writeSignedIn(os.Stdout, provider, strings.TrimSpace(*name), stResp, usage)
 				return
 			case "failed", "error", "canceled", "cancelled", "expired":
-				fatalf("sign-in ended with status %q", stResp.Status)
+				fatalf("%s", loginFailure(provider, stResp.Reason))
 			}
 		}
 	}
+}
+
+// loginResult is what the control API says about a sign-in under way.
+type loginResult struct {
+	Status   string `json:"status"`
+	Account  string `json:"account"`
+	Known    bool   `json:"known"`    // the account was here before this sign-in
+	Restored bool   `json:"restored"` // and was archived
+	Reason   string `json:"reason"`
+}
+
+// writeSignedIn says which account a sign-in led to. A provider gives back the account its
+// page is signed in to, so a person can believe they added a second one.
+func writeSignedIn(w io.Writer, provider, wanted string, res loginResult, usage usageReply) {
+	if !res.Known {
+		fmt.Fprintf(w, "Connected %s account: %s\n", provider, res.Account)
+		return
+	}
+	account := pool.AccountStatus{Name: res.Account}
+	for _, a := range usage.Accounts {
+		if a.Name == res.Account {
+			account = a
+		}
+	}
+	label, again := pool.ProviderNames(nil).Label(pool.Provider(provider)), "."
+	if res.Restored {
+		again = ", and no longer archived."
+	}
+	fmt.Fprintf(w, "This %s account was already here, as %s. It is signed in again%s\n", label, accountTitle(account), again)
+	if account.DisplayName != "" && wanted != "" && wanted != account.DisplayName {
+		fmt.Fprintf(w, "It keeps that name. To change it: %s %s %s\n", asTyped("conduit accounts rename"), shellWord(res.Account), shellWord(wanted))
+	}
+	fmt.Fprintf(w, "To add a second %s account, sign out on %s's page first, or use --no-open and open the link in a private window.\n", label, label)
+}
+
+// loginFailure says why a sign-in ended without an account, in the dashboard's words (Failed in
+// web/src/panel/ConnectPanel.tsx), and what to do next in a terminal.
+func loginFailure(provider, reason string) string {
+	name, again := pool.ProviderNames(nil).Label(pool.Provider(provider)), "conduit login "+provider
+	switch reason {
+	case "timed-out":
+		return "the sign-in took too long, so it was given up. Try again: " + again
+	case "other-account":
+		return name + " returned a different account than the one that was asked for. Sign out on " + name + "'s page, then try again: " + again
+	case "not-eligible":
+		return "this account has no " + name + " plan that can be used here. Sign in with one that has: " + again
+	case "exchange":
+		return name + " did not complete the sign-in. Try again: " + again
+	case "not-saved":
+		return "Conduit could not save the sign-in. Check that its folder can be written to, and that the disk is not full. Then try again: " + again
+	case "denied":
+		return "the sign-in was declined on " + name + "'s page. To approve it, try again: " + again
+	case "lost":
+		return "Conduit lost track of this sign-in, most likely because it was restarted. If conduit accounts shows the account, it worked. If not, try again: " + again
+	}
+	return "the sign-in did not finish. Try again: " + again
 }
 
 // openBrowser reports false where Conduit has no way to open one.
@@ -1307,7 +1367,7 @@ func runReplay(args []string) {
 	fs := flag.NewFlagSet("replay", flag.ExitOnError)
 	settingsPath := fs.String("settings", "", "Optional candidate PolicySettings JSON file")
 	atFlag := fs.String("at", "", "Optional RFC3339 evaluation timestamp (defaults to snapshot timestamp)")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
+	asJSON := jsonFlag(fs, "Output raw JSON")
 	flags, rest := splitOverrideArgs(args, map[string]bool{"settings": true, "at": true})
 	_ = fs.Parse(flags)
 

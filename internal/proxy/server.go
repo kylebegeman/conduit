@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -143,8 +144,14 @@ func NewGateway(opts GatewayOptions) (*Server, error) {
 		mux.HandleFunc("GET /healthz", s.handleHealth)
 		// Someone who opens the gateway port in a browser wants the dashboard.
 		// Same status and headers as any other unknown path, with a way on.
+		wayOn := "There is no dashboard here. To get one, stop Conduit and run conduit setup."
+		if slices.ContainsFunc(opts.Config.Listeners.Controls(), func(c *config.ControlListenerConfig) bool {
+			return c.Addr != "" && c.DashboardEnabled()
+		}) {
+			wayOn = "To see the dashboard, run conduit dashboard."
+		}
 		mux.HandleFunc("/{$}", func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "This is the Conduit gateway, for tools. To see the dashboard, run conduit dashboard.", http.StatusNotFound)
+			http.Error(w, "This is the Conduit gateway, for tools. "+wayOn, http.StatusNotFound)
 		})
 	}
 	mux.HandleFunc("GET /v1/models", s.withAuth("models", s.handleModels))

@@ -121,7 +121,11 @@ func main() {
 	}
 }
 
-func runServe(args []string) {
+func runServe(args []string) { serve(args, terminal(os.Stderr)) }
+
+// serve runs Conduit until it is told to stop. A person at a terminal is also told, in
+// plain lines before the log, where to go next.
+func serve(args []string, person bool) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	envCfg := config.LoadFromEnv()
 
@@ -167,6 +171,9 @@ func runServe(args []string) {
 		opsSrv := ops.NewServer(ops.ServerOptions{UI: uiMgr, Demo: true, Command: runCommand(), DemoAddr: listener.Addr().String()})
 		httpSrv := &http.Server{Addr: addr, Handler: opsSrv, ReadHeaderTimeout: 15 * time.Second}
 
+		if person {
+			fmt.Fprintf(os.Stderr, "The demo is at http://%s. It runs for as long as this window is open.\n", listener.Addr())
+		}
 		go func() {
 			logger.Info("conduit demo dashboard listening",
 				"url", "http://"+listener.Addr().String(),
@@ -250,6 +257,9 @@ func runServe(args []string) {
 		fc.Timeouts.DrainShutdown.Duration = time.Duration(*drainSec) * time.Second
 	}
 
+	if person {
+		writeStarting(os.Stderr, fc)
+	}
 	if err := serveGateway(ctx, fc, original, logger); err != nil {
 		logger.Error("gateway stopped", "err", err)
 		os.Exit(1)
@@ -428,6 +438,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		}
 	}
 	uiByDir := make(map[string]*ui.Manager)
+	dashboards := make(map[*http.Server]bool)
 	for i, c := range fc.Listeners.Controls() {
 		if c.Addr == "" {
 			continue
@@ -478,6 +489,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		if tlsReloader != nil {
 			ctrlHTTP.TLSConfig = tlsReloader.TLSConfig()
 		}
+		dashboards[ctrlHTTP] = control.DashboardEnabled()
 		servers = append(servers, ctrlHTTP)
 	}
 
@@ -535,7 +547,11 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		} else if i <= len(fc.Listeners.Restricted) {
 			role = "restricted:" + fc.Listeners.Restricted[i-1].Name
 		}
-		logger.Info("conduit listener active", "role", role, "addr", listener.Addr().String(), "tls", srv.TLSConfig != nil)
+		about := []any{"role", role, "addr", listener.Addr().String(), "tls", srv.TLSConfig != nil}
+		if dashboards[srv] {
+			about = append(about, "dashboard", origin(listener.Addr().String(), srv.TLSConfig != nil))
+		}
+		logger.Info("conduit listener active", about...)
 		go func() {
 			var err error
 			if srv.TLSConfig != nil {
@@ -773,16 +789,16 @@ func writeFirstSteps(w io.Writer, preset, cfgPath, defaultPath string) {
 	}
 	fmt.Fprintln(w, "To get a first answer:")
 	for i, step := range steps {
-		fmt.Fprintf(w, "  %d. %s\n", i+1, step)
+		fmt.Fprintf(w, "  %d. %s\n", i+1, asTyped(step))
 	}
 	fmt.Fprintln(w)
 	if preset == "local" {
 		fmt.Fprintln(w, "Requests go to Ollama at http://127.0.0.1:11434/v1. This setup asks for no client key.")
 	} else {
-		fmt.Fprintln(w, "Other tools use http://127.0.0.1:8317/v1 with the key from conduit key --client personal --copy.")
-		fmt.Fprintln(w, "For T3 Code, paste the output of conduit t3-code into Codex > Launch arguments.")
+		fmt.Fprintln(w, asTyped("Other tools use http://127.0.0.1:8317/v1 with the key from conduit key --client personal --copy."))
+		fmt.Fprintln(w, asTyped("For T3 Code, paste the output of conduit t3-code into Codex > Launch arguments."))
 	}
-	fmt.Fprintln(w, "To start Conduit at login on macOS or Linux, run conduit service install.")
+	fmt.Fprintln(w, asTyped("To start Conduit at login on macOS or Linux, run conduit service install."))
 }
 
 func initClientKeyRef(dir string) string {
@@ -818,7 +834,7 @@ func initClientKeyRef(dir string) string {
 func runDoctor(args []string) {
 	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 	cfgFlag := fs.String("config", config.DefaultConfigPath(), "Config file path")
-	asJSON := fs.Bool("json", false, "Output JSON report")
+	asJSON := jsonFlag(fs, "Output JSON report")
 	_ = fs.Parse(args)
 
 	type check struct {
@@ -997,7 +1013,7 @@ func runDoctor(args []string) {
 			if c.Repair != "" {
 				notes = []string{c.Repair}
 			}
-			t.add(notes, words[c.Status], cell{text: c.Name}, cell{text: c.Message})
+			t.add(notes, words[c.Status], cell{text: c.Name}, cell{text: asTyped(c.Message)})
 		}
 		t.write(os.Stdout, useColour(os.Stdout))
 		switch {
@@ -1074,7 +1090,7 @@ func secretRepair(ref string) string {
 func runExplain(args []string) {
 	fs := flag.NewFlagSet("explain", flag.ExitOnError)
 	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
+	asJSON := jsonFlag(fs, "Output raw JSON")
 	flagArgs, posArgs := splitOverrideArgs(args, map[string]bool{"control": true})
 	_ = fs.Parse(flagArgs)
 	if len(posArgs) != 1 || strings.TrimSpace(posArgs[0]) == "" {
@@ -1152,7 +1168,7 @@ func runExplain(args []string) {
 func runModels(args []string) {
 	fs := flag.NewFlagSet("models", flag.ExitOnError)
 	gw := endpointFlag(fs, "gateway", defaultGatewayURL(), "Gateway origin")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
+	asJSON := jsonFlag(fs, "Output raw JSON")
 	_ = fs.Parse(args)
 
 	target := strings.TrimRight(*gw, "/") + "/v1/models"
@@ -1189,6 +1205,33 @@ func runModels(args []string) {
 	for _, m := range parsed.Data {
 		fmt.Printf("%-36s %s\n", m.ID, m.OwnedBy)
 	}
+	if len(parsed.Data) == 0 {
+		fmt.Println(asTyped(noModels(strings.TrimRight(*gw, "/"))))
+	}
+}
+
+// noModels says why a gateway offers nothing, and what to do about it. The gateway names what
+// is behind it, so the answer is never about another Conduit.
+func noModels(gateway string) string {
+	var health struct {
+		Upstreams []struct{ Kind, Origin string } `json:"upstreams"`
+	}
+	if raw, _, err := httpGET(gateway+"/healthz", 5*time.Second); err != nil || json.Unmarshal(raw, &health) != nil || len(health.Upstreams) == 0 {
+		return "No models yet. Look for the cause: conduit doctor"
+	}
+	for _, up := range health.Upstreams {
+		if up.Kind != "cliproxyapi" {
+			continue
+		}
+		if usage, ok := readUsage(defaultControlURL()); ok && len(usage.Accounts) > 0 {
+			return fmt.Sprintf("No models for this client now, though Conduit has %s. See what they need with conduit status, and what the client may use with conduit clients.", countOf(len(usage.Accounts), "account"))
+		}
+		return "No models yet. Connect an account in the dashboard (conduit dashboard), or run conduit login codex (or claude, antigravity, xai)."
+	}
+	if len(health.Upstreams) > 1 {
+		return "No models yet. The servers behind Conduit offer none. Add a model to one of them, then run conduit models again."
+	}
+	return fmt.Sprintf("No models yet. The server behind Conduit at %s offers none. Add a model there, then run conduit models again.", health.Upstreams[0].Origin)
 }
 
 func resolveCLIGatewayToken() string {
@@ -1424,7 +1467,22 @@ func splitCSV(raw string) []string {
 	return out
 }
 
+// inJSON is set by --json. A script then reads an error from the same place, and in the same
+// shape, as the control API gives one.
+var inJSON bool
+
+func jsonFlag(fs *flag.FlagSet, usage string) *bool {
+	fs.BoolVar(&inJSON, "json", false, usage)
+	return &inJSON
+}
+
 func fatalf(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "conduit: "+format+"\n", args...)
+	message := fmt.Sprintf(format, args...)
+	if inJSON {
+		raw, _ := json.Marshal(map[string]string{"error": message})
+		fmt.Println(string(raw))
+	} else {
+		fmt.Fprintln(os.Stderr, "conduit: "+asTyped(message))
+	}
 	os.Exit(1)
 }

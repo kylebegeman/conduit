@@ -12,7 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
@@ -48,7 +51,7 @@ func connectionError(target *url.URL, err error, timeout time.Duration) error {
 	case errors.As(err, &network) && network.Op == "dial" && loopback(target.Hostname()):
 		return fmt.Errorf("Conduit is not answering at %s. Start it with conduit serve, or run conduit doctor", origin)
 	case errors.As(err, &network) && network.Op == "dial":
-		return fmt.Errorf("Conduit is not answering at %s. Start it on that computer with conduit serve", origin)
+		return fmt.Errorf("Conduit is not answering at %s. Start it on that computer", origin)
 	}
 	return fmt.Errorf("the connection to %s failed. Check that address and its tls settings in config.yaml", origin)
 }
@@ -135,14 +138,56 @@ func runCommand() string {
 	if err != nil {
 		return "conduit"
 	}
-	real := func(path string) string {
-		if resolved, err := filepath.EvalSymlinks(path); err == nil {
-			return resolved
-		}
-		return path
-	}
-	if found, err := exec.LookPath("conduit"); err == nil && real(found) == real(self) {
+	if startsWith("conduit", self) {
 		return "conduit"
 	}
 	return self
+}
+
+// startsWith reports whether typing word here starts the program at path.
+func startsWith(word, path string) bool {
+	found, err := exec.LookPath(word)
+	if err != nil {
+		return false
+	}
+	a, errA := os.Stat(found)
+	b, errB := os.Stat(path)
+	return errA == nil && errB == nil && os.SameFile(a, b)
+}
+
+// programName is what this person can type to run a command they are told about. Most
+// people run ./conduit from the folder they unpacked. Tests replace it, because they run
+// this program under another name.
+var programName = sync.OnceValue(func() string { return typedProgram(runCommand(), os.Args[0]) })
+
+func typedProgram(command, typed string) string {
+	if command != "conduit" && startsWith(typed, command) {
+		command = typed
+	}
+	return programWord(command)
+}
+
+func programWord(path string) string {
+	if slashed := filepath.ToSlash(path); runtime.GOOS == "windows" && shellWord(slashed) == slashed {
+		return path // PowerShell and cmd take a plain path as it is
+	}
+	return shellWord(path)
+}
+
+var suggestedCommand = regexp.MustCompile("(^|[\\s(`])conduit (" + strings.Join(commandNames, "|") + `)($|[^\w/-])`)
+
+// asTyped rewrites the commands a text suggests, so they run when they are pasted. It is for
+// text a person reads in a terminal: JSON, logs and usage lines keep the plain name.
+func asTyped(text string) string {
+	name := programName()
+	if name == "conduit" {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "usage:") {
+			lines[i] = suggestedCommand.ReplaceAllString(line, "${1}"+strings.ReplaceAll(name, "$", "$$")+" ${2}${3}")
+		}
+	}
+	return strings.Join(lines, "\n")
 }

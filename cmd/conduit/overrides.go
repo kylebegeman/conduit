@@ -42,7 +42,7 @@ func splitOverrideArgs(args []string, valued map[string]bool) (flags, rest []str
 func runOverride(op string, args []string) {
 	fs := flag.NewFlagSet(op, flag.ExitOnError)
 	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
+	asJSON := jsonFlag(fs, "Output raw JSON")
 	credits := new(bool)
 	lasts := new(time.Duration)
 	untilReset := new(bool)
@@ -205,7 +205,7 @@ func writeOverrides(w io.Writer, op, target string, result overrideResult, usage
 		if until, err := time.Parse(time.RFC3339, o.Until); err == nil {
 			ends = fmt.Sprintf("%s, %s", inTime(until, now), clock(until, now))
 		}
-		t.add(notes, cell{text: rule}, cell{text: clip(title(o.Account), 40)}, cell{text: ends}, cell{text: undo})
+		t.add(notes, cell{text: rule}, cell{text: clip(title(o.Account), 40)}, cell{text: ends}, cell{text: asTyped(undo)})
 	}
 	t.write(w, false)
 }

@@ -8,17 +8,31 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/kylebegeman/conduit/internal/ops"
 )
 
+// onPath is a PATH where conduit is the compiled program under test, as after an install.
+func onPath(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if binary := os.Getenv("CONDUIT_TEST_BINARY"); binary != "" {
+		if err := os.Symlink(binary, filepath.Join(dir, "conduit")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
 // Run the real argument parser against the same isolated demo used by the UI.
 func TestAccountCommands(t *testing.T) {
 	server := httptest.NewServer(ops.NewServer(ops.ServerOptions{Demo: true}))
 	defer server.Close()
 	dir := t.TempDir()
+	path := onPath(t)
 	run := func(ok bool, args ...string) string {
 		t.Helper()
 		binary := os.Getenv("CONDUIT_TEST_BINARY")
@@ -28,7 +42,7 @@ func TestAccountCommands(t *testing.T) {
 		}
 		cmd := exec.CommandContext(t.Context(), binary, args...)
 		cmd.Dir = dir
-		cmd.Env = []string{"HOME=" + dir, "CONDUIT_STATE_DIR=" + dir, "CONDUIT_TEST_CHILD=1", "CONDUIT_CONTROL_URL=" + server.URL, "GORACE=atexit_sleep_ms=0"}
+		cmd.Env = []string{"PATH=" + path, "HOME=" + dir, "CONDUIT_STATE_DIR=" + dir, "CONDUIT_TEST_CHILD=1", "CONDUIT_CONTROL_URL=" + server.URL, "GORACE=atexit_sleep_ms=0"}
 		out, err := cmd.CombinedOutput()
 		if ok != (err == nil) {
 			t.Fatalf("%v: %v %.300s", args, err, out)
