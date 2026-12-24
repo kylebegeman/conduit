@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -21,9 +20,12 @@ func retryLine(seconds int, now time.Time) string {
 // readUsage fetches the account readings for names and reasons. The caller's own
 // answer stands without them.
 func readUsage(base string) (usageReply, bool) {
-	var usage usageReply
 	raw, err := controlGET(base, "/api/v1/usage")
-	return usage, err == nil && json.Unmarshal(raw, &usage) == nil
+	if err != nil {
+		return usageReply{}, false
+	}
+	usage, err := readAccounts(base, raw)
+	return usage, err == nil
 }
 
 func writeExplain(w io.Writer, m pool.ModelAvailability, cooling string, usage usageReply, colour bool) {

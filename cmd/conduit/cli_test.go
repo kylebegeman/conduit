@@ -124,6 +124,7 @@ func TestTrafficSaysWhichSideEndedARequest(t *testing.T) {
 		{"failed", "rate-limit", 429, "", "The provider limited the rate, and no other account could take over"},
 		{"refused", "authentication", 401, "", "Conduit does not know the client key, or the request had none"},
 		{"refused", "policy", 404, "", "The client's rules do not allow it"},
+		{"refused", "policy", 403, "permission_denied", "No account could take it, or the client's rules do not allow it"},
 		{"refused", "policy", 101, "", "Conduit refused it, most likely because of the client's rules"},
 		{"refused", "policy", 429, "", "Only credits could have run it, and the client may not spend them"},
 		{"refused", "policy", 400, "", "Conduit could not make sense of the request"},

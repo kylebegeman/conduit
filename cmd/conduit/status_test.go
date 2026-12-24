@@ -8,10 +8,43 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/ops"
 	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/proxy"
 )
+
+// With compat.switchboard_api on, /api/v1/usage leaves out states, models, names and rules.
+func TestTheSwitchboardReplyChangesNoAnswer(t *testing.T) {
+	said := map[bool]string{}
+	for _, on := range []bool{false, true} {
+		srv := httptest.NewServer(ops.NewServer(ops.ServerOptions{
+			Demo: true, NowFn: func() time.Time { return fixtureNow },
+			Config: &config.FileConfig{Compat: config.CompatConfig{SwitchboardAPI: on}},
+		}))
+		usage, ok := readUsage(srv.URL)
+		srv.Close()
+		if !ok {
+			t.Fatal("no reading")
+		}
+		said[on] = burnText(usage, false)
+	}
+	contains(t, "burn", said[false], "Studio")
+	if said[true] != said[false] {
+		t.Errorf("with the option:\n%s\nwithout it:\n%s", said[true], said[false])
+	}
+}
+
+// Whoever sends a request chooses the model name, and must not get to write lines of its own.
+func TestAModelNameCannotWriteToTheTerminal(t *testing.T) {
+	health, usage := scenario(t, "healthy")
+	health.Gateway.ActiveCooldowns = 1
+	text := statusText(health, usage, proxy.CooldownInfo{Model: "gpt-x\nPLANTED\x1b]0;title\a\u202e", RetryAfterSec: 60, Reason: "Upstream returned HTTP 429"})
+	contains(t, "status", text, "gpt-xPLANTED]0;title is cooling down")
+	if strings.ContainsAny(text, "\x1b\a\u202e") || strings.Contains(text, "\nPLANTED") {
+		t.Errorf("a model name reached the terminal as it is: %q", text)
+	}
+}
 
 var fixtureNow = time.Date(2026, 12, 24, 17, 0, 0, 0, time.UTC)
 

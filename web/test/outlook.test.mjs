@@ -93,6 +93,15 @@ test("the first line names whoever runs out, in order, and keeps the unknown apa
   assert.match(stopped, /^At the pace of the last few hours, Claude lasts the week\. Codex is out until .*\.$/);
 });
 
+test("a pin on an account that still has credits is said to spend them, not to stop", () => {
+  const { pools: [pool], rates } = outlook([account("Front", { resets: 60 }), account("Paid", { week: 100, state: "credits", priority: -50, resets: 20 })], { codex: 1 });
+  const paid = pool.cells.find((cell) => cell.account.name === "Paid.json");
+  assert.match(aloneWords(pool, paid, rates, now, ["small"]), /^Using only this account would spend its paid credits until .*, and only models that may spend them would run\.$/);
+  assert.match(aloneWords(pool, paid, rates, now, [], true), /^Using only this account would spend its paid credits until [^,]*\.$/);
+  // No model may spend them, so it really would stop.
+  assert.match(aloneWords(pool, paid, rates, now), /^Using only this account would stop Codex for now: /);
+});
+
 test("what a pin would mean is said before it is set", () => {
   const front = account("Front", { resets: 60 }), behind = account("Behind", { priority: 99, week: 20, resets: 90 }), gone = account("Gone", { ...GONE, resets: 20 });
   const { pools, rates } = outlook([front, behind, gone], { codex: 1 });

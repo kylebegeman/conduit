@@ -362,7 +362,7 @@ func (c *Controller) LoginStatus(ctx context.Context, state string) (status, acc
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*mgmtTimeout)
 		defer cancel()
 		if _, err := c.SetArchived(ctx, account, false); err != nil {
-			c.log.Warn("an archived account signed in but stays archived", "err", err)
+			c.log.Warn("an archived account signed in but stays archived")
 		}
 	}
 	c.TriggerSync()

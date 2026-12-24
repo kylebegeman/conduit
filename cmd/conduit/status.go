@@ -23,9 +23,31 @@ import (
 
 // usageReply is GET /api/v1/usage.
 type usageReply struct {
+	Service       string               `json:"service"`
 	EvaluatedAt   string               `json:"evaluatedAt"`
 	ProviderNames pool.ProviderNames   `json:"providerNames"`
 	Accounts      []pool.AccountStatus `json:"accounts"`
+}
+
+// readAccounts decodes a usage reply. With compat.switchboard_api on, that reply leaves
+// out states, models, names and rules. /status has them either way.
+func readAccounts(base string, raw []byte) (usageReply, error) {
+	var usage, full usageReply
+	if json.Unmarshal(raw, &usage) != nil {
+		return usageReply{}, fmt.Errorf("could not read the reply from %s", bareOrigin(base))
+	}
+	if usage.Service != "switchboard" {
+		return usage, nil
+	}
+	raw, err := controlGET(base, "/status")
+	if err != nil {
+		return usageReply{}, err
+	}
+	if json.Unmarshal(raw, &full) != nil {
+		return usageReply{}, fmt.Errorf("could not read the reply from %s", bareOrigin(base))
+	}
+	full.EvaluatedAt = usage.EvaluatedAt // /status is stamped with its last check, not with now
+	return full, nil
 }
 
 // evaluatedAt prefers the server's clock, so a reading's age does not depend on
@@ -607,9 +629,9 @@ func runStatus(args []string) {
 	if err := json.Unmarshal(raw, &health); err != nil {
 		fatalf("could not read the reply from %s", bareOrigin(base))
 	}
-	var usage usageReply
-	if err := json.Unmarshal(mustGET(base, "/api/v1/usage"), &usage); err != nil {
-		fatalf("could not read the reply from %s", bareOrigin(base))
+	usage, err := readAccounts(base, mustGET(base, "/api/v1/usage"))
+	if err != nil {
+		fatalf("%v", err)
 	}
 	var holds []proxy.CooldownInfo
 	if health.Gateway.ActiveCooldowns > 0 {
@@ -647,6 +669,7 @@ func writeStatus(w io.Writer, health healthReply, usage usageReply, holds []prox
 		fmt.Fprintln(w, "No subscription accounts here. Requests go to the servers in config.yaml.")
 	}
 	for _, hold := range holds {
+		hold.Model = printable(hold.Model)
 		needs = append(needs, fmt.Sprintf("%s is cooling down%s. Try again in %s, or see what else can run: conduit explain %s",
 			hold.Model, cooldownCause(hold.Reason), waitTime(hold.RetryAfterSec), shellWord(hold.Model)))
 	}
@@ -707,14 +730,15 @@ func runBurn(args []string) {
 		"without a number are not in line.")
 	_ = fs.Parse(args)
 
-	raw := mustGET(strings.TrimRight(*ctrl, "/"), "/api/v1/usage")
+	base := strings.TrimRight(*ctrl, "/")
+	raw := mustGET(base, "/api/v1/usage")
 	if *asJSON {
 		fmt.Println(string(raw))
 		return
 	}
-	var usage usageReply
-	if err := json.Unmarshal(raw, &usage); err != nil {
-		fatalf("could not read the reply from %s", bareOrigin(*ctrl))
+	usage, err := readAccounts(base, raw)
+	if err != nil {
+		fatalf("%v", err)
 	}
 	writeBurn(os.Stdout, usage, *used, useColour(os.Stdout))
 }

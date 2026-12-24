@@ -167,6 +167,13 @@ func listAccounts(origin string, archived, asJSON bool) {
 			archivedAt[a.Name] = clock(at, now)
 		}
 	}
+	if !archived {
+		usage, err := readAccounts(origin, raw)
+		if err != nil {
+			fatalf("%v", err)
+		}
+		accounts, resp.ProviderNames = usage.Accounts, usage.ProviderNames
+	}
 	t := table{note: 1, inset: 2}
 	if archived {
 		t.head("ACCOUNT", "ID", "EMAIL", "ARCHIVED")

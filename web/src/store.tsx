@@ -6,7 +6,7 @@ import * as api from "./api";
 import { capacityForecast, gapFor, LOOKBACK_HOURS, providerPaces, type Forecast } from "./capacity";
 import { skewOf } from "./clock";
 import { accountTitle, nameUnnamed, retryDeadline, retryTime } from "./format";
-import { buildFacts, buildHeadline, type Fact, type Headline } from "./headline";
+import { buildFacts, buildHeadline, words, type Fact, type Headline } from "./headline";
 import { nextCheckOf, pauseUntilCheck } from "./hold";
 import { ToastRegion, useToast, type ToastOptions } from "./iris/react";
 import type { Scene } from "./line";
@@ -173,7 +173,7 @@ export function ConduitProvider({
   const [checking, setChecking] = useState(false);
   const [draftLayout, setDraftLayout] = useState<LayoutConfig | null>(null);
   const toasts = useToast();
-  const show = toasts.show;
+  const show = toasts.show, dismiss = toasts.dismiss;
   // A failure stays until it has been read. Only good news leaves by itself.
   const notify = useCallback((options: ToastOptions) => { show(options.tone === "danger" ? { duration: null, ...options } : options); }, [show]);
 
@@ -204,6 +204,8 @@ export function ConduitProvider({
   // land on disk after a later edit, or leave a permanent draft when a poll wins.
   const layoutSaves = useRef(Promise.resolve());
   const layoutSavedAt = useRef(0);
+  /** The message about the last new name. */
+  const renamed = useRef("");
 
   const load = useCallback(async () => {
     const request = ++lastRequest.current;
@@ -388,30 +390,38 @@ export function ConduitProvider({
   const dataValue = useMemo<ConduitData | null>(() => {
     if (!data) return null;
     const send = async (request: OverrideRequest) => api.sendOverride(data.csrfToken, request, scenario);
-    /** Sets rules again, each for the time it still had. */
+    /** Sets rules again, each for the time it still had. Returns those that could not be set, and why. */
     const again = async (rules: readonly Override[]) => {
+      const missed: { account: string; why?: string }[] = [];
       for (const rule of rules) {
         const left = rule.until ? Date.parse(rule.until) - clock() : null;
         if (left !== null && left <= 0) continue;
-        await send({ op: rule.kind, account: rule.account, allowCredits: rule.allowCredits, minutes: left === null ? undefined : Math.ceil(left / 60_000) });
+        try {
+          await send({ op: rule.kind, account: rule.account, allowCredits: rule.allowCredits, minutes: left === null ? undefined : Math.ceil(left / 60_000) });
+        } catch (cause) {
+          missed.push({ account: rule.account ?? "", why: message(cause) });
+        }
       }
+      return missed;
     };
     /** Brings an archived account back with the rules it had. A pin made since then stays. */
     const unarchive = async (account: string, rules: readonly Override[]) => {
       try {
         await api.changeArchive(data.csrfToken, account, "restore", scenario);
         const pinned = (latest.current?.overrides ?? []).filter((rule) => rule.kind === "pin").map((rule) => rule.provider);
-        await again(rules.filter((rule) => rule.kind !== "pin" || !pinned.includes(rule.provider)));
+        const [missed] = await again(rules.filter((rule) => rule.kind !== "pin" || !pinned.includes(rule.provider)));
+        if (missed) throw new Error(missed.why);
       } finally {
         await load();
       }
     };
-    /** Puts back the rules that one provider had, or all of them, whatever is in force now. */
+    /** Puts back the rules that one provider had, or every provider that had some, whatever is in force there now. */
     const restore = async (provider: Provider | undefined, before: readonly Override[]) => {
       try {
-        await send({ op: "clear", provider });
-        await again(before);
-        notify({ message: "Put back as it was", tone: "ok", duration: 2500 });
+        for (const one of provider ? [provider] : new Set(before.map((rule) => rule.provider))) await send({ op: "clear", provider: one });
+        const missed = await again(before);
+        const names = missed.map(({ account }) => accountTitle(findAccount(latest.current ?? data, account) ?? { name: account }));
+        notify(missed.length ? { message: `Could not put back the rule for ${words(names)}`, description: missed[0]!.why, tone: "danger" } : { message: "Put back as it was", tone: "ok", duration: 2500 });
       } catch (cause) {
         notify({ message: "Could not put it back", description: message(cause), tone: "danger" });
       }
@@ -484,7 +494,9 @@ export function ConduitProvider({
         if (data.readOnly) return Promise.resolve();
         const write = layoutSaves.current.then(async () => {
           try {
-            const saved = await api.saveUIConfig(data.csrfToken, { layout: patch });
+            // Before version 4 the gateway reset whatever a save left out. This page may outlive a rollback.
+            const server = latest.current?.ui.layout;
+            const saved = await api.saveUIConfig(data.csrfToken, { layout: server && server.version < 4 ? { ...server, ...patch } : patch });
             layoutSavedAt.current = ++lastRequest.current;
             setData((shown) => shown ? { ...shown, ui: { ...shown.ui, layout: saved.layout, layoutError: undefined } } : shown);
             if (layoutSaves.current === write) setDraftLayout(null);
@@ -502,9 +514,10 @@ export function ConduitProvider({
         const was = ("provider" in target ? names?.[target.provider] : findAccount(data, target.account)?.displayName) ?? "";
         const name = async (value: string) => { await api.rename(data.csrfToken, target, value, scenario); await load(); };
         await name(displayName);
-        const subject = "provider" in target ? "Provider" : "Account";
-        notify({
-          message: displayName ? `${subject} renamed` : `${subject} name reset`, tone: "ok", duration: 6000,
+        // One at a time, or nobody could tell which Undo belongs to which name.
+        dismiss(renamed.current);
+        renamed.current = show({
+          message: displayName ? `Renamed to ${displayName}` : "Back to its default name", tone: "ok", duration: 6000,
           action: was === displayName ? undefined : { label: "Undo", onAction: () => name(was) },
         });
       },
@@ -560,7 +573,7 @@ export function ConduitProvider({
     };
   }, [
     data, pools, models, cooldowns, headline, facts, forecasts, rates, ahead, history, historyFailed, retryHistory, scene, layout, shared, now, offline,
-    scenario, setScenario, nav, setEditor, setPaletteOpen, load, checking, notify, clock,
+    scenario, setScenario, nav, setEditor, setPaletteOpen, load, checking, notify, show, dismiss, clock,
   ]);
 
   return (

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -142,6 +143,17 @@ func sentence(text string) string {
 	return text
 }
 
+// printable drops what a terminal would obey instead of show. A model name in a request
+// can be anything its sender likes.
+func printable(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
+		return r
+	}, text)
+}
+
 // shellWord quotes a name only when a shell would split or expand it.
 func shellWord(s string) string {
 	plain := s != "" && strings.IndexFunc(s, func(r rune) bool {
@@ -254,6 +266,9 @@ type table struct {
 }
 
 func (t *table) add(notes []string, cells ...cell) {
+	for i := range cells {
+		cells[i].text = printable(cells[i].text)
+	}
 	t.rows = append(t.rows, tableRow{cells: cells, notes: notes})
 }
 

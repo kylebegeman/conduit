@@ -660,6 +660,15 @@ describe("dashboard", { concurrency: 4 }, () => {
     await button(notices(page), "Undo").click();
     await expect(button(page, "Back to automatic for all")).toBeVisible();
     assert.deepEqual((await rules()).sort(), before.sort());
+
+    // One rule that cannot come back does not keep the others away, and a newer one elsewhere stays.
+    await button(page, "Back to automatic for all").click();
+    await expect(button(page, "Back to automatic for all")).toHaveCount(0);
+    await post("/api/accounts/connect", { action: "archive", account: "claude-studio.json" });
+    await post("/api/v1/overrides", { op: "pause", account: "xai-main.json" });
+    await button(notices(page), "Undo").first().click();
+    await expect(notices(page).getByRole("article", { name: /^Could not put back the rule for Claude · Studio/ })).toBeVisible();
+    assert.deepEqual((await rules()).sort(), ["pause xai-main.json", "pin codex-pro.json"]);
   });
 
   check("a provider's menu steers it, and Undo puts back exactly what was there", async ({ open, post, rules }) => {
@@ -1801,6 +1810,7 @@ describe("dashboard", { concurrency: 4 }, () => {
     await field.fill("Engineering");
     await field.press("Enter");
     await expect(button(page, "Rename Engineering")).toBeVisible();
+    await expect(notices(page).getByRole("article", { name: "Renamed to Engineering" })).toBeVisible();
     await capture(page, "settings-renamed-desktop");
     await pageButton(page, "Pool").click();
     await page.getByRole("button", { name: /^Engineering\b.*Show only this provider$/ }).click();
@@ -1817,6 +1827,9 @@ describe("dashboard", { concurrency: 4 }, () => {
     await field.fill("Release testing");
     await button(page, "Save name").click();
     const panel = dialog(page, "Release testing");
+    // Only the last new name offers Undo, so it is clear which one it takes back.
+    await expect(notices(page).getByRole("article", { name: /^Renamed to/ })).toHaveCount(1);
+    await expect(notices(page).getByRole("article", { name: "Renamed to Release testing" })).toBeVisible();
     await button(panel, "Use only this account").click();
     await expect(button(panel, "Back to automatic")).toBeVisible();
     assert.deepEqual(await rules(), ["pin codex-pro.json"]);

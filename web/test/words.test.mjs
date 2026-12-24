@@ -21,6 +21,8 @@ test("a request that got no answer says which side ended it, and whether it may 
 test("a refusal names the client's rules only when they were the reason", () => {
   const refusal = (httpStatus, reason = "policy") => ({ status: "refused", attempts: 0, reason, httpStatus });
   for (const status of [403, 404]) assert.equal(requestCause(refusal(status)), "The client's rules do not allow it.", status);
+  // Accounts that cannot run leave the same record as a client tied to one of them, so both are named.
+  assert.equal(requestCause({ ...refusal(403), errorCode: "permission_denied" }), "No account could take it, or the client's rules do not allow it.");
   // Over a WebSocket the record keeps no status of its own for a refusal.
   assert.equal(requestCause({ ...refusal(101), attempts: 1 }), "Conduit refused it, most likely because of the client's rules.");
   assert.equal(requestCause(refusal(429)), "Only credits could have run it, and the client may not spend them.");

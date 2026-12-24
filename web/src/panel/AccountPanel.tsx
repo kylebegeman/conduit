@@ -134,7 +134,7 @@ function Limits({ cell }: { cell: PoolCell }) {
 
 /** Steering for one account: the only one in use, or out of the line, for as long as the reader says. */
 function Steer({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
-  const { route, now, rates } = useConduitData();
+  const { route, now, rates, scene } = useConduitData();
   const { account } = cell;
   const manual = account.manual ?? null;
   const [lasts, setLasts] = useState<Lasts>("hour");
@@ -146,7 +146,7 @@ function Steer({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
     setBusy("");
   };
   // What a pin would mean, worked out from the same rules the forecast uses.
-  const alone = useMemo(() => aloneWords(pool, cell, rates, now), [pool, cell, rates, now]);
+  const alone = useMemo(() => aloneWords(pool, cell, rates, now, scene.creditModels, credits), [pool, cell, rates, now, scene.creditModels, credits]);
   const actions = steerActions(cell, pool);
   if (!actions.length) return null;
   const ruled = manual?.kind === "pinned" || manual?.kind === "paused";

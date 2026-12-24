@@ -588,6 +588,10 @@ func requestCause(r telemetry.RequestRecord) string {
 		case http.StatusRequestEntityTooLarge:
 			return "The request was too large"
 		case http.StatusForbidden, http.StatusNotFound:
+			// Accounts that cannot run and a client tied to one of them leave the same record.
+			if r.ErrorCode == "permission_denied" {
+				return "No account could take it, or the client's rules do not allow it"
+			}
 			return "The client's rules do not allow it"
 		}
 		return "Conduit refused it, most likely because of the client's rules"

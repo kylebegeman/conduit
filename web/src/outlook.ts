@@ -118,10 +118,14 @@ export function forecastSummary(runs: readonly Ahead[], scene: Scene, basis: Bas
   return said.join(" ");
 }
 
-/** What it would mean to use only one account: how long it lasts on its own, or why it cannot run at all. */
-export function aloneWords(pool: ProviderPool, cell: PoolCell, rates: Rates, now: number): string {
+/** What it would mean to use only one account: how long it lasts on its own, what it would spend, or why it cannot run at all. */
+export function aloneWords(pool: ProviderPool, cell: PoolCell, rates: Rates, now: number, creditModels: readonly string[] = [], everyModel = false): string {
   if (pool.cells.length < 2 || cell.pinned) return "";
   const hold = cell.burning ? null : ownHold(cell, now);
+  // Its allowance is used up and its credits are not, so it would go on.
+  if (cell.account.state === "credits" && (hold?.kind === "credits" || hold?.kind === "empty") && (everyModel || creditModels.length)) {
+    return `Using only this account would spend its paid credits${hold.until ? ` until ${formatWhen(hold.until, now)}` : ""}${everyModel ? "" : ", and only models that may spend them would run"}.`;
+  }
   if (hold) return `Using only this account would stop ${pool.label} for now: ${cannot(hold, now)}.`;
   const run = lookAheadOnly(pool, cell, rates, now);
   if (run.perHour === null) return "";
