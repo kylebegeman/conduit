@@ -5,7 +5,7 @@
 .cd-answer {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
+  align-items: start;
   gap: 24px 64px;
   padding-bottom: 28px;
 }
@@ -78,6 +78,9 @@
 .cd-key i { flex: none; width: 15px; height: 6px; border-radius: 2px; background: var(--cd-weekly); }
 .cd-key i[data-series="five"] { height: 4px; background: var(--cd-session); }
 .cd-key i[data-series="time"] { width: 2px; height: 13px; border-radius: 1px; background: var(--iris-ui-text); }
+/* The same mark lying across a column. */
+.cd-key i[data-series="time-across"] { height: 2px; border-radius: 1px; background: var(--iris-ui-text); }
+.cd-key i[data-series="dry"] { height: 11px; background: var(--iris-ui-danger-weak); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--iris-ui-danger) 45%, transparent); }
 .cd-key i[data-series="wait"] { height: 11px; background: var(--cd-river-wait); }
 .cd-key i[data-series="use"] { height: 11px; background: var(--cd-river-use); }
 .cd-key i[data-series="lost"] { height: 11px; background: repeating-linear-gradient(135deg, var(--cd-river-use) 0 2px, #0000 2px 5px); }
@@ -214,6 +217,8 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
 .cd-bar-time { position: absolute; inset-inline: -2px; height: 2px; border-radius: 1px; background: var(--iris-ui-text); box-shadow: 0 0 0 1.5px var(--cd-surface); }
 .cd-plot[data-hot] .cd-bar-pair:not([data-hot]) { opacity: 0.36; }
 .cd-plot[data-many] .cd-bar-five { display: none; }
+.cd-bar-names { display: flex; gap: clamp(3px, 4%, 14px); padding-top: 5px; color: var(--iris-ui-text-2); font-size: 12px; line-height: 1.3; text-align: center; }
+.cd-bar-names span { flex: 1 1 0; overflow: hidden; min-width: 0; max-width: 74px; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- Cells ---------- */
 
@@ -337,13 +342,15 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
 .cd-strip-section > header { display: flex; align-items: baseline; justify-content: space-between; gap: 20px; }
 .cd-strip-section > header .cd-link { color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); }
 .cd-coming { position: relative; margin-top: 8px; }
-.cd-coming ul { position: relative; height: 92px; margin: 0; padding: 0; border-bottom: 1px solid var(--iris-ui-border-strong); list-style: none; }
-.cd-coming li { position: absolute; bottom: 0; padding-bottom: 12px; }
-.cd-coming li::after { content: ""; position: absolute; bottom: 0; left: 0; width: 1.5px; height: 12px; background: var(--cd-weekly); }
-.cd-coming li[data-back]::after { background: var(--cd-session); }
+.cd-coming ul { position: relative; height: 80px; margin: 0; padding: 0; list-style: none; }
+.cd-coming li { position: absolute; bottom: 0; }
+/* A label can speak for several moments. Each moment still has its own mark on the axis. */
+.cd-coming-ticks { position: relative; height: 12px; border-bottom: 1px solid var(--iris-ui-border-strong); }
+.cd-coming-ticks i { position: absolute; inset-block: 0; width: 2px; background: var(--cd-weekly); }
+.cd-coming-ticks i[data-back] { background: var(--cd-session); }
+.cd-coming[data-listed] .cd-coming-ticks { height: 18px; }
 .cd-coming li button { display: grid; justify-items: start; gap: 1px; margin-left: -7px; padding: 4px 7px; border: 0; border-radius: 9px; background: none; text-align: left; white-space: nowrap; }
 .cd-coming li button:hover { background: var(--iris-ui-hover); }
-.cd-coming li[data-flip]::after { right: 0; left: auto; }
 .cd-coming li[data-flip] button { justify-items: end; margin: 0 -7px 0 0; text-align: right; }
 .cd-coming strong { max-width: 150px; overflow: hidden; font-size: var(--iris-t-caption); font-weight: 600; text-overflow: ellipsis; }
 .cd-coming small { color: var(--iris-ui-text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -354,11 +361,22 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
 .cd-coming-axis b:first-child { color: var(--iris-ui-text); font-weight: 650; }
 .cd-coming-axis b:not(:first-child)::before { content: ""; position: absolute; top: -7px; left: 0; width: 1px; height: 5px; background: var(--iris-ui-border-strong); }
 
+/* Too narrow to write along the axis: the same moments as a list beneath it. */
+.cd-moments { margin: 4px 0 0; padding: 0; list-style: none; }
+.cd-moments li + li { border-top: 1px solid var(--iris-ui-border); }
+.cd-moments button { display: grid; grid-template-columns: 88px auto minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0; border: 0; background: none; text-align: left; }
+.cd-moments .cd-num { font-size: 13px; }
+.cd-moments .cd-coming-dots { min-width: 9px; padding: 0; }
+.cd-moments strong { overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.cd-moments small { color: var(--iris-ui-text-2); font-size: 12.5px; white-space: nowrap; }
+.cd-moments-more { min-height: 44px; color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); }
+
 /* ---------- The river ---------- */
 
 .cd-river { position: relative; padding: 4px 0 20px; }
 .cd-river-axis { position: relative; height: 30px; }
 .cd-river-axis b { position: absolute; bottom: 5px; padding-left: 7px; color: var(--iris-ui-text-2); font-size: 12.5px; font-weight: 400; }
+.cd-river-axis b[data-title] { left: 0; padding: 0; }
 .cd-river-axis b[data-now] { padding: 0; color: var(--iris-ui-text); font-weight: 650; transform: translateX(-50%); }
 .cd-river-band + .cd-river-band { margin-top: 12px; }
 .cd-river-band > header { display: flex; align-items: center; gap: 6px 14px; min-height: 40px; }
@@ -388,7 +406,7 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
 .cd-river-cursor { stroke: var(--iris-ui-text); stroke-dasharray: 2 3; }
 .cd-river-figure { font-weight: 650; letter-spacing: -0.05em; font-variant-numeric: tabular-nums; }
 .cd-river-figure { fill: var(--iris-ui-text); }
-.cd-river-figure[data-inside] { fill: var(--iris-ui-on-accent); }
+.cd-river-figure[data-on] { fill: var(--iris-ui-on-accent); }
 .cd-river-label { position: absolute; color: var(--iris-ui-text); font-size: 12.5px; line-height: 17px; pointer-events: none; white-space: nowrap; }
 .cd-river-label b { font-weight: 600; }
 .cd-river-label[data-on] { color: var(--iris-ui-on-accent); }
@@ -418,13 +436,19 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
   .cd-pool[data-count="2"] .cd-provider[data-alone] { display: block; }
   .cd-pool[data-count="2"] .cd-provider[data-alone] .cd-drawing { width: auto; }
 }
+@media (max-width: 860px) {
+  .cd-mode { height: 44px; }
+}
 @media (max-width: 719px) {
   .cd-answer { gap: 20px; padding-bottom: 20px; }
   .cd-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 8px 14px; }
   .cd-facts button { align-content: start; min-height: 44px; }
   .cd-facts span { font-size: 12.5px; font-weight: 500; line-height: 1.25; }
   .cd-facts small { display: none; }
-  .cd-allowance-head > .cd-key, .cd-allowance-head > span:first-child { display: none; }
+  /* The switch comes first, and what the colors mean reads on into the drawings. */
+  .cd-allowance-head > span:first-child { display: none; }
+  .cd-allowance-head > .cd-key { order: 1; flex: 1 0 100%; gap: 4px 14px; font-size: 12px; }
+  .cd-allowance-head > .cd-key li { gap: 6px; }
   .cd-allowance-head .cd-controls { justify-content: space-between; }
   .cd-river-band h2 button { min-height: 44px; }
 
@@ -441,24 +465,30 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
   .cd-pool:not([data-count="1"]) .cd-ring .cd-figure { gap: 2px; }
   .cd-pool:not([data-count="1"]) .cd-ring .cd-figure > span { max-width: 92px; font-size: 11.5px; }
   .cd-ring + .cd-more-room { margin: -20px 0 4px; font-size: 12px; }
+  /* Who is in use, their state, and who follows, one beneath the other. Nothing is cut off. */
   .cd-tile {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: baseline;
-    gap: 0 8px;
+    align-content: start;
+    gap: 2px;
     width: calc(100% + 16px);
     min-height: 44px;
     margin-inline: -8px;
-    padding: 4px 8px 6px;
+    padding: 4px 8px 8px;
     border: 0;
     border-radius: 12px;
     background: none;
     text-align: left;
   }
-  .cd-tile strong { overflow: hidden; font-size: 15px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-  .cd-tile small { overflow: hidden; color: var(--iris-ui-text-2); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+  .cd-tile p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+  .cd-tile strong { font-size: 15px; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
+  .cd-tile small { color: var(--iris-ui-text-2); font-size: 12.5px; line-height: 1.35; }
   .cd-tile small[data-tone="accent"] { color: var(--iris-ui-accent-text); font-weight: 650; }
-  .cd-tile .cd-packs { grid-column: 1 / -1; margin: 0 0 8px; }
+  .cd-tile small[data-tone="warn"] { color: var(--iris-ui-warn); font-weight: 600; }
+  .cd-tile small[data-tone="danger"] { color: var(--iris-ui-danger); font-weight: 600; }
+  .cd-tile-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 0 8px; padding-bottom: 8px; }
+  .cd-tile-row b { grid-area: 1 / 2; font-size: 13.5px; font-weight: 600; }
+  .cd-tile-row small { grid-area: 2 / 1 / auto / -1; }
+  .cd-tile-row .cd-packs { grid-column: 1 / -1; margin: 4px 0 0; }
   .cd-pool[data-count="2"] { grid-template-columns: minmax(0, 1fr); }
   .cd-pool[data-count="2"] .cd-provider:nth-child(even)::before { display: none; }
   .cd-pool[data-count="2"] .cd-provider + .cd-provider { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--iris-ui-border); }
@@ -469,7 +499,6 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
   .cd-line-more { min-height: 44px; }
   .cd-drawing:has(.cd-bars) { --cd-plot-h: 88px; }
   .cd-bars { padding-top: 4px; }
-  .cd-coming ul { height: 96px; }
   .cd-river-band > header { flex-wrap: wrap; gap: 0 10px; padding: 6px 0; }
   .cd-river-band header p:not(.cd-river-verdict) { order: 3; flex: 1 0 100%; font-size: 13px; }
 }
@@ -478,7 +507,7 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
   .cd-gauge-sweep, .cd-gauge-five, .cd-mini-week, .cd-mini-five, .cd-bar-week, .cd-bar-five, .cd-strip i + i { transition: none; }
 }
 @media (forced-colors: active) {
-  .cd-gauge, .cd-mini, .cd-plot i, .cd-strip i, .cd-coming li::after { forced-color-adjust: none; }
+  .cd-gauge, .cd-mini, .cd-plot i, .cd-strip i, .cd-coming-ticks i { forced-color-adjust: none; }
   /* The empty part is an outline here, so it can never be taken for the full one. */
   .cd-gauge-track { stroke: CanvasText; stroke-width: 1.5; }
   .cd-mini path.cd-mini-track { stroke: CanvasText; stroke-width: 6; }

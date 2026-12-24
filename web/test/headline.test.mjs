@@ -84,8 +84,8 @@ test("with nothing wrong the headline says how long it lasts", () => {
   assert.equal(move.tone, "ok");
   const far = account("codex", "Far", { resets: 140 });
   const later = scene([far], { forecasts: [pace(far, 0.5)] }).say();
-  assert.equal(later.title, "Nothing runs out in the next 2 days");
-  assert.match(later.detail, /^Codex is the first to run out, around .* Far resets 40 hours later\.$/);
+  assert.match(later.title, /^Nothing runs out before \w+day$/);
+  assert.match(later.detail, /^Codex runs out first, around .*, until Far resets 40 hours later\.$/);
   assert.equal(scene([solo]).say().title, "Codex can take requests");
   assert.match(scene([solo]).say().detail, /20 minutes of readings/);
 });
@@ -100,6 +100,14 @@ test("the figures count weekly allowance about to be lost, and who is working", 
     ["3", "running now", "t3-code and personal"],
     ["160", "requests today", "5.31M tokens"],
   ]);
+});
+
+test("figures about one provider count only its accounts", () => {
+  const codex = account("codex", "Max", { resets: 18 }), claude = account("claude", "Studio", { resets: 12, week: 20 });
+  const { data, pools, ahead } = scene([codex, claude], { forecasts: [pace(codex, 0.5), pace(claude, 0)] });
+  const unused = (list) => buildFacts(data, list, ahead, now).find((fact) => fact.label === "likely to go unused");
+  assert.match(unused(pools).caption, /^Studio/);
+  assert.match(unused(pools.filter((pool) => pool.provider === "codex")).caption, /^Max/);
 });
 
 test("an account that was just connected is being read, not broken", () => {

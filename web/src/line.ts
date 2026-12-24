@@ -77,7 +77,7 @@ export function placeOf(cell: PoolCell, pool: ProviderPool, scene: Scene): Place
     const last = at === null ? "" : ` It last answered ${formatAgo(at, now)}.`;
     return cell.pinned
       ? { standing: "first", word: "Pinned", text: `${word}, pinned`, tone: "accent", why: `${provider} uses only this account${ends}.${last}` }
-      : { standing: "first", word: live ? word : "First", text: word, tone: "accent", why: `New ${provider} requests go to this account first.${last}` };
+      : { standing: "first", word, text: word, tone: "accent", why: `New ${provider} requests go to this account first.${last}` };
   }
   if (isBlocked(account)) {
     return { standing: "out", word: "Signed out", text: "Signed out", tone: "danger", why: `${provider} no longer accepts this sign-in. Sign in again to use the account.` };
@@ -90,7 +90,7 @@ export function placeOf(cell: PoolCell, pool: ProviderPool, scene: Scene): Place
   }
   if (cell.carrying || account.state === "credits") {
     return {
-      standing: "credits", word: "Credits", text: "On credits", tone: "warn",
+      standing: "credits", word: "On credits", text: "On credits", tone: "warn",
       why: `Its allowance is used up${reset ? ` and resets ${reset}` : ""}. ${cell.carrying ? "Models you allow are spending its paid credits." : "Only models you allow can spend its paid credits."}`,
     };
   }
@@ -126,8 +126,7 @@ export function placeOf(cell: PoolCell, pool: ProviderPool, scene: Scene): Place
   if (cell === nextInLine(pool, scene.ahead)) {
     const change = pool.burning ? handover(pool, scene) : null;
     const lead = pool.burning ? accountShortName(pool.burning.account) : "";
-    // A reset is on the clock. Running out is an estimate, so it names only the hour.
-    const text = !change ? "Next in line" : `Next, ${change.why === "reset" ? formatWhen(change.at, now) : formatAbout(change.at, now)}`;
+    const text = !change ? "Next in line" : `Next, ${handoverTime(change, now)}`;
     const why = !change ? "Takes over from the first account in line."
       : change.why === "reset" ? `Takes over when ${lead} resets and goes to the back of the line.`
       : change.why === "empty" ? `Takes over when ${lead} runs out, at the pace of the last few hours.`
@@ -146,6 +145,35 @@ function heldReason({ account }: PoolCell): string {
     ? "Conduit cannot confirm that paid extra usage is off, so it does not use this account."
     : "Conduit cannot confirm what this account may run, so it does not use it.";
 }
+
+/** Why a provider has nobody to send requests to, in the words its accounts use, most useful first. */
+export function whyNobody(pool: ProviderPool, scene: Scene): Pick<Place, "text" | "tone"> {
+  if (pool.cells.some((cell) => cell.parked && cell.account.state === "ready")) return { text: "Stopped by your rule", tone: "warn" };
+  const places = pool.cells.map((cell) => placeOf(cell, pool, scene));
+  for (const standing of ["out", "unknown"] as const) {
+    if (places.every((place) => place.standing === standing)) return places[0]!;
+  }
+  const waits = places.find((place) => place.standing === "waiting") ?? places.find((place) => place.standing === "held");
+  if (waits) return waits;
+  const back = backAt(pool, scene.now);
+  if (back) return { text: `Out until ${formatWhen(back.at, scene.now)}`, tone: "danger" };
+  // Only an account that was read and had nothing left is out of allowance.
+  return places.some((place) => place.standing === "empty") ? { text: "Out of allowance", tone: "danger" } : { text: "Waiting for a reading", tone: "warn" };
+}
+
+/** "Next: Work, Fri 4 AM", or that nobody takes over: the line in one phrase, where there is no room to list it. */
+export function nextWords(pool: ProviderPool, scene: Scene): string {
+  if (!pool.burning) return "";
+  if (pool.burning.pinned && pool.cells.length > 1) return "The others are set aside";
+  const next = nextInLine(pool, scene.ahead);
+  if (!next) return "Nobody takes over";
+  const change = handover(pool, scene);
+  return `Next: ${accountShortName(next.account)}${change ? `, ${handoverTime(change, scene.now)}` : ""}`;
+}
+
+/** A reset is on the clock. Running out is an estimate, so it names only the hour. */
+const handoverTime = (change: { at: number; why: "reset" | "empty" | "five" }, now: number) =>
+  change.why === "reset" ? formatWhen(change.at, now) : formatAbout(change.at, now);
 
 /** The forecast for the allowance that the gauges draw. */
 export const planForecast = (cell: PoolCell, forecasts: readonly Forecast[] = []) =>
@@ -208,9 +236,10 @@ export interface GaugePiece {
  * The pool as one gauge. Every account in play has an equal share of the sweep and fills as
  * much of it as it has left; the pieces are pushed together, so the fill is exactly the
  * pooled figure. The account in use sits at the tip, because that is where the gauge burns
- * down, and the rest of the line follows towards the base.
+ * down, and the rest of the line follows towards the base. A page set to show what is used
+ * gets the other side of the same gauge, which grows at its tip instead.
  */
-export function gaugePieces(pool: ProviderPool): GaugePiece[] {
+export function gaugePieces(pool: ProviderPool, showRemaining = true): GaugePiece[] {
   const anyInPlay = pool.cells.some((cell) => !cell.parked);
   const counted = pool.cells.filter((cell) => cell.weeklyLeft !== null && (!anyInPlay || !cell.parked));
   // With a credit or resting account first in the data, the one in use still leads.
@@ -218,15 +247,34 @@ export function gaugePieces(pool: ProviderPool): GaugePiece[] {
   const pieces: GaugePiece[] = [];
   let at = 0;
   for (const cell of line.filter((item) => counted.includes(item)).reverse()) {
-    if (cell.weeklyLeft! <= 0) continue;
-    const size = cell.weeklyLeft! / 100 / counted.length;
+    const share = showRemaining ? cell.weeklyLeft! : 100 - cell.weeklyLeft!;
+    if (share <= 0) continue;
+    const size = share / 100 / counted.length;
     pieces.push({ cell, from: at, to: at + size });
     at += size;
   }
   return pieces;
 }
 
-/** Resets close enough to share a label on a strip. `at` positions are 0 to 100. */
+/** Everything that happens within one minute. A reset and the end of a rest give back different things, so they stay apart. */
+export interface Moment<T> {
+  at: number;
+  back: boolean;
+  items: T[];
+}
+
+export function gatherMoments<T extends { at: number; back: boolean }>(items: readonly T[]): Moment<T>[] {
+  const minute = (at: number) => Math.floor(at / 60_000);
+  const out: Moment<T>[] = [];
+  for (const item of [...items].sort((a, b) => a.at - b.at)) {
+    const same = out.find((moment) => moment.back === item.back && minute(moment.at) === minute(item.at));
+    if (same) same.items.push(item);
+    else out.push({ at: item.at, back: item.back, items: [item] });
+  }
+  return out;
+}
+
+/** Resets close enough to share a label on a strip. `left` positions are 0 to 100. */
 export interface Mark<T> {
   left: number;
   items: T[];

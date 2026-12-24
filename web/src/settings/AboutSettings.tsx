@@ -17,6 +17,9 @@ const SCENARIOS = [
 export function AboutSettings() {
   const { data, now, scenario, setScenario } = useConduit();
   const health = data.pool.health;
+  const due = Date.parse(health.nextScheduledAt ?? "");
+  // A minute's grace: a check takes a moment, and so does the page's own reading of it.
+  const late = !health.inFlight && due < now - 60_000;
   const snapshot = `/api/snapshot${scenario ? `?scenario=${encodeURIComponent(scenario)}` : ""}`;
   return (
     <>
@@ -52,8 +55,8 @@ export function AboutSettings() {
           status={
             health.enabled ? (
               <StatusLabel
-                word={health.stale ? "Out of date" : health.consecutiveFailures ? "Trying again" : "Working"}
-                tone={health.stale || health.consecutiveFailures ? "warn" : "ok"}
+                word={health.stale ? "Out of date" : health.consecutiveFailures ? "Trying again" : late ? "Late" : "Working"}
+                tone={health.stale || health.consecutiveFailures || late ? "warn" : "ok"}
                 reason={health.error || undefined}
               />
             ) : undefined
@@ -64,7 +67,7 @@ export function AboutSettings() {
               <dt>Last checked</dt>
               <dd>{health.lastSuccessAt ? `${formatAgo(health.lastSuccessAt, now)}, ${formatWhen(health.lastSuccessAt, now)}` : "Never"}</dd>
               <dt>Next check</dt>
-              <dd>{health.nextScheduledAt ? formatWhen(health.nextScheduledAt, now) : "Not scheduled"}</dd>
+              <dd>{!health.nextScheduledAt ? "Not scheduled" : late ? `Was due ${formatAgo(due, now)}` : formatWhen(due, now)}</dd>
               <dt>Failures in a row</dt>
               <dd>{health.consecutiveFailures}</dd>
             </DescriptionList>

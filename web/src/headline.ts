@@ -1,7 +1,7 @@
 // The page's answer in one sentence, and the figures beside it. Worst news first: each
 // problem names what is true, why, and the one thing that fixes it.
 import type { Ahead, AheadByProvider } from "./ahead.ts";
-import { accountShortName, accountTitle, formatAbout, formatAgo, formatCount, formatDuration, formatPercent, formatShort, formatTokens, formatUntil, formatWhen, plural, providerLabel, retryTime } from "./format.ts";
+import { accountShortName, accountTitle, formatAbout, formatAgo, formatCount, formatDay, formatDuration, formatPercent, formatShort, formatTokens, formatUntil, formatWhen, plural, providerLabel, retryTime } from "./format.ts";
 import { backAt, nextRoom } from "./line.ts";
 import { LOW_PERCENT, WEEK_MS, activeCooldowns, gatewayOnly, isBlocked, isHeld, type PoolCell, type ProviderPool } from "./model.ts";
 import type { DashboardPayload, Provider } from "./types";
@@ -197,7 +197,14 @@ function whetherItLasts(pools: readonly ProviderPool[], ahead: AheadByProvider, 
     const next = !turn || !then || then.cell === turn.cell ? ""
       : turn.ends === "reset" ? `${short(then.cell)} takes over from ${short(turn.cell)} when it resets, ${formatWhen(turn.to, now)}.`
       : `${short(turn.cell)} is used up around ${formatAbout(turn.to, now)}, and ${short(then.cell)} takes over.`;
-    if (dry) return { tone: "ok", title: "Nothing runs out in the next 2 days", detail: `${dry.pool.label} is the first to run out, around ${formatAbout(dry.gaps[0]!.from, now)}. ${comesBack(dry, now)}` };
+    if (dry) {
+      const at = dry.gaps[0]!.from;
+      const first = resetAfter(dry);
+      return {
+        tone: "ok", title: `Nothing runs out before ${formatDay(at, now)}`,
+        detail: `${dry.pool.label} runs out first, around ${formatAbout(at, now)}${first ? `, until ${short(first.cell)} resets ${formatDuration(now + first.from - at, now)} later` : ""}.`,
+      };
+    }
     const only = pools.length === 1 ? pools[0]!.label : null;
     return known.length === pools.length
       ? { tone: "ok", title: only ? `${only} lasts the week` : "Everything lasts the week", detail: next || "At the pace of the last few hours." }
@@ -209,11 +216,13 @@ function whetherItLasts(pools: readonly ProviderPool[], ahead: AheadByProvider, 
   };
 }
 
+/** The reset that ends a provider's first gap. */
+const resetAfter = (run: Ahead) => run.stretches.find((item) => item.fresh && item.from >= run.gaps[0]!.from);
+
 /** "Grok resets 18 hours later." */
 function comesBack(run: Ahead, now: number): string {
-  const [gap] = run.gaps;
-  const first = run.stretches.find((item) => item.fresh && item.from >= gap!.from);
-  return first ? `${short(first.cell)} resets ${formatDuration(now + first.from - gap!.from, now)} later.` : "";
+  const first = resetAfter(run);
+  return first ? `${short(first.cell)} resets ${formatDuration(now + first.from - run.gaps[0]!.from, now)} later.` : "";
 }
 
 /** One of the figures beside the headline. Each opens the page that explains it. */
@@ -237,7 +246,7 @@ export function buildFacts(data: DashboardPayload, pools: readonly ProviderPool[
       caption: together.length > 2 ? plural(together.length, "account") : words(together.map(short)),
     });
   }
-  const waste = likelyUnused(ahead, now)[0];
+  const waste = likelyUnused(ahead, now).find((item) => pools.some((pool) => pool.provider === item.cell.account.provider));
   if (waste) {
     facts.push({
       id: "unused", value: `${Math.round(waste.percent)}%`, label: "likely to go unused", tab: "resets",

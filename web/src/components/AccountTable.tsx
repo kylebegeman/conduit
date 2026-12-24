@@ -19,7 +19,7 @@ export function AccountTable({ rows, one }: { rows: readonly AccountLine[]; one?
     const run = ahead.get(pool.provider);
     const stretch = run?.stretches.find((item) => item.cell === cell && !item.fresh);
     if (!stretch || run!.perHour === null) return [""];
-    if (stretch.ends === "empty") return stretch.from === stretch.to ? [""] : [`${pool.cells.length > 1 ? "Used up" : "Runs out"} around ${formatAbout(stretch.to, now)}`];
+    if (stretch.ends === "empty") return stretch.from === stretch.to ? [""] : [`Runs out around ${formatAbout(stretch.to, now)}`];
     if (stretch.ends !== "reset") return [""];
     return stretch.lost >= 5 ? [`${Math.round(stretch.lost)}% goes unused`, stretch.lost >= 20 ? "strong" : undefined] : ["Used before it resets"];
   };
@@ -45,15 +45,15 @@ export function AccountTable({ rows, one }: { rows: readonly AccountLine[]; one?
     {
       id: "week", label: `Week ${side}`, sortBy: ({ cell }) => cell.weeklyLeft,
       render: ({ cell }) => (
-        <Reading left={cell.tone === "blocked" ? null : cell.weeklyLeft} mark={cell.weeklyTimeLeft} off={cell.tone === "blocked"} showRemaining={layout.showRemaining} series="week"
-          note={<>{cell.weeklyResetAt ? <>Resets {formatWhen(cell.weeklyResetAt, now)}, {formatUntil(cell.weeklyResetAt, now)}</> : cell.weeklyLeft === null ? "" : "No reset time yet"}{cell.plan && cell.plan.kind !== "weekly" ? `. ${cell.plan.label}` : ""}</>} />
+        <Reading cell={cell} left={cell.tone === "blocked" ? null : cell.weeklyLeft} mark={cell.weeklyTimeLeft} off={cell.tone === "blocked"} showRemaining={layout.showRemaining} series="week"
+          note={<>{cell.weeklyResetAt ? <>Resets {formatWhen(cell.weeklyResetAt, now)}, {formatUntil(cell.weeklyResetAt, now)}</> : cell.weeklyLeft === null ? "" : "No reset time yet"}{cell.plan?.kind === "monthly" ? ". Monthly" : ""}</>} />
       ),
     },
     {
       id: "five", label: `5 hours ${side}`, sortBy: ({ cell }) => cell.sessionLeft,
       render: ({ cell }) => cell.sessionIdle ? <span className="cd-subtle">Idle. Starts with the next request</span>
         : cell.session || cell.account.provider === "claude"
-          ? <Reading left={cell.tone === "blocked" ? null : cell.sessionLeft} off={cell.tone === "blocked"} showRemaining={layout.showRemaining} series="five" note={cell.sessionResetAt ? `Resets ${formatUntil(cell.sessionResetAt, now)}` : ""} />
+          ? <Reading cell={cell} left={cell.tone === "blocked" ? null : cell.sessionLeft} off={cell.tone === "blocked"} showRemaining={layout.showRemaining} series="five" note={cell.sessionResetAt ? `Resets ${formatUntil(cell.sessionResetAt, now)}` : ""} />
           : <span className="cd-subtle">No 5-hour window</span>,
     },
     {
@@ -69,13 +69,13 @@ export function AccountTable({ rows, one }: { rows: readonly AccountLine[]; one?
   return <Table caption="Accounts in burn order" className="cd-accounts" columns={columns} rows={rows} rowKey={(row) => row.cell.account.id} rowGroup={one ? undefined : (row) => row.pool.provider} />;
 }
 
-function Reading({ left, series, mark, note, off, showRemaining }: {
-  left: number | null; series: "week" | "five"; mark?: number | null; note: ReactNode; off?: boolean; showRemaining: boolean;
+function Reading({ cell, left, series, mark, note, off, showRemaining }: {
+  cell: PoolCell; left: number | null; series: "week" | "five"; mark?: number | null; note: ReactNode; off?: boolean; showRemaining: boolean;
 }) {
   const value = shown(left, showRemaining);
   const time = mark === null || mark === undefined || left === null ? null : shown(mark, showRemaining);
   return (
-    <span className="cd-read" data-series={series} data-low={(series === "week" && left !== null && left > 0 && left <= LOW_PERCENT) || undefined} data-none={value === null || undefined}>
+    <span className="cd-read" data-series={series} data-first={cell.burning || undefined} data-parked={cell.parked || undefined} data-low={(series === "week" && left !== null && left > 0 && left <= LOW_PERCENT) || undefined} data-none={value === null || undefined}>
       <strong>{value === null ? (off ? "Off" : "?") : <>{Math.round(value)}<small>%</small></>}</strong>
       <span className="cd-read-bar" aria-hidden="true">
         {value === null ? null : <i style={{ "--cd-fill": value / 100 } as CSSProperties} />}

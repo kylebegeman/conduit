@@ -49,17 +49,21 @@ export default function ActivityTab() {
         <section key={day.name} className="cd-day" aria-label={day.name}>
           <h2>{day.name}</h2>
           <ol>
-            {day.events.map((event) => (
+            {day.events.map((event) => {
+              // A title that opens with its model is the way to that model, instead of naming it twice.
+              const named = event.model && event.title.startsWith(event.model) ? event.model : "";
+              return (
               <li key={event.id} data-severity={event.severity}>
                 <time dateTime={event.at} className="cd-num">{clock.format(new Date(event.at))}</time>
                 <span className="cd-event-icon" aria-hidden="true"><Icon name={event.severity === "info" ? ICONS[event.category] ?? "circle-dot" : "triangle-alert"} size={15} /></span>
                 <div>
-                  <p><strong>{event.title}</strong>{event.severity !== "info" ? <span className="cd-sr"> ({event.severity === "error" ? "error" : "warning"})</span> : null}</p>
+                  <p>{named ? <button type="button" className="cd-link" onClick={() => openModel(named)}>{named}</button> : null}<strong>{event.title.slice(named.length)}</strong>{event.severity !== "info" ? <span className="cd-sr"> ({event.severity === "error" ? "error" : "warning"})</span> : null}</p>
                   {event.detail ? <p className="cd-subtle">{event.detail}</p> : null}
                 </div>
-                {event.model ? <button type="button" className="cd-link cd-code" data-quiet="" onClick={() => openModel(event.model!)}>{event.model}</button> : event.client ? <span className="cd-subtle">{event.client}</span> : null}
+                {named ? null : event.model ? <button type="button" className="cd-link cd-code" data-quiet="" onClick={() => openModel(event.model!)}>{event.model}</button> : event.client ? <span className="cd-subtle">{event.client}</span> : null}
               </li>
-            ))}
+              );
+            })}
           </ol>
         </section>
       ))}

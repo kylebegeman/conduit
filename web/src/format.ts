@@ -182,6 +182,30 @@ export function formatAbout(at: number, now = Date.now()): string {
   return at - now < 6 * 86_400_000 ? dayHour.format(date) : dateOnly.format(date);
 }
 
+const shortDay = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+const longDay = new Intl.DateTimeFormat(undefined, { weekday: "long" });
+const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString();
+/** The day of a time within the coming week or so: "today", "Sat", or the date once a weekday would be unclear. */
+const dayWord = (at: number, now: number) => sameDay(at, now) ? "today" : at - now < 6 * 86_400_000 ? shortDay.format(at) : dateOnly.format(at);
+
+/** The end of an allowance in a word or two, for "left until Sat": the hour on its last day, the day before that. */
+export const formatEnd = (at: number, now = Date.now()): string => at - now < 24 * 3_600_000 ? formatAbout(at, now) : dayWord(at, now);
+
+/** "Tuesday", or the date when that weekday could also mean today. */
+export const formatDay = (at: number, now = Date.now()): string => at - now < 6 * 86_400_000 ? longDay.format(at) : dateOnly.format(at);
+
+/**
+ * When several things happen, never as a single time they do not share: "Sat 12:39 PM" when
+ * they do, "Sat, 12 PM to 3 PM" on one day, "Fri to Mon" over several.
+ */
+export function formatRange(from: number, to: number, now = Date.now()): string {
+  const first = formatWhen(from, now);
+  if (first === formatWhen(to, now)) return first;
+  if (!sameDay(from, to)) return sentenceCase(`${dayWord(from, now)} to ${dayWord(to, now)}`);
+  const hours = `${hourOnly.format(Math.floor(from / 3_600_000) * 3_600_000)} to ${hourOnly.format(Math.ceil(to / 3_600_000) * 3_600_000)}`;
+  return sameDay(from, now) ? hours : `${dayWord(from, now)}, ${hours}`;
+}
+
 /** "just now", "2m ago", "3h ago". */
 export function formatAgo(at: string | number | null | undefined, now = Date.now()): string {
   if (at === null || at === undefined) return "never";

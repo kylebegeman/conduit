@@ -28,6 +28,7 @@
 .cd-settings .iris-settings-row-content { padding: 0 0 16px; }
 .cd-settings-free { padding: 18px 0 4px; }
 .cd-settings .iris-seg button { padding-inline: 12px; }
+.cd-settings .iris-btn.iris-sm { padding-inline: 16px; }
 .cd-input { width: 210px; }
 .cd-bare-select .iris-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .cd-bare-select { min-width: 190px; }
@@ -43,6 +44,7 @@
 .cd-field-line { display: grid; gap: 6px; max-width: 420px; color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); }
 .cd-field-line .iris-field { color: var(--iris-ui-text); font-size: 14px; }
 .cd-sentence { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; line-height: 2; }
+.cd-settings .iris-settings-row p.cd-sentence { max-width: none; }
 .cd-sentence .iris-field { width: 76px; text-align: right; }
 
 .cd-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 18px 24px; padding: 6px 0 8px; }
@@ -71,10 +73,10 @@
 .cd-editor { display: grid; gap: 10px; padding-bottom: 22px; }
 .cd-editor textarea { width: 100%; font: 12.5px/1.6 var(--iris-font-mono); }
 .cd-editor > div:last-child { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
-.cd-hint .cd-say { color: var(--iris-ui-text); }
-.cd-hint { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 24px; margin-bottom: 30px; padding: 18px 20px; border-radius: 16px; background: var(--iris-ui-accent-weak); }
+.cd-hint { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 24px; padding-bottom: 30px; }
+.cd-hint .cd-say { flex: 1 1 300px; color: var(--iris-ui-text); }
 
-.cd-alerts > .cd-subtle { padding-bottom: 14px; }
+.cd-alerts > .cd-subtle { padding-bottom: 16px; }
 .cd-alert-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding-bottom: 24px; }
 .cd-alert-deliveries { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
 .cd-alert-deliveries li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 13px; }
@@ -83,9 +85,14 @@
 @media (max-width: 859px) {
   .cd-settings { grid-template-columns: minmax(0, 1fr); gap: 22px; }
   .cd-settings-nav { position: static; display: grid; gap: 14px; }
-  .cd-settings .iris-settings-row-control { width: 100%; }
-  .cd-settings .iris-settings-row-line:has(> .iris-settings-row-control > .iris-switch:only-child) .iris-settings-row-control { width: auto; }
-  .cd-settings .iris-settings-row-line:has(> .iris-settings-row-control > .iris-switch:only-child) { flex-wrap: nowrap; }
+  /* Something short to press stays at the right of its row. What needs room gets its own line. */
+  .cd-settings .iris-settings-row-line { flex-wrap: nowrap; }
+  .cd-settings .iris-settings-row-copy { flex-basis: 0; }
+  .cd-settings .iris-settings-row-control { flex: none; flex-wrap: nowrap; }
+  .cd-settings .iris-settings-row-line:has(> .iris-settings-row-control :is(.iris-seg, .iris-field, .iris-select, .cd-swatch-dot, .cd-code)) { flex-wrap: wrap; }
+  .cd-settings .iris-settings-row-line:has(> .iris-settings-row-control :is(.iris-seg, .iris-field, .iris-select, .cd-swatch-dot, .cd-code)) .iris-settings-row-copy { flex-basis: 260px; }
+  .cd-settings .iris-settings-row-line > .iris-settings-row-control:has(.iris-seg, .iris-field, .iris-select, .cd-swatch-dot, .cd-code) { flex: 1 0 100%; flex-wrap: wrap; width: 100%; }
+  .cd-settings .iris-icon-btn { width: 44px; height: 44px; }
   .cd-input, .cd-unit, .cd-unit .cd-input-num { width: 100%; }
   .cd-savebar { bottom: calc(74px + env(safe-area-inset-bottom)); }
   .cd-chip { min-height: 44px; }

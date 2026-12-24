@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
-import { LOW_PERCENT, type PoolCell, type ProviderPool } from "../model";
 import { gaugePieces } from "../line";
+import { LOW_PERCENT, type PoolCell, type ProviderPool } from "../model";
+import { useConduitData } from "../store";
 
 // The sweep is three quarters of a circle, open at the bottom. Angles run clockwise from twelve.
 const START = -135, SWEEP = 270, C = 120;
@@ -14,6 +15,9 @@ const FULL = arc(106, START, START + SWEEP);
 const INNER = arc(87, START, START + SWEEP);
 /** How far a round end reaches past its angle. */
 const CAP = 5;
+
+/** The share a page set to show what is left, or what is used, draws. */
+const side = (left: number | null, showRemaining: boolean) => left === null || showRemaining ? left : 100 - left;
 
 /** False for one frame after mounting, so a drawing eases in from empty. */
 export function useEntered(): boolean {
@@ -36,13 +40,14 @@ export function Gauge({ pool, hot, onHot, onOpen }: {
   onHot: (cell: PoolCell | null) => void;
   onOpen: (cell: PoolCell) => void;
 }) {
+  const { showRemaining } = useConduitData().layout;
   const id = useId();
   const entered = useEntered();
-  const pieces = gaugePieces(pool);
+  const pieces = gaugePieces(pool, showRemaining);
   const end = pieces.at(-1)?.to ?? 0;
   const at = (share: number) => START + share * SWEEP;
   const lead = hot ?? pool.burning;
-  const session = lead?.sessionLeft ?? null;
+  const session = side(lead?.sessionLeft ?? null, showRemaining);
   return (
     <svg className="cd-gauge" viewBox="0 0 240 240" aria-hidden="true" data-hot={hot ? "" : undefined}>
       <mask id={`${id}-fill`} maskUnits="userSpaceOnUse" x="0" y="0" width="240" height="240">
@@ -70,7 +75,7 @@ export function Gauge({ pool, hot, onHot, onOpen }: {
       ) : null}
       {pool.cells.some((cell) => cell.session || cell.sessionIdle) ? (
         <>
-          <path className="cd-gauge-track cd-gauge-inner" data-unread={lead && session === null && !lead.sessionIdle ? "" : undefined} d={INNER} />
+          <path className="cd-gauge-track cd-gauge-inner" data-unread={session === null && !lead?.sessionIdle ? "" : undefined} d={INNER} />
           {session ? <path className="cd-gauge-five" d={INNER} pathLength="100" style={{ strokeDasharray: `${entered ? session : 0} 200` }} /> : null}
         </>
       ) : null}
@@ -96,8 +101,10 @@ export function EmptyGauge() {
 
 /** One account, small: the week outside, the 5-hour window inside. */
 export function MiniDial({ cell, size }: { cell: PoolCell; size?: "lg" }) {
+  const { showRemaining } = useConduitData().layout;
   const entered = useEntered();
-  const week = cell.tone === "blocked" ? null : cell.weeklyLeft;
+  const week = cell.tone === "blocked" ? null : side(cell.weeklyLeft, showRemaining);
+  const five = cell.tone === "blocked" ? null : side(cell.sessionLeft, showRemaining);
   const wide = arc(98, START, START + SWEEP), narrow = arc(size === "lg" ? 76 : 58, START, START + SWEEP);
   const dash = (value: number) => ({ strokeDasharray: `${entered ? value : 0} 200` });
   return (
@@ -109,10 +116,10 @@ export function MiniDial({ cell, size }: { cell: PoolCell; size?: "lg" }) {
           {week > 0 ? <path className="cd-mini-week" d={wide} pathLength="100" style={dash(week)} /> : null}
         </>
       )}
-      {cell.tone !== "blocked" && cell.sessionLeft !== null ? (
+      {five !== null ? (
         <>
           <path className="cd-mini-track cd-mini-in" d={narrow} />
-          {cell.sessionLeft > 0 ? <path className="cd-mini-five cd-mini-in" d={narrow} pathLength="100" style={dash(cell.sessionLeft)} /> : null}
+          {five > 0 ? <path className="cd-mini-five cd-mini-in" d={narrow} pathLength="100" style={dash(five)} /> : null}
         </>
       ) : null}
     </svg>

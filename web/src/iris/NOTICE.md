@@ -19,7 +19,7 @@ Conduit adapts [the segmented control](components/segmented/index.tsx) to keep t
 selected tab visible when its container resizes. Preserve that behavior when
 updating the Iris files.
 
-For visual changes, use `../styles/theme.css` (tokens) and `../styles/app.css`
+For visual changes, use `../styles/theme.css` (tokens) and the other files in `../styles/`
 (layout), or customize `~/.config/conduit/ui/theme.css` at runtime.
 
 ## Third-party material inside Iris

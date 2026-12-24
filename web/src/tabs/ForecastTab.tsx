@@ -1,7 +1,6 @@
 import { useDeferredValue, useMemo, useState } from "react";
 import { lastsUpTo, lookAhead } from "../ahead";
 import { bankedResetAdvice } from "../capacity";
-import { shown } from "../components/AccountRow";
 import { ProviderDisc } from "../components/Identity";
 import { Lanes } from "../components/Lanes";
 import { River, river } from "../components/River";
@@ -45,7 +44,10 @@ export default function ForecastTab() {
     const advice = bankedResetAdvice(stale ? { ...cell.account, stale: true } : cell.account, now, planForecast(cell, forecasts));
     return advice ? [{ cell, advice }] : [];
   }));
+  // Most accounts get the same advice, and then it is worth saying once.
+  const advice = [...new Set(banked.map((item) => resetAdviceText(item.advice, now)))];
   const five = pools.some((pool) => pool.cells.some((cell) => cell.session));
+  const gaps = runs.some((run) => run.gaps[0] && run.gaps[0].from < now + WEEK_MS);
   const who = (cell: PoolCell) => (
     <span className="cd-who"><ProviderDisc provider={cell.account.provider} size="sm" />
       <button type="button" className="cd-link" data-quiet="" onClick={() => openAccount(cell.account.id)}>{accountTitle(cell.account)}</button></span>
@@ -64,6 +66,7 @@ export default function ForecastTab() {
       <div className="cd-allowance" aria-busy={history === null && !historyFailed}>
         <ul className="cd-key" aria-label="What the colors mean">
           <li><i data-series="use" />In use</li><li><i data-series="wait" />Waiting in line</li><li><i data-series="lost" />Unused when it resets</li>
+          {gaps ? <li><i data-series="dry" />Nothing left</li> : null}
         </ul>
         <River runs={runs} verdicts={new Map(most.map((item) => [item.pool.provider, drawn === 1 ? item.most : undefined]))} note={summary} />
       </div>
@@ -84,12 +87,13 @@ export default function ForecastTab() {
         </section>
         {banked.length ? (
           <section className="cd-section" aria-labelledby="cd-banked">
-            <header><h2 id="cd-banked">Banked resets</h2></header>
-            <ul className="cd-ruled">
-              {banked.map(({ cell, advice }) => (
+            <header><div><h2 id="cd-banked">Banked resets</h2>{advice.length === 1 ? <p>{advice[0]}</p> : null}</div></header>
+            <ul className="cd-unused">
+              {banked.map(({ cell, advice: { count, expiresAt }, advice: own }) => (
                 <li key={cell.account.id}>
-                  <span className="cd-stack">{who(cell)}<span className="cd-subtle">{advice.count === null ? "Balance not confirmed" : `${plural(advice.count, "reset")}${advice.expiresAt ? `, one expires ${formatWhen(advice.expiresAt, now)}` : ""}`}</span></span>
-                  <p className="cd-say">{resetAdviceText(advice, now)}</p>
+                  <strong className="cd-num">{count ?? cell.account.usage?.bankedResets ?? "?"}</strong>
+                  <span className="cd-stack">{who(cell)}<span className="cd-subtle">{count === null ? "Not confirmed" : expiresAt ? `One expires ${formatWhen(expiresAt, now)}` : "No expiry reported"}</span></span>
+                  {advice.length > 1 ? <p className="cd-subtle">{resetAdviceText(own, now)}</p> : null}
                 </li>
               ))}
             </ul>
@@ -98,13 +102,13 @@ export default function ForecastTab() {
       </div>
       {five ? (
         <section className="cd-section" aria-labelledby="cd-five">
-          <header><div><h2 id="cd-five">The next 5 hours</h2><p>Each 5-hour window, down to where it lands when it resets.</p></div></header>
+          <header><div><h2 id="cd-five">The next 5 hours</h2><p>The account in use draws its window down. The others keep theirs until their turn.</p></div></header>
           <Lanes />
         </section>
       ) : null}
       <details className="cd-exact">
         <summary>Exact figures</summary>
-        <ul>{runs.map((run) => { const say = river(run, now); return <li key={run.pool.provider}><strong>{run.pool.label}</strong>: {formatPercent(shown(run.pool.weeklyLeft, true))} left{run.perHour === null ? "" : `, ${(run.perHour / Math.max(1, run.accounts)).toFixed(2)} points an hour across ${plural(run.accounts, "account")}`}. {say.verdict}.</li>; })}</ul>
+        <ul>{runs.map((run) => { const say = river(run, now); return <li key={run.pool.provider}><strong>{run.pool.label}</strong>: {formatPercent(run.pool.weeklyLeft)} left{run.perHour === null ? "" : `, ${(run.perHour / Math.max(1, run.accounts)).toFixed(2)} points an hour across ${plural(run.accounts, "account")}`}. {say.verdict}.</li>; })}</ul>
       </details>
     </>
   );

@@ -22,19 +22,19 @@ export default function ConnectPanel() {
 
   if (data.readOnly) {
     return (
-      <SidePanel title="Add an account" resetKey="read-only">
+      <SidePanel title="Add account" resetKey="read-only">
         <p className="cd-say">This dashboard is read only. Sign in from the dashboard on the computer Conduit runs on.</p>
       </SidePanel>
     );
   }
   if (!data.demo && !data.pool.health.enabled) {
     return (
-      <SidePanel title="Add an account" resetKey="no-pool">
+      <SidePanel title="Add account" resetKey="no-pool">
         <p className="cd-say">This Conduit has no subscription pool. Its requests go straight to {data.upstreams.map((up) => up.name).join(", ") || "its servers"}. Run <code className="cd-code">conduit init</code> to set up a pool.</p>
       </SidePanel>
     );
   }
-  const title = phase.name === "done" ? (phase.known ? "Signed in again" : "Connected") : provider ? `Sign in to ${name(provider)}` : "Add an account";
+  const title = phase.name === "done" ? (phase.known ? "Signed in again" : "Connected") : provider ? `Sign in to ${name(provider)}` : "Add account";
   return (
     <SidePanel resetKey={`${phase.name}:${provider ?? ""}`} title={title} lead={provider ? <ProviderDisc provider={provider} /> : undefined}>
       {phase.name === "choose" ? (
@@ -167,6 +167,7 @@ function Failed({ phase, name, again, cancel }: { phase: Extract<Phase, { name: 
     "not-saved": "Conduit could not save the sign-in. Check that its folder can be written to, and that the disk is not full.",
     denied: `The sign-in was declined on ${name}'s page.`,
     start: phase.detail ?? "The sign-in could not begin.",
+    lost: "Conduit lost track of this sign-in, most likely because it was restarted. If the account is in the pool, it worked. If not, try again.",
     "": "The sign-in did not finish.",
   };
   return (
@@ -178,8 +179,10 @@ function Failed({ phase, name, again, cancel }: { phase: Extract<Phase, { name: 
 }
 
 function Done({ phase, name, another, close }: { phase: Extract<Phase, { name: "done" }>; name: string; another: () => void; close: () => void }) {
-  const { data, pools, reload } = useConduit();
-  const cell = pools.flatMap((pool) => pool.cells).find((item) => item.account.name === phase.account || item.account.id === phase.account);
+  const { data, pools, reload, changeArchive } = useConduit();
+  const isIt = (item: { id: string; name: string }) => item.name === phase.account || item.id === phase.account;
+  const cell = pools.flatMap((pool) => pool.cells).find((item) => isIt(item.account));
+  const archived = cell ? undefined : data.pool.archivedAccounts?.find(isIt);
   const [named, setNamed] = useState(phase.known);
   const read = Boolean(cell?.account.usageAt) && cell?.weeklyLeft !== null;
   // The first reading follows the sign-in by a few seconds. Look for it more often than the page does.
@@ -195,13 +198,16 @@ function Done({ phase, name, another, close }: { phase: Extract<Phase, { name: "
         <div className="cd-connected">
           {cell ? <MiniDial cell={cell} size="lg" /> : null}
           <div>
-            <strong>{cell ? accountTitle(cell.account) : name}</strong>
+            <strong>{cell || archived ? accountTitle(cell?.account ?? archived!) : name}</strong>
             <p className="cd-say" role="status">
-              {read ? `${formatPercent(cell!.weeklyLeft)} of its week is left.` : cell?.account.error ? cell.account.error : <><Spinner /> Reading its allowance</>}
+              {read ? `${formatPercent(cell!.weeklyLeft)} of its week is left.` : cell?.account.error ? cell.account.error
+                : archived ? "It is archived, so no request uses it." : <><Spinner /> Reading its allowance</>}
             </p>
           </div>
         </div>
-        {phase.known ? <p className="cd-say cd-standing">This account was already here. Its sign-in is new again. To add a second one, sign out on {name}'s page first, or use another browser profile.</p> : null}
+        {archived ? <div className="cd-panel-do cd-standing"><Button variant="primary" onClick={() => void changeArchive(archived.id, "restore").catch(() => undefined)}>Bring it back</Button></div>
+          : phase.restored ? <p className="cd-say cd-standing">This account was archived. It is back in the pool, with a new sign-in.</p>
+          : phase.known ? <p className="cd-say cd-standing">This account was already here. Its sign-in is new again. To add a second one, sign out on {name}'s page first, or use another browser profile.</p> : null}
       </section>
       {cell && !named ? (
         <section>

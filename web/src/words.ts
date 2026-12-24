@@ -93,6 +93,7 @@ export function requestWord(record: Pick<RequestRecord, "status">): { word: stri
 export function requestCause(record: RequestRecord): string {
   if (record.status === "aborted") return "The tool closed the connection before the answer was complete.";
   if (record.status === "success") return "";
+  if (record.errorCode === "model_not_found") return "No connected account offers this model.";
   switch (record.reason) {
     case "policy": return record.httpStatus === 401 ? "The key was not accepted." : "Conduit refused it. The client's rules do not allow it, or no account may run the model.";
     case "concurrency": return "The client already had as many requests running as it may.";
@@ -107,6 +108,13 @@ export function requestCause(record: RequestRecord): string {
       : "The provider returned an error.";
     default: return full(record.reason);
   }
+}
+
+/** Why another account answered: "after Pro Max was rate limited", or how many were tried first. */
+export function movedWord(record: Pick<RequestRecord, "failovers" | "routeAttempts">, nameOf: (account: string | undefined) => string): string {
+  const [first, ...more] = (record.routeAttempts ?? []).filter((attempt) => attempt.status !== "success");
+  const name = first && nameOf(first.account);
+  return name && !more.length ? `after ${name} ${attemptWord(first!)}` : `after ${plural(record.failovers, "other account")}`;
 }
 
 /** "was rate limited", "answered". */

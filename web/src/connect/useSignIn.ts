@@ -1,7 +1,7 @@
 // One sign-in, from the press to the connected account. The attempt outlives the page: the
 // browser leaves for the provider and comes back to a freshly loaded dashboard.
 import { useCallback, useEffect, useState } from "react";
-import { cancelSignIn, finishSignIn, signInStatus, startSignIn, type SignInStart, type SignInStatus } from "../api";
+import { cancelSignIn, finishSignIn, Refused, signInStatus, startSignIn, type SignInStart, type SignInStatus } from "../api";
 import { useConduitData } from "../store";
 import type { Provider } from "../types";
 
@@ -10,18 +10,18 @@ export type Phase =
   | { name: "choose" }
   | { name: "starting"; provider: Provider }
   | { name: "waiting"; attempt: Attempt }
-  | { name: "done"; provider: Provider; account: string; known: boolean }
-  | { name: "failed"; provider: Provider; reason: NonNullable<SignInStatus["reason"]> | "start"; detail?: string };
+  | { name: "done"; provider: Provider; account: string; known: boolean; restored: boolean }
+  | { name: "failed"; provider: Provider; reason: NonNullable<SignInStatus["reason"]> | "start" | "lost"; detail?: string };
 
 const KEY = "conduit:sign-in";
-/** The provider and the server both give up after five minutes. */
-const LASTS = 6 * 60_000;
+/** The provider and the server both give up by then: after five minutes, or once a code runs out. */
+const endOf = (attempt: Attempt) => attempt.at + ((attempt.lasts ?? 300) + 60) * 1000;
 const GOOD = new Set(["ok", "completed", "complete", "succeeded", "unconfirmed"]);
 
 function kept(): Attempt | null {
   try {
     const attempt = JSON.parse(sessionStorage.getItem(KEY) ?? "null") as Attempt | null;
-    return attempt?.state && Date.now() - attempt.at < LASTS ? attempt : null;
+    return attempt?.state && Date.now() < endOf(attempt) ? attempt : null;
   } catch {
     return null;
   }
@@ -68,16 +68,24 @@ export function useSignIn(wanted: Provider | null) {
           await reload();
           if (stopped) return;
           setPhase(GOOD.has(result.status)
-            ? { name: "done", provider: waiting.provider, account: result.account, known: Boolean(result.known) }
+            ? { name: "done", provider: waiting.provider, account: result.account, known: Boolean(result.known), restored: Boolean(result.restored) }
             : { name: "failed", provider: waiting.provider, reason: result.reason || "exchange" });
           return;
         }
-      } catch {
+      } catch (cause) {
+        if (stopped) return;
+        if (cause instanceof Refused) {
+          // Conduit has started again since, and no longer knows how this went. The accounts do.
+          keep(null);
+          await reload();
+          if (!stopped) setPhase({ name: "failed", provider: waiting.provider, reason: "lost" });
+          return;
+        }
         // A missed answer is not a failed sign-in. Ask again until its time is up.
         next = 2500;
       }
       if (stopped) return;
-      if (Date.now() - waiting.at > LASTS) {
+      if (Date.now() > endOf(waiting)) {
         keep(null);
         setPhase({ name: "failed", provider: waiting.provider, reason: "timed-out" });
         return;

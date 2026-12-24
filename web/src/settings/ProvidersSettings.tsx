@@ -18,7 +18,7 @@ export function ProvidersSettings() {
   return (
     <>
       <SettingsSection title="In the pool" description={health.enabled || data.demo ? undefined : "This Conduit has no subscription pool. Its requests go straight to the servers in config.yaml."}
-        action={may ? <Button variant="outline" onClick={() => openConnect()}><Icon name="plus" size={15} />Add an account</Button> : undefined}>
+        action={may ? <Button variant="outline" onClick={() => openConnect()}><Icon name="plus" size={15} />Add account</Button> : undefined}>
         {PROVIDER_ORDER.map((id) => {
           const label = providerLabel(id, providerNames);
           const pool = pools.find((item) => item.provider === id);

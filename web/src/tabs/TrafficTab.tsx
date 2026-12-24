@@ -7,7 +7,7 @@ import { computeScopedInsights, inferProviderFromModel, modelProviders, requestM
 import { useConduit } from "../store";
 import { useAnsweredBy, useTraffic } from "../traffic";
 import type { ClientCounter, ClientSummary, RequestRecord, ThreadSummary } from "../types";
-import { requestWord } from "../words";
+import { movedWord, requestWord } from "../words";
 
 const PAGE = 50;
 const HOUR = 3_600_000;
@@ -66,7 +66,7 @@ export default function TrafficTab() {
         const by = nameOf(record);
         return (
           <span><span className="cd-tone" data-tone={state.tone === "ok" ? undefined : state.tone}>{state.word}</span>
-            {record.status === "success" && by ? ` by ${by}` : ""}{record.failovers ? <span className="cd-subtle"> after {plural(record.failovers, "failover")}</span> : null}</span>
+            {record.status === "success" && by ? ` by ${by}` : ""}{record.failovers ? <span className="cd-subtle"> {movedWord(record, (id) => { const account = answeredBy(id); return account ? accountShortName(account) : ""; })}</span> : null}</span>
         );
       },
     },

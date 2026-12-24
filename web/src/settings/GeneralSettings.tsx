@@ -36,7 +36,7 @@ export function GeneralSettings() {
     <>
       {data.ui.layoutError ? (
         <Notice tone="warn" role="alert" icon={<Icon name="triangle-alert" size={16} />}>
-          layout.json could not be read, so the dashboard shows its defaults. {data.ui.layoutError}
+          layout.json has a mistake in it, so the dashboard shows its defaults and saves nothing over the file. Correct or delete it to go on. The mistake: {data.ui.layoutError}.
         </Notice>
       ) : null}
       <SettingsSection title="Look" description={data.readOnly ? "Changes here last until you reload the page." : "These apply on every device. The theme button and the view switch change only the device you press them on."}>

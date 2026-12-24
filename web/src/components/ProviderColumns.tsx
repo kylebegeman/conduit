@@ -1,7 +1,8 @@
-import { Fragment, useState, type ReactNode } from "react";
-import { accountShortName, formatCount, formatUntil, plural } from "../format";
+import { useState, type ReactNode } from "react";
+import { bankedResetAdvice } from "../capacity";
+import { accountShortName, formatCount, formatEnd, formatPercent, formatUntil, plural } from "../format";
 import { AnimatedNumber, useMediaQuery } from "../iris/react";
-import { nextRoom, placeOf, type Standing } from "../line";
+import { nextRoom, nextWords, placeOf, planForecast, whyNobody, type Standing } from "../line";
 import type { PoolCell, ProviderPool } from "../model";
 import { useConduit } from "../store";
 import { AccountRow, shown } from "./AccountRow";
@@ -16,6 +17,8 @@ export interface Drawing {
   pool: ProviderPool;
   hot: PoolCell | null;
   onHot: (cell: PoolCell | null) => void;
+  /** A phone's small tile, where the accounts are not listed beneath. */
+  tile: boolean;
 }
 
 /**
@@ -40,7 +43,7 @@ function ProviderColumn({ pool, draw, drawRow, alone, shape }: {
   pool: ProviderPool; alone: boolean; shape: "list" | "tile" | "table";
   draw: (drawing: Drawing) => ReactNode; drawRow?: (cell: PoolCell, pool: ProviderPool) => ReactNode;
 }) {
-  const { scope, setScope, accountId, scene, openConnect, data } = useConduit();
+  const { scope, setScope, accountId, scene, openConnect, data, layout, forecasts, offline } = useConduit();
   const [pointed, setPointed] = useState<PoolCell | null>(null);
   const [open, setOpen] = useState(false);
   // The account whose panel is open stays picked out in the drawing.
@@ -51,6 +54,8 @@ function ProviderColumn({ pool, draw, drawRow, alone, shape }: {
   const room = nextRoom(pool, scene.now);
   const credits = pool.cells.reduce((sum, cell) => sum + (cell.account.usage?.credits?.balance ?? 0), 0);
   const banked = pool.cells.reduce((sum, cell) => sum + (cell.account.usage?.bankedResets ?? 0), 0);
+  const old = offline || data.pool.health.stale;
+  const sure = pool.cells.every((cell) => bankedResetAdvice(old ? { ...cell.account, stale: true } : cell.account, scene.now, planForecast(cell, forecasts))?.count !== null);
   const lead = pool.burning ?? pool.onCredits;
   const heading = `cd-provider-${pool.provider}`;
   return (
@@ -66,14 +71,22 @@ function ProviderColumn({ pool, draw, drawRow, alone, shape }: {
         {shape === "tile" ? null : <SteerMenu pool={pool} />}
       </header>
       <div className="cd-drawing">
-        {draw({ pool, hot, onHot: setPointed })}
+        {draw({ pool, hot, onHot: setPointed, tile: shape === "tile" })}
         <p className="cd-more-room">{room ? <>more <b>{formatUntil(room.at, scene.now)}</b></> : null}</p>
       </div>
       {shape === "tile" ? (
-        <button type="button" className="cd-tile" onClick={() => setScope(pool.provider)} aria-label={`${pool.label}: ${lead ? `${accountShortName(lead.account)}, ${placeOf(lead, pool, scene).text}` : "nobody ready"}. Show ${plural(pool.cells.length, "account")}`}>
-          {drawRow ? pool.cells.slice(0, OPENING).map((cell) => <Fragment key={cell.account.id}>{drawRow(cell, pool)}</Fragment>) : null}
-          <strong>{lead ? accountShortName(lead.account) : "Nobody ready"}</strong>
-          <small data-tone={lead ? placeOf(lead, pool, scene).tone : undefined}>{lead ? placeOf(lead, pool, scene).text : "Out of allowance"}</small>
+        <button type="button" className="cd-tile" onClick={() => setScope(pool.provider)}
+          aria-label={`${pool.label}: ${lead ? `${accountShortName(lead.account)}, ${placeOf(lead, pool, scene).text}. ${nextWords(pool, scene)}` : whyNobody(pool, scene).text}. Show ${plural(pool.cells.length, "account")}`}>
+          {drawRow ? pool.cells.slice(0, OPENING).map((cell) => (
+            <span key={cell.account.id} className="cd-tile-row">
+              <strong>{accountShortName(cell.account)}</strong>
+              {cell === lead ? <small data-tone={placeOf(cell, pool, scene).tone}>{placeOf(cell, pool, scene).text}</small> : null}
+              <b className="cd-num">{cell.tone === "blocked" ? "Off" : cell.weeklyLeft === null ? "?" : formatPercent(shown(cell.weeklyLeft, layout.showRemaining))}</b>
+              {drawRow(cell, pool)}
+            </span>
+          )) : lead ? <p><strong>{accountShortName(lead.account)}</strong><small data-tone={placeOf(lead, pool, scene).tone}>{placeOf(lead, pool, scene).text}</small></p> : null}
+          {drawRow && pool.cells.length > OPENING ? <small>{moreWords(pool.cells.slice(OPENING), pool)}</small> : null}
+          {lead ? <small>{nextWords(pool, scene)}</small> : <small data-tone={whyNobody(pool, scene).tone}>{whyNobody(pool, scene).text}</small>}
         </button>
       ) : (
         <div className="cd-line">
@@ -92,12 +105,12 @@ function ProviderColumn({ pool, draw, drawRow, alone, shape }: {
           {pool.cells.length === 1 ? (
             <p className="cd-alone">
               Nobody takes over from {accountShortName(pool.cells[0]!.account)}.{" "}
-              {data.readOnly ? null : <button type="button" className="cd-link" onClick={() => openConnect(pool.provider)}>Add an account</button>}
+              {data.readOnly ? null : <button type="button" className="cd-link" onClick={() => openConnect(pool.provider)}>Add account</button>}
             </p>
           ) : null}
           {credits || banked ? (
             <p className="cd-reserve">
-              {[credits ? `${formatCount(Math.round(credits))} credits in reserve` : "", banked ? plural(banked, "banked reset") : ""].filter(Boolean).join(", ")}
+              {[credits ? `${formatCount(Math.round(credits))} credits in reserve` : "", banked ? `${plural(banked, "banked reset")}${sure ? "" : " (not confirmed)"}` : ""].filter(Boolean).join(", ")}
             </p>
           ) : null}
         </div>
@@ -123,11 +136,15 @@ function moreWords(hidden: readonly PoolCell[], pool: ProviderPool): string {
 
 /** What is left across a provider, or in the account being pointed at. The largest type on the page. */
 export function PoolFigure({ pool, hot, showRemaining }: { pool: ProviderPool; hot: PoolCell | null; showRemaining: boolean }) {
+  const { now } = useConduit();
   const left = hot ? (hot.tone === "blocked" ? null : hot.weeklyLeft) : pool.weeklyLeft;
   const value = shown(left, showRemaining);
   const plain = pool.cells.every((cell) => !cell.plan || cell.plan.kind === "weekly");
+  // An allowance that is not a plain week says when it ends, where all its accounts agree.
+  const ends = [...new Set(pool.cells.flatMap((cell) => cell.weeklyResetAt && cell.weeklyResetAt > now ? [formatEnd(cell.weeklyResetAt, now)] : []))];
+  const span = plain ? " this week" : showRemaining && ends.length === 1 ? ` until ${ends[0]}` : "";
   const caption = hot ? accountShortName(hot.account)
-    : value === null ? (pool.cells.some((cell) => cell.account.usageAt) ? "no fresh reading" : "no reading yet") : `${showRemaining ? "left" : "used"}${plain ? " this week" : ""}`;
+    : value === null ? (pool.cells.some((cell) => cell.account.usageAt) ? "no fresh reading" : "no reading yet") : `${showRemaining ? "left" : "used"}${span}`;
   return (
     <p className="cd-figure" data-none={value === null || undefined}>
       <strong>{value === null ? "?" : <><AnimatedNumber value={value} format={(n) => String(Math.round(n))} /><small>%</small></>}</strong>

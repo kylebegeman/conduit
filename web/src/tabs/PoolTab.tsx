@@ -2,7 +2,7 @@ import { useDeferredValue, type ComponentType, type ReactNode } from "react";
 import { Facts, Headline } from "../components/Headline";
 import { ResetStrip } from "../components/ResetStrip";
 import { Button, Icon, SegmentedControl, useMediaQuery } from "../iris/react";
-import { gatewayOnly } from "../model";
+import { gatewayOnly, WEEK_MS } from "../model";
 import { VIEWS } from "../prefs";
 import { useConduit } from "../store";
 import type { AllowanceView } from "../types";
@@ -32,13 +32,15 @@ const ICONS: Record<AllowanceView, ReactNode> = {
 
 /** The pool: how it is doing, what each provider has left, who is in line, and what comes next. */
 export function PoolTab() {
-  const { data, pools, layout, showHere, scope, setScope, openConnect } = useConduit();
-  const narrow = useMediaQuery("(width < 560px)");
+  const { data, pools, layout, showHere, scope, setScope, openConnect, ahead, now } = useConduit();
+  const narrow = useMediaQuery("(width < 720px)");
   const view = useDeferredValue(layout.view);
   if (!data.pool.accounts.length && !data.pool.archivedAccounts?.length && !gatewayOnly(data)) return <StartPage />;
   const View = COMPONENTS[view] ?? DialsView;
   const listed = pools.length > 0 || Boolean(data.pool.archivedAccounts?.length);
-  const drawn = view === "dials" || view === "bars" || view === "cells";
+  const shown = scope ? pools.filter((pool) => pool.provider === scope) : pools;
+  const timed = view === "bars" || view === "table";
+  const gaps = view === "timeline" && shown.some((pool) => { const [gap] = ahead.get(pool.provider)?.gaps ?? []; return gap && gap.from < now + WEEK_MS; });
   return (
     <>
       <div className="cd-answer"><Headline />{pools.length ? <Facts /> : null}</div>
@@ -49,17 +51,18 @@ export function PoolTab() {
         <section className={`cd-allowance ${layout.masthead === "dark" ? "iris-theme" : ""}`} aria-label={`Allowance ${layout.showRemaining ? "left" : "used"}`} data-band={layout.masthead}
           {...(layout.masthead === "dark" ? { "data-theme": "dark", "data-palette": layout.accent === "cobalt" ? "cobalt" : "plum" } : {})}>
           <div className="cd-allowance-head">
-            {drawn ? (
+            {!pools.length ? <span /> : view === "timeline" ? (
+              <ul className="cd-key" aria-label="What the colors mean">
+                <li><i data-series="use" />In use</li><li><i data-series="wait" />Waiting in line</li><li><i data-series="lost" />Unused{narrow ? "" : " when it resets"}</li>
+                {gaps ? <li><i data-series="dry" />Nothing left</li> : null}
+              </ul>
+            ) : (
               <ul className="cd-key" aria-label="What the colors mean">
                 <li><i data-series="week" />Week {layout.showRemaining ? "left" : "used"}</li>
-                <li><i data-series="five" />{view === "dials" ? "5-hour window of the first account" : "5-hour window"}</li>
-                {view === "bars" ? <li><i data-series="time" />Time left in the week</li> : null}
+                <li><i data-series="five" />{view === "dials" && !narrow ? "5-hour window of the first account" : "5-hour window"}</li>
+                {timed ? <li><i data-series={view === "bars" ? "time-across" : "time"} />{narrow ? "Time left" : "Time left in the week"}</li> : null}
               </ul>
-            ) : view === "timeline" ? (
-              <ul className="cd-key" aria-label="What the colors mean">
-                <li><i data-series="use" />In use</li><li><i data-series="wait" />Waiting in line</li><li><i data-series="lost" />Unused when it resets</li>
-              </ul>
-            ) : <span />}
+            )}
             <div className="cd-controls">
               {scope ? (
                 <span className="cd-scope"><span>Only {pools.find((pool) => pool.provider === scope)?.label}</span>

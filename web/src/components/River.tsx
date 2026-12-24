@@ -8,7 +8,6 @@ import { placeOf } from "../line";
 import type { PoolCell } from "../model";
 import { useConduit } from "../store";
 import type { HistoryPoint, Provider } from "../types";
-import { shown } from "./AccountRow";
 import { ProviderDisc } from "./Identity";
 
 const HOUR = 3_600_000, DAY = 24 * HOUR, WEEK = 7 * DAY;
@@ -92,6 +91,8 @@ export function River({ runs, note, verdicts }: { runs: readonly Ahead[]; note?:
   return (
     <div className="cd-river" ref={frame} role="group" aria-label={note ?? "What is left over the coming week, at the recent pace"}>
       <div className="cd-river-axis" aria-hidden="true">
+        {/* The shapes are what is left and burn down, whatever the page is set to, so the axis says so. */}
+        <b data-title="">Week left</b>
         <b data-now="" style={{ left: today }}>Now</b>
         {days.filter((item) => item.left > today + 44 && item.left < width - 24).map((item) => <b key={item.left} style={{ left: item.left }}>{item.text}</b>)}
       </div>
@@ -103,7 +104,7 @@ export function River({ runs, note, verdicts }: { runs: readonly Ahead[]; note?:
 function Band({ run, past, width, today, narrow, x, days, alone, most }: {
   run: Ahead; most?: number; past: readonly HistoryPoint[] | null; width: number; today: number; narrow: boolean; x: (at: number) => number; days: readonly number[]; alone: boolean;
 }) {
-  const { now, scene, layout, scope, setScope, openAccount, accountId } = useConduit();
+  const { now, scene, scope, setScope, openAccount, accountId } = useConduit();
   const id = useId();
   const { pool, stretches, turns, gaps } = run;
   const [cursor, setCursor] = useState<number | null>(null);
@@ -128,7 +129,7 @@ function Band({ run, past, width, today, narrow, x, days, alone, most }: {
   const lost = ahead.filter((item) => !item.fresh && item.ends === "reset" && item.lost >= 3 && run.perHour !== null)
     .map((item) => ({ item, d: path(cut(item.points, item.from, Math.min(item.to, end)), 0, item.lost) }));
   const was = before.length > 1 ? path(before.filter(([at]) => x(at) >= -2).map(([at, total]): Point => [at, 0, total])) : "";
-  const left = shown(pool.weeklyLeft, layout.showRemaining);
+  const left = pool.weeklyLeft;
   // The figure stands in what is left, as large as that allows, or above it when there is little.
   const levelOver = (reach: number) => Math.min(height, ...before.filter(([at]) => x(at) >= today - reach).map(([, total]) => total * unit));
   const sizes = narrow ? [44, 40, 36, 32] : [78, 72, 66, 60, 54, 48, 42, 36];
@@ -137,8 +138,14 @@ function Band({ run, past, width, today, narrow, x, days, alone, most }: {
   const size = fits ?? (narrow ? 32 : 42);
   const level = was ? levelOver(size * 1.62 + 16) : 0;
   const base = inside ? height - level / 2 + size * 0.36 : was ? height - level - 10 : height / 2 + size * 0.36;
-  const labels = placeLabels(run, { x, y, width, height, now, narrow });
   const under = turnLabels(run, { x, width, now });
+  const labels = placeLabels(run, { x, y, width, height, now, narrow, named: under.map((item) => item.x) });
+  const figure = (
+    <>
+      <text x={today - size * 0.42 - (narrow ? 6 : 14)} y={base} textAnchor="end">{left === null ? "?" : Math.round(left)}</text>
+      {left === null ? null : <text x={today - (narrow ? 5 : 13)} y={base - size * 0.42} textAnchor="end" style={{ fontSize: size * 0.42 }}>%</text>}
+    </>
+  );
   const at = cursor === null ? null : now + ((cursor - today) / (width - today)) * WEEK;
   const say = river(run, now, most);
   const heading = `cd-river-${pool.provider}`;
@@ -170,6 +177,7 @@ function Band({ run, past, width, today, narrow, x, days, alone, most }: {
             <pattern id={`${id}-lost`} width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
               <rect width="7" height="7" className="cd-river-lost-ground" /><line x1="0" x2="0" y1="0" y2="7" className="cd-river-lost-line" />
             </pattern>
+            {was ? <clipPath id={`${id}-was`}><path d={was} /></clipPath> : null}
           </defs>
           <rect className="cd-river-ground" width={width} height={height} />
           {days.map((px) => <line key={px} className="cd-river-day" x1={px} x2={px} y1="0" y2={height} />)}
@@ -178,10 +186,9 @@ function Band({ run, past, width, today, narrow, x, days, alone, most }: {
           {wash.map(({ item, d }) => <path key={`${item.cell.account.id}:${item.from}`} className="cd-river-wait" data-hot={accountId === item.cell.account.id || undefined} d={d} />)}
           {used.map(({ item, d }) => <path key={`${item.cell.account.id}:${d.slice(0, 24)}`} className="cd-river-use" d={d} />)}
           {lost.map(({ item, d }) => <path key={`${item.cell.account.id}:${item.from}`} className="cd-river-lost" fill={`url(#${id}-lost)`} d={d} />)}
-          <g className="cd-river-figure" data-inside={inside || undefined} style={{ fontSize: size }}>
-            <text x={today - size * 0.42 - (narrow ? 6 : 14)} y={base} textAnchor="end">{left === null ? "?" : Math.round(left)}</text>
-            {left === null ? null : <text x={today - (narrow ? 5 : 13)} y={base - size * 0.42} textAnchor="end" style={{ fontSize: size * 0.42 }}>%</text>}
-          </g>
+          {/* Drawn twice, so a figure that crosses an old reset is light on the shape and dark beside it. */}
+          <g className="cd-river-figure" style={{ fontSize: size }}>{figure}</g>
+          {was ? <g className="cd-river-figure" data-on="" style={{ fontSize: size }} clipPath={`url(#${id}-was)`}>{figure}</g> : null}
           <line className="cd-river-now" x1={today} x2={today} y1="-4" y2={height + 4} />
           {cursor !== null ? <line className="cd-river-cursor" x1={cursor} x2={cursor} y1="0" y2={height} /> : null}
         </svg>
@@ -199,14 +206,13 @@ function Band({ run, past, width, today, narrow, x, days, alone, most }: {
 
 /** The moment being pointed at: how much is left then, and who is in use. */
 function Reading({ run, at, left, flip }: { run: Ahead; at: number; left: number; flip: boolean }) {
-  const { now, layout } = useConduit();
+  const { now } = useConduit();
   let total = 0;
   for (const item of run.stretches) { const share = at >= item.from && at <= item.to ? shareAt(item, at) : null; if (share) total += share[1] - share[0]; }
   const turn = run.turns.find((item) => at >= item.from && at < item.to);
-  const value = shown(total / Math.max(1, run.accounts), layout.showRemaining);
   return (
     <span className="cd-river-read" data-flip={flip || undefined} style={{ left }} aria-hidden="true">
-      <b>{formatPercent(value)}</b> {formatWhen(at, now)}<br />{turn ? `${accountShortName(turn.cell.account)} in use` : "Nobody can take requests"}
+      <b>{formatPercent(total / Math.max(1, run.accounts))} left</b> {formatWhen(at, now)}<br />{turn ? `${accountShortName(turn.cell.account)} in use` : "Nobody can take requests"}
     </span>
   );
 }
@@ -251,7 +257,11 @@ function cut(points: readonly Point[], from: number, to: number): Point[] {
 interface Label { key: string; x: number; y: number; text: string; more?: string; on?: boolean; tag?: boolean }
 
 /** Names go inside a shape only where the shape really has room for them. */
-function placeLabels(run: Ahead, { x, y, width, height, now, narrow }: { x: (at: number) => number; y: (points: number) => number; width: number; height: number; now: number; narrow: boolean }): Label[] {
+function placeLabels(run: Ahead, { x, y, width, height, now, narrow, named }: {
+  x: (at: number) => number; y: (points: number) => number; width: number; height: number; now: number; narrow: boolean;
+  /** Where a name already stands beneath the drawing. */
+  named: readonly number[];
+}): Label[] {
   const out: Label[] = [];
   const taken: [number, number, number, number][] = [];
   const free = (left: number, top: number, w: number) => {
@@ -286,13 +296,17 @@ function placeLabels(run: Ahead, { x, y, width, height, now, narrow }: { x: (at:
     if (run.accounts === 1 && !item.fresh) continue;
     const text = item.fresh ? `${run.accounts === 1 ? "Resets" : `${name} resets`}` : name;
     const more = item.fresh ? formatWhen(item.from, now) : formatPercent(item.cell.weeklyLeft);
-    const on = item.usedFrom !== null && x(item.usedFrom) < left + 10;
+    // From here on the shape is in use, and darker. A label stands on one tone or the other.
+    const used = item.usedFrom === null ? Infinity : x(item.usedFrom);
     for (const [words, extra] of [[text, more], [name, undefined]] as [string, string | undefined][]) {
       const w = widthOf(words) + (extra ? widthOf(extra, false) + 5 : 0);
-      if (item.usedFrom !== null && !on && x(item.usedFrom) < left + w) continue;
-      const top = room(item, left, w, lostHere);
-      if (top === null || !free(left, top, w)) continue;
-      out.push({ key: `${item.cell.account.id}:${item.from}`, x: left, y: top, text: words, more: extra, on });
+      const on = used < left + w;
+      const from = on ? Math.max(left, used + 8) : left;
+      // A bare name says nothing that the same name just beneath it does not.
+      if (on && !extra && named.some((at) => Math.abs(at - used) < 3)) continue;
+      const top = room(item, from, w, lostHere);
+      if (top === null || !free(from, top, w)) continue;
+      out.push({ key: `${item.cell.account.id}:${item.from}`, x: from, y: top, text: words, more: extra, on });
       break;
     }
   }

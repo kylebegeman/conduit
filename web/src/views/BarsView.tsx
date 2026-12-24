@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { accountShortName } from "../format";
 import { shown } from "../components/AccountRow";
 import { useEntered } from "../components/Gauge";
 import { PoolFigure, ProviderColumns, type Drawing } from "../components/ProviderColumns";
@@ -23,11 +24,11 @@ export function BarsView() {
   );
 }
 
-function Plot({ pool, hot, onHot }: Drawing) {
+function Plot({ pool, hot, onHot, tile }: Drawing) {
   const { layout, openAccount } = useConduitData();
   const entered = useEntered();
   const height = (left: number | null) => ({ height: `${entered ? shown(left, layout.showRemaining) ?? 0 : 0}%` }) as CSSProperties;
-  return (
+  const plot = (
     <div className="cd-plot" data-hot={hot ? "" : undefined} data-many={pool.cells.length > 8 || undefined} aria-hidden="true">
       <i className="cd-plot-line" style={{ bottom: "50%" }} />
       {pool.cells.map((cell) => {
@@ -48,4 +49,8 @@ function Plot({ pool, hot, onHot }: Drawing) {
       })}
     </div>
   );
+  // Where the accounts are not listed beneath, each column carries its name, as long as names fit.
+  return tile && pool.cells.length < 4
+    ? <div>{plot}<p className="cd-bar-names" aria-hidden="true">{pool.cells.map((cell) => <span key={cell.account.id}>{accountShortName(cell.account)}</span>)}</p></div>
+    : plot;
 }

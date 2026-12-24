@@ -23,6 +23,8 @@ function scenarioQuery(scenario?: string): string {
 }
 
 export class RevisionConflict extends Error {}
+/** Conduit understood the question and will not answer it, however often it is asked. */
+export class Refused extends Error {}
 
 async function parseJSON<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => null);
@@ -32,6 +34,7 @@ async function parseJSON<T>(res: Response): Promise<T> {
         ? data.error
         : `HTTP ${res.status}`;
     if (res.status === 409) throw new RevisionConflict(msg);
+    if (res.status === 400) throw new Refused(msg);
     throw new Error(msg);
   }
   if (!data || typeof data !== "object" || Array.isArray(data)) {
@@ -161,6 +164,8 @@ export type SignInStart = {
   userCode?: string;
   /** How the sign-in returns: by itself, by pasting the address, with a code, or pretended. */
   callback: "automatic" | "paste" | "device" | "demo";
+  /** How many seconds the provider waits for the person. */
+  lasts?: number;
 };
 
 export interface SignInStatus {
@@ -170,6 +175,8 @@ export interface SignInStatus {
   confirmed: boolean;
   /** The provider gave back an account that was already here. */
   known?: boolean;
+  /** That account was archived when the sign-in began. Signing in brings it back. */
+  restored?: boolean;
   reason?: "" | "timed-out" | "other-account" | "not-eligible" | "exchange" | "not-saved" | "denied";
 }
 

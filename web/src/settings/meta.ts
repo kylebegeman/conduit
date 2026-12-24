@@ -23,7 +23,7 @@ export const SETTINGS_META: SettingsMeta[] = [
   },
   {
     id: "providers", label: "Accounts", icon: "users", description: "Subscriptions, their names, and the archive",
-    finds: [["Add an account", "connect", "sign in", "login", "subscription"], ["Provider names", "rename", "label", "alias"], ["Archived accounts", "restore", "remove", "delete"]],
+    finds: [["Add account", "connect", "sign in", "login", "subscription"], ["Provider names", "rename", "label", "alias"], ["Archived accounts", "restore", "remove", "delete"]],
   },
   {
     id: "routing", label: "Routing and spending", icon: "arrow-down-up", description: "What Conduit may spend, and how often it checks",

@@ -287,13 +287,17 @@ export function ConduitProvider({
   );
   const ahead = useMemo<AheadByProvider>(() => new Map(pools.map((pool) => [pool.provider, lookAhead(pool, forecasts, now)])), [pools, forecasts, now]);
   const scene = useMemo<Scene>(() => ({ now, names, served: data?.served, forecasts, ahead }), [now, names, data?.served, forecasts, ahead]);
-  const headline = useMemo<Headline>(
-    () => data ? buildHeadline(data, pools, { now, ahead, offline }) : { tone: "unknown", title: "", detail: "" },
-    [data, pools, now, ahead, offline],
-  );
-  const facts = useMemo(() => data ? buildFacts(data, pools, ahead, now) : [], [data, pools, ahead, now]);
-
   const { scope } = place;
+  // Narrowed to one provider, the page's first line and figures speak for that one. Trouble
+  // anywhere else still leads, because the reader could not see it otherwise.
+  const seen = useMemo(() => scope ? pools.filter((pool) => pool.provider === scope) : pools, [pools, scope]);
+  const headline = useMemo<Headline>(() => {
+    if (!data) return { tone: "unknown", title: "", detail: "" };
+    const all = buildHeadline(data, pools, { now, ahead, offline });
+    return seen.length && seen.length < pools.length && all.tone === "ok" ? buildHeadline(data, seen, { now, ahead, offline }) : all;
+  }, [data, pools, seen, now, ahead, offline]);
+  const facts = useMemo(() => data ? buildFacts(data, seen.length ? seen : pools, ahead, now) : [], [data, pools, seen, ahead, now]);
+
   useEffect(() => {
     // Drop an empty filter after archiving the provider's last account. A
     // first check with no results yet should leave bookmarked filters intact.

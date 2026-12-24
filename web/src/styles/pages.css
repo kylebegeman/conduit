@@ -3,6 +3,7 @@
 /* ---------- Forecast ---------- */
 
 .cd-pace { flex: none; width: min(340px, 100%); }
+.cd-pace p { max-width: none; }
 .cd-pace > p:first-child { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin: 0; }
 .cd-pace label { font-weight: 650; }
 .cd-pace output { color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); font-variant-numeric: tabular-nums; }
@@ -34,6 +35,7 @@
 .cd-unused i { display: block; height: 14px; border-radius: 4px; background: var(--cd-track); }
 .cd-unused i b { display: block; height: 100%; border-radius: inherit; background: repeating-linear-gradient(135deg, var(--cd-river-use) 0 2px, #0000 2px 6px); }
 .cd-unused .cd-who { gap: 8px; }
+.cd-unused li > p { line-height: 1.45; }
 .cd-exact { padding-top: 24px; color: var(--iris-ui-text-2); }
 .cd-exact summary { font-weight: 600; cursor: pointer; }
 .cd-exact ul { display: grid; gap: 6px; margin: 12px 0 0; padding: 0; list-style: none; }
@@ -47,28 +49,33 @@
 .cd-lane-who small { font-size: 14px; font-weight: 650; }
 .cd-lane-plot { position: relative; align-self: stretch; }
 .cd-lane-axis .cd-lane-plot { align-self: end; height: 24px; }
-.cd-lane-plot b { position: absolute; top: 2px; color: var(--iris-ui-text-2); font-size: 12.5px; font-weight: 400; }
+.cd-lane-plot b { position: absolute; top: 2px; color: var(--iris-ui-text-2); font-size: 12.5px; font-weight: 400; white-space: nowrap; }
 .cd-lane-plot b:first-child { color: var(--iris-ui-text); font-weight: 650; }
 .cd-lane-plot i { position: absolute; inset-block: 0; width: 1px; background: var(--iris-ui-border); }
 .cd-lane-shape { position: absolute; inset: 5px 0 0; background: var(--cd-session-quiet); transition: clip-path var(--iris-t-data) var(--iris-ease); }
 .cd-lane[data-first] .cd-lane-shape { background: var(--cd-session); }
 .cd-lane[data-parked] .cd-lane-shape { background: var(--cd-parked); }
-.cd-lane-next { position: absolute; inset: 5px 0 0; background: color-mix(in oklab, var(--cd-session) 22%, var(--cd-surface)); }
+/* From here on the window is full again. */
+.cd-lane-full { position: absolute; bottom: 0; width: 2px; height: 14px; background: var(--iris-ui-text-2); }
+.cd-lane-full span { position: absolute; bottom: 0; left: 7px; color: var(--iris-ui-text-2); font-size: 12px; line-height: 14px; }
+.cd-lane-full[data-flip] span { right: 7px; left: auto; }
 .cd-lane > p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cd-lane > p strong { font-weight: 600; }
 .cd-lane > p small { color: var(--iris-ui-text-2); font-size: 12.5px; }
 .cd-lane-more { padding: 10px 0; color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); }
 
 @media (max-width: 860px) {
-  .cd-pace { width: 100%; }
+  .cd-pace { width: min(420px, 100%); }
   .cd-pace input { height: 44px; }
   .cd-lane { grid-template-columns: 124px minmax(0, 1fr); gap: 4px 16px; min-height: 52px; }
   .cd-lane-axis > span:last-child { display: none; }
   .cd-lane > p { grid-column: 1 / -1; padding-bottom: 8px; }
 }
 @media (max-width: 520px) {
+  .cd-pace { width: 100%; }
   .cd-unused li { grid-template-columns: 58px minmax(0, 1fr); }
   .cd-unused li > i { grid-column: 1 / -1; }
+  .cd-unused li > p { grid-column: 2; }
 }
 @media (prefers-reduced-motion: reduce) {
   .cd-lane-shape { transition: none; }
@@ -178,16 +185,26 @@ li.cd-client { border-bottom: 1px solid var(--iris-ui-border); }
   .cd-day li > .cd-link, .cd-day li > .cd-subtle { grid-column: 2; justify-self: start; }
 }
 @container cd-table (max-width: 760px) {
-  .cd-plain table, .cd-plain tbody { display: block; }
-  .cd-plain thead { display: none; }
-  .cd-plain tbody tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; padding: 11px 0; border-bottom: 1px solid var(--iris-ui-border); }
-  .cd-plain td { width: auto; height: auto; padding: 0; border: 0; font-size: 13.5px; }
-  .cd-requests td[data-col="model"] { order: -1; flex: 1 0 60%; }
-  .cd-requests td[data-col="when"] { order: -1; }
-  .cd-requests td[data-col="took"] { margin-left: auto; }
-  .cd-plain [data-numeric] { text-align: left; }
+  .cd-requests :is(th, td) { padding-right: 14px; font-size: 13.5px; }
+  .cd-plain:not(.cd-requests) :is(table, tbody) { display: block; }
+  .cd-plain:not(.cd-requests) thead { display: none; }
+  .cd-plain:not(.cd-requests) tbody tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; padding: 11px 0; border-bottom: 1px solid var(--iris-ui-border); }
+  .cd-plain:not(.cd-requests) td { padding: 0; border: 0; font-size: 13.5px; text-align: left; }
   .cd-plain:not(.cd-requests) td[data-numeric]::before { content: attr(data-label) " "; color: var(--iris-ui-text-2); }
   .cd-plain:not(.cd-requests) td[data-col="thread"] { flex: 1 0 60%; }
+}
+/* Two lines per request, each thing always in the same place: what and when, then who, what
+   became of it, and how long it took. */
+@container cd-table (max-width: 600px) {
+  .cd-requests :is(table, tbody) { display: block; }
+  .cd-requests thead { display: none; }
+  .cd-requests tbody tr { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; grid-template-areas: "model model when" "client result took"; align-items: baseline; gap: 4px 12px; padding: 11px 0; border-bottom: 1px solid var(--iris-ui-border); }
+  .cd-requests td[data-col] { height: auto; padding: 0; border: 0; }
+  .cd-requests td[data-col="model"] { grid-area: model; }
+  .cd-requests td[data-col="when"] { grid-area: when; text-align: right; }
+  .cd-requests td[data-col="client"] { grid-area: client; color: var(--iris-ui-text-2); }
+  .cd-requests td[data-col="result"] { grid-area: result; }
+  .cd-requests td[data-col="took"] { grid-area: took; }
 }
 @media (forced-colors: active) {
   [data-can], .cd-request { forced-color-adjust: none; }

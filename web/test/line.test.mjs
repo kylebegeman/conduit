@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { lookAhead } from "../src/ahead.ts";
-import { backAt, gatherMarks, gaugePieces, handover, nextInLine, nextRoom, placeOf } from "../src/line.ts";
+import { backAt, gatherMarks, gatherMoments, gaugePieces, handover, nextInLine, nextRoom, nextWords, placeOf, whyNobody } from "../src/line.ts";
+import { formatRange } from "../src/format.ts";
 import { buildPools } from "../src/model.ts";
+import { movedWord } from "../src/words.ts";
 
 const now = Date.parse("2026-12-24T16:00:00Z");
 const hours = (n) => now + n * 3_600_000;
@@ -58,6 +60,57 @@ test("the gauge fills to exactly the pooled figure and burns down from the accou
   assert.ok(Math.abs(pieces.at(-1).to * 100 - pool.weeklyLeft) < 1e-9);
   assert.equal(pieces[0].from, 0);
   for (let i = 1; i < pieces.length; i += 1) assert.equal(pieces[i].from, pieces[i - 1].to);
+});
+
+test("counting what is used fills the gauge the other way", () => {
+  const pool = poolOf(account("Front", { week: 62 }), account("Back", { week: 0, priority: 99 }));
+  const pieces = gaugePieces(pool, false);
+  // An untouched account has used nothing, so it has no piece at all.
+  assert.deepEqual(pieces.map((piece) => piece.cell.account.name), ["Front.json"]);
+  assert.ok(Math.abs(pieces.at(-1).to * 100 - (100 - pool.weeklyLeft)) < 1e-9);
+});
+
+test("the line in one phrase, where there is no room to list it", () => {
+  const front = account("Front"), behind = account("Behind", { priority: 99 });
+  const words = (...accounts) => nextWords(poolOf(...accounts), { now });
+  assert.match(words(front, behind), /^Next: Behind/);
+  assert.equal(words(front), "Nobody takes over");
+  assert.equal(words({ ...front, manual: { kind: "pinned" } }, { ...behind, manual: { kind: "sidelined", by: "Front.json" } }), "The others are set aside");
+  assert.equal(words(account("Gone", { week: 100, state: "exhausted" })), "");
+});
+
+test("a provider that cannot take requests says why in its accounts' own words", () => {
+  const why = (...accounts) => whyNobody(poolOf(...accounts), { now }).text;
+  const out = { week: 100, state: "exhausted" }, away = { loginRejected: true, usage: null, state: "signed-out" };
+  assert.match(why(account("Gone", out)), /^Out until /);
+  assert.equal(why(account("Away", away)), "Signed out");
+  assert.match(why(account("Gone", out), account("Away", away)), /^Out until /);
+  assert.equal(why(account("Held", { excludedModels: ["*"], manual: { kind: "paused" } })), "Stopped by your rule");
+  // An old reading is not an empty account.
+  assert.equal(why(account("Old", { stale: true })), "Waiting for a reading");
+});
+
+test("moments keep their own time, and a reset is never merged with a return", () => {
+  const at = (minutes, back = false) => ({ at: now + minutes * 60_000, back });
+  const moments = gatherMoments([at(60), at(60.5), at(62), at(60, true)]);
+  assert.deepEqual(moments.map((moment) => [(moment.at - now) / 60_000, moment.back, moment.items.length]), [[60, false, 2], [60, true, 1], [62, false, 1]]);
+});
+
+test("a time that several things share is a range unless it is the same", () => {
+  const day = new Date(2026, 11, 24, 9, 0).getTime();
+  const on = (days, hour, minute = 0) => new Date(2026, 11, 24 + days, hour, minute).getTime();
+  assert.equal(formatRange(on(2, 12, 39), on(2, 12, 39), day), "Sat 12:39 PM");
+  assert.equal(formatRange(on(2, 12, 10), on(2, 14, 20), day), "Sat, 12 PM to 3 PM");
+  assert.equal(formatRange(on(1, 9), on(4, 9), day), "Fri to Mon");
+  assert.equal(formatRange(on(0, 12, 10), on(0, 14, 20), day), "12 PM to 3 PM");
+});
+
+test("a request that moved says who stepped back, or how many did", () => {
+  const nameOf = (id) => ({ a: "Pro Max" })[id] ?? "";
+  const moved = (failovers, ...attempts) => movedWord({ failovers, routeAttempts: [...attempts, { status: "success", account: "b" }] }, nameOf);
+  assert.equal(moved(1, { status: "failed", reason: "rate-limit", account: "a" }), "after Pro Max was rate limited");
+  assert.equal(moved(1, { status: "failed", reason: "rate-limit", account: "unknown" }), "after 1 other account");
+  assert.equal(moved(2, { status: "failed", reason: "rate-limit", account: "a" }, { status: "failed", reason: "rate-limit", account: "a" }), "after 2 other accounts");
 });
 
 test("empty, unread and set-aside accounts never add to the gauge", () => {

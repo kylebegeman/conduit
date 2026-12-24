@@ -97,7 +97,7 @@ body {
   font-weight: inherit;
 }
 .cd-brand > button > span { overflow: hidden; text-overflow: ellipsis; }
-.cd-mark { flex: none; }
+.cd-mark, .cd-brand > .iris-badge { flex: none; }
 .cd-nav { display: flex; gap: 2px; min-width: 0; }
 .cd-nav button {
   display: inline-flex;
@@ -167,7 +167,7 @@ body {
 .cd-pagehead {
   display: flex;
   flex-wrap: wrap;
-  align-items: end;
+  align-items: start;
   justify-content: space-between;
   gap: 14px 28px;
   padding-bottom: 20px;
@@ -266,16 +266,20 @@ body {
 .cd-line-who .cd-link { font-size: var(--cd-t-row); }
 .cd-line-who .cd-tone { font-size: 12.5px; }
 .cd-line-who .cd-tone:not([data-tone]) { color: var(--iris-ui-text-2); }
-.cd-read { display: grid; grid-template-columns: 3.1ch minmax(0, 1fr); align-items: center; gap: 3px 12px; }
+.cd-read { display: grid; grid-template-columns: 50px minmax(0, 1fr); align-items: center; gap: 3px 12px; }
 .cd-read strong { font-size: 21px; font-weight: 650; line-height: 1; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cd-read strong small { color: var(--iris-ui-text-2); font-size: 0.58em; letter-spacing: 0; }
 .cd-read > small { grid-column: 2; overflow: hidden; color: var(--iris-ui-text-2); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
 .cd-read-bar { position: relative; display: block; height: 14px; border-radius: 4px; background: var(--cd-track); }
-.cd-read-bar i { display: block; width: calc(100% * var(--cd-fill)); height: 100%; border-radius: inherit; background: var(--cd-weekly); transition: width var(--iris-t-data) var(--iris-ease); }
+/* Full strength for the account in use, quieter for the rest of the line, neutral for a parked one. */
+.cd-read-bar i { display: block; width: calc(100% * var(--cd-fill)); height: 100%; border-radius: inherit; background: var(--cd-weekly-quiet); transition: width var(--iris-t-data) var(--iris-ease); }
+.cd-read[data-first] .cd-read-bar i { background: var(--cd-weekly); }
 .cd-read[data-series="five"] .cd-read-bar { height: 8px; }
-.cd-read[data-series="five"] .cd-read-bar i { background: var(--cd-session); }
+.cd-read[data-series="five"] .cd-read-bar i { background: var(--cd-session-quiet); }
+.cd-read[data-series="five"][data-first] .cd-read-bar i { background: var(--cd-session); }
 .cd-read[data-series="five"] strong { font-size: 17px; }
 .cd-read[data-low] .cd-read-bar i { background: var(--cd-critical); }
+.cd-read[data-parked] .cd-read-bar i { background: var(--cd-parked); }
 .cd-read-bar b { position: absolute; inset-block: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--iris-ui-text); box-shadow: 0 0 0 1.5px var(--cd-surface); }
 .cd-read[data-none] .cd-read-bar { border: 1px dashed var(--cd-outline); background: none; }
 .cd-read[data-none] strong { color: var(--iris-ui-text-2); }
@@ -346,6 +350,11 @@ body:has(.cd-savebar) .iris-toast-region { bottom: 96px; }
   .cd-scope { height: 44px; }
   .cd-scope button { width: 40px; height: 40px; }
   .cd-swatch-dot { width: 40px; height: 40px; }
+}
+@media (max-width: 560px) {
+  /* No room for the age beside the name. The page's own headline says it. */
+  .cd-tool[data-tone="warn"] { width: 44px; padding: 0; }
+  .cd-tool[data-tone="warn"] > span { display: none; }
 }
 @media (max-width: 520px) {
   .cd-controls, .cd-controls .iris-search-field { width: 100%; }
