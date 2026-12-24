@@ -393,7 +393,7 @@ mkdir -p bin
 CGO_ENABLED=0 go build -trimpath -o bin/conduit-check ./cmd/conduit
 export CONDUIT_TEST_BINARY="$PWD/bin/conduit-check"
 test "$("$CONDUIT_TEST_BINARY" version)" = "conduit $(node scripts/version.mjs source)"
-go test -count=1 -run '^(TestGatewayRuntime|TestAccountCommands)$' ./cmd/conduit
+go test -count=1 -run '^(TestGatewayRuntime|TestAccountCommands|TestSetupStartsOnceAndThenOnlyPointsAtTheDashboard)$' ./cmd/conduit
 ./web/node_modules/.bin/playwright install chromium
 npm --prefix web run test:browser
 ```
