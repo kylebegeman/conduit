@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { labelsThatFit, NOW, useWidth, widthOf } from "../components/axis";
 import { ProviderDisc } from "../components/Identity";
 import { Table, type Column } from "../components/Table";
 import { accountShortName, formatAgo, formatCount, formatLatency, formatTokens, formatWhen, plural } from "../format";
@@ -124,6 +125,7 @@ const tokens = (count: number | null) => count === null ? <span className="cd-su
 /** Each client on its own line: its requests over time, and what it has used of its day. */
 function Clients({ records }: { records: readonly RequestRecord[] }) {
   const { data, now, scope, openRequest, openSettings } = useConduit();
+  const [width, axis] = useWidth(0);
   const used = data.ledger?.clients ?? {};
   const names = [...new Set([...data.clients.map((client) => client.name), ...Object.keys(used), ...records.map((record) => record.client)])]
     .sort((a, b) => (used[b]?.requests ?? 0) - (used[a]?.requests ?? 0) || a.localeCompare(b));
@@ -137,12 +139,17 @@ function Clients({ records }: { records: readonly RequestRecord[] }) {
   const ticks: number[] = [];
   const mark = new Date(now);
   mark.setMinutes(0, 0, 0);
-  for (let at = mark.getTime(); at > now - span; at -= HOUR) if (new Date(at).getHours() % (step / HOUR) === 0) ticks.push(at);
+  for (let at = mark.getTime(); at > now - span; at -= HOUR) if (new Date(at).getHours() % (step / HOUR) === 0) ticks.unshift(at);
+  const hours = labelsThatFit(ticks.map((at) => {
+    const text = hourOf.format(at);
+    // Each hour is written around its line.
+    return { at, text, left: x(at) / 100 * width - widthOf(text, false) / 2 };
+  }), 0, width - NOW);
   if (!shown.length) return null;
   return (
     <section className="cd-clients" aria-labelledby="cd-clients">
       <header><h2 id="cd-clients">Who is using it</h2>{idle.length ? <p className="cd-subtle">{idle.length > 3 ? plural(idle.length, "client") : idle.join(", ")} not used today</p> : null}</header>
-      <div className="cd-client cd-client-axis" aria-hidden="true"><span /><div className="cd-client-plot">{ticks.map((at) => x(at) > 3 && x(at) < 93 ? <b key={at} style={{ left: `${x(at)}%` }}>{hourOf.format(at)}</b> : null)}<b data-now="">Now</b></div><span>{scope ? "Today, every provider" : "Today"}</span></div>
+      <div className="cd-client cd-client-axis" aria-hidden="true"><span /><div className="cd-client-plot" ref={axis}>{hours.map((hour) => <b key={hour.at} style={{ left: `${x(hour.at)}%` }}>{hour.text}</b>)}<b data-now="">Now</b></div><span>{scope ? "Today, every provider" : "Today"}</span></div>
       <ul>
         {shown.map((name) => {
           const mine = records.filter((record) => record.client === name && endOf(record) > now - span);

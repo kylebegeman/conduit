@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
 import { accountShortName, formatWhen, plural } from "../format";
 import { likelyUnused } from "../headline";
 import { gatherMarks, isResting } from "../line";
 import type { PoolCell } from "../model";
 import { useConduit } from "../store";
 import type { Provider } from "../types";
+import { labelsThatFit, NOW, useWidth } from "./axis";
 import { ProviderDisc } from "./Identity";
 
 const DAY = 86_400_000;
@@ -17,14 +17,7 @@ interface Coming { cell: PoolCell; at: number; provider: Provider; back: boolean
 /** When more arrives: every weekly reset of the coming week, and accounts coming back from a rest. */
 export function ResetStrip() {
   const { pools, scope, now, ahead, setTab, openAccount } = useConduit();
-  const frame = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(1200);
-  useEffect(() => {
-    if (!frame.current) return;
-    const observer = new ResizeObserver(([entry]) => setWidth(entry!.contentRect.width));
-    observer.observe(frame.current);
-    return () => observer.disconnect();
-  }, []);
+  const [width, frame] = useWidth(1200);
   const coming: Coming[] = [];
   for (const pool of pools) {
     if (scope && pool.provider !== scope) continue;
@@ -42,10 +35,10 @@ export function ResetStrip() {
   const last = marks.at(-1), before = marks.at(-2);
   if (last && before && last.left > 100 - gap && last.left - before.left < 2 * gap) before.items.push(...marks.pop()!.items);
   const unused = new Map(likelyUnused(ahead, now).map((item) => [item.cell.account.id, item.percent]));
-  const days: { left: number; text: string }[] = [];
+  const days: { at: number; left: number; text: string }[] = [];
   const day = new Date(now);
   day.setHours(24, 0, 0, 0);
-  for (let at = day.getTime(); at < now + 7 * DAY; at += DAY) if ((x(at) * width) / 100 > 40) days.push({ left: x(at), text: weekday.format(at) });
+  for (let at = day.getTime(); at < now + 7 * DAY; at += DAY) days.push({ at, left: x(at) / 100 * width, text: weekday.format(at) });
   return (
     <section className="cd-strip-section" aria-labelledby="cd-strip-title">
       <header>
@@ -72,7 +65,7 @@ export function ResetStrip() {
             );
           })}
         </ul>
-        <div className="cd-coming-axis" aria-hidden="true"><b style={{ left: 0 }}>Now</b>{days.map((item) => <b key={item.left} style={{ left: `${item.left}%` }}>{item.text}</b>)}</div>
+        <div className="cd-coming-axis" aria-hidden="true"><b style={{ left: 0 }}>Now</b>{labelsThatFit(days, NOW, width).map((item) => <b key={item.at} style={{ left: `${x(item.at)}%` }}>{item.text}</b>)}</div>
       </div>
     </section>
   );

@@ -54,7 +54,7 @@
 
 .cd-panel .iris-description-list, .cd-settings .iris-description-list { grid-template-columns: minmax(116px, auto) minmax(0, 1fr); gap: 9px 18px; }
 .cd-panel .iris-description-list :is(dt, dd), .cd-settings .iris-description-list :is(dt, dd) { padding: 0; border: 0; font-size: 13.5px; line-height: 1.45; }
-.cd-panel .iris-time-series { margin-top: 14px; }
+.cd-panel .iris-time-series { margin-top: 14px; overflow-wrap: anywhere; }
 .cd-panel-foot { display: flex; flex-wrap: wrap; gap: 10px; padding-top: 20px; }
 .cd-panel details > summary { color: var(--iris-ui-text-2); cursor: pointer; font-weight: 600; }
 .cd-panel details[open] > summary { margin-bottom: 12px; }
@@ -76,7 +76,7 @@
   .cd-panel-head { padding-left: 16px; border-bottom: 1px solid var(--iris-ui-border); }
   .cd-panel-head .iris-icon-btn { width: 44px; height: 44px; }
   .cd-panel-body { padding: 0 16px calc(32px + env(safe-area-inset-bottom)); }
-  .cd-panel .iris-btn { min-height: 44px; }
+  .cd-panel .iris-btn { min-height: 44px; overflow-wrap: anywhere; }
   body:has(.cd-panel) { overflow: hidden; }
 }
 @keyframes cd-sheet-in { from { opacity: 0; transform: translateY(24px); } }

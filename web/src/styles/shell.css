@@ -9,6 +9,8 @@ html {
 body {
   background: var(--iris-ui-canvas);
   caret-color: var(--iris-ui-accent);
+  /* A name can be one long word, such as an address. It breaks where it would stick out. */
+  overflow-wrap: break-word;
 }
 .cd-num { font-variant-numeric: tabular-nums; }
 .cd-strong { font-weight: 600; color: var(--iris-ui-text); }
@@ -214,7 +216,7 @@ body {
 
 /* ---------- Shared bits ---------- */
 
-.cd-who { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.cd-who { display: flex; align-items: center; gap: 11px; min-width: 0; overflow-wrap: anywhere; }
 .cd-stack { display: grid; gap: 1px; min-width: 0; }
 .cd-rows { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--iris-ui-border-strong); }
 .cd-rows > li { border-bottom: 1px solid var(--iris-ui-border); }
