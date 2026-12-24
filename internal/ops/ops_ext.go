@@ -559,22 +559,23 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		before := map[string]bool{}
+		before := map[string]accountBefore{}
 		snap := s.pool.Snapshot()
 		for _, a := range snap.Accounts {
-			before[a.Name] = true
+			before[a.Name] = accountHere
 		}
 		for _, a := range snap.ArchivedAccounts {
-			before[a.Name] = true
+			before[a.Name] = accountArchived
 		}
 		authURL, state, userCode, err := mgmt.StartLogin(r.Context(), pool.Provider(prov), label)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
 		}
-		s.signInNotes.keep(state, before)
+		lasts := mgmt.LoginLasts(state)
+		s.signInNotes.keep(state, lasts, before)
 		if body.Receive {
-			go s.followSignIn(state)
+			go s.followSignIn(state, lasts)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"accepted": true,
@@ -582,6 +583,7 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			"authUrl":  authURL,
 			"state":    state,
 			"userCode": userCode,
+			"lasts":    int(lasts.Seconds()),
 			"callback": s.receiveSignIn(r, pool.Provider(prov), authURL, state, userCode, body.Receive),
 		})
 	case "status":
@@ -598,11 +600,13 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			s.signIns.release(body.State)
 		}
 		s.noteConnected(connected)
+		before := s.signInNotes.knew(body.State, account)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":    status,
 			"account":   account,
 			"confirmed": account != "",
-			"known":     s.signInNotes.knew(body.State, account),
+			"known":     before != accountNew,
+			"restored":  before == accountArchived,
 			"reason":    mgmt.LoginFailure(body.State),
 		})
 	case "callback":

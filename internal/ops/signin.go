@@ -12,8 +12,8 @@ import (
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
 
-// signInWindow is how long Conduit waits for the provider to send the browser back. The
-// engine gives up on an attempt after the same five minutes.
+// signInWindow is how long a port waits for the provider to send the browser back. The
+// engine gives up on such an attempt after the same five minutes.
 const signInWindow = 5 * time.Minute
 
 // signInReceivers hold the loopback ports that providers send the browser back to, for
@@ -36,27 +36,35 @@ type signInReceiver struct {
 // always gives the same account, so a person can believe they added a second one.
 type signInNotes struct {
 	mu     sync.Mutex
-	before map[string]map[string]bool // by state
+	before map[string]map[string]accountBefore // by state, then by account
 }
 
-func (n *signInNotes) keep(state string, accounts map[string]bool) {
+type accountBefore int
+
+const (
+	accountNew accountBefore = iota
+	accountHere
+	accountArchived
+)
+
+func (n *signInNotes) keep(state string, lasts time.Duration, accounts map[string]accountBefore) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.before == nil {
-		n.before = make(map[string]map[string]bool)
+		n.before = make(map[string]map[string]accountBefore)
 	}
 	n.before[state] = accounts
-	time.AfterFunc(35*time.Minute, func() {
+	time.AfterFunc(lasts+35*time.Minute, func() {
 		n.mu.Lock()
 		defer n.mu.Unlock()
 		delete(n.before, state)
 	})
 }
 
-func (n *signInNotes) knew(state, account string) bool {
+func (n *signInNotes) knew(state, account string) accountBefore {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return account != "" && n.before[state][account]
+	return n.before[state][account]
 }
 
 // receive waits for one redirect on this computer's loopback interface and hands it to
@@ -176,8 +184,8 @@ func (s *Server) receiveSignIn(r *http.Request, provider pool.Provider, authURL,
 
 // followSignIn sees an attempt through to its end. The account is only named and read when
 // someone asks how the attempt went, and the page that started it may be long gone.
-func (s *Server) followSignIn(state string) {
-	ctx, cancel := context.WithTimeout(context.Background(), signInWindow+time.Minute)
+func (s *Server) followSignIn(state string, lasts time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), lasts+time.Minute)
 	defer cancel()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()

@@ -156,15 +156,25 @@ func TestDoctorFollowsTheSameAddressesAsEveryCommand(t *testing.T) {
 	fc := &config.FileConfig{}
 	fc.Listeners.Local.Addr = "0.0.0.0:9001"
 	fc.Listeners.Control.Addr = "127.0.0.1:9002"
-	if gateway, control := doctorTargets(fc); gateway != "http://127.0.0.1:9001" || control != "http://127.0.0.1:9002" {
+	if gateway, control := doctorTargets(fc, false); gateway != "http://127.0.0.1:9001" || control != "http://127.0.0.1:9002" {
 		t.Fatalf("from the file: %s, %s", gateway, control)
 	}
 	t.Setenv("CONDUIT_URL", "http://127.0.0.1:9101/")
 	t.Setenv("CONDUIT_CONTROL_URL", "https://127.0.0.1:9102")
 	for _, file := range []*config.FileConfig{nil, fc} {
-		if gateway, control := doctorTargets(file); gateway != "http://127.0.0.1:9101" || control != "https://127.0.0.1:9102" {
+		if gateway, control := doctorTargets(file, false); gateway != "http://127.0.0.1:9101" || control != "https://127.0.0.1:9102" {
 			t.Fatalf("from the environment: %s, %s", gateway, control)
 		}
+	}
+	// conduit doctor --config names the Conduit to check.
+	if gateway, control := doctorTargets(fc, true); gateway != "http://127.0.0.1:9001" || control != "http://127.0.0.1:9002" {
+		t.Fatalf("from a named file: %s, %s", gateway, control)
+	}
+}
+
+func TestArchivingGivesACommandThatWorks(t *testing.T) {
+	if got, want := membershipSaid("archive", "Work 100%"), "Archived Work 100%. Its sign-in is kept. Bring it back: conduit accounts restore 'Work 100%'"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }
 

@@ -665,16 +665,24 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 			return
 		}
 		requestedTier = turn.Tier
-		if !s.pool.WaitForInitialCheck(r.Context()) {
-			if r.Context().Err() == nil {
-				s.recordTelemetry(telemetry.RequestRecord{
-					StartedAt: start.UTC().Format(time.RFC3339), CompletedAt: time.Now().UTC().Format(time.RFC3339),
-					LatencyMs: time.Since(start).Milliseconds(), Client: clientName, Device: device, ThreadKey: threadKey,
-					Method: r.Method, Route: registeredRouteLabel(r), Transport: "http", Model: modelKey,
-					Status: "refused", HTTPStatus: 503, Reason: "maintenance", ErrorCode: poolStarting,
-				})
-				writeHTTPFailure(w, 503, http.Header{"Retry-After": {"1"}}, routeName, poolStarting, modelKey)
-			}
+		ready := s.pool.WaitForInitialCheck(r.Context())
+		if r.Context().Err() != nil {
+			return
+		}
+		status, reason, code, message := 503, "maintenance", poolStarting, ""
+		headers := http.Header{"Retry-After": {"1"}}
+		if ready {
+			status, reason, code, headers = 400, "policy", modelNotFound, nil
+			message = s.missingAccount(modelKey)
+		}
+		if !ready || message != "" {
+			s.recordTelemetry(telemetry.RequestRecord{
+				StartedAt: start.UTC().Format(time.RFC3339), CompletedAt: time.Now().UTC().Format(time.RFC3339),
+				LatencyMs: time.Since(start).Milliseconds(), Client: clientName, Device: device, ThreadKey: threadKey,
+				Method: r.Method, Route: registeredRouteLabel(r), Transport: "http", Model: modelKey,
+				Status: "refused", HTTPStatus: status, Reason: reason, ErrorCode: code,
+			})
+			writeHTTPFailure(w, status, headers, routeName, code, message)
 			return
 		}
 	}
@@ -822,7 +830,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	var outcome eventResult
 	if embeddedError {
 		rec.ErrorCode = httpFailureCode(resp.StatusCode, routeName, resp.Body)
-		writeHTTPFailure(w, resp.StatusCode, w.Header(), routeName, rec.ErrorCode, modelKey)
+		writeHTTPFailure(w, resp.StatusCode, w.Header(), routeName, rec.ErrorCode, signedOutMessage(resp.StatusCode, modelKey))
 	} else {
 		w.WriteHeader(resp.StatusCode)
 		if isSSE {
@@ -934,27 +942,29 @@ func (s *Server) recordCooldown(model, upstream string, status int, now time.Tim
 	}
 	seconds, until := s.cooldowns.record(model, now, delay, fmt.Sprintf("Upstream returned HTTP %d", status))
 	if s.telemetry != nil {
+		title, detail := cooldownEvent(model, status, seconds)
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{
-			Severity: "warn", Category: "cooldown",
-			Title:  model + " is cooling down",
-			Detail: cooldownDetail(status, seconds),
-			Model:  model, Upstream: upstream,
+			Severity: "warn", Category: "cooldown", Title: title, Detail: detail, Model: model, Upstream: upstream,
 		})
 	}
 	return seconds, until
 }
 
-// cooldownDetail says why a model is on hold and for how long, for the activity log.
-func cooldownDetail(status, seconds int) string {
+// cooldownEvent says that a model was put on hold, for how long and why. The activity log is
+// read hours later, so it is told in the past tense.
+func cooldownEvent(model string, status, seconds int) (title, detail string) {
 	why := "The provider could not take the request"
 	if status == http.StatusTooManyRequests {
 		why = "The provider asked for a break after too many requests"
 	}
 	wait := fmt.Sprintf("%d seconds", seconds)
-	if seconds >= 120 {
+	switch {
+	case seconds == 1:
+		wait = "a second"
+	case seconds >= 120:
 		wait = fmt.Sprintf("%d minutes", (seconds+59)/60)
 	}
-	return fmt.Sprintf("%s (HTTP %d). It can be tried again in %s.", why, status, wait)
+	return fmt.Sprintf("%s had to cool down for %s", model, wait), fmt.Sprintf("%s (HTTP %d).", why, status)
 }
 
 func (s *Server) creditPreserveBlocked(client *policy.Client, modelKey string, up *router.Upstream) (blocked bool, retryAfterSec int) {

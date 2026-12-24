@@ -115,6 +115,19 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 	settings := pool.DefaultPolicySettings()
 	settings.CodexCreditModels = []string{"gpt-6-luna", "gpt-5.6-luna"}
 
+	// The accounts stay as they were drawn, and the readings keep up with the reader's clock,
+	// as often as a live Conduit asks. In the stale scenario the checks stopped answering.
+	interval := time.Duration(settings.IntervalSeconds) * time.Second
+	stale := scenario == "stale"
+	usageAt := now.Add(-2 * time.Minute)
+	usageAt = usageAt.Add(at.Sub(usageAt).Truncate(interval))
+	nextCheck := usageAt.Add(interval)
+	if stale {
+		usageAt = now.Add(-46 * time.Minute)
+	}
+	usageAtISO := usageAt.UTC().Format(time.RFC3339Nano)
+	nextCheckISO := nextCheck.UTC().Format(time.RFC3339)
+
 	appModels := []string{"gpt-6.2-sol", "gemini-4-neon-xhigh"}
 	ciModels := []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}
 
@@ -158,7 +171,7 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 			Scenario: scenario,
 			Pool: pool.PoolSnapshot{
 				Version: 1, Service: "conduit", UpdatedAt: nowISO, SettingsRevision: "demo-empty",
-				Settings: settings, Health: pool.PoolHealth{Enabled: true, LastSuccessAt: nowISO},
+				Settings: settings, Health: pool.PoolHealth{Enabled: true, LastSuccessAt: usageAtISO, NextScheduledAt: nextCheckISO},
 				Accounts: []pool.AccountStatus{},
 			},
 			Availability:  []pool.ModelAvailability{},
@@ -186,12 +199,6 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 	codexModels := []string{"gpt-6-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-luna"}
 	geminiModels := []string{"gemini-4-neon-xhigh", "gemini-4-flash"}
 	grokModels := []string{"grok-4-code"}
-
-	usageAt := now.Add(-2 * time.Minute)
-	if scenario == "stale" {
-		usageAt = now.Add(-46 * time.Minute)
-	}
-	usageAtISO := usageAt.UTC().Format(time.RFC3339Nano)
 
 	balPrimary := 142.50
 	balReserve := 48.00
@@ -339,11 +346,10 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 		for _, c := range connected {
 			nth := taken[c.Provider]
 			taken[c.Provider]++
-			// The sample data is drawn for a moment that can lie before the sign-in, and a
-			// reading from the future counts as none.
-			read := c.At
-			if read.After(now) {
-				read = now
+			// It is read on arrival, and with all the others from then on.
+			read := usageAt
+			if c.At.After(read) {
+				read = c.At
 			}
 			var next []pool.AccountInput
 			if scenario == "empty" {
@@ -376,8 +382,8 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 
 	// Like the live controller, keep the decisions of the last check and mark the readings
 	// old. The accounts still look ready, and nothing may run on them.
-	decided := now
-	if scenario == "stale" {
+	decided := at
+	if stale {
 		decided = usageAt.Add(2 * time.Minute)
 	}
 	decisions := pool.Decide(inputs, settings, decided)
@@ -386,7 +392,6 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 		decByName[d.Name] = d
 	}
 
-	stale := scenario == "stale"
 	accounts := make([]pool.AccountStatus, 0, len(inputs))
 	historyByAcct := make(map[string][]pool.HistoryPoint, len(inputs))
 
@@ -556,7 +561,7 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 	activity := []telemetry.ActivityEvent{
 		changed("ev-1", 11*time.Minute, pool.Change{Kind: pool.ChangeLeader, Provider: pool.ProviderCodex, Account: "Codex · Pro Max", From: "Codex · Pro #2", Reason: "weekly resets in 4d"}),
 		changed("ev-2", 68*time.Minute, pool.Change{Kind: pool.ChangeLeader, Provider: pool.ProviderClaude, Account: "Claude · Studio", From: "Claude · Backup", Reason: "5-hour window 90% used, resets in 2h; weekly resets in 6d"}),
-		{ID: "ev-3", At: ago(3 * time.Hour), Severity: "warn", Category: "cooldown", Title: "gemini-4-flash is cooling down", Detail: "The provider asked for a break after too many requests (HTTP 429). It can be tried again in 4 minutes.", Model: "gemini-4-flash"},
+		{ID: "ev-3", At: ago(3 * time.Hour), Severity: "warn", Category: "cooldown", Title: "gemini-4-flash had to cool down for 4 minutes", Detail: "The provider asked for a break after too many requests (HTTP 429).", Model: "gemini-4-flash"},
 		{ID: "ev-4", At: ago(5 * time.Hour), Severity: "info", Category: "watch", Title: "gemini-4-flash can run again", Model: "gemini-4-flash"},
 		changed("ev-5", 9*time.Hour, pool.Change{Kind: pool.ChangeCredits, Provider: pool.ProviderCodex, Account: "Codex · Reserve", Reason: "on credits, models allowed: gpt-6-luna, gpt-5.6-luna; weekly resets in 3d"}),
 		ended,
@@ -610,7 +615,7 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 				LastCompletedAt: usageAtISO,
 				LastSuccessAt:   usageAtISO,
 				Stale:           stale,
-				NextScheduledAt: now.Add(3 * time.Minute).UTC().Format(time.RFC3339),
+				NextScheduledAt: nextCheckISO,
 			},
 			Accounts: accounts,
 		},

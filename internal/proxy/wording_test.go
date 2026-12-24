@@ -7,8 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/coder/websocket"
 	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/pool"
 )
 
 // The sentences a person reads inside their editor. Types, codes, statuses and
@@ -84,6 +87,95 @@ func TestErrorsNameTheCauseAndTheRemedy(t *testing.T) {
 	}
 }
 
+// A request no connected account could ever take is refused before anything is sent. Codex
+// asks over a WebSocket, where the engine's own refusal reads as a lost connection.
+func TestMissingAccountIsNamedBeforeAnythingIsSent(t *testing.T) {
+	const none = "No account is connected to Conduit. Run conduit dashboard on the Conduit computer to connect one."
+	const noCodex = "No Codex account is connected to Conduit. Run conduit login codex on the Conduit computer, or choose another model."
+	google := `{"name":"g","provider":"antigravity","auth_index":"g1"}`
+	for _, tc := range []struct{ name, accounts, model, want string }{
+		{"empty pool", "", "gpt-test", none},
+		{"empty pool, unknown model", "", "mystery", none},
+		{"other provider only", google, "gpt-test", noCodex},
+		{"offered by another provider", google, "claude-by-google", ""},
+		{"provider not settled by the name", google, "mystery", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := 0
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v8/management/credentials":
+					io.WriteString(w, `{"files":[`+tc.accounts+`]}`)
+				case "/v8/management/credentials/models":
+					io.WriteString(w, `{"models":[{"id":"claude-by-google"}]}`)
+				case "/v1/responses":
+					sent++
+					w.WriteHeader(http.StatusForbidden)
+				default:
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+			}))
+			defer up.Close()
+			gw := embeddedTestGateway(t, up)
+			gw.pool = pool.NewController(pool.NewManagementClient(up.URL, "fixture", up.Client()), pool.DefaultPolicySettings(), "", false, nil, nil)
+			gw.pool.EnableEmbeddedDispatch()
+			if err := gw.pool.RunPass(t.Context(), true); err != nil {
+				t.Fatal(err)
+			}
+			body := `{"type":"response.create","model":"` + tc.model + `","input":[]}`
+			r := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(body))
+			r.Header.Set("Authorization", "Bearer synthetic")
+			w := httptest.NewRecorder()
+			gw.ServeHTTP(w, r)
+			if tc.want == "" {
+				if sent != 1 {
+					t.Fatalf("held back a request an account may take: %d %s", w.Code, w.Body)
+				}
+				return
+			}
+			front := httptest.NewServer(gw)
+			defer front.Close()
+			ws, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(front.URL, "http")+"/v1/responses", &websocket.DialOptions{HTTPHeader: r.Header})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ws.CloseNow()
+			if err := ws.Write(t.Context(), websocket.MessageText, []byte(body)); err != nil {
+				t.Fatal(err)
+			}
+			_, event, err := ws.Read(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for from, data := range map[string][]byte{"http": w.Body.Bytes(), "socket": event} {
+				var got struct {
+					Status int
+					Error  struct{ Code, Message string }
+				}
+				if err := json.Unmarshal(data, &got); err != nil || got.Error.Code != modelNotFound || got.Error.Message != tc.want {
+					t.Errorf("%s: %s (%v)", from, data, err)
+				}
+				if from == "socket" && got.Status != 400 {
+					t.Errorf("socket status %d", got.Status)
+				}
+			}
+			// The socket reports after it has answered.
+			for deadline := time.Now().Add(2 * time.Second); len(gw.telemetry.Records()) < 2 && time.Now().Before(deadline); {
+				time.Sleep(5 * time.Millisecond)
+			}
+			records := gw.telemetry.Records()
+			if w.Code != 400 || sent != 0 || len(records) != 2 {
+				t.Fatalf("status %d, sent %d, %d records", w.Code, sent, len(records))
+			}
+			for _, rec := range records {
+				if rec.Status != "refused" || rec.ErrorCode != modelNotFound || rec.HTTPStatus != 400 || rec.Attempts != 0 || rec.Model != tc.model {
+					t.Errorf("recorded %+v", rec)
+				}
+			}
+		})
+	}
+}
+
 func TestGatewayRootPointsAtTheDashboard(t *testing.T) {
 	srv, err := NewServer(config.Config{ListenAddr: "127.0.0.1:0", UpstreamURL: "http://127.0.0.1:1/v1"}, nil, nil)
 	if err != nil {
@@ -105,5 +197,21 @@ func TestGatewayRootPointsAtTheDashboard(t *testing.T) {
 	}
 	if get("POST", "/").Code != 404 {
 		t.Error("another method on the root changed status")
+	}
+}
+
+// The activity log is read long after the hold is over.
+func TestCooldownsAreLoggedInThePastTense(t *testing.T) {
+	for _, tc := range []struct {
+		status, seconds int
+		title, detail   string
+	}{
+		{429, 240, "m had to cool down for 4 minutes", "The provider asked for a break after too many requests (HTTP 429)."},
+		{503, 30, "m had to cool down for 30 seconds", "The provider could not take the request (HTTP 503)."},
+		{429, 1, "m had to cool down for a second", "The provider asked for a break after too many requests (HTTP 429)."},
+	} {
+		if title, detail := cooldownEvent("m", tc.status, tc.seconds); title != tc.title || detail != tc.detail {
+			t.Errorf("%d after %ds: %q, %q", tc.status, tc.seconds, title, detail)
+		}
 	}
 }

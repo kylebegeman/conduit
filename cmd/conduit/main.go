@@ -938,7 +938,7 @@ func runDoctor(args []string) {
 		}
 	}
 
-	gateway, control := doctorTargets(fc)
+	gateway, control := doctorTargets(fc, flagVisited(fs, "config"))
 
 	httpClient := cliHTTPClient(2 * time.Second)
 	if resp, err := httpClient.Get(gateway + "/healthz"); err == nil {

@@ -253,6 +253,7 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	}
 	var retry int
 	var until time.Time
+	message := ""
 	refuse := func(status int, code, reason string) bool {
 		rec.Device, rec.ThreadKey = extractDevice(c.request, c.client), extractThreadKey(c.request, c.client)
 		rec.Status, rec.Reason, rec.HTTPStatus, rec.Model = "refused", reason, status, model
@@ -261,9 +262,12 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			rec.ErrorCode, rec.Recovery = code, "failed"
 		}
 		s.recordTelemetry(rec)
-		if retry > 0 {
+		if retry > 0 || message != "" {
 			detail := publicErrorFor(status, retry, "responses", code)
-			if code != poolStarting {
+			switch {
+			case message != "":
+				detail["message"] = message
+			case code != poolStarting:
 				detail["type"] = code
 			}
 			_ = c.local.Write(ctx, websocket.MessageText, socketError(status, detail, retry, until))
@@ -342,6 +346,10 @@ pending:
 	if !ready {
 		rec.ErrorCode, retry = poolStarting, 1
 		return refuse(503, poolStarting, "maintenance")
+	}
+	if message = s.missingAccount(model); message != "" {
+		rec.ErrorCode = modelNotFound
+		return refuse(400, modelNotFound, "policy")
 	}
 	if active, seconds, deadline, _ := s.cooldowns.Active(model); active {
 		retry, until = seconds, deadline
@@ -672,7 +680,11 @@ func (c *conversation) replayHTTP(ctx context.Context, payload []byte, turn *eng
 		}
 		retry := retrySeconds(responseRetryDelay(resp, turn, time.Now()))
 		code := httpFailureCode(status, "responses", resp.Body)
-		event := socketError(status, publicErrorFor(status, retry, "responses", code), retry, time.Time{})
+		detail := publicErrorFor(status, retry, "responses", code)
+		if message := signedOutMessage(status, turn.Model); message != "" {
+			detail["message"] = message
+		}
+		event := socketError(status, detail, retry, time.Time{})
 		select {
 		case events <- socketEvent{data: event}:
 		case <-ctx.Done():

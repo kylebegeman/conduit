@@ -112,15 +112,21 @@ func runAccounts(args []string) {
 		if sub == "rm" {
 			sub = "remove"
 		}
-		success := map[string]string{
-			"archive": "Archived %s. Its sign-in is kept. Bring it back: conduit accounts restore " + shellWord(rest[1]),
-			"restore": "Restored %s. See its place: conduit burn",
-			"remove":  "Removed %s and its saved sign-in.",
-		}[sub]
-		accountMutation(origin, "/api/accounts/connect", map[string]string{"action": sub, "account": rest[1]}, *asJSON, fmt.Sprintf(success, rest[1]))
+		accountMutation(origin, "/api/accounts/connect", map[string]string{"action": sub, "account": rest[1]}, *asJSON, membershipSaid(sub, rest[1]))
 	default:
 		fatalf("%s", usage)
 	}
+}
+
+// membershipSaid confirms a change, and gives the command that takes an archive back.
+func membershipSaid(action, name string) string {
+	switch action {
+	case "archive":
+		return "Archived " + name + ". Its sign-in is kept. Bring it back: conduit accounts restore " + shellWord(name)
+	case "restore":
+		return "Restored " + name + ". See its place: conduit burn"
+	}
+	return "Removed " + name + " and its saved sign-in."
 }
 
 func listAccounts(origin string, archived, asJSON bool) {

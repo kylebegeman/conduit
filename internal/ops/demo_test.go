@@ -50,3 +50,33 @@ func TestDemoCrowdIsTheSameOnEveryRun(t *testing.T) {
 		}
 	}
 }
+
+// A demo left open looks like a live pool: read every three minutes, with the same accounts,
+// resets and requests behind it until the sample data is drawn again.
+func TestDemoReadingsKeepUpWithTheClock(t *testing.T) {
+	drawn := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	first := buildDemoData("healthy", drawn, nil, drawn)
+	for minute := range 11 {
+		at := drawn.Add(time.Duration(minute) * time.Minute)
+		d := buildDemoData("healthy", drawn, nil, at)
+		read, err := time.Parse(time.RFC3339Nano, d.Pool.Health.LastSuccessAt)
+		next, err2 := time.Parse(time.RFC3339, d.Pool.Health.NextScheduledAt)
+		if err != nil || err2 != nil || read.After(at) || at.Sub(read) >= 3*time.Minute || !next.After(at) {
+			t.Errorf("after %d minutes the last check was %s and the next is %s", minute, d.Pool.Health.LastSuccessAt, d.Pool.Health.NextScheduledAt)
+		}
+		for i, account := range d.Pool.Accounts {
+			was := first.Pool.Accounts[i]
+			history := d.HistoryByAcct[account.ID]
+			if account.State != was.State || account.Usage.Weekly.UsedPercent != was.Usage.Weekly.UsedPercent || *account.Usage.Weekly.ResetsAt != *was.Usage.Weekly.ResetsAt {
+				t.Errorf("after %d minutes %s changed by itself", minute, account.ID)
+			}
+			if *account.UsageAt != d.Pool.Health.LastSuccessAt || history[len(history)-1].At != read.UnixMilli() {
+				t.Errorf("after %d minutes the reading of %s and its history disagree", minute, account.ID)
+			}
+		}
+	}
+	later := drawn.Add(9 * time.Minute)
+	if d := buildDemoData("stale", drawn, nil, later); !d.Pool.Health.Stale || d.Pool.Health.LastSuccessAt != drawn.Add(-46*time.Minute).Format(time.RFC3339Nano) {
+		t.Errorf("the stale demo read itself again: %+v", d.Pool.Health)
+	}
+}

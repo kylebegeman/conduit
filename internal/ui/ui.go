@@ -92,7 +92,8 @@ type OverrideBundle struct {
 	CustomCSS    string       `json:"customCss"`
 	HasThemeCSS  bool         `json:"hasThemeCss"`
 	HasCustomCSS bool         `json:"hasCustomCss"`
-	// LayoutError says why layout.json was left out. Its owner may be editing it by hand.
+	// LayoutError says why layout.json was left out. Its owner may be editing it by hand, so
+	// nothing is saved over it until it can be read again.
 	LayoutError string `json:"layoutError,omitempty"`
 }
 
@@ -115,6 +116,7 @@ type cachedAsset struct {
 // Manager serves embedded dashboard assets alongside live ~/.config/conduit/ui/ overrides.
 type Manager struct {
 	overridesDir string
+	saveMu       sync.Mutex // held from reading the saved layout to writing the changed one
 	layoutPath   string
 	themePath    string
 	customPath   string
@@ -206,7 +208,7 @@ func (m *Manager) LoadOverrides() OverrideBundle {
 			if err := json.Unmarshal(raw, &parsed); err == nil {
 				bundle.Layout = normalizeLayout(parsed)
 			} else {
-				bundle.LayoutError = "layout.json is not valid JSON, so the default layout is shown: " + err.Error()
+				bundle.LayoutError = err.Error()
 			}
 		}
 	}
@@ -233,8 +235,9 @@ func (m *Manager) LoadOverrides() OverrideBundle {
 	return bundle
 }
 
-// SaveOverrides writes layout.json, theme.css, and/or custom.css atomically to overridesDir.
-func (m *Manager) SaveOverrides(layout *LayoutConfig, themeCSS, customCSS *string) (OverrideBundle, error) {
+// SaveOverrides changes the saved layout, and writes theme.css and custom.css where they are
+// given, each atomically. One save runs at a time, so two that change different fields both stand.
+func (m *Manager) SaveOverrides(change func(*LayoutConfig) error, themeCSS, customCSS *string) (OverrideBundle, error) {
 	if m.overridesDir == "" {
 		return m.LoadOverrides(), errors.New("UI overrides directory is not configured (running in ephemeral mode)")
 	}
@@ -243,6 +246,19 @@ func (m *Manager) SaveOverrides(layout *LayoutConfig, themeCSS, customCSS *strin
 	}
 	if customCSS != nil && len(*customCSS) > maxOverrideBytes {
 		return m.LoadOverrides(), errors.New("custom.css exceeds 256 KiB limit")
+	}
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
+	var layout *LayoutConfig
+	if change != nil {
+		saved := m.LoadOverrides()
+		if saved.LayoutError != "" {
+			return saved, errors.New("layout.json has a mistake in it, so nothing was saved over it. Correct or delete the file first")
+		}
+		if err := change(&saved.Layout); err != nil {
+			return m.LoadOverrides(), err
+		}
+		layout = &saved.Layout
 	}
 	if err := os.MkdirAll(m.overridesDir, 0o700); err != nil {
 		return m.LoadOverrides(), err

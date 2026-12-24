@@ -70,13 +70,14 @@ func (s *Server) accountName(id string) string {
 	return strings.TrimSuffix(id, ".json")
 }
 
-// localTime writes a rule's end the way a person on this computer reads a clock.
+// localTime writes a rule's end by the clock of the computer Conduit runs on, and names the
+// time zone, because the reader's own clock can be another.
 func localTime(iso string) string {
 	at, err := time.Parse(time.RFC3339, iso)
 	if err != nil {
 		return iso
 	}
-	return at.Local().Format("Mon Jan 2, 3:04 PM")
+	return at.Local().Format("Mon Jan 2, 3:04 PM MST")
 }
 
 func sentence(s string) string {

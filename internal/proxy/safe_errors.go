@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/engine"
+	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/retryafter"
 )
 
@@ -17,7 +18,8 @@ func safeHTTPError(w http.ResponseWriter, status int, headers http.Header, route
 	writeHTTPFailure(w, status, headers, route, "", "")
 }
 
-func writeHTTPFailure(w http.ResponseWriter, status int, headers http.Header, route, code, model string) {
+// A message replaces the one its class and code would get.
+func writeHTTPFailure(w http.ResponseWriter, status int, headers http.Header, route, code, message string) {
 	if status < 400 || status > 599 {
 		status = http.StatusBadGateway
 	}
@@ -26,7 +28,7 @@ func writeHTTPFailure(w http.ResponseWriter, status int, headers http.Header, ro
 		w.Header().Set("Retry-After", strconv.Itoa(retry))
 	}
 	detail := publicErrorFor(status, retry, route, code)
-	if message := signedOutMessage(model); status == http.StatusUnauthorized && message != "" {
+	if message != "" {
 		detail["message"] = message
 	}
 	body := map[string]any{"error": detail}
@@ -36,9 +38,31 @@ func writeHTTPFailure(w http.ResponseWriter, status int, headers http.Header, ro
 	writeJSON(w, status, body)
 }
 
-// signedOutMessage names the sign-in command when the model ID settles which
-// provider was asked. Without one, the class message points at conduit status.
-func signedOutMessage(model string) string {
+// signedOutMessage names the account behind a refused sign-in and the command that puts it
+// right. Without a provider to name, the message of the error's class stands.
+func signedOutMessage(status int, model string) string {
+	name, id := modelProvider(model)
+	if status != http.StatusUnauthorized || id == "" {
+		return ""
+	}
+	return fmt.Sprintf("The %s account behind this model is signed out. Run conduit login %s on the Conduit computer.", name, id)
+}
+
+// missingAccount says which account a request would need when no connected one could ever take
+// it. It is asked before anything is reserved or sent, so the answer leaves nothing open.
+func (s *Server) missingAccount(model string) string {
+	name, id := modelProvider(model)
+	switch none, other := s.pool.Unconnected(pool.Provider(id), model); {
+	case none:
+		return "No account is connected to Conduit. Run conduit dashboard on the Conduit computer to connect one."
+	case other:
+		return fmt.Sprintf("No %s account is connected to Conduit. Run conduit login %s on the Conduit computer, or choose another model.", name, id)
+	}
+	return ""
+}
+
+// modelProvider is whose model this is, when its ID settles that.
+func modelProvider(model string) (name, id string) {
 	model = strings.ToLower(model)
 	for _, p := range []struct{ prefix, name, id string }{
 		{"claude", "Claude", "claude"}, {"gpt-", "Codex", "codex"}, {"codex/", "Codex", "codex"},
@@ -46,10 +70,10 @@ func signedOutMessage(model string) string {
 		{"grok-", "xAI", "xai"}, {"xai/", "xAI", "xai"},
 	} {
 		if strings.HasPrefix(model, p.prefix) {
-			return fmt.Sprintf("The %s account behind this model is signed out. Run conduit login %s on the Conduit computer.", p.name, p.id)
+			return p.name, p.id
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // Only these machine-readable causes have public wording. Do not classify

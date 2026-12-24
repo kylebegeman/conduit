@@ -102,8 +102,9 @@ func describe(fs *flag.FlagSet, usage string, lines ...string) {
 }
 
 // doctorTargets are the addresses doctor checks. CONDUIT_URL and CONDUIT_CONTROL_URL win over
-// the config file, as they do for every other command, so a report is never about another Conduit.
-func doctorTargets(fc *config.FileConfig) (gateway, control string) {
+// the usual config file, as they do for every other command. A file that was named with
+// --config wins over both. Either way a report is never about another Conduit.
+func doctorTargets(fc *config.FileConfig, named bool) (gateway, control string) {
 	gateway, control = "http://127.0.0.1:8317", "http://127.0.0.1:8318"
 	if fc != nil {
 		gateway = "http://" + dialAddress(fc.Listeners.Local.Addr)
@@ -113,6 +114,9 @@ func doctorTargets(fc *config.FileConfig) (gateway, control string) {
 				control = "https://" + dialAddress(ctrl.Addr)
 			}
 		}
+	}
+	if named && fc != nil {
+		return gateway, control
 	}
 	if env := strings.TrimSpace(os.Getenv("CONDUIT_URL")); env != "" {
 		gateway = strings.TrimRight(env, "/")

@@ -245,6 +245,34 @@ func TestOAuthValidationCancellationAndRedaction(t *testing.T) {
 	}
 }
 
+// A phone that slept asks late, and must hear how the sign-in went. A device code is good for
+// as long as its provider says.
+func TestOAuthOutcomeOutlivesItsAttempt(t *testing.T) {
+	expiry := ""
+	m := oauthClient(t, func(r *http.Request) string {
+		if r.URL.Path == "/oauth/auth-url" {
+			return `{"status":"ok","url":"https://example.test/device","state":"s","user_code":"ABCD"` + expiry + `}`
+		}
+		return `{"status":"error","error":"Bad Request"}`
+	})
+	for _, tc := range []struct {
+		expiry string
+		lasts  time.Duration
+	}{{"", 5 * time.Minute}, {`,"expires_in":1800`, 30 * time.Minute}, {`,"expires_in":999999`, time.Hour}} {
+		expiry, m.logins.byRequest = tc.expiry, nil
+		state := startOAuth(t, m, ProviderXAI, "")
+		if got := m.LoginLasts(state); got != tc.lasts {
+			t.Errorf("%s: lasts %s, want %s", tc.expiry, got, tc.lasts)
+		}
+		if status, _, err := m.LoginStatus(t.Context(), state); err != nil || status != "error" {
+			t.Fatalf("status = %q %v", status, err)
+		}
+		if login, err := m.logins.lookup(state); err != nil || time.Until(login.expires) < tc.lasts+loginKept-time.Minute {
+			t.Errorf("%s: the outcome is forgotten after %s", tc.expiry, time.Until(login.expires))
+		}
+	}
+}
+
 func TestOAuthLoopbackCallback(t *testing.T) {
 	for provider, redirect := range map[Provider]string{
 		ProviderClaude: "http://localhost:54545/callback", ProviderCodex: "http://localhost:1455/auth/callback",

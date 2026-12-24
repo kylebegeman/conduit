@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -44,7 +45,7 @@ func newSignInFixture(t *testing.T) *signInFixture {
 			state := "attempt-" + string(rune('0'+attempts))
 			target := "https://example.test/authorize?state=" + state
 			if r.URL.Query().Get("provider") == "xai" {
-				_, _ = io.WriteString(w, `{"status":"ok","url":"https://example.test/device","state":"`+state+`","user_code":"ABCD-1234"}`)
+				_, _ = io.WriteString(w, `{"status":"ok","url":"https://example.test/device","state":"`+state+`","user_code":"ABCD-1234","expires_in":1800}`)
 				return
 			}
 			_, _ = io.WriteString(w, `{"status":"ok","url":"`+target+`&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback","state":"`+state+`"}`)
@@ -137,7 +138,7 @@ func TestDashboardSignInReceivesTheRedirectOnThisComputerOnly(t *testing.T) {
 			t.Errorf("%s: callback %v with %d ports open", name, got["callback"], len(f.opened))
 		}
 	}
-	if got := f.connect(map[string]any{"action": "start", "provider": "xai", "receive": true}, here); got["callback"] != callbackDevice || got["userCode"] != "ABCD-1234" || len(f.opened) != 0 {
+	if got := f.connect(map[string]any{"action": "start", "provider": "xai", "receive": true}, here); got["callback"] != callbackDevice || got["userCode"] != "ABCD-1234" || got["lasts"] != 1800.0 || len(f.opened) != 0 {
 		t.Errorf("device sign-in = %v with %d ports open", got, len(f.opened))
 	}
 	f.busy = true
@@ -252,15 +253,20 @@ func TestLayoutSavesKeepWhatTheyLeaveOut(t *testing.T) {
 	}
 }
 
-func TestCommandIsShownOnThisComputerOnly(t *testing.T) {
-	s := NewServer(ServerOptions{Demo: true, Command: "/Users/someone/conduit"})
+func TestPathsAreShownOnThisComputerOnly(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "someone")
+	s := NewServer(ServerOptions{Demo: true, Command: folder + "/conduit", UI: ui.NewManager(folder + "/ui")})
 	for remote, want := range map[string]bool{here: true, elsewhere: false} {
-		r := httptest.NewRequest("GET", "http://127.0.0.1/api/dashboard", nil)
-		r.RemoteAddr = remote
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
-		if got := strings.Contains(w.Body.String(), "/Users/someone"); got != want {
-			t.Errorf("from %s the path is shown: %v", remote, got)
+		for path, body := range map[string]string{"/api/dashboard": "", "/api/ui/config": "", "/api/ui/config?save": `{"layout":{}}`} {
+			method := map[bool]string{true: "GET", false: "POST"}[body == ""]
+			r := httptest.NewRequest(method, "http://127.0.0.1"+path, strings.NewReader(body))
+			r.RemoteAddr = remote
+			r.Header.Set("X-Conduit-CSRF", s.csrfToken)
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if got := strings.Contains(w.Body.String(), folder); w.Code != 200 || got != want {
+				t.Errorf("%s %s from %s: %d, and a path is shown: %v", method, path, remote, w.Code, got)
+			}
 		}
 	}
 }

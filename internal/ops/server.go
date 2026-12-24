@@ -744,13 +744,25 @@ type dashboardLiveHeader struct {
 	UI       ui.OverrideBundle         `json:"ui"`
 }
 
-// commandFor returns the command that runs Conduit on this computer. The path can name its
-// owner, so only a dashboard opened here gets to see it.
+// onThisComputer reports whether a dashboard may see paths on this computer. They can name
+// its owner, so one that is open elsewhere, or that only looks, does not get them.
+func (s *Server) onThisComputer(r *http.Request) bool {
+	return directLoopback(r) && (s.fc == nil || !s.fc.Listeners.Control.ReadOnly)
+}
+
+// commandFor returns the command that runs Conduit on this computer.
 func (s *Server) commandFor(r *http.Request) string {
-	if !directLoopback(r) || s.fc != nil && s.fc.Listeners.Control.ReadOnly {
+	if !s.onThisComputer(r) {
 		return ""
 	}
 	return s.command
+}
+
+func (s *Server) uiFor(r *http.Request, bundle ui.OverrideBundle) ui.OverrideBundle {
+	if !s.onThisComputer(r) {
+		bundle.OverridesDir = ""
+	}
+	return bundle
 }
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -759,7 +771,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	var uiBundle ui.OverrideBundle
 	if s.ui != nil {
-		uiBundle = s.ui.LoadOverrides()
+		uiBundle = s.uiFor(r, s.ui.LoadOverrides())
 	} else {
 		uiBundle = ui.OverrideBundle{Layout: ui.DefaultLayout()}
 	}
@@ -1271,12 +1283,12 @@ func (s *Server) handleClientsSave(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"policies": pols, "revision": newRev, "ledger": ledger})
 }
 
-func (s *Server) handleUIConfigGet(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleUIConfigGet(w http.ResponseWriter, r *http.Request) {
 	if s.ui == nil {
 		writeJSON(w, http.StatusOK, ui.OverrideBundle{Layout: ui.DefaultLayout()})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.ui.LoadOverrides())
+	writeJSON(w, http.StatusOK, s.uiFor(r, s.ui.LoadOverrides()))
 }
 
 func (s *Server) handleUIConfigSave(w http.ResponseWriter, r *http.Request) {
@@ -1285,36 +1297,25 @@ func (s *Server) handleUIConfigSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Layout    *ui.LayoutConfig `json:"layout,omitempty"`
-		ThemeCSS  *string          `json:"themeCss,omitempty"`
-		CustomCSS *string          `json:"customCss,omitempty"`
+		Layout    json.RawMessage `json:"layout"`
+		ThemeCSS  *string         `json:"themeCss"`
+		CustomCSS *string         `json:"customCss"`
+	}
+	if err := readJSONBodyLimited(r, &body, maxUIConfigBodyBytes); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
 	}
 	// Decode onto the saved layout, so a request may leave any field out, as the file may.
-	saved := s.ui.LoadOverrides().Layout
-	body.Layout = &saved
-	raw, err := readControlDocument(r, maxUIConfigBodyBytes)
-	if err == nil {
-		err = json.Unmarshal(raw, &body)
+	var change func(*ui.LayoutConfig) error
+	if len(body.Layout) > 0 && string(body.Layout) != "null" {
+		change = func(saved *ui.LayoutConfig) error { return json.Unmarshal(body.Layout, saved) }
 	}
-	var sent struct {
-		Layout json.RawMessage `json:"layout"`
-	}
-	if err == nil {
-		err = json.Unmarshal(raw, &sent)
-	}
-	if len(sent.Layout) == 0 {
-		body.Layout = nil
-	}
+	bundle, err := s.ui.SaveOverrides(change, body.ThemeCSS, body.CustomCSS)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	bundle, err := s.ui.SaveOverrides(body.Layout, body.ThemeCSS, body.CustomCSS)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, bundle)
+	writeJSON(w, http.StatusOK, s.uiFor(r, bundle))
 }
 
 func readJSONBody(r *http.Request, dst any) error {

@@ -75,8 +75,10 @@ func Leaders(models []ModelAvailability) map[Provider]string {
 // moves the reader made themselves with a pin, already have their own log entries.
 func changesBetween(before, after []AccountStatus, led, leads map[Provider]string, rules []Override) []Change {
 	old := make(map[string]AccountStatus, len(before))
+	had := map[Provider]bool{}
 	for _, a := range before {
 		old[a.Name] = a
+		had[a.Provider] = true
 	}
 	byName := make(map[string]AccountStatus, len(after))
 	present := map[Provider]bool{}
@@ -89,13 +91,13 @@ func changesBetween(before, after []AccountStatus, led, leads map[Provider]strin
 			continue
 		}
 		change := Change{Provider: a.Provider, Account: accountName(a), Reason: a.Reason}
-		had := was.State == StateReady || was.State == StateSessionLimited
+		served := was.State == StateReady || was.State == StateSessionLimited
 		switch {
 		case a.State == StateSignedOut:
 			change.Kind = ChangeSignedOut
-		case a.State == StateExhausted && had:
+		case a.State == StateExhausted && served:
 			change.Kind = ChangeUsedUp
-		case a.State == StateCredits && had:
+		case a.State == StateCredits && served:
 			change.Kind = ChangeCredits
 		case a.State == StateReady && (was.State == StateExhausted || was.State == StateCredits || was.State == StateSignedOut):
 			change.Kind = ChangeBack
@@ -110,9 +112,11 @@ func changesBetween(before, after []AccountStatus, led, leads map[Provider]strin
 			pinned[rule.Provider] = true
 		}
 	}
+	var moves []Change
 	for _, provider := range []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderXAI} {
 		from, to := led[provider], leads[provider]
-		if led == nil || from == to || !present[provider] {
+		// A provider with nobody before did not stop. Its first account is no change here.
+		if led == nil || from == to || !present[provider] || !had[provider] {
 			continue
 		}
 		change := Change{Provider: provider}
@@ -129,9 +133,10 @@ func changesBetween(before, after []AccountStatus, led, leads map[Provider]strin
 				change.From, change.Reason = accountName(a), a.Reason
 			}
 		}
-		out = append(out, change)
+		moves = append(moves, change)
 	}
-	return out[:min(len(out), maxChanges)]
+	// What happened to a whole provider matters more than one account more or less.
+	return append(out[:min(len(out), maxChanges-len(moves))], moves...)
 }
 
 func accountName(a AccountStatus) string {

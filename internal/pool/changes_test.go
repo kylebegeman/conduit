@@ -61,6 +61,8 @@ func TestChangesNameWhatAPersonWouldLookFor(t *testing.T) {
 		"the first check":          {nil, ready, nil, lead(a), nil, "[]"},
 		"the last account left":    {ready[:1], nil, lead(a), lead(""), nil, "[]"},
 		"a new account is no news": {ready[:1], ready, lead(a), lead(a), nil, "[]"},
+		// Nothing had stopped. The sign-in has its own entry.
+		"the first account ever": {nil, ready[:1], map[Provider]string{}, lead(a), nil, "[]"},
 	} {
 		if got := fmt.Sprint(summaries(changesBetween(tc.before, tc.after, tc.led, tc.leads, tc.rules))); got != tc.want {
 			t.Errorf("%s: %s, want %s", name, got, tc.want)
@@ -71,7 +73,8 @@ func TestChangesNameWhatAPersonWouldLookFor(t *testing.T) {
 		before = append(before, status(fmt.Sprint(i), ProviderClaude, StateReady))
 		after = append(after, status(fmt.Sprint(i), ProviderClaude, StateExhausted))
 	}
-	if got := len(changesBetween(before, after, nil, nil, nil)); got != maxChanges {
-		t.Errorf("one check logged %d changes", got)
+	changes := changesBetween(before, after, map[Provider]string{ProviderClaude: "0.json"}, map[Provider]string{}, nil)
+	if len(changes) != maxChanges || changes[maxChanges-1].Kind != ChangeStopped {
+		t.Errorf("one check logged %d changes, and whether the provider stopped was among them: %v", len(changes), summaries(changes))
 	}
 }

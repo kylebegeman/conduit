@@ -36,6 +36,10 @@ func (f *archiveFixture) controller(t *testing.T, dir string, embedded bool) *Co
 				provider = ProviderAntigravity
 			}
 			return fmt.Sprintf(`{"files":[{"name":"work.json","provider":%q,"email":"one@example.test","auth_index":%q,"disabled":%t,"project_id":%q,"runtime_only":%t},{"name":"hold.json","provider":"codex","auth_index":"other","disabled":true}]}`, provider, f.index, f.disabled, f.project, f.runtimeOnly)
+		case "GET /v8/management/oauth/auth-url":
+			return `{"status":"ok","url":"https://example.test/?state=again","state":"again"}`
+		case "GET /v8/management/oauth/status":
+			return `{"status":"ok","account":"work.json"}`
 		case "GET /v8/management/credentials/models":
 			if f.disabled || r.URL.Query().Get("name") != "work.json" {
 				t.Fatal("fetched a disabled catalog")
@@ -122,6 +126,28 @@ func TestArchivePreservesProviderBackoff(t *testing.T) {
 	after := quotaPass(t, c, true)
 	if !after.RateLimited || after.PausedUntil == nil || *before.PausedUntil != *after.PausedUntil || f.reads != 1 {
 		t.Fatalf("restoring bypassed a provider backoff: %+v", after)
+	}
+}
+
+// The engine keeps an archived account switched off through a new sign-in. Whoever signs in
+// again wants to use it.
+func TestSigningInBringsAnArchivedAccountBack(t *testing.T) {
+	f := archiveFixture{index: "work-index"}
+	c := f.controller(t, t.TempDir(), true)
+	quotaPass(t, c, true)
+	if _, err := c.SetArchived(t.Context(), "work", true); err != nil || !f.disabled {
+		t.Fatalf("archive: %v", err)
+	}
+	state := startOAuth(t, c.mgmt, ProviderCodex, "")
+	status, account, connected, err := c.LoginStatus(t.Context(), state)
+	if err != nil || status != "ok" || account != "work.json" || !connected {
+		t.Fatalf("sign-in = %q %q %v %v", status, account, connected, err)
+	}
+	if snap := c.Snapshot(); f.disabled || len(snap.Accounts) != 1 || len(snap.ArchivedAccounts) != 0 {
+		t.Fatalf("still switched off (%v): %+v", f.disabled, snap)
+	}
+	if quotaPass(t, c, true); f.reads != 2 {
+		t.Fatalf("its allowance was read %d times", f.reads)
 	}
 }
 
