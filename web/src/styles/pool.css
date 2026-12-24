@@ -311,7 +311,9 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
 }
 .cd-popup[hidden] { display: none; }
 .cd-popup { --cd-surface: var(--iris-ui-popover); }
-.cd-steer-list { display: grid; max-height: min(420px, 50dvh); overflow: auto; padding: 6px; }
+/* As wide as its row of times needs, which differs with how a system sets text. Long account names do not count. */
+.cd-steer { width: max-content; min-width: min(340px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
+.cd-steer-list { display: grid; max-height: min(420px, 50dvh); overflow: auto; padding: 6px; contain: inline-size; }
 .cd-steer-list button {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) 16px;
@@ -383,10 +385,11 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
 .cd-river-axis b[data-now] { padding: 0; color: var(--iris-ui-text); font-weight: 650; transform: translateX(-50%); }
 .cd-river-band + .cd-river-band { margin-top: 12px; }
 .cd-river-band > header { display: flex; align-items: center; gap: 6px 14px; min-height: 40px; }
-.cd-river-band h2 { flex: none; max-width: 100%; font-size: 16px; overflow-wrap: anywhere; }
+/* The sentence gives way first, then a long name, and the verdict never. */
+.cd-river-band h2 { min-width: 0; font-size: 16px; overflow-wrap: anywhere; }
 .cd-river-band h2 button { display: flex; align-items: center; gap: 9px; margin: -4px; padding: 4px 9px 4px 4px; border: 0; border-radius: var(--iris-radius-pill); background: none; font-weight: inherit; letter-spacing: inherit; text-align: left; }
 .cd-river-band h2 button:hover { background: var(--iris-ui-hover); }
-.cd-river-band header p { overflow: hidden; min-width: 0; color: var(--iris-ui-text-2); font-size: 13.5px; text-overflow: ellipsis; white-space: nowrap; }
+.cd-river-band header p { flex-shrink: 999; overflow: hidden; min-width: 0; color: var(--iris-ui-text-2); font-size: 13.5px; text-overflow: ellipsis; white-space: nowrap; }
 .cd-river-band header .cd-river-verdict { display: inline-flex; flex: none; align-items: center; gap: 6px; margin-left: auto; color: var(--iris-ui-text); font-weight: 600; }
 .cd-river-verdict svg { color: var(--iris-ui-ok); }
 .cd-river-band header .cd-river-verdict[data-tone="warn"] { color: var(--iris-ui-warn); }
