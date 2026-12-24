@@ -198,7 +198,7 @@ func (s *Server) followSignIn(state string) {
 
 func (s *Server) noteConnected(connected bool) {
 	if connected && s.telemetry != nil {
-		s.telemetry.RecordActivity(telemetry.ActivityEvent{Severity: "info", Category: "account", Title: "Connected subscription account"})
+		s.telemetry.RecordActivity(telemetry.ActivityEvent{Severity: "info", Category: "account", Title: "An account was connected"})
 	}
 }
 

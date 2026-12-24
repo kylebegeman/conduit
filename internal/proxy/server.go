@@ -936,12 +936,25 @@ func (s *Server) recordCooldown(model, upstream string, status int, now time.Tim
 	if s.telemetry != nil {
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{
 			Severity: "warn", Category: "cooldown",
-			Title:  fmt.Sprintf("Model %s entered cooldown (%ds)", model, seconds),
-			Detail: fmt.Sprintf("Upstream %s returned HTTP %d", upstream, status),
+			Title:  model + " is cooling down",
+			Detail: cooldownDetail(status, seconds),
 			Model:  model, Upstream: upstream,
 		})
 	}
 	return seconds, until
+}
+
+// cooldownDetail says why a model is on hold and for how long, for the activity log.
+func cooldownDetail(status, seconds int) string {
+	why := "The provider could not take the request"
+	if status == http.StatusTooManyRequests {
+		why = "The provider asked for a break after too many requests"
+	}
+	wait := fmt.Sprintf("%d seconds", seconds)
+	if seconds >= 120 {
+		wait = fmt.Sprintf("%d minutes", (seconds+59)/60)
+	}
+	return fmt.Sprintf("%s (HTTP %d). It can be tried again in %s.", why, status, wait)
 }
 
 func (s *Server) creditPreserveBlocked(client *policy.Client, modelKey string, up *router.Upstream) (blocked bool, retryAfterSec int) {

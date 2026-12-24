@@ -2,6 +2,7 @@ package ops
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -52,7 +53,9 @@ type ServerOptions struct {
 	Demo              bool
 	// Command is how a person on this computer runs Conduit in a terminal.
 	Command string
-	NowFn   func() time.Time
+	// DemoAddr is where the demo's dashboard really listens. The demo has no gateway.
+	DemoAddr string
+	NowFn    func() time.Time
 }
 
 // Server serves Conduit's cached operational API (/status, /api/v1/*), dashboard
@@ -72,6 +75,7 @@ type Server struct {
 	nowFn             func() time.Time
 	csrfToken         string
 	command           string
+	demoAddr          string
 	serviceName       string
 	allowedHosts      map[string]struct{}
 	allowedOrigins    map[config.HTTPOrigin]struct{}
@@ -144,6 +148,7 @@ func NewServer(opts ServerOptions) *Server {
 		nowFn:          nowFn,
 		csrfToken:      hex.EncodeToString(tokBytes),
 		command:        opts.Command,
+		demoAddr:       opts.DemoAddr,
 		serviceName:    svc,
 		allowedHosts:   allowedHosts,
 		allowedOrigins: allowedOrigins,
@@ -155,11 +160,7 @@ func NewServer(opts ServerOptions) *Server {
 	if s.pool != nil && s.telemetry != nil {
 		// A manual routing rule that ends by itself is written to the activity log.
 		s.pool.OnOverrideEnded(func(o pool.Override) {
-			title := fmt.Sprintf("Pause on %s ended", o.Account)
-			if o.Kind == pool.OverridePin {
-				title = fmt.Sprintf("Pin on %s ended; %s is back to the automatic order", o.Account, s.providerNames().Label(o.Provider))
-			}
-			s.telemetry.RecordActivity(telemetry.ActivityEvent{Severity: "info", Category: "policy", Title: title})
+			s.telemetry.RecordActivity(overrideEnded(o, s.accountName(o.Account), s.providerNames()))
 		})
 		s.pool.OnChanges(func(changes []pool.Change) {
 			names := s.providerNames()
@@ -171,8 +172,8 @@ func NewServer(opts ServerOptions) *Server {
 			s.telemetry.RecordActivity(telemetry.ActivityEvent{
 				Severity: "info",
 				Category: "watch",
-				Title:    fmt.Sprintf("Model %s is back (%s)", comp.Model, comp.State),
-				Detail:   comp.Reason,
+				Title:    comp.Model + " can run again",
+				Detail:   sentence(comp.Reason),
 				Model:    comp.Model,
 			})
 		})
@@ -776,7 +777,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			CSRFToken:    s.csrfToken,
 			EvaluatedAt:  nowISO,
 			GatewayAddr:  "127.0.0.1:8317",
-			ControlAddr:  "127.0.0.1:8318",
+			ControlAddr:  cmp.Or(s.demoAddr, "127.0.0.1:8318"),
 			Command:      s.commandFor(r),
 			Upstreams: []upstreamSummary{
 				{Name: "cliproxy", Kind: "cliproxyapi", Origin: "http://127.0.0.1:8316"},
@@ -1186,7 +1187,7 @@ func (s *Server) handlePolicySave(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.telemetry != nil {
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{
-			Severity: "info", Category: "policy", Title: "Pool burn-order settings updated",
+			Severity: "info", Category: "policy", Title: "Routing rules were saved",
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"settings": body.Settings, "revision": newRev})
@@ -1263,7 +1264,7 @@ func (s *Server) handleClientsSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.telemetry != nil {
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{
-			Severity: "info", Category: "client", Title: "Client resource policies saved",
+			Severity: "info", Category: "client", Title: "Client rules were saved",
 		})
 	}
 	pols, _, ledger := s.policies.Snapshot()

@@ -370,7 +370,7 @@ func TestWatchesNamingAndAccountConnectEndpoints(t *testing.T) {
 	}
 	foundWatchActivity := false
 	for _, ev := range tel.Activity() {
-		if ev.Category == "watch" && ev.Model == "claude-opus-4-6" && strings.Contains(ev.Title, "is back") {
+		if ev.Category == "watch" && ev.Model == "claude-opus-4-6" && strings.Contains(ev.Title, "can run again") {
 			foundWatchActivity = true
 			break
 		}

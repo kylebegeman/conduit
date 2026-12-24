@@ -9,8 +9,13 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/kylebegeman/conduit/internal/config"
 )
 
 // Reaching the running server, and saying what went wrong when that fails. Only
@@ -94,4 +99,46 @@ func describe(fs *flag.FlagSet, usage string, lines ...string) {
 		fmt.Fprintf(fs.Output(), "Usage: %s\n%s\n\n", usage, strings.Join(lines, "\n"))
 		fs.PrintDefaults()
 	}
+}
+
+// doctorTargets are the addresses doctor checks. CONDUIT_URL and CONDUIT_CONTROL_URL win over
+// the config file, as they do for every other command, so a report is never about another Conduit.
+func doctorTargets(fc *config.FileConfig) (gateway, control string) {
+	gateway, control = "http://127.0.0.1:8317", "http://127.0.0.1:8318"
+	if fc != nil {
+		gateway = "http://" + dialAddress(fc.Listeners.Local.Addr)
+		if ctrl := fc.Listeners.Control; ctrl.Addr != "" {
+			control = "http://" + dialAddress(ctrl.Addr)
+			if ctrl.TLS != nil {
+				control = "https://" + dialAddress(ctrl.Addr)
+			}
+		}
+	}
+	if env := strings.TrimSpace(os.Getenv("CONDUIT_URL")); env != "" {
+		gateway = strings.TrimRight(env, "/")
+	}
+	if env := strings.TrimSpace(os.Getenv("CONDUIT_CONTROL_URL")); env != "" {
+		control = strings.TrimRight(env, "/")
+	}
+	return gateway, control
+}
+
+// runCommand is how a person on this computer starts this very program: by name when their
+// PATH leads to it, and by its full path otherwise. The dashboard puts it in what it asks
+// people to paste.
+func runCommand() string {
+	self, err := os.Executable()
+	if err != nil {
+		return "conduit"
+	}
+	real := func(path string) string {
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			return resolved
+		}
+		return path
+	}
+	if found, err := exec.LookPath("conduit"); err == nil && real(found) == real(self) {
+		return "conduit"
+	}
+	return self
 }

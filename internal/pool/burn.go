@@ -1011,8 +1011,8 @@ func evaluateAccount(p *preparedAccount, modelID string, nowMs int64, readingAge
 	return dec
 }
 
-// ComputeResetWindows finds "Use it or lose it" allowance windows with >= minRemaining%
-// left resetting within leadMinutes.
+// ComputeResetWindows finds allowance that is about to be lost: windows with at least
+// minRemaining% left that reset within leadMinutes, on accounts that can still spend it.
 func ComputeResetWindows(accounts []AccountStatus, settings PolicySettings, now time.Time) []ResetWindowNotice {
 	nowMs := now.UnixMilli()
 	leadMs := int64(settings.ResetWindowMinutes) * 60_000
@@ -1054,6 +1054,11 @@ func ComputeResetWindows(accounts []AccountStatus, settings PolicySettings, now 
 		u := a.Usage
 		if a.Stale || a.Error != "" || a.UsageAt == nil || a.State == StateSignedOut || a.State == StateUnknown ||
 			expiredUsage(u, nowMs) || u.Provider != a.Provider {
+			continue
+		}
+		// Nobody can spend a 5-hour window once the week behind it is gone, or while a rule
+		// keeps the account out. Pointing at it would send people to a dead end.
+		if a.State == StateExhausted || a.State == StateCredits || (a.Manual != nil && a.Manual.Kind != "pinned") {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339, *a.UsageAt)

@@ -366,7 +366,13 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 		}
 	}
 
-	decisions := pool.Decide(inputs, settings, now)
+	// Like the live controller, keep the decisions of the last check and mark the readings
+	// old. The accounts still look ready, and nothing may run on them.
+	decided := now
+	if scenario == "stale" {
+		decided = usageAt.Add(2 * time.Minute)
+	}
+	decisions := pool.Decide(inputs, settings, decided)
 	decByName := make(map[string]pool.Decision, len(decisions))
 	for _, d := range decisions {
 		decByName[d.Name] = d
@@ -526,6 +532,8 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 		},
 	}
 
+	traffic = append(traffic, demoDay(now)...)
+
 	// Only events the live server writes, in its words (see activity.go), over a day or so.
 	ago := func(d time.Duration) string { return now.Add(-d).UTC().Format(time.RFC3339) }
 	changed := func(id string, d time.Duration, change pool.Change) telemetry.ActivityEvent {
@@ -533,22 +541,24 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 		ev.ID, ev.At = id, ago(d)
 		return ev
 	}
+	ended := overrideEnded(pool.Override{Kind: pool.OverridePin, Provider: pool.ProviderCodex}, "Codex · Reserve", nil)
+	ended.ID, ended.At = "ev-6", ago(9*time.Hour+4*time.Minute)
 	activity := []telemetry.ActivityEvent{
 		changed("ev-1", 11*time.Minute, pool.Change{Kind: pool.ChangeLeader, Provider: pool.ProviderCodex, Account: "Codex · Pro Max", From: "Codex · Pro #2", Reason: "weekly resets in 4d"}),
 		changed("ev-2", 68*time.Minute, pool.Change{Kind: pool.ChangeLeader, Provider: pool.ProviderClaude, Account: "Claude · Studio", From: "Claude · Backup", Reason: "5-hour window 90% used, resets in 2h; weekly resets in 6d"}),
-		{ID: "ev-3", At: ago(3 * time.Hour), Severity: "warn", Category: "cooldown", Title: "Model gemini-4-flash entered cooldown (240s)", Detail: "Upstream cliproxy returned HTTP 429", Model: "gemini-4-flash"},
-		{ID: "ev-4", At: ago(5 * time.Hour), Severity: "info", Category: "watch", Title: "Model gemini-4-flash is back (available)", Model: "gemini-4-flash"},
+		{ID: "ev-3", At: ago(3 * time.Hour), Severity: "warn", Category: "cooldown", Title: "gemini-4-flash is cooling down", Detail: "The provider asked for a break after too many requests (HTTP 429). It can be tried again in 4 minutes.", Model: "gemini-4-flash"},
+		{ID: "ev-4", At: ago(5 * time.Hour), Severity: "info", Category: "watch", Title: "gemini-4-flash can run again", Model: "gemini-4-flash"},
 		changed("ev-5", 9*time.Hour, pool.Change{Kind: pool.ChangeCredits, Provider: pool.ProviderCodex, Account: "Codex · Reserve", Reason: "on credits, models allowed: gpt-6-luna, gpt-5.6-luna; weekly resets in 3d"}),
-		{ID: "ev-6", At: ago(9*time.Hour + 4*time.Minute), Severity: "info", Category: "policy", Title: "Pin on codex-credits.json ended; Codex is back to the automatic order"},
-		{ID: "ev-7", At: ago(26 * time.Hour), Severity: "info", Category: "client", Title: "Client resource policies saved"},
-		{ID: "ev-8", At: ago(27 * time.Hour), Severity: "info", Category: "system", Title: "Conduit " + proxy.Version + " started", Detail: "Gateway 127.0.0.1:8317 · 2 upstream(s)"},
+		ended,
+		{ID: "ev-7", At: ago(26 * time.Hour), Severity: "info", Category: "client", Title: "Client rules were saved"},
+		{ID: "ev-8", At: ago(27 * time.Hour), Severity: "info", Category: "system", Title: "Conduit " + proxy.Version + " started", Detail: "The gateway is at 127.0.0.1:8317, with 2 servers behind it."},
 	}
 	if scenario == "empty" {
 		// The story of a first run: an account arrives, then the first request does.
 		activity = nil
 		for i, c := range slices.Backward(connected) {
 			activity = append(activity, telemetry.ActivityEvent{
-				ID: fmt.Sprintf("ev-connected-%d", i+1), At: c.At.UTC().Format(time.RFC3339), Severity: "info", Category: "account", Title: "Connected subscription account",
+				ID: fmt.Sprintf("ev-connected-%d", i+1), At: c.At.UTC().Format(time.RFC3339), Severity: "info", Category: "account", Title: "An account was connected",
 			})
 		}
 		traffic = nil

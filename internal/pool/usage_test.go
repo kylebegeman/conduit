@@ -153,3 +153,31 @@ func TestQuotaXAIRealPeriodsAndLegacy(t *testing.T) {
 		})
 	}
 }
+
+// A 5-hour window about to reset is no loss when nobody could have spent it.
+func TestResetWindowsSkipAccountsThatCannotSpend(t *testing.T) {
+	now := time.Date(2026, 12, 24, 11, 20, 0, 0, time.UTC)
+	stamp := now.Add(-time.Minute).Format(time.RFC3339)
+	soon, later := now.Add(40*time.Minute).UnixMilli(), now.Add(50*time.Hour).UnixMilli()
+	account := func(name string, state AccountState, weekly float64, manual *ManualRule) AccountStatus {
+		return AccountStatus{
+			ID: name, Name: name, Provider: ProviderCodex, State: state, Manual: manual, UsageAt: &stamp,
+			Usage: &Usage{Provider: ProviderCodex, Session: &UsageWindow{UsedPercent: 12, ResetsAt: &soon}, Weekly: &UsageWindow{UsedPercent: weekly, ResetsAt: &later}},
+		}
+	}
+	notices := ComputeResetWindows([]AccountStatus{
+		account("ready", StateReady, 40, nil),
+		account("pinned", StateReady, 40, &ManualRule{Kind: "pinned"}),
+		account("used-up", StateExhausted, 100, nil),
+		account("on-credits", StateCredits, 100, nil),
+		account("paused", StateReady, 40, &ManualRule{Kind: "paused"}),
+		account("set-aside", StateReady, 40, &ManualRule{Kind: "sidelined", By: "pinned"}),
+	}, DefaultPolicySettings(), now)
+	names := make([]string, 0, len(notices))
+	for _, n := range notices {
+		names = append(names, n.Account)
+	}
+	if len(names) != 2 || !slices.Contains(names, "ready") || !slices.Contains(names, "pinned") {
+		t.Fatalf("flagged %v", names)
+	}
+}

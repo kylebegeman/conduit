@@ -2,10 +2,13 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/kylebegeman/conduit/internal/config"
 )
 
 func TestTextHelpers(t *testing.T) {
@@ -142,5 +145,54 @@ func assertWidth(t *testing.T, name, text string) {
 		if n := utf8.RuneCountInString(line); n > lineWidth {
 			t.Errorf("%s: %d columns: %s", name, n, line)
 		}
+	}
+}
+
+// Doctor once checked the standard ports whatever the environment said, and so could report
+// on a different Conduit from the one every other command talks to.
+func TestDoctorFollowsTheSameAddressesAsEveryCommand(t *testing.T) {
+	t.Setenv("CONDUIT_URL", "")
+	t.Setenv("CONDUIT_CONTROL_URL", "")
+	fc := &config.FileConfig{}
+	fc.Listeners.Local.Addr = "0.0.0.0:9001"
+	fc.Listeners.Control.Addr = "127.0.0.1:9002"
+	if gateway, control := doctorTargets(fc); gateway != "http://127.0.0.1:9001" || control != "http://127.0.0.1:9002" {
+		t.Fatalf("from the file: %s, %s", gateway, control)
+	}
+	t.Setenv("CONDUIT_URL", "http://127.0.0.1:9101/")
+	t.Setenv("CONDUIT_CONTROL_URL", "https://127.0.0.1:9102")
+	for _, file := range []*config.FileConfig{nil, fc} {
+		if gateway, control := doctorTargets(file); gateway != "http://127.0.0.1:9101" || control != "https://127.0.0.1:9102" {
+			t.Fatalf("from the environment: %s, %s", gateway, control)
+		}
+	}
+}
+
+func TestRunCommandIsAPathUnlessTheShellFindsThisProgram(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if got := runCommand(); got != self {
+		t.Fatalf("not on PATH: %q", got)
+	}
+	// Another program of the same name is not this one.
+	other := filepath.Join(dir, "conduit")
+	if err := os.WriteFile(other, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := runCommand(); got != self {
+		t.Fatalf("someone else's conduit: %q", got)
+	}
+	if err := os.Remove(other); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(self, other); err != nil {
+		t.Skip("no symbolic links here")
+	}
+	if got := runCommand(); got != "conduit" {
+		t.Fatalf("on PATH: %q", got)
 	}
 }

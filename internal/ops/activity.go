@@ -3,6 +3,7 @@ package ops
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -40,6 +41,42 @@ func changeEvent(c pool.Change, names pool.ProviderNames) telemetry.ActivityEven
 		ev.Category, ev.Title = "account", c.Account+" is back"
 	}
 	return ev
+}
+
+// overrideEnded words a pin or a pause that ran out by itself.
+func overrideEnded(o pool.Override, account string, names pool.ProviderNames) telemetry.ActivityEvent {
+	ev := telemetry.ActivityEvent{Severity: "info", Category: "policy", Title: "The pause on " + account + " ended", Detail: "It is back in line."}
+	if o.Kind == pool.OverridePin {
+		ev.Title, ev.Detail = "The pin on "+account+" ended", names.Label(o.Provider)+" is back to automatic."
+	}
+	return ev
+}
+
+// accountName is what a person calls an account, for the log. Files are for machines.
+func (s *Server) accountName(id string) string {
+	if s.pool != nil {
+		snap := s.pool.Snapshot()
+		for _, a := range snap.Accounts {
+			if a.Name == id || a.ID == id {
+				return accountLabel(a)
+			}
+		}
+		for _, a := range snap.ArchivedAccounts {
+			if a.Name == id && a.DisplayName != "" {
+				return a.DisplayName
+			}
+		}
+	}
+	return strings.TrimSuffix(id, ".json")
+}
+
+// localTime writes a rule's end the way a person on this computer reads a clock.
+func localTime(iso string) string {
+	at, err := time.Parse(time.RFC3339, iso)
+	if err != nil {
+		return iso
+	}
+	return at.Local().Format("Mon Jan 2, 3:04 PM")
 }
 
 func sentence(s string) string {

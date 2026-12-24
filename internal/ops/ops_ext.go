@@ -125,7 +125,7 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if cd, ok := cooling[qModel]; qModel != "" && ok {
-		reply(false, "cooldown", fmt.Sprintf("Model %s is cooling down (%s).", qModel, cd.Reason), false, map[string]any{
+		reply(false, "cooldown", fmt.Sprintf("%s is cooling down (%s).", qModel, cd.Reason), false, map[string]any{
 			"retryAfterSeconds": cd.RetryAfterSec,
 			"cooldownUntil":     cd.Until,
 		})
@@ -236,7 +236,7 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 			return
 		case "restricted":
 			if preserveCredits {
-				reply(false, "credits_preserve", "Model currently requires credits, which client policy preserves.", true, nil)
+				reply(false, "credits_preserve", "Only paid credits are left for this model, and this client may not spend them.", true, nil)
 				return
 			}
 			reply(true, "ready_credits", matched.Reason, true, nil)
@@ -253,7 +253,7 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 
 	if qModel != "" {
 		if inPool, _ := pooled(qModel); inPool || qProvider != "" {
-			reply(false, "model_not_found", fmt.Sprintf("Model %q was not found for this route and provider in cached pool availability.", qModel), false, nil)
+			reply(false, "model_not_found", fmt.Sprintf("No connected account offers %s.", qModel), false, nil)
 			return
 		}
 	} else if qProvider != "" {
@@ -371,7 +371,7 @@ func (s *Server) handleV1WatchesPost(w http.ResponseWriter, r *http.Request) {
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{
 			Severity: "info",
 			Category: "watch",
-			Title:    fmt.Sprintf("Watching %s for recovery", watch.Model),
+			Title:    fmt.Sprintf("You will be told when %s can run again", watch.Model),
 			Detail:   watch.Note,
 			Model:    watch.Model,
 		})
@@ -498,9 +498,9 @@ func (s *Server) handleAccountName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.telemetry != nil {
-		title := fmt.Sprintf("Cleared friendly name for %s", resolved)
+		title := fmt.Sprintf("%s has its original name again", strings.TrimSuffix(resolved, ".json"))
 		if clean != "" {
-			title = fmt.Sprintf("Renamed %s to %q", resolved, clean)
+			title = fmt.Sprintf("%s is now called %s", strings.TrimSuffix(resolved, ".json"), clean)
 		}
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{
 			Severity: "info",
@@ -648,7 +648,8 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			s.telemetry.RecordActivity(telemetry.ActivityEvent{
 				Severity: "warn",
 				Category: "account",
-				Title:    fmt.Sprintf("Removed credential %s", target),
+				Title:    fmt.Sprintf("%s was removed", strings.TrimSuffix(target, ".json")),
+				Detail:   "Its saved sign-in was deleted.",
 			})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"accepted": true, "account": target})

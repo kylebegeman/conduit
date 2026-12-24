@@ -162,7 +162,7 @@ func runServe(args []string) {
 		}
 		overridesDir := filepath.Join(config.DefaultStateDir(), "ui")
 		uiMgr := ui.NewManager(overridesDir)
-		opsSrv := ops.NewServer(ops.ServerOptions{UI: uiMgr, Demo: true})
+		opsSrv := ops.NewServer(ops.ServerOptions{UI: uiMgr, Demo: true, Command: runCommand(), DemoAddr: listener.Addr().String()})
 		httpSrv := &http.Server{Addr: addr, Handler: opsSrv, ReadHeaderTimeout: 15 * time.Second}
 
 		go func() {
@@ -457,6 +457,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 			Telemetry:         telStore,
 			Pool:              poolCtrl,
 			UI:                uiMgr,
+			Command:           runCommand(),
 		})
 		defer opsSrv.Close()
 		ctrlHandler, err := ingress.ProtectControl(ctx, control, opsSrv)
@@ -550,7 +551,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		Severity: "info",
 		Category: "system",
 		Title:    fmt.Sprintf("Conduit %s started", proxy.Version),
-		Detail:   fmt.Sprintf("Gateway %s · %d upstream(s)", fc.Listeners.Local.Addr, len(fc.Upstreams)),
+		Detail:   fmt.Sprintf("The gateway is at %s, with %s behind it.", fc.Listeners.Local.Addr, countOf(len(fc.Upstreams), "server")),
 	})
 
 	var failure error
@@ -925,46 +926,35 @@ func runDoctor(args []string) {
 		}
 	}
 
-	gwAddr := "127.0.0.1:8317"
-	ctrlAddr := "127.0.0.1:8318"
-	if fc != nil {
-		gwAddr = dialAddress(fc.Listeners.Local.Addr)
-		if fc.Listeners.Control.Addr != "" {
-			ctrlAddr = dialAddress(fc.Listeners.Control.Addr)
-		}
-	}
+	gateway, control := doctorTargets(fc)
 
 	httpClient := cliHTTPClient(2 * time.Second)
-	if resp, err := httpClient.Get("http://" + gwAddr + "/healthz"); err == nil {
+	if resp, err := httpClient.Get(gateway + "/healthz"); err == nil {
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			add("gateway", "warn", fmt.Sprintf("Gateway health returned HTTP %d", resp.StatusCode), "Verify the local gateway listener")
 		} else {
-			add("gateway", "ok", "Answering at http://"+gwAddr, "")
+			add("gateway", "ok", "Answering at "+bareOrigin(gateway), "")
 		}
 	} else {
-		add("gateway", "warn", "Not answering at http://"+gwAddr, "Start it: conduit serve, or conduit service install to start it at login too")
+		add("gateway", "warn", "Not answering at "+bareOrigin(gateway), "Start it: conduit serve, or conduit service install to start it at login too")
 	}
 
 	var live []pool.AccountStatus
 	answered := false
-	ctrlScheme := "http"
-	if fc != nil && fc.Listeners.Control.TLS != nil {
-		ctrlScheme = "https"
-	}
-	if resp, err := httpClient.Get(ctrlScheme + "://" + ctrlAddr + "/api/v1/health"); err == nil {
+	if resp, err := httpClient.Get(control + "/api/v1/health"); err == nil {
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			add("control", "warn", fmt.Sprintf("Control health returned HTTP %d", resp.StatusCode), "Verify control access and listener settings")
 		} else {
-			add("control", "ok", "Dashboard answering at "+ctrlScheme+"://"+ctrlAddr, "")
-			if usage, ok := readUsage(ctrlScheme + "://" + ctrlAddr); ok {
+			add("control", "ok", "Dashboard answering at "+bareOrigin(control), "")
+			if usage, ok := readUsage(control); ok {
 				live = usage.Accounts
 				answered = true
 			}
 		}
 	} else {
-		add("control", "warn", "Dashboard not answering at "+ctrlScheme+"://"+ctrlAddr, "Start it: conduit serve")
+		add("control", "warn", "Dashboard not answering at "+bareOrigin(control), "Start it: conduit serve")
 	}
 	if status, message, repair := accountsCheck(embedded, saved, answered, live); message != "" {
 		add("accounts", status, message, repair)
