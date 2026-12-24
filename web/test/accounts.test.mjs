@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { changeArchive, rename } from "../src/api.ts";
 import { loginCommand } from "../src/connection.ts";
-import { accountShortName, accountTitle, nameUnnamed, providerChoice, providerKeywords, providerLabel, withArticle } from "../src/format.ts";
+import { accountShortName, accountTitle, nameUnnamed, providerChoice, providerKeywords, providerLabel, sentence, withArticle } from "../src/format.ts";
 import { buildHeadline } from "../src/headline.ts";
 import { accountDetails, accountLabel, archiveRestriction, buildPools, findAccount, initials } from "../src/model.ts";
 import { alertDescription } from "../src/settings/alerts.ts";
@@ -110,4 +110,12 @@ test("a gateway cooldown expires independently of account eligibility", async ()
   assert.match(buildHeadline(data, [], { now }).title, /cooling down/);
   assert.equal(activeCooldowns(data.cooldowns, now + 7800).size, 0);
   assert.equal(buildHeadline(data, [], { now: now + 7800 }).tone, "ok");
+});
+
+test("a note of the gateway reads as a sentence, and a name in it stays as it is", () => {
+  assert.equal(sentence("account changed, refresh and try again"), "Account changed, refresh and try again.");
+  assert.equal(sentence("The saved state could not be read"), "The saved state could not be read.");
+  assert.equal(sentence("Is it on?"), "Is it on?");
+  for (const named of ["theme.css is too large.", "gpt-6-astra cannot run.", "intervalSeconds is out of range."]) assert.equal(sentence(named), named);
+  assert.equal(sentence(undefined), "");
 });

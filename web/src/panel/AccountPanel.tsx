@@ -7,6 +7,7 @@ import { ProviderDisc } from "../components/Identity";
 import { NameForm } from "../components/NameForm";
 import { bankedResetAdvice } from "../capacity";
 import { accountShortName, accountTitle, formatAgo, formatCount, formatUntil, formatWhen, plural, providerLabel, resetAdviceText, shownPercent } from "../format";
+import { whyFailed } from "../hold";
 import { Button, DescriptionList, Icon, Notice, SegmentedControl, Select, Switch, TimeSeriesChart, type TimeSeriesPoint } from "../iris/react";
 import { historyValue, limitsFor, planLimit, sharedLimit, type Limit } from "../limits";
 import { placeOf, planForecast, servedAt } from "../line";
@@ -278,7 +279,7 @@ function Facts({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
       <DescriptionList>
         {line && line.of > 1 ? <><dt>Place in line</dt><dd>{line.position} of {line.of}</dd></> : null}
         <dt>Last answered</dt><dd>{served ? formatAgo(served, now) : "Not in the recent traffic"}</dd>
-        <dt>Last read</dt><dd>{account.usageAt ? formatAgo(account.usageAt, now) : "Not yet"}{account.error ? `. ${account.error}` : ""}</dd>
+        <dt>Last read</dt><dd>{account.usageAt ? formatAgo(account.usageAt, now) : "Not yet"}{account.error && !isBlocked(account) ? `. ${whyFailed(account, pool.label)}` : ""}</dd>
         {credits && (credits.hasCredits || credits.balance) ? (
           <><dt>Credits</dt><dd>{credits.unlimited ? "Unlimited" : credits.balance !== null ? `${formatCount(Math.round(credits.balance))} left` : "Available"}{credits.overageLimitReached ? ". The spending limit is reached" : ""}</dd></>
         ) : null}
@@ -299,7 +300,7 @@ function Archive({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
   const [sure, setSure] = useState(false);
   const restriction = archiveRestriction(data, cell.account);
   if (restriction) return <p className="cd-subtle">{restriction}</p>;
-  // Undo covers the ordinary case. What it cannot give back is worth a second press.
+  // Undo covers the ordinary case. One that changes who takes the requests is worth a second press.
   const costs = pool.cells.length === 1 ? `It is the only ${pool.label} account.`
     : cell.account.manual?.kind === "pinned" ? "Archiving also ends the pin." : "";
   const archive = async () => {

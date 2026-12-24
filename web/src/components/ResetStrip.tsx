@@ -53,11 +53,11 @@ export function ResetStrip() {
       who: items.length < 3 ? items.map((item) => accountShortName(item.cell.account)).join(", ") : plural(items.length, "account"),
       when: formatRange(group[0]!.at, group.at(-1)!.at, now),
       lost: lost ? `${items.length === 1 ? "" : "up to "}${Math.round(lost)}% unused` : "",
-      dots: [...new Set(items.map((item) => item.provider))],
+      providers: [...new Set(items.map((item) => item.provider))],
       go: () => items.length === 1 ? openAccount(items[0]!.cell.account.id) : setTab("resets"),
     };
   };
-  const dots = (providers: readonly Provider[]) => <span className="cd-coming-dots">{providers.map((provider) => <ProviderDisc key={provider} provider={provider} size="dot" />)}</span>;
+  const discs = (providers: readonly Provider[]) => <span className="cd-coming-discs">{providers.map((provider) => <ProviderDisc key={provider} provider={provider} size="sm" />)}</span>;
   return (
     <section className="cd-strip-section" aria-labelledby="cd-strip-title">
       <header>
@@ -68,13 +68,13 @@ export function ResetStrip() {
         {listed ? null : (
           <ul>
             {place(moments, x, (LABEL / width) * 100).map(({ left, items: group, flip }) => {
-              const { who, when, lost, dots: providers, go } = tell(group);
+              const { who, when, lost, providers, go } = tell(group);
               const back = group[0]!.back;
               return (
                 // Near the end of the axis a label opens to the left, so it never leaves the page.
                 <li key={`${back}:${group[0]!.at}`} style={flip ? { right: `${100 - left}%` } : { left: `${left}%` }} data-flip={flip || undefined}>
                   <button type="button" onClick={go}>
-                    {dots(providers)}
+                    {discs(providers)}
                     <strong>{who}</strong>
                     <small>{back ? `back ${when}` : when}</small>
                     {lost ? <small className="cd-coming-lost">{lost}</small> : null}
@@ -92,12 +92,12 @@ export function ResetStrip() {
         <>
           <ol className="cd-moments">
             {(folds && !open ? moments.slice(0, OPENING) : moments).map((moment) => {
-              const { who, lost, dots: providers, go } = tell([moment]);
+              const { who, lost, providers, go } = tell([moment]);
               return (
                 <li key={`${moment.back}:${moment.at}`}>
                   <button type="button" onClick={go}>
                     <span className="cd-num">{formatWhen(moment.at, now)}</span>
-                    {dots(providers)}
+                    {discs(providers)}
                     <strong>{who}</strong>
                     <small>{moment.back ? "back from a rest" : lost}</small>
                   </button>

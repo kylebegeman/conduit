@@ -232,6 +232,20 @@ const rewrite = (page, path, edit) => page.route(`**${path}*`, async (route) => 
   edit(data);
   await route.fulfill({ response, json: data });
 });
+/** The same answer, as if it had been given `ms` later. */
+const later = (value, ms) => typeof value === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) ? new Date(Date.parse(value) + ms).toISOString()
+  : typeof value === "number" && value > 1e12 ? value + ms
+  : Array.isArray(value) ? value.map((item) => later(item, ms))
+  : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, later(item, ms)])) : value;
+/** Puts a page at another moment: its own clock, and all that Conduit tells it. A page goes by Conduit's clock when the two differ. */
+async function liveAt(page, moment) {
+  await page.clock.setFixedTime(moment);
+  await page.route("**/api/**", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    await route.fulfill({ response, json: later(await response.json(), moment - Date.now()) });
+  });
+}
 /** Reads again now. The page does so whenever it comes back into view, and every 15 seconds. */
 const readAgain = (page) => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 
@@ -1254,7 +1268,8 @@ describe("dashboard", { concurrency: 4 }, () => {
       }
     };
     for (const [when, past] of [["just before midnight", -3], ["just after midnight", 2]]) {
-      await page.clock.setFixedTime(midnight + past * minute);
+      await page.unrouteAll({ behavior: "wait" });
+      await liveAt(page, midnight + past * minute);
       await visit(page);
       await draw(page, "Dials");
       await clear(`the days coming up ${when}`, 5);
@@ -1267,8 +1282,8 @@ describe("dashboard", { concurrency: 4 }, () => {
     // A single request makes the traffic axis one hour long, with the full hour close to its end.
     for (const past of [5, 11, 30, 57]) {
       const now = midnight + (past - 60) * minute;
-      await page.clock.setFixedTime(now);
       await page.unrouteAll({ behavior: "wait" });
+      await liveAt(page, now);
       await rewrite(page, "/api/traffic", (data) => { data.records = [{ ...data.records[0], completedAt: new Date(now).toISOString() }]; });
       await visit(page, "tab=traffic");
       await expect(heading(page, "Who is using it", 2)).toBeVisible();

@@ -54,8 +54,7 @@ export function Facts() {
           <button type="button" onClick={() => setTab(fact.tab, fact.show)}>
             <strong>{fact.value}</strong>
             <span>{fact.label}</span>
-            <small>{fact.caption}</small>
-            {fact.alert ? <small data-tone="warn">{fact.alert}</small> : null}
+            {fact.alert ? <small data-tone="warn">{fact.alert}</small> : <small>{fact.caption}</small>}
           </button>
         </li>
       ))}

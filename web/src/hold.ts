@@ -1,7 +1,7 @@
 // What keeps an account from taking requests, and until when. Every sentence about an account
 // that cannot run, every "back in 2h" and the forecast itself start from this one answer, so
 // no two places can disagree about it. The rules are the gateway's (internal/pool/burn.go).
-import { sentenceCase } from "./format.ts";
+import { sentence } from "./format.ts";
 import { isBlocked, isHeld, type PoolCell, type ProviderPool } from "./model.ts";
 import type { AccountStatus, PoolHealth } from "./types";
 
@@ -130,5 +130,5 @@ export function whyFailed({ error = "", rateLimited }: Pick<AccountStatus, "erro
   if (/malformed|missing|ambiguous|empty usage/i.test(error)) return `${provider} answered the usage check in a way Conduit does not understand.`;
   if (/window has already reset/i.test(error)) return `${provider} has not started the new window yet.`;
   if (!error || /api-call|management|response|backoff/i.test(error)) return `Conduit could not read ${provider}'s usage.`;
-  return sentenceCase(error).replace(/\.?$/, ".");
+  return sentence(error);
 }

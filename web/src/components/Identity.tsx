@@ -15,9 +15,9 @@ export function hueOf(provider: Provider): CSSProperties {
 }
 
 /** A provider's identity disc. Decorative: the name is always written beside it. */
-export function ProviderDisc({ provider, size }: { provider: Provider; size?: "sm" | "dot" }) {
+export function ProviderDisc({ provider, size }: { provider: Provider; size?: "sm" }) {
   const { data } = useConduitData();
   const own = data.pool.providerNames?.[provider];
   const letters = own ? [...own].slice(0, 2).join("") : LETTERS[provider] ?? providerLabel(provider).slice(0, 2);
-  return <span className="cd-disc" data-size={size} style={hueOf(provider)} aria-hidden="true">{size === "dot" ? null : letters}</span>;
+  return <span className="cd-disc" data-size={size} style={hueOf(provider)} aria-hidden="true">{letters}</span>;
 }

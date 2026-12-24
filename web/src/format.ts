@@ -276,6 +276,16 @@ export function sentenceCase(text: string | null | undefined): string {
   return trimmed ? trimmed.charAt(0).toUpperCase() + trimmed.slice(1) : "";
 }
 
+/**
+ * A note of the gateway as a sentence. It words them for programs, "account changed, try again".
+ * One that begins with a name keeps it as it is: "theme.css is too large".
+ */
+export function sentence(text: string | null | undefined): string {
+  const trimmed = (text ?? "").trim();
+  const start = /^[a-z]+([\s,:;]|$)/.test(trimmed) ? sentenceCase(trimmed) : trimmed;
+  return start && !/[.!?]$/.test(start) ? `${start}.` : start;
+}
+
 /** Distinguish a missing estimate from an estimate that lasts to the next reset. */
 export function forecastResult(row: Forecast, now: number): string {
   switch (row.state) {

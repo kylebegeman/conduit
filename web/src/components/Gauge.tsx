@@ -46,7 +46,7 @@ export function Gauge({ pool, hot, onHot, onOpen }: {
   const pieces = gaugePieces(pool, showRemaining);
   const end = pieces.at(-1)?.to ?? 0;
   const at = (share: number) => START + share * SWEEP;
-  const lead = hot ?? pool.burning;
+  const lead = hot ?? pool.burning ?? pool.onCredits;
   const session = side(lead?.sessionLeft ?? null, showRemaining);
   return (
     <svg className="cd-gauge" viewBox="0 0 240 240" aria-hidden="true" data-hot={hot ? "" : undefined}>

@@ -1,3 +1,4 @@
+import { sentence } from "./format.ts";
 import type {
   AlertsPayload,
   AlertsUpdate,
@@ -40,7 +41,7 @@ async function parseJSON<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const msg =
       data && typeof data === "object" && "error" in data && typeof data.error === "string"
-        ? data.error
+        ? sentence(data.error)
         : `Conduit answered with HTTP ${res.status}.`;
     if (res.status === 409) throw new RevisionConflict(msg);
     if (res.status === 400) throw new Refused(msg);

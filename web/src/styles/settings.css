@@ -5,7 +5,7 @@
 .cd-settings-nav nav { display: grid; gap: 2px; margin: 18px -12px 0; }
 .cd-settings-nav nav button { display: flex; align-items: center; gap: 11px; min-height: 38px; padding: 0 12px; border: 0; border-radius: 10px; background: none; color: var(--iris-ui-text-2); font-weight: 600; text-align: left; }
 .cd-settings-nav nav button:hover { background: var(--iris-ui-hover); color: var(--iris-ui-text); }
-.cd-settings-nav nav button[aria-current] { background: var(--iris-ui-panel-2); color: var(--iris-ui-text); }
+.cd-settings-nav nav button[aria-current] { background: var(--iris-ui-panel-2); color: var(--iris-ui-text); font-weight: 650; }
 .cd-settings-body { min-width: 0; }
 .cd-settings-body > header { padding-bottom: 22px; }
 .cd-settings-body > header h2 { font-size: 22px; letter-spacing: -0.02em; }

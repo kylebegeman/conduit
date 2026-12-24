@@ -1,6 +1,6 @@
 // What a model can do and what became of a request, in the same plain words wherever they
 // appear. The server's own notes are written for logs, so known codes are translated here.
-import { accountShortName, formatUntil, formatWhen, plural, retryTime, sentenceCase, type Tone } from "./format.ts";
+import { accountShortName, formatUntil, formatWhen, plural, retryTime, sentence, sentenceCase, type Tone } from "./format.ts";
 import { words } from "./headline.ts";
 import { isResting, placeOf, type Scene } from "./line.ts";
 import type { ModelRow, PoolCell, ProviderPool } from "./model.ts";
@@ -19,10 +19,8 @@ export interface ModelPlace {
 function holdReason(reason: string): string {
   const status = /HTTP (\d{3})/.exec(reason)?.[1];
   if (status === "429") return "The provider asked for a break after too many requests.";
-  return status ? `The provider could not take a request (HTTP ${status}).` : full(reason);
+  return status ? `The provider could not take a request (HTTP ${status}).` : sentence(reason);
 }
-
-const full = (text: string) => (text ? sentenceCase(text).replace(/\.?$/, ".") : "");
 
 export function modelPlace(model: ModelRow, hold: CooldownInfo | undefined, pool: ProviderPool | undefined, now: number): ModelPlace {
   if (hold) {
@@ -126,7 +124,7 @@ export function requestCause(record: RequestRecord): string {
     case "history": return "Conduit no longer had the start of this conversation.";
     case "rate-limit": return "The provider limited the rate, and no other account could take over.";
     case "upstream": return record.httpStatus === 502 ? BROKE_OFF : "The provider returned an error.";
-    default: return full(record.reason);
+    default: return sentence(record.reason);
   }
 }
 
