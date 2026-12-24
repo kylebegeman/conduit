@@ -30,6 +30,8 @@ export default function ModelsTab() {
   const paid = inScope.filter((model) => model.state === "restricted" && !cooldowns.has(model.id));
   const direct = gatewayOnly(data);
   const summary = !inScope.length ? (direct ? "Models outside the pool show up here while they cool down." : "Models show up once an account is connected and read.")
+    // Nothing but holds from outside the pool. Its other models are never listed, and may well run.
+    : inScope.every((model) => !model.provider && cooldowns.has(model.id)) ? `${inScope.length === 1 ? `${inScope[0]!.id} is` : `${inScope.length} models are`} cooling down. Models outside the pool show up here only while they do.`
     : held.length === inScope.length ? "No model can run right now."
     : `${held.length ? `${inScope.length - held.length} of ${plural(inScope.length, "model")}` : inScope.length === 1 ? "The one model" : `All ${plural(inScope.length, "model")}`} can run now${paid.length ? `, ${paid.length} of them on credits` : ""}.${held.length ? ` ${held.length === 1 ? held[0]!.id : held.length} cannot.` : ""}`;
   const groups = pools.map((pool) => ({ pool, rows: rows.filter((model) => model.provider === pool.provider) })).filter((group) => group.rows.length);

@@ -375,13 +375,13 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
 
 .cd-river { position: relative; padding: 4px 0 20px; }
 .cd-river-axis { position: relative; height: 30px; }
-.cd-river-axis b { position: absolute; bottom: 5px; padding-left: 7px; color: var(--iris-ui-text-2); font-size: 12.5px; font-weight: 400; }
+.cd-river-axis b { position: absolute; bottom: 5px; padding-left: 7px; color: var(--iris-ui-text-2); font-size: 12.5px; font-weight: 400; white-space: nowrap; }
 .cd-river-axis b[data-title] { left: 0; padding: 0; }
 .cd-river-axis b[data-now] { padding: 0; color: var(--iris-ui-text); font-weight: 650; transform: translateX(-50%); }
 .cd-river-band + .cd-river-band { margin-top: 12px; }
 .cd-river-band > header { display: flex; align-items: center; gap: 6px 14px; min-height: 40px; }
-.cd-river-band h2 { flex: none; font-size: 16px; }
-.cd-river-band h2 button { display: flex; align-items: center; gap: 9px; margin: -4px; padding: 4px 9px 4px 4px; border: 0; border-radius: var(--iris-radius-pill); background: none; font-weight: inherit; letter-spacing: inherit; }
+.cd-river-band h2 { flex: none; max-width: 100%; font-size: 16px; overflow-wrap: anywhere; }
+.cd-river-band h2 button { display: flex; align-items: center; gap: 9px; margin: -4px; padding: 4px 9px 4px 4px; border: 0; border-radius: var(--iris-radius-pill); background: none; font-weight: inherit; letter-spacing: inherit; text-align: left; }
 .cd-river-band h2 button:hover { background: var(--iris-ui-hover); }
 .cd-river-band header p { overflow: hidden; min-width: 0; color: var(--iris-ui-text-2); font-size: 13.5px; text-overflow: ellipsis; white-space: nowrap; }
 .cd-river-band header .cd-river-verdict { display: inline-flex; flex: none; align-items: center; gap: 6px; margin-left: auto; color: var(--iris-ui-text); font-weight: 600; }

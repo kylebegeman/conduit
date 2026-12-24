@@ -100,7 +100,7 @@ function Unreachable({ message, retry }: { message: string; retry: () => void })
       <div className="cd-empty">
         <Icon name="triangle-alert" size={24} />
         <h1>Conduit is not answering</h1>
-        <p>{message} Start it with <code className="cd-code">conduit serve</code>, or run <code className="cd-code">conduit doctor</code> to see what is wrong.</p>
+        <p>{/[.!?]$/.test(message) ? message : `${message}.`} Start it with <code className="cd-code">conduit serve</code>, or run <code className="cd-code">conduit doctor</code> to see what is wrong.</p>
         <Button variant="primary" onClick={retry}>Try again</Button>
       </div>
     </main>

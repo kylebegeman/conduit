@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { NameTarget } from "../api";
 import { providerLabel } from "../format";
 import { Button, Field } from "../iris/react";
@@ -12,6 +12,9 @@ export function NameForm({ target, displayName = "", close }: { target: NameTarg
   const [draft, setDraft] = useState(original);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState("");
+  // The field takes focus as soon as it is there. Whatever had it before gets it back.
+  const [opener] = useState(() => document.activeElement);
+  useEffect(() => () => { if (document.activeElement === document.body && opener instanceof HTMLElement) opener.focus(); }, [opener]);
   const clean = draft.trim();
   const error = !saving && original !== displayName ? "The name changed elsewhere. Cancel and open it again."
     : /[\p{Cc}\p{Cf}]/u.test(draft) ? "Remove control or invisible formatting characters."
@@ -31,10 +34,10 @@ export function NameForm({ target, displayName = "", close }: { target: NameTarg
   return (
     <form
       id={form} className="cd-name-edit" autoComplete="off" onSubmit={(event) => { event.preventDefault(); void save(); }}
-      onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); } }}
+      onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!saving) close(); } }}
     >
       <Field
-        label="Display name" autoFocus value={draft} disabled={saving}
+        label="Display name" autoFocus value={draft} readOnly={saving}
         placeholder={"provider" in target ? providerLabel(target.provider) : target.account.replace(/\.json$/, "")}
         hint="Up to 60 characters. Leave blank for the original name." error={error || failure}
         onFocus={(event) => event.currentTarget.select()}

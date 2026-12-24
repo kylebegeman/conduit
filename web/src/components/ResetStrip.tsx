@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { accountShortName, formatRange, formatWhen, plural } from "../format";
 import { likelyUnused } from "../headline";
 import { gatherMarks, gatherMoments, restEnds, type Moment } from "../line";
 import type { PoolCell } from "../model";
 import { useConduit } from "../store";
 import type { Provider } from "../types";
+import { labelsThatFit, NOW, useWidth } from "./axis";
 import { ProviderDisc } from "./Identity";
 
 const DAY = 86_400_000;
@@ -20,15 +21,8 @@ interface Coming { cell: PoolCell; at: number; provider: Provider; back: boolean
 /** When more arrives: every weekly reset of the coming week, and accounts coming back from a rest. */
 export function ResetStrip() {
   const { pools, scope, now, ahead, setTab, openAccount } = useConduit();
-  const frame = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(1200);
+  const [width, frame] = useWidth(1200);
   const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (!frame.current) return;
-    const observer = new ResizeObserver(([entry]) => setWidth(entry!.contentRect.width));
-    observer.observe(frame.current);
-    return () => observer.disconnect();
-  }, []);
   const coming: Coming[] = [];
   for (const pool of pools) {
     if (scope && pool.provider !== scope) continue;
@@ -46,10 +40,10 @@ export function ResetStrip() {
   const folds = moments.length > OPENING + 1;
   const x = (at: number) => ((at - now) / (7 * DAY)) * 100;
   const unused = new Map(likelyUnused(ahead, now).map((item) => [item.cell.account.id, item.percent]));
-  const days: { left: number; text: string }[] = [];
+  const days: { at: number; left: number; text: string }[] = [];
   const day = new Date(now);
   day.setHours(24, 0, 0, 0);
-  for (let at = day.getTime(); at < now + 7 * DAY; at += DAY) if ((x(at) * width) / 100 > 40) days.push({ left: x(at), text: weekday.format(at) });
+  for (let at = day.getTime(); at < now + 7 * DAY; at += DAY) days.push({ at, left: x(at) / 100 * width, text: weekday.format(at) });
 
   /** Who a label speaks for, when, and what one of them is about to lose. */
   const tell = (group: readonly Moment<Coming>[]) => {
@@ -92,7 +86,7 @@ export function ResetStrip() {
         )}
         {/* Every moment keeps its own place on the axis, whatever its label had to share. */}
         <div className="cd-coming-ticks" aria-hidden="true">{moments.map((moment) => <i key={`${moment.back}:${moment.at}`} data-back={moment.back || undefined} style={{ left: `${x(moment.at)}%` }} />)}</div>
-        <div className="cd-coming-axis" aria-hidden="true"><b style={{ left: 0 }}>Now</b>{days.map((item) => <b key={item.left} style={{ left: `${item.left}%` }}>{item.text}</b>)}</div>
+        <div className="cd-coming-axis" aria-hidden="true"><b style={{ left: 0 }}>Now</b>{labelsThatFit(days, NOW, width).map((item) => <b key={item.at} style={{ left: `${x(item.at)}%` }}>{item.text}</b>)}</div>
       </div>
       {listed ? (
         <>

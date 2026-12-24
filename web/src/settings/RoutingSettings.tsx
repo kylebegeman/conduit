@@ -164,14 +164,16 @@ export function RoutingSettings() {
   );
 }
 
-/** What a rule change does to one account, in words. */
+/** What a rule change does to one account, in words. A star in a list of excluded models stands for all of them. */
 function changeWords({ before, after }: PolicyPreview["changes"][number]): string {
   const was = accountState(before), is = accountState(after);
-  const lost = after.excludedModels.filter((model) => !before.excludedModels.includes(model)).filter((model) => model !== "*");
-  const gained = before.excludedModels.filter((model) => !after.excludedModels.includes(model)).filter((model) => model !== "*");
+  const had = before.excludedModels, has = after.excludedModels;
+  const lost = has.filter((model) => !had.includes(model)), gained = had.filter((model) => !has.includes(model));
   const parts = [
     was.word !== is.word ? `goes from ${was.word.toLowerCase()} to ${is.word.toLowerCase()}` : "",
-    gained.length ? `may run ${gained.join(", ")}` : "", lost.length ? `may no longer run ${lost.join(", ")}` : "",
+    ...(lost.includes("*") ? ["may no longer run anything"]
+      : gained.includes("*") ? [has.length ? `may run everything except ${has.join(", ")}` : "may run every model"]
+      : [gained.length ? `may run ${gained.join(", ")}` : "", lost.length ? `may no longer run ${lost.join(", ")}` : ""]),
   ].filter(Boolean);
   return parts.length ? parts.join(", and ") : after.priority > before.priority ? "moves up the line" : after.priority < before.priority ? "moves down the line" : "changes its rules";
 }

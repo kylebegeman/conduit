@@ -158,16 +158,17 @@ li.cd-client { border-bottom: 1px solid var(--iris-ui-border); }
   .cd-client { grid-template-columns: 120px minmax(0, 1fr) 260px; gap: 18px; }
 }
 @media (max-width: 760px) {
-  /* A model per line: its name and its answer, with its accounts drawn beneath. */
+  /* A model per line: its name and its answer, with its accounts drawn beneath. A long answer
+     wraps, so it leaves room for the name. */
   .cd-matrix table, .cd-matrix tbody { display: block; }
-  .cd-matrix thead tr, .cd-matrix tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px; padding: 11px 0; border-bottom: 1px solid var(--iris-ui-border); }
+  .cd-matrix thead tr, .cd-matrix tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(60%); gap: 6px 14px; padding: 11px 0; border-bottom: 1px solid var(--iris-ui-border); }
   .cd-matrix thead { display: block; }
   .cd-matrix thead tr { padding: 6px 0; border-bottom-color: var(--iris-ui-border-strong); }
   .cd-matrix :is(th, td), .cd-matrix :is(th, td):last-child, .cd-matrix thead th:first-child { width: auto; height: auto; padding: 0; border: 0; }
   .cd-matrix thead th:nth-child(3) { display: none; }
   .cd-matrix thead th:first-child { grid-column: 1 / -1; }
   .cd-matrix-names, .cd-matrix-cells { grid-row: 2; grid-column: 1 / -1; }
-  .cd-matrix td:last-child { font-size: 13px; text-align: right; }
+  .cd-matrix td:last-child { font-size: 13px; text-align: right; overflow-wrap: anywhere; }
   .cd-matrix-names > span, .cd-matrix-cells > span { max-width: none; }
   .cd-matrix-cells i { height: 14px; }
   .cd-matrix-names button { min-height: 44px; }
@@ -189,7 +190,7 @@ li.cd-client { border-bottom: 1px solid var(--iris-ui-border); }
   .cd-plain:not(.cd-requests) :is(table, tbody) { display: block; }
   .cd-plain:not(.cd-requests) thead { display: none; }
   .cd-plain:not(.cd-requests) tbody tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; padding: 11px 0; border-bottom: 1px solid var(--iris-ui-border); }
-  .cd-plain:not(.cd-requests) td { padding: 0; border: 0; font-size: 13.5px; text-align: left; }
+  .cd-plain:not(.cd-requests) td { width: auto; height: auto; padding: 0; border: 0; font-size: 13.5px; text-align: left; overflow-wrap: anywhere; }
   .cd-plain:not(.cd-requests) td[data-numeric]::before { content: attr(data-label) " "; color: var(--iris-ui-text-2); }
   .cd-plain:not(.cd-requests) td[data-col="thread"] { flex: 1 0 60%; }
 }

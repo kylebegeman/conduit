@@ -9,12 +9,15 @@ import { placeOf } from "../line";
 import { answersAt, turnWords, weekWords } from "../outlook";
 import { useConduit } from "../store";
 import type { HistoryPoint, Provider } from "../types";
+import { labelsThatFit, widthOf } from "./axis";
 import { ProviderDisc } from "./Identity";
 
 const HOUR = 3_600_000, DAY = 24 * HOUR, WEEK = 7 * DAY;
 /** How far back the drawing looks. */
 const BACK = 48;
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+/** How far a day's name stands from the line that begins it. */
+const INDENT = 7;
 
 /** Readings of the last two days for every account, read when a river first needs them. */
 function usePast(): readonly HistoryPoint[] | null {
@@ -59,14 +62,6 @@ function pastOf(run: Ahead, points: readonly HistoryPoint[] | null, now: number)
   return out;
 }
 
-let ruler: CanvasRenderingContext2D | null | undefined;
-function widthOf(text: string, strong = true): number {
-  ruler ??= document.createElement("canvas").getContext("2d");
-  if (!ruler) return text.length * 7;
-  ruler.font = `${strong ? 600 : 400} 12.5px Figtree, system-ui, sans-serif`;
-  return ruler.measureText(text).width;
-}
-
 /**
  * Every provider's allowance over time. On the left, what was used up to now. From here on,
  * the line played forward: the account in use burns down along the floor, the others wait
@@ -97,7 +92,7 @@ export function River({ runs, note, verdicts }: { runs: readonly Ahead[]; note?:
         {/* The shapes are what is left and burn down, whatever the page is set to, so the axis says so. */}
         <b data-title="">Week left</b>
         <b data-now="" style={{ left: today }}>Now</b>
-        {days.filter((item) => item.left > today + 44 && item.left < width - 24).map((item) => <b key={item.left} style={{ left: item.left }}>{item.text}</b>)}
+        {labelsThatFit(days, today + 44, width - INDENT).map((item) => <b key={item.left} style={{ left: item.left }}>{item.text}</b>)}
       </div>
       {width ? runs.map((run) => <Band key={run.pool.provider} run={run} past={past} width={width} today={today} narrow={narrow} x={x} days={days.map((item) => item.left)} alone={runs.length === 1} most={verdicts?.get(run.pool.provider)} />) : null}
     </div>

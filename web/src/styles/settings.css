@@ -64,7 +64,7 @@
 .cd-account-chips { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 0 0 0 -8px; padding: 0; list-style: none; }
 .cd-account-chips button { display: flex; align-items: center; gap: 10px; padding: 6px 14px 6px 8px; border: 0; border-radius: 12px; background: none; text-align: left; }
 .cd-account-chips button:hover { background: var(--iris-ui-hover); }
-.cd-account-chips strong { font-weight: 600; }
+.cd-account-chips strong { font-weight: 600; overflow-wrap: anywhere; }
 .cd-account-chips small { color: var(--iris-ui-text-2); font-size: 12.5px; }
 
 .cd-advanced { padding-bottom: 34px; }

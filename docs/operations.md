@@ -374,7 +374,7 @@ Run `conduit help` for the command list and `conduit <command> --help` for optio
 
 Follow the [offline migration guide](migration.md) and [upgrade and rollback guide](upgrades.md). Keep the old installation available for recovery. Test the candidate with separate ports, files and synthetic keys. Confirm unauthenticated access fails, forbidden models are refused, the management API is absent on inference listeners and budgets survive restart. A migration dry run does not prove that a provider will accept a credential.
 
-For local source verification, use Node 24, the Go toolchain in `go.mod` and a Chromium installation for Playwright. The browser test starts its own isolated demo and uses temporary UI overrides.
+For local source verification, use Node 24, the Go toolchain in `go.mod` and a Chromium installation for Playwright. Each browser test starts an isolated demo of its own, with temporary files. To use a Chromium you already have, set `CONDUIT_TEST_CHROMIUM` to its path and leave out the `playwright install` line.
 
 ```sh
 node --test scripts/version.test.mjs

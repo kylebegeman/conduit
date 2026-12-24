@@ -423,13 +423,13 @@ export function ConduitProvider({
         const refused: Partial<Pick<LayoutConfig, HereKey>> = {};
         if (patch.appearance && !keepHere("appearance", patch.appearance, shared)) refused.appearance = patch.appearance;
         if (patch.view && !keepHere("view", patch.view, shared)) refused.view = patch.view;
-        setHereEdits(refused);
+        setHereEdits((edits) => ({ ...without(edits, patch), ...refused }));
       },
       saveLayout: (patch) => {
         // A choice for every device replaces the one made on this device.
         if (patch.appearance) keepHere("appearance", patch.appearance, { ...shared, appearance: patch.appearance });
         if (patch.view) keepHere("view", patch.view, { ...shared, view: patch.view });
-        setHereEdits({});
+        setHereEdits((edits) => without(edits, patch));
         // The next preference change must see this choice, even if a chart
         // is still loading. Only the chart itself can lag behind.
         setDraftLayout((draft) => normalizeLayout({ ...(draft ?? shared), ...patch }));
@@ -528,6 +528,9 @@ export function ConduitProvider({
 }
 
 const message = (cause: unknown) => cause instanceof Error ? cause.message : undefined;
+
+/** The choices that a newer one does not replace. */
+const without = <T extends object>(edits: T, newer: object) => Object.fromEntries(Object.entries(edits).filter(([key]) => !(key in newer))) as T;
 
 // `history` is also the name of the usage history above, so the browser's is reached here.
 const history_wasOpenedHere = () => Boolean(window.history.state?.opened);
