@@ -689,28 +689,30 @@ type upstreamSummary struct {
 }
 
 type dashboardResponse struct {
-	AlertCount   int                        `json:"alertCount"`
-	ReadOnly     bool                       `json:"readOnly"`
-	Service      string                     `json:"service"`
-	Version      string                     `json:"version"`
-	Demo         bool                       `json:"demo"`
-	DemoScenario string                     `json:"demoScenario,omitempty"`
-	CSRFToken    string                     `json:"csrfToken"`
-	EvaluatedAt  string                     `json:"evaluatedAt"`
-	GatewayAddr  string                     `json:"gatewayAddr"`
-	ControlAddr  string                     `json:"controlAddr"`
-	Command      string                     `json:"command,omitempty"`
-	Upstreams    []upstreamSummary          `json:"upstreams"`
-	Overrides    []pool.Override            `json:"overrides"`
-	Watches      []pool.ModelWatch          `json:"watches"`
-	Pool         pool.PoolSnapshot          `json:"pool"`
-	Availability []pool.ModelAvailability   `json:"availability"`
-	ResetWindows []pool.ResetWindowNotice   `json:"resetWindows"`
-	Cooldowns    []proxy.CooldownInfo       `json:"cooldowns"`
-	Clients      []policy.ClientSummary     `json:"clients"`
-	ClientPolicy policy.MutablePoliciesFile `json:"clientPolicy"`
-	ClientRev    string                     `json:"clientRev"`
-	Ledger       policy.LedgerSnapshot      `json:"ledger"`
+	AlertCount   int               `json:"alertCount"`
+	ReadOnly     bool              `json:"readOnly"`
+	Service      string            `json:"service"`
+	Version      string            `json:"version"`
+	Demo         bool              `json:"demo"`
+	DemoScenario string            `json:"demoScenario,omitempty"`
+	CSRFToken    string            `json:"csrfToken"`
+	EvaluatedAt  string            `json:"evaluatedAt"`
+	GatewayAddr  string            `json:"gatewayAddr"`
+	ControlAddr  string            `json:"controlAddr"`
+	Command      string            `json:"command,omitempty"`
+	Upstreams    []upstreamSummary `json:"upstreams"`
+	Overrides    []pool.Override   `json:"overrides"`
+	Watches      []pool.ModelWatch `json:"watches"`
+	// DesktopNotices is true where a finished watch also shows a notification on this computer.
+	DesktopNotices bool                       `json:"desktopNotices"`
+	Pool           pool.PoolSnapshot          `json:"pool"`
+	Availability   []pool.ModelAvailability   `json:"availability"`
+	ResetWindows   []pool.ResetWindowNotice   `json:"resetWindows"`
+	Cooldowns      []proxy.CooldownInfo       `json:"cooldowns"`
+	Clients        []policy.ClientSummary     `json:"clients"`
+	ClientPolicy   policy.MutablePoliciesFile `json:"clientPolicy"`
+	ClientRev      string                     `json:"clientRev"`
+	Ledger         policy.LedgerSnapshot      `json:"ledger"`
 	// Served maps an account's authIndex to when it last answered a request.
 	Served   map[string]string         `json:"served"`
 	Activity []telemetry.ActivityEvent `json:"activity"`
@@ -718,26 +720,28 @@ type dashboardResponse struct {
 }
 
 type dashboardLiveHeader struct {
-	AlertCount   int                        `json:"alertCount"`
-	ReadOnly     bool                       `json:"readOnly"`
-	Service      string                     `json:"service"`
-	Version      string                     `json:"version"`
-	Demo         bool                       `json:"demo"`
-	CSRFToken    string                     `json:"csrfToken"`
-	EvaluatedAt  string                     `json:"evaluatedAt"`
-	GatewayAddr  string                     `json:"gatewayAddr"`
-	ControlAddr  string                     `json:"controlAddr"`
-	Command      string                     `json:"command,omitempty"`
-	Upstreams    []upstreamSummary          `json:"upstreams"`
-	Overrides    []pool.Override            `json:"overrides"`
-	Watches      []pool.ModelWatch          `json:"watches"`
-	Pool         pool.PoolSnapshot          `json:"pool"`
-	ResetWindows []pool.ResetWindowNotice   `json:"resetWindows"`
-	Cooldowns    []proxy.CooldownInfo       `json:"cooldowns"`
-	Clients      []policy.ClientSummary     `json:"clients"`
-	ClientPolicy policy.MutablePoliciesFile `json:"clientPolicy"`
-	ClientRev    string                     `json:"clientRev"`
-	Ledger       policy.LedgerSnapshot      `json:"ledger"`
+	AlertCount  int               `json:"alertCount"`
+	ReadOnly    bool              `json:"readOnly"`
+	Service     string            `json:"service"`
+	Version     string            `json:"version"`
+	Demo        bool              `json:"demo"`
+	CSRFToken   string            `json:"csrfToken"`
+	EvaluatedAt string            `json:"evaluatedAt"`
+	GatewayAddr string            `json:"gatewayAddr"`
+	ControlAddr string            `json:"controlAddr"`
+	Command     string            `json:"command,omitempty"`
+	Upstreams   []upstreamSummary `json:"upstreams"`
+	Overrides   []pool.Override   `json:"overrides"`
+	Watches     []pool.ModelWatch `json:"watches"`
+	// DesktopNotices is true where a finished watch also shows a notification on this computer.
+	DesktopNotices bool                       `json:"desktopNotices"`
+	Pool           pool.PoolSnapshot          `json:"pool"`
+	ResetWindows   []pool.ResetWindowNotice   `json:"resetWindows"`
+	Cooldowns      []proxy.CooldownInfo       `json:"cooldowns"`
+	Clients        []policy.ClientSummary     `json:"clients"`
+	ClientPolicy   policy.MutablePoliciesFile `json:"clientPolicy"`
+	ClientRev      string                     `json:"clientRev"`
+	Ledger         policy.LedgerSnapshot      `json:"ledger"`
 	// Served maps an account's authIndex to when it last answered a request.
 	Served   map[string]string         `json:"served"`
 	Activity []telemetry.ActivityEvent `json:"activity"`
@@ -883,29 +887,30 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	bp := dashBufPool.Get().(*[]byte)
 	buf := getPoolBuffer(&jsonBufPool, 32<<10)
 	_ = json.NewEncoder(buf).Encode(&dashboardLiveHeader{
-		AlertCount:   s.alerts.Count(),
-		Service:      s.serviceName,
-		Version:      proxy.Version,
-		Demo:         false,
-		ReadOnly:     s.fc != nil && s.fc.Listeners.Control.ReadOnly,
-		CSRFToken:    s.csrfToken,
-		EvaluatedAt:  nowISO,
-		GatewayAddr:  gwAddr,
-		ControlAddr:  ctrlAddr,
-		Command:      s.commandFor(r),
-		Upstreams:    upstreams,
-		Overrides:    s.currentOverrides(),
-		Watches:      s.currentWatches(),
-		Pool:         poolSnap,
-		ResetWindows: resetWins,
-		Cooldowns:    cds,
-		Clients:      clientSum,
-		ClientPolicy: clientPols,
-		ClientRev:    clientRev,
-		Ledger:       ledger,
-		Served:       served,
-		Activity:     activity,
-		UI:           uiBundle,
+		AlertCount:     s.alerts.Count(),
+		Service:        s.serviceName,
+		Version:        proxy.Version,
+		Demo:           false,
+		ReadOnly:       s.fc != nil && s.fc.Listeners.Control.ReadOnly,
+		CSRFToken:      s.csrfToken,
+		EvaluatedAt:    nowISO,
+		GatewayAddr:    gwAddr,
+		ControlAddr:    ctrlAddr,
+		Command:        s.commandFor(r),
+		Upstreams:      upstreams,
+		Overrides:      s.currentOverrides(),
+		Watches:        s.currentWatches(),
+		DesktopNotices: s.fc != nil && s.fc.Notifications.Desktop,
+		Pool:           poolSnap,
+		ResetWindows:   resetWins,
+		Cooldowns:      cds,
+		Clients:        clientSum,
+		ClientPolicy:   clientPols,
+		ClientRev:      clientRev,
+		Ledger:         ledger,
+		Served:         served,
+		Activity:       activity,
+		UI:             uiBundle,
 	})
 	hdrBytes := bytes.TrimSuffix(buf.Bytes(), []byte("}\n"))
 	b := append((*bp)[:0], hdrBytes...)

@@ -7,6 +7,21 @@ import (
 	"github.com/kylebegeman/conduit/internal/pool"
 )
 
+// weekOf finds an account's week: the one reported for the whole account, or the fullest
+// family of models where the provider reports each on its own.
+func weekOf(account pool.AccountStatus) *pool.UsageWindow {
+	if account.Usage == nil {
+		return nil
+	}
+	week := account.Usage.Weekly
+	for _, w := range account.Usage.Windows {
+		if w.Kind == "weekly" && (week == nil || w.UsedPercent > week.UsedPercent) {
+			week = &pool.UsageWindow{UsedPercent: w.UsedPercent, ResetsAt: w.ResetsAt}
+		}
+	}
+	return week
+}
+
 func TestDemoCrowdScenariosHaveTheStatedSizes(t *testing.T) {
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	for scenario, want := range map[string]int{"healthy": 8, "many": 24, "fleet": 40, "swarm": 64} {
@@ -21,7 +36,7 @@ func TestDemoCrowdScenariosHaveTheStatedSizes(t *testing.T) {
 				t.Errorf("%s: account id %q appears twice", scenario, account.ID)
 			}
 			seen[account.ID] = true
-			if account.Usage == nil || account.Usage.Weekly == nil {
+			if weekOf(account) == nil {
 				t.Errorf("%s: %s has no weekly reading", scenario, account.ID)
 			}
 			if account.State == "ready" {
@@ -45,7 +60,7 @@ func TestDemoCrowdIsTheSameOnEveryRun(t *testing.T) {
 	first, second := BuildDemoData("fleet", now), BuildDemoData("fleet", now)
 	for i, account := range first.Pool.Accounts {
 		other := second.Pool.Accounts[i]
-		if account.ID != other.ID || account.State != other.State || account.Usage.Weekly.UsedPercent != other.Usage.Weekly.UsedPercent {
+		if account.ID != other.ID || account.State != other.State || weekOf(account).UsedPercent != weekOf(other).UsedPercent {
 			t.Fatalf("account %d differs between runs: %s/%s", i, account.ID, other.ID)
 		}
 	}
@@ -67,7 +82,7 @@ func TestDemoReadingsKeepUpWithTheClock(t *testing.T) {
 		for i, account := range d.Pool.Accounts {
 			was := first.Pool.Accounts[i]
 			history := d.HistoryByAcct[account.ID]
-			if account.State != was.State || account.Usage.Weekly.UsedPercent != was.Usage.Weekly.UsedPercent || *account.Usage.Weekly.ResetsAt != *was.Usage.Weekly.ResetsAt {
+			if week, before := weekOf(account), weekOf(was); account.State != was.State || week.UsedPercent != before.UsedPercent || *week.ResetsAt != *before.ResetsAt {
 				t.Errorf("after %d minutes %s changed by itself", minute, account.ID)
 			}
 			if *account.UsageAt != d.Pool.Health.LastSuccessAt || history[len(history)-1].At != read.UnixMilli() {

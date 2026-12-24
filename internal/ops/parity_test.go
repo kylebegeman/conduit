@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -56,8 +57,11 @@ func TestDemoHistoryAndConcurrentDrafts(t *testing.T) {
 		}
 		current := points[len(points)-1]
 		at, _ := time.Parse(time.RFC3339, *a.UsageAt)
-		if current.At != at.UnixMilli() || current.At-points[len(points)-2].At != 900000 || *current.WeeklyUsed != a.Usage.Weekly.UsedPercent || *current.WeeklyRst != *a.Usage.Weekly.ResetsAt || len(current.Windows) != len(a.Usage.Windows) {
+		if current.At != at.UnixMilli() || current.At-points[len(points)-2].At != 900000 || !reflect.DeepEqual(current.Windows, a.Usage.Windows) {
 			t.Fatal("history does not match snapshot for", a.Name)
+		}
+		if week := a.Usage.Weekly; week != nil && (*current.WeeklyUsed != week.UsedPercent || *current.WeeklyRst != *week.ResetsAt) {
+			t.Fatal("the week in the history does not match the snapshot for", a.Name)
 		}
 	}
 	for path, body := range map[string]any{"/api/policy": map[string]any{"settings": before.Pool.Settings, "revision": before.Pool.SettingsRevision}, "/api/clients": map[string]any{"policies": before.ClientPolicy, "revision": before.ClientRev}} {

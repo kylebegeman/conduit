@@ -81,9 +81,9 @@ func demoCrowdAccounts(provider pool.Provider, label string, models []string, ha
 			usage.Plan = "pro"
 			usage.Session = &pool.UsageWindow{UsedPercent: sessionUsed, ResetsAt: &sessionAt}
 		case pool.ProviderAntigravity:
-			// Google reports its allowance per model; the weekly figure is the tightest of them.
 			usage.SupportedModels = models
-			usage.Session = &pool.UsageWindow{UsedPercent: sessionUsed, ResetsAt: &sessionAt}
+			usage.Weekly = nil
+			usage.Windows = demoGoogleWindows(sessionUsed, weeklyUsed, &sessionAt, &weeklyAt)
 			for i, model := range models {
 				usage.Scoped = append(usage.Scoped, pool.ScopedLimit{Model: model, UsedPercent: math.Max(0, weeklyUsed-float64(i*25)), ResetsAt: &weeklyAt})
 			}
@@ -96,6 +96,17 @@ func demoCrowdAccounts(provider pool.Provider, label string, models []string, ha
 		})
 	}
 	return out
+}
+
+// demoGoogleWindows is what a live Google account reports: two families of models, each with
+// windows of its own, and no figure for the whole account.
+func demoGoogleWindows(session, week float64, sessionAt, weekAt *int64) []pool.SubscriptionWindow {
+	return []pool.SubscriptionWindow{
+		{ID: "gemini-argon-5h", Label: "Gemini Argon · 5-hour", Kind: "session", UsedPercent: session, ResetsAt: sessionAt},
+		{ID: "gemini-carbon-5h", Label: "Gemini Carbon · 5-hour", Kind: "session", UsedPercent: math.Round(session / 3), ResetsAt: sessionAt},
+		{ID: "gemini-argon-weekly", Label: "Gemini Argon · Weekly", Kind: "weekly", UsedPercent: week, ResetsAt: weekAt},
+		{ID: "gemini-carbon-weekly", Label: "Gemini Carbon · Weekly", Kind: "weekly", UsedPercent: math.Max(0, week-25), ResetsAt: weekAt},
+	}
 }
 
 // BuildDemoData generates a rich multi-provider subscription pool dataset
@@ -296,8 +307,7 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 			Usage: &pool.Usage{
 				Provider:        pool.ProviderAntigravity,
 				SupportedModels: geminiModels,
-				Session:         &pool.UsageWindow{UsedPercent: 22, ResetsAt: &h3},
-				Weekly:          &pool.UsageWindow{UsedPercent: 39, ResetsAt: &d2},
+				Windows:         demoGoogleWindows(22, 39, &h3, &d2),
 				Scoped: []pool.ScopedLimit{
 					{Model: "gemini-4-neon-xhigh", UsedPercent: 39, ResetsAt: &d2},
 					{Model: "gemini-4-flash", UsedPercent: 14, ResetsAt: &d2},
