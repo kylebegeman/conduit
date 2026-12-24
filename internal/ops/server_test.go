@@ -11,9 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/policy"
 	"github.com/kylebegeman/conduit/internal/service"
+	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/kylebegeman/conduit/internal/ui"
 )
 
@@ -177,6 +180,37 @@ func TestParseRequestHostnameParity(t *testing.T) {
 		if got, ok := parseRequestHostname(in); ok {
 			t.Errorf("parseRequestHostname(%q) = (%q, true), want rejected", in, got)
 		}
+	}
+}
+
+func TestDashboardCountsTodaysUnansweredRequests(t *testing.T) {
+	now := time.Now().UTC()
+	log := telemetry.NewStore("")
+	for _, status := range []string{"success", "failed", "refused", "aborted"} {
+		log.RecordRequest(telemetry.RequestRecord{Status: status, CompletedAt: now.Format(time.RFC3339)})
+		log.RecordRequest(telemetry.RequestRecord{Status: status, CompletedAt: now.AddDate(0, 0, -1).Format(time.RFC3339)})
+	}
+	ask := func(opts ServerOptions) (dash struct {
+		Unanswered int                   `json:"unanswered"`
+		Ledger     policy.LedgerSnapshot `json:"ledger"`
+	}) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		NewServer(opts).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/api/dashboard", nil))
+		if err := json.Unmarshal(w.Body.Bytes(), &dash); err != nil {
+			t.Fatal(err)
+		}
+		return dash
+	}
+	got := ask(ServerOptions{Telemetry: log})
+	if got.Ledger.Day != now.Format(time.DateOnly) {
+		t.Skip("midnight passed during the test")
+	}
+	if got.Unanswered != 2 {
+		t.Errorf("%d not answered, want the failed and the refused one of today", got.Unanswered)
+	}
+	if none := ask(ServerOptions{}); none.Unanswered != 0 {
+		t.Errorf("%d not answered without a log", none.Unanswered)
 	}
 }
 

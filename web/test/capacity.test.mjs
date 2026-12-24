@@ -252,11 +252,13 @@ test("Codex advice uses actual weekly pace regardless of selected multiplier", (
 
 test("banked reset advice checks balance freshness, expiry, and natural refills", () => {
   const credit = (patch) => bankedResetAdvice({ ...account, resetCredits: { ...account.resetCredits, ...patch } }, now, forecast());
-  for (const patch of [{ checkedAt: iso(now - 11 * minute) }, { checkedAt: iso(now + 1) }, { error: "unknown" },
+  for (const patch of [{ checkedAt: iso(now - 31 * minute) }, { checkedAt: iso(now + 1) }, { error: "unknown" },
     { availableCount: 1 }, { nextExpiresAt: "bad date" }, { nextExpiresAt: iso(now - 1) }]) {
     assert.equal(credit(patch).action, "verify");
     assert.equal(credit(patch).count, null);
   }
+  // The server asks at most every ten minutes, so an older answer than that is still the latest.
+  assert.equal(credit({ checkedAt: iso(now - 29 * minute) }).count, 2);
   assert.equal(credit({ nextExpiresAt: iso(now + hour) }).action, "review-expiry");
   assert.equal(credit({ nextExpiresAt: undefined }).expiresAt, null);
   assert.equal(bankedResetAdvice({ ...account, stale: true }, now).action, "refresh");

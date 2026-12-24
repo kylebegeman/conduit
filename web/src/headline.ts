@@ -418,7 +418,7 @@ export function buildFacts(data: DashboardPayload, pools: readonly ProviderPool[
     running += use.active;
     requests += use.requests;
     tokens += use.tokens;
-    if (use.active) busy.push(clientName(name));
+    if (use.active) busy.push(clientName(name, true));
   }
   facts.push(
     { id: "running", value: formatCount(running), label: "running now", caption: words(busy.length > 2 ? [busy[0]!, `${busy.length - 1} more`] : busy) || "Nothing at the moment", tab: "traffic" },

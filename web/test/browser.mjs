@@ -133,6 +133,13 @@ async function setUp(name) {
     async rules() {
       return (await desk.get("/api/v1/overrides")).overrides.map((rule) => `${rule.kind} ${rule.account}`);
     },
+    /** The address of a part of the page that loads by itself. One that is not there fails at once, instead of after a long wait. */
+    async part(name) {
+      const read = async (path) => (await fetch(origin + path)).text();
+      const main = /src="(\/assets\/[^"]+\.js)"/.exec(await read("/"));
+      assert.ok(main && (await read(main[1])).includes(`${name}-`), `The page has no part called ${name}.`);
+      return `**/assets/${name}-*.js`;
+    },
     stop: () => demo.stop(),
     async startAgain() { demo = await startDemo(state, new URL(origin).host); },
     async close(failed) {
@@ -178,7 +185,7 @@ async function capture(page, name) {
 
 /** The five drawings of the pool, and what the key above each one says that the others do not. */
 const VIEWS = {
-  Dials: /^Week (left|used)5-hour window( of the first account)?$/, Bars: /Time left/, Cells: /^Week (left|used)5-hour window$/, Timeline: /^In useWaiting in lineUnused/, Table: /Time left/,
+  Dials: /^Week (left|used)(, the average of .+ accounts)?5-hour window( of the first account)?$/, Bars: /Time left/, Cells: /^Week (left|used)(, the average of .+ accounts)?5-hour window$/, Timeline: /^In useWaiting in lineUnused/, Table: /Time left/,
 };
 /** Every place in the dashboard: what to call it, its address, and a heading that is there once it is ready. */
 const PLACES = [
@@ -406,12 +413,13 @@ describe("dashboard", { concurrency: 4 }, () => {
     await fits(page);
   });
 
-  check("the headline says when Conduit stops answering, and settings and panels still open", async ({ open, stop, startAgain }) => {
+  check("the headline says when Conduit stops answering, and settings and panels still open", async ({ open, part, stop, startAgain }) => {
     const page = await open();
     await expect(lasting(page)).toBeVisible();
     const [studio] = (await accountRow(page, "Claude · Studio").innerText()).match(/\d+%/);
     // Every part that loads later is read while Conduit is there to give it.
     const parts = ["AccountPanel", "ActivityTab", "ConnectPanel", "ForecastTab", "ModelPanel", "ModelsTab", "Palette", "RequestPanel", "SettingsPage", "TrafficTab"];
+    await Promise.all(parts.map(part));
     await page.waitForFunction((names) => {
       const read = performance.getEntriesByType("resource").map((entry) => entry.name);
       return names.every((name) => read.some((url) => url.includes(`/assets/${name}-`)));
@@ -420,7 +428,7 @@ describe("dashboard", { concurrency: 4 }, () => {
     await stop();
     await readAgain(page);
     await expect(heading(page, "Conduit is not answering", 1)).toBeVisible();
-    await expect(page.getByText(/This is the last reading, from .* ago\. Start it with conduit serve/)).toBeVisible();
+    await expect(page.getByText(/This is the last reading, from .* ago\. Start it with .+ serve/)).toBeVisible();
     await expect(button(page, "Reload. Not answering")).toBeVisible();
     // The last figures stay, whoever the provider is.
     await expect(accountRow(page, "Codex · Pro Max")).toContainText("46%");
@@ -464,15 +472,15 @@ describe("dashboard", { concurrency: 4 }, () => {
     await page.unroute("**/api/dashboard*");
     await page.route("**/api/dashboard*", (route) => route.fulfill({ status: 500, json: { error: "The saved state could not be read" } }));
     await button(page, "Try again").click();
-    await expect(page.getByText(/^The saved state could not be read\. Start it with conduit serve/)).toBeVisible();
+    await expect(page.getByText(/^The saved state could not be read\. Start it with .+ serve/)).toBeVisible();
     await page.unroute("**/api/dashboard*");
     await button(page, "Try again").click();
     await expect(accountRow(page, "Claude · Studio")).toBeVisible();
   });
 
-  check("a page or a panel that cannot load says so instead of going blank", async ({ open }) => {
+  check("a page or a panel that cannot load says so instead of going blank", async ({ open, part }) => {
     const page = await open();
-    const missing = ["**/assets/ModelsTab-*.js", "**/assets/AccountPanel-*.js", "**/assets/SettingsPage-*.js"];
+    const missing = await Promise.all(["ModelsTab", "AccountPanel", "SettingsPage"].map(part));
     for (const file of missing) await page.route(file, (route) => route.abort());
     await page.reload();
 
@@ -651,6 +659,32 @@ describe("dashboard", { concurrency: 4 }, () => {
     await expect(menu).toHaveAccessibleName("Claude: Only Studio. Change");
     assert.deepEqual(await rules(), ["pin claude-studio.json"]);
     await expect(steerButton(page, "Codex")).toHaveAccessibleName("Codex: Automatic. Change");
+  });
+
+  check("undoing an archive brings back the pause the account had", async ({ open, get, post, rules }) => {
+    await post("/api/v1/overrides", { op: "pause", account: "codex-pro.json", minutes: 240 });
+    const ends = async () => Date.parse((await get("/api/v1/overrides")).overrides[0].until), before = await ends();
+    const page = await open("account=codex-pro.json");
+    const panel = dialog(page, "Codex · Pro #2");
+    await button(panel, "Archive").click();
+    const anyway = button(panel, "Archive it anyway"), undo = button(notices(page), "Undo");
+    await expect(anyway.or(undo)).toBeVisible();
+    if (await anyway.isVisible()) await anyway.click();
+    await undo.click();
+    await expect(button(panel, "Archive")).toBeVisible();
+    assert.deepEqual(await rules(), ["pause codex-pro.json"]);
+    // It still ends when it was going to, give or take the minute a rule is counted in.
+    assert.ok(Math.abs(await ends() - before) <= 61_000, `the pause moved by ${await ends() - before} ms`);
+  });
+
+  check("a signed-out account can be checked again, and the page says what came of it", async ({ open }) => {
+    const page = await open("scenario=attention");
+    const out = page.getByRole("button", { name: /^[^.]+\. Signed out\b/ }).first();
+    const name = (await out.getAttribute("aria-label")).split(".")[0];
+    await out.click();
+    await button(dialog(page, name), "Check it again").click();
+    await expect(notices(page).getByText(`${name} is still signed out`).first()).toBeVisible();
+    await expect(button(dialog(page, name), "Check it again")).toBeEnabled();
   });
 
   check("a used-up account is never offered as the only one to use", async ({ open }) => {
@@ -1137,7 +1171,7 @@ describe("dashboard", { concurrency: 4 }, () => {
     await expect(answered).toContainText(/8 accounts and \d+ models are ready to be used\./);
     await page.route("**/api/v1/health*", (route) => route.abort());
     await button(page, "Check").click();
-    await expect(page.getByRole("status").filter({ hasText: "No answer" })).toContainText("Conduit did not answer. Run conduit doctor on the computer Conduit runs on.");
+    await expect(page.getByRole("status").filter({ hasText: "No answer" })).toContainText(/Conduit did not answer\. Run .+ doctor on the computer Conduit runs on\./);
   });
 
   check("a refusal by Conduit is told apart from one by the provider", async ({ open, visit }) => {
@@ -1421,9 +1455,9 @@ describe("dashboard", { concurrency: 4 }, () => {
     await expect(heading(page, "Clients", 2)).toBeVisible();
   });
 
-  check("leaving Settings retires its editor before the next page has loaded", async ({ open }) => {
+  check("leaving Settings retires its editor before the next page has loaded", async ({ open, part }) => {
     const page = await open("settings=routing");
-    const models = await hold(page, "**/assets/ModelsTab-*.js");
+    const models = await hold(page, await part("ModelsTab"));
     await page.reload();
     const interval = page.getByRole("combobox", { name: "How often to check usage" });
     await expect(interval).toBeVisible();
@@ -1457,6 +1491,12 @@ describe("dashboard", { concurrency: 4 }, () => {
     await limit.fill("45");
     await expect(limit).toHaveAttribute("aria-invalid", "false");
     await expect(save).toBeEnabled();
+    // It has sent 34 requests today, so less than that would stop it now.
+    await limit.fill("20");
+    await expect(page.getByText(/^It has used 34 requests today, so this limit stops it until /)).toBeVisible();
+    await expect(page.getByText(/^Not saved yet\. app-assistant would get nothing more until /)).toBeVisible();
+    await limit.fill("45");
+    await expect(page.getByText(/this limit stops it/)).toHaveCount(0);
     // No limit is still possible, for someone who types it.
     await limit.fill("0");
     await expect(limit).toHaveAttribute("aria-invalid", "false");
@@ -1620,7 +1660,9 @@ describe("dashboard", { concurrency: 4 }, () => {
     const rule = dialog(page, "Add rule");
     await rule.getByLabel("Rule name").fill("Reserve balance");
     await rule.getByLabel("When", { exact: true }).selectOption({ label: "Codex credits run low" });
-    await expect(credits(rule)).toHaveValue("10000");
+    // The level starts below what the accounts have, so a new rule does not alert at once.
+    await expect(credits(rule)).toHaveValue("30");
+    await expect(rule.getByText("The accounts have 48 to 143 now.")).toBeVisible();
     await credits(rule).fill("48");
     await rule.getByLabel("Codex account").selectOption("account:codex-credits.json");
     await rule.getByLabel("Sample receiver").check();
@@ -1669,12 +1711,24 @@ describe("dashboard", { concurrency: 4 }, () => {
     await expect(reader.getByRole("button", { name: /webhook /i })).toHaveCount(0);
 
     await visit(page, "settings=alerts");
-    const remove = button(page, "Delete rule Reserve balance");
-    assert.match(await answer(page, "dismiss", () => remove.click()), /^Delete rule “Reserve balance”\?/);
-    await answer(page, "accept", () => remove.click());
+    // A rule goes at once and can be put back as it was.
+    const remove = button(page, "Delete rule Reserve balance"), before = (await get("/api/alerts")).rules;
+    await remove.click();
     await expect(remove).toHaveCount(0);
+    assert.deepEqual((await get("/api/alerts")).rules, []);
+    await button(notices(page), "Undo").click();
+    await expect(remove).toBeVisible();
+    assert.deepEqual((await get("/api/alerts")).rules, before);
+    await remove.click();
+    await expect(remove).toHaveCount(0);
+    // A webhook's secret cannot be put back, so that is asked first.
     await show(page, "Webhooks");
-    await answer(page, "accept", () => button(page, "Delete webhook Sample receiver").click());
+    const gone = button(page, "Delete webhook Sample receiver"), sure = dialog(page, "Delete Sample receiver?");
+    await gone.click();
+    await button(sure, "Cancel").first().click();
+    await expect(sure).toHaveCount(0);
+    await gone.click();
+    await button(sure, "Delete webhook").click();
     await expect(page.getByText("No webhooks yet")).toBeVisible();
   });
 
@@ -1692,7 +1746,7 @@ describe("dashboard", { concurrency: 4 }, () => {
     await capture(page, "settings-renamed-desktop");
     await pageButton(page, "Pool").click();
     await page.getByRole("button", { name: /^Engineering\b.*Show only this provider$/ }).click();
-    await expect(page.getByText("Only Engineering")).toBeVisible();
+    await expect(page.getByText("Only Engineering", { exact: true })).toBeVisible();
     assert.equal(params(page).get("provider"), "codex");
 
     await viewButton(page, "Table").click();
@@ -1831,7 +1885,7 @@ describe("dashboard", { concurrency: 4 }, () => {
     await rewrite(page, "/api/dashboard", (data) => { data.demo = false; data.pool.settings.dryRun = true; });
     await visit(page, "account=codex-pro.json");
     const panel = dialog(page, "Codex · Pro #2");
-    await expect(panel.getByText("Turn off dry run in Settings under Routing to archive or restore accounts.")).toBeVisible();
+    await expect(panel.getByText("Turn off dry run in Settings, under Routing and spending, to archive or restore accounts.")).toBeVisible();
     await expect(button(panel, "Archive")).toHaveCount(0);
     await expect(button(panel, "Rename")).toBeVisible();
   });

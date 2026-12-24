@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { labelsThatFit, NOW, useWidth, widthOf } from "../components/axis";
 import { ProviderDisc } from "../components/Identity";
 import { Table, type Column } from "../components/Table";
-import { accountShortName, clientName, formatAgo, formatCount, formatLatency, formatTokens, formatWhen, plural } from "../format";
+import { KEYLESS, accountShortName, clientName, formatAgo, formatCount, formatLatency, formatTokens, formatWhen, plural } from "../format";
 import { Button, Icon, Notice, SearchField, SegmentedControl, Skeleton } from "../iris/react";
 import { computeScopedInsights, inferProviderFromModel, modelProviders, requestMatches } from "../model";
 import { useConduit } from "../store";
@@ -153,14 +153,14 @@ function Clients({ records }: { records: readonly RequestRecord[] }) {
   if (!shown.length) return null;
   return (
     <section className="cd-clients" aria-labelledby="cd-clients">
-      <header><h2 id="cd-clients">Who is using it</h2>{idle.length ? <p className="cd-subtle">{idle.length > 3 ? plural(idle.length, "client") : idle.map(clientName).join(", ")} not used today</p> : null}</header>
+      <header><h2 id="cd-clients">Who is using it</h2>{idle.length ? <p className="cd-subtle">{idle.length > 3 ? plural(idle.length, "client") : idle.map((name) => clientName(name)).join(", ")} not used today</p> : null}</header>
       <div className="cd-client cd-client-axis" aria-hidden="true"><span /><div className="cd-client-plot" ref={axis}>{hours.map((hour) => <b key={hour.at} style={{ left: `${x(hour.at)}%` }}>{hour.text}</b>)}<b data-now="">Now</b></div><span>{scope ? "Today, every provider" : "Today"}</span></div>
       <ul>
         {shown.map((name) => {
           const mine = records.filter((record) => record.client === name && endOf(record) > now - span);
           return (
             <li key={name} className="cd-client">
-              <button type="button" className="cd-link" data-quiet="" onClick={() => openSettings("clients")}>{clientName(name)}</button>
+              {name === KEYLESS ? <span>{clientName(name)}</span> : <button type="button" className="cd-link" data-quiet="" onClick={() => openSettings("clients")}>{name}</button>}
               <div className="cd-client-plot">
                 {ticks.map((at) => <i key={at} style={{ left: `${x(at)}%` }} />)}
                 {mine.map((record) => (

@@ -289,6 +289,24 @@ func TestLastServedSurvivesARestartAndTheRing(t *testing.T) {
 	}
 }
 
+func TestUnansweredCountsOneDay(t *testing.T) {
+	s := NewStore("")
+	for _, r := range []RequestRecord{
+		{Status: "failed", CompletedAt: "2026-12-10T23:59:59Z"},
+		{Status: "failed", CompletedAt: "2026-12-11T00:00:00Z"},
+		{Status: "refused", CompletedAt: "2026-12-11T10:00:00Z"},
+		{Status: "aborted", CompletedAt: "2026-12-11T10:01:00Z"},
+		{Status: "success", Failovers: 1, CompletedAt: "2026-12-11T10:02:00Z"},
+	} {
+		s.RecordRequest(r)
+	}
+	for day, want := range map[string]int{"2026-12-10": 1, "2026-12-11": 2, "2026-12-12": 0, "": 0} {
+		if got, listed := s.Unanswered(day), UnansweredIn(s.Records(), day); got != want || listed != want {
+			t.Errorf("%q: %d in the log and %d in the list, want %d", day, got, listed, want)
+		}
+	}
+}
+
 func TestAppendRequestRecordJSONParity(t *testing.T) {
 	inTok, outTok, cr, cw := int64(1234), int64(567), int64(890), int64(0)
 	cases := []RequestRecord{

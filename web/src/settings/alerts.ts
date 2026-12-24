@@ -48,7 +48,7 @@ export const CONDITIONS: Record<AlertKind, Condition> = {
     label: "Provider has nobody left", scope: "provider", hint: "No account of a provider can take requests.",
   },
   stale_pool: {
-    label: "Readings are out of date", scope: "global", hint: "Conduit has not been able to check usage for 30 minutes.",
+    label: "Readings are out of date", scope: "global", hint: "The last usage check failed, or the last one that worked is more than 30 minutes old.",
   },
   error_rate: {
     label: "Requests are failing", scope: "global", hint: "This share of the requests of the last five minutes failed, out of at least 10.",

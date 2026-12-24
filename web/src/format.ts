@@ -59,8 +59,10 @@ export function accountProvider(account: Pick<AccountStatus, "name" | "displayNa
   return accountTitle(account).startsWith(`${label} · `) ? "" : label;
 }
 
-/** Whoever sent a request. The gateway writes "anonymous" for one that came without a key. */
-export const clientName = (name: string) => name === "anonymous" ? "Without a key" : name;
+/** What the gateway calls the sender of a request without a key. No client can have this name. */
+export const KEYLESS = "no key";
+/** Whoever sent a request, as a label or inside a sentence. */
+export const clientName = (name: string, inSentence = false) => name !== KEYLESS ? name : inSentence ? "a tool without a key" : "Without a key";
 
 /** The name without its provider, for places that already show the provider: "Studio". */
 export function accountShortName(account: Pick<AccountStatus, "name" | "displayName" | "label" | "provider">): string {

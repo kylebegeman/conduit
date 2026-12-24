@@ -378,6 +378,36 @@ func LastServedIn(records []RequestRecord) map[string]string {
 	return served
 }
 
+// Unanswered counts the requests completed on a day, in UTC and written "2026-12-11", that
+// failed or were refused, among those still in the traffic log. One that its sender gave up
+// on is not counted, because nothing went wrong on this side.
+func (s *Store) Unanswered(day string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for i := range s.recCount {
+		if wentUnanswered(&s.records[(s.recHead+i)%len(s.records)], day) {
+			n++
+		}
+	}
+	return n
+}
+
+// UnansweredIn is Unanswered for a list of records.
+func UnansweredIn(records []RequestRecord, day string) int {
+	n := 0
+	for i := range records {
+		if wentUnanswered(&records[i], day) {
+			n++
+		}
+	}
+	return n
+}
+
+func wentUnanswered(r *RequestRecord, day string) bool {
+	return (r.Status == "failed" || r.Status == "refused") && day != "" && strings.HasPrefix(r.CompletedAt, day)
+}
+
 func noteServed(served map[string]string, r *RequestRecord) {
 	// Both times are UTC in one fixed layout, so they compare as text.
 	if r.Account != "" && r.Status == "success" && r.CompletedAt > served[r.Account] {

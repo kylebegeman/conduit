@@ -181,6 +181,10 @@ test("requests that got no answer show beside the day's count, and lead to the l
   const { data, pools, ahead } = scene([account("claude", "Studio")], { ledger: { clients: { t3: { requests: 40, tokens: 9000, active: 0, reservedTokens: 0 } } } });
   const today = (unanswered) => buildFacts({ ...data, unanswered }, pools, ahead, now).find((fact) => fact.id === "today");
   assert.deepEqual([today(3).alert, today(3).show], ["3 not answered", "problems"]);
+  // A request without a key has no client to name.
+  const busy = (...names) => buildFacts({ ...data, ledger: { ...data.ledger, clients: Object.fromEntries(names.map((name) => [name, { requests: 1, tokens: 1, active: 1 }])) } }, pools, ahead, now)
+    .find((fact) => fact.id === "running").caption;
+  assert.deepEqual([busy("personal", "no key"), busy("anonymous")], ["personal and a tool without a key", "anonymous"]);
   // Nothing to say, or a gateway from before it was counted.
   for (const none of [0, undefined]) assert.deepEqual([today(none).alert, today(none).show], [undefined, undefined]);
 });

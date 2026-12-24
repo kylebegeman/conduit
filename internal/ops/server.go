@@ -717,9 +717,11 @@ type dashboardResponse struct {
 	ClientRev      string                     `json:"clientRev"`
 	Ledger         policy.LedgerSnapshot      `json:"ledger"`
 	// Served maps an account's authIndex to when it last answered a request.
-	Served   map[string]string         `json:"served"`
-	Activity []telemetry.ActivityEvent `json:"activity"`
-	UI       ui.OverrideBundle         `json:"ui"`
+	Served map[string]string `json:"served"`
+	// Unanswered counts today's requests in the traffic log that failed or were refused.
+	Unanswered int                       `json:"unanswered,omitempty"`
+	Activity   []telemetry.ActivityEvent `json:"activity"`
+	UI         ui.OverrideBundle         `json:"ui"`
 }
 
 type dashboardLiveHeader struct {
@@ -748,9 +750,11 @@ type dashboardLiveHeader struct {
 	ClientRev      string                     `json:"clientRev"`
 	Ledger         policy.LedgerSnapshot      `json:"ledger"`
 	// Served maps an account's authIndex to when it last answered a request.
-	Served   map[string]string         `json:"served"`
-	Activity []telemetry.ActivityEvent `json:"activity"`
-	UI       ui.OverrideBundle         `json:"ui"`
+	Served map[string]string `json:"served"`
+	// Unanswered counts today's requests in the traffic log that failed or were refused.
+	Unanswered int                       `json:"unanswered,omitempty"`
+	Activity   []telemetry.ActivityEvent `json:"activity"`
+	UI         ui.OverrideBundle         `json:"ui"`
 }
 
 // onThisComputer reports whether a dashboard may see paths on this computer. They can name
@@ -827,6 +831,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			ClientRev:    d.ClientRev,
 			Ledger:       d.ClientLedger,
 			Served:       telemetry.LastServedIn(d.Traffic),
+			Unanswered:   telemetry.UnansweredIn(d.Traffic, d.ClientLedger.Day),
 			Activity:     d.Activity,
 			UI:           uiBundle,
 		})
@@ -887,9 +892,10 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	activity := []telemetry.ActivityEvent{}
-	served := map[string]string{}
+	served, unanswered := map[string]string{}, 0
 	if s.telemetry != nil {
 		activity, served = s.telemetry.Activity(), s.telemetry.LastServed()
+		unanswered = s.telemetry.Unanswered(ledger.Day)
 	}
 
 	gwAddr := "127.0.0.1:8317"
@@ -927,6 +933,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		ClientRev:      clientRev,
 		Ledger:         ledger,
 		Served:         served,
+		Unanswered:     unanswered,
 		Activity:       activity,
 		UI:             uiBundle,
 	})

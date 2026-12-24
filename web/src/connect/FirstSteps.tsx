@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { accountTitle, formatLatency } from "../format";
+import { accountTitle, clientName, formatLatency } from "../format";
 import { Button, Icon, Spinner } from "../iris/react";
 import { useConduitData } from "../store";
 import { useAnsweredBy, useTraffic } from "../traffic";
@@ -57,7 +57,7 @@ function FirstRequest({ done }: { done?: () => void }) {
       {first ? (
         <>
           <p role="status"><Icon name={state!.tone === "ok" ? "check" : "triangle-alert"} size={18} /><strong>{state!.word}{first.status === "success" && by ? ` by ${accountTitle(by)}` : ""}</strong></p>
-          <p className="cd-say"><span className="cd-code">{first.model ?? first.route}</span> from {first.client === "anonymous" ? "a tool without a key" : first.client}, in {formatLatency(first.latencyMs)}. {first.status !== "success" ? "Open it to see why." : done ? "Conduit is working. From here it picks the account for each request by itself." : ""}</p>
+          <p className="cd-say"><span className="cd-code">{first.model ?? first.route}</span> from {clientName(first.client, true)}, in {formatLatency(first.latencyMs)}. {first.status !== "success" ? "Open it to see why." : done ? "Conduit is working. From here it picks the account for each request by itself." : ""}</p>
           <div className="cd-panel-do"><Button variant="outline" onClick={() => openRequest(first.id)}>Open it</Button>{done ? <Button variant="primary" onClick={done}>Done</Button> : null}</div>
         </>
       ) : (

@@ -213,7 +213,7 @@ export function bankedResetAdvice(
   const checked = Date.parse(credits?.checkedAt ?? "");
   const expiry = Date.parse(credits?.nextExpiresAt ?? "");
   if (!Number.isSafeInteger(count) || count < 1 || (credits && (credits.error || credits.availableCount !== count ||
-      !(checked <= now && now - checked <= 10 * MINUTE) || (credits.nextExpiresAt && !(expiry > now))))) {
+      !(checked <= now && now - checked <= 30 * MINUTE) || (credits.nextExpiresAt && !(expiry > now))))) {
     return { ...unknown, action: "verify" };
   }
   const balance = { count, expiresAt: Number.isFinite(expiry) ? expiry : null };
