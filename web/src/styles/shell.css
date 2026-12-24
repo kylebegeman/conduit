@@ -99,7 +99,7 @@ body {
   font-weight: inherit;
 }
 .cd-brand > button > span { overflow: hidden; text-overflow: ellipsis; }
-.cd-mark, .cd-brand > .iris-badge { flex: none; }
+.cd-mark, .cd-brand > .iris-chip { flex: none; }
 .cd-nav { display: flex; gap: 2px; min-width: 0; }
 .cd-nav button {
   display: inline-flex;
@@ -365,7 +365,7 @@ body:has(.cd-savebar) .iris-toast-region { bottom: 96px; }
 }
 @media (max-width: 360px) {
   /* The mark says whose page this is. One letter of its name beside a badge would not. */
-  .cd-brand:has(> .iris-badge) > button > span { display: none; }
+  .cd-brand:has(> .iris-chip) > button > span { display: none; }
 }
 @media (max-width: 520px) {
   .cd-controls, .cd-controls .iris-search-field { width: 100%; }

@@ -510,6 +510,12 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
   .cd-river-band > header { flex-wrap: wrap; gap: 0 10px; padding: 6px 0; }
   .cd-river-band header p:not(.cd-river-verdict) { order: 3; flex: 1 0 100%; font-size: 13px; }
 }
+@media (max-width: 374px) {
+  /* The switch and the button beside it share a row on the smallest phones too. */
+  .cd-viewswitch button { padding-inline: 8px; }
+  .cd-add { width: 44px; padding: 0; }
+  .cd-add span { display: none; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .cd-gauge-sweep, .cd-gauge-five, .cd-mini-week, .cd-mini-five, .cd-bar-week, .cd-bar-five, .cd-strip i + i { transition: none; }

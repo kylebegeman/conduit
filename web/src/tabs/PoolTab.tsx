@@ -72,7 +72,7 @@ export function PoolTab() {
                 options={VIEWS.map((item) => ({ value: item.id, label: item.label, icon: ICONS[item.id] }))}
                 onChange={(next) => showHere({ view: next })}
               />
-              {data.readOnly ? null : <Button variant="outline" aria-label="Add account" onClick={() => openConnect()}><Icon name="plus" size={15} />{narrow ? "Add" : "Add account"}</Button>}
+              {data.readOnly ? null : <Button variant="outline" className="cd-add" aria-label="Add account" onClick={() => openConnect()}><Icon name="plus" size={15} /><span>{narrow ? "Add" : "Add account"}</span></Button>}
             </div>
           </div>
           {pools.length ? <View /> : <TableView />}
