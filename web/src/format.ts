@@ -30,19 +30,23 @@ export function providerChoice(provider: Provider, names?: ProviderNames): strin
   return names?.[provider] ? `${names[provider]} (${provider})` : providerLabel(provider);
 }
 
+/** A sign-in is kept in a file called after the provider, a hash, the address and the plan, or after a long hash alone. */
+const SIGN_IN_FILE = /^(?:(?:claude|codex|antigravity|xai)-)?(?:(?:[0-9a-f]{8}-)?([^\s@]+@.+?)|[0-9a-f]{64})(?:\.json)?$/;
+
 /**
- * Names the accounts nobody has named. A sign-in is kept in a file called after the provider, a
- * hash, the whole address and the plan. What stands before the @ is enough for a name, with the
- * rest of the address only where two would be alike.
+ * Names the accounts nobody has named by the start of their address: "Codex · sam". Only where
+ * two would be alike does one take the whole address, then the plan as well, then the name of its
+ * file. The gateway has the same rule in internal/pool/accounts.go, tested with the same accounts.
  */
 export function nameUnnamed({ accounts, archivedAccounts = [] }: { accounts: AccountStatus[]; archivedAccounts?: ArchivedAccount[] }): void {
   const unnamed = [...accounts, ...archivedAccounts].flatMap((account) => {
-    const local = account.displayName?.trim() ? undefined : /^(?:(?:claude|codex|antigravity|xai)-)?(?:[0-9a-f]{8}-)?([^\s@]+)@/.exec(account.name)?.[1];
-    return local ? [{ account, label: `${providerLabel(account.provider)} · ${local}` }] : [];
+    const file = account.displayName?.trim() ? null : SIGN_IN_FILE.exec(account.name);
+    const whole = file?.[1] ?? account.email;
+    if (!file || !whole) return [];
+    return [{ account, names: [whole.split("@")[0], account.email || whole, whole].map((name) => `${providerLabel(account.provider)} · ${name}`) }];
   });
-  for (const { account, label } of unnamed) {
-    if (unnamed.filter((other) => other.label === label).length === 1) account.label = label;
-    else if (account.email) account.label = `${providerLabel(account.provider)} · ${account.email}`;
+  for (const { account, names } of unnamed) {
+    account.label = names.find((name, i) => unnamed.filter((other) => other.names[i] === name).length === 1);
   }
 }
 

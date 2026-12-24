@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -122,19 +123,14 @@ func overrideEnded(o pool.Override, account string, names pool.ProviderNames) te
 // accountName is what a person calls an account, for the log. Files are for machines.
 func (s *Server) accountName(id string) string {
 	if s.pool != nil {
-		snap := s.pool.Snapshot()
-		for _, a := range snap.Accounts {
-			if a.Name == id || a.ID == id {
-				return accountLabel(a)
-			}
-		}
-		for _, a := range snap.ArchivedAccounts {
-			if a.Name == id && a.DisplayName != "" {
-				return a.DisplayName
-			}
-		}
+		return titleOf(s.pool.Snapshot().Titles(), id)
 	}
-	return strings.TrimSuffix(id, ".json")
+	return titleOf(nil, id)
+}
+
+// titleOf falls back to the name of the file for an account that is no longer there.
+func titleOf(titles map[string]string, file string) string {
+	return cmp.Or(titles[file], strings.TrimSuffix(file, ".json"))
 }
 
 // localTime writes a rule's end by the clock of the computer Conduit runs on, and names the

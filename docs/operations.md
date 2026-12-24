@@ -237,7 +237,7 @@ Enable `compress_tool_images` on a client to shrink large inline PNGs in functio
 
 Use **Settings > Accounts** to rename a provider, or `conduit providers list` to see each provider ID and display name. Set a name with `conduit providers rename codex "Engineering"` and clear it with `conduit providers reset codex`. Login, routing, alert rules and API fields continue to use the original IDs. Google’s provider ID is `antigravity`.
 
-Open an account for **Rename** or run `conduit accounts rename <account> "Work"`. A blank name restores the default. Names accept up to 60 characters. Account commands accept exact IDs, filenames without the `.json` suffix, emails or names. An exact ID wins. If a name matches several accounts, use the ID from `conduit accounts list` or `conduit accounts list --archived`.
+Open an account for **Rename** or run `conduit accounts rename <account> "Work"`. A blank name restores the default. Names accept up to 60 characters. Account commands accept exact IDs, filenames without the `.json` suffix, emails or names. `Studio` finds "Claude · Studio" as long as no other account is called just that. An exact ID wins. If a name matches several accounts, use the ID from `conduit accounts list` or `conduit accounts list --archived`.
 
 Use **Pause** to stop routing temporarily while keeping usage checks. Use **Archive** to take the account out of the pool until you restore it.
 

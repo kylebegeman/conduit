@@ -313,7 +313,7 @@ func (c *Controller) RecheckAccount(name string) (status int, nextAllowed time.T
 		return 404, time.Time{}, resolveErr
 	}
 	if found.State != StateSignedOut {
-		return 409, time.Time{}, fmt.Errorf("account %q is %s, not signed-out", found.Name, found.State)
+		return 409, time.Time{}, fmt.Errorf("%s is not signed out", c.snapshot.Titles()[found.Name])
 	}
 	rt := c.ensureRuntimeLocked(found.Name)
 	if rt.LastRecheckAt != nil && now.Sub(*rt.LastRecheckAt) < recheckCooldown {

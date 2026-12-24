@@ -65,13 +65,19 @@ type providerView struct {
 
 var providerOrder = []pool.Provider{pool.ProviderClaude, pool.ProviderCodex, pool.ProviderAntigravity, pool.ProviderXAI}
 
-func accountTitle(a pool.AccountStatus) string {
-	return firstNonEmpty(strings.TrimSpace(a.DisplayName), strings.TrimSuffix(a.Name, ".json"), a.Email, a.ID)
+// titlesOf names accounts as the dashboard does, by the name of their file.
+func titlesOf(accounts []pool.AccountStatus) map[string]string {
+	return pool.PoolSnapshot{Accounts: accounts}.Titles()
 }
 
-func accountShort(a pool.AccountStatus, names pool.ProviderNames) string {
-	title := accountTitle(a)
-	for _, label := range []string{names.Label(a.Provider), pool.ProviderNames(nil).Label(a.Provider)} {
+// accountTitle copes with a sparse reading, which can lack the name of the file.
+func accountTitle(titles map[string]string, a pool.AccountStatus) string {
+	return firstNonEmpty(strings.TrimSpace(a.DisplayName), titles[a.Name], a.Email, a.ID)
+}
+
+// shortTitle leaves out the provider, for lists that group by it.
+func shortTitle(title string, p pool.Provider, names pool.ProviderNames) string {
+	for _, label := range []string{names.Label(p), pool.ProviderNames(nil).Label(p)} {
 		if short, ok := strings.CutPrefix(title, label+" · "); ok && short != "" {
 			return short
 		}
@@ -167,14 +173,12 @@ func poolViews(accounts []pool.AccountStatus, names pool.ProviderNames, now time
 			}
 		}
 	}
-	titles := map[string]string{}
+	titles := titlesOf(accounts)
 	groups := map[pool.Provider][]accountView{}
 	tiers := map[string]int{}
 	for _, a := range accounts {
-		titles[a.Name] = accountTitle(a)
-	}
-	for _, a := range accounts {
-		v := accountView{AccountStatus: a, title: titles[a.Name], short: accountShort(a, names), onPlan: onPlan[a.Name], onCredits: onCredits[a.Name]}
+		title := accountTitle(titles, a)
+		v := accountView{AccountStatus: a, title: title, short: shortTitle(title, a.Provider, names), onPlan: onPlan[a.Name], onCredits: onCredits[a.Name]}
 		tiers[a.Name] = v.classify(names, titles, now)
 		groups[a.Provider] = append(groups[a.Provider], v)
 	}

@@ -297,7 +297,7 @@ If you have a banked reset, compare its expiry with the next weekly reset. Condu
 
 ### Can I choose which account runs a task?
 
-Yes. On **Pool**, open the menu beside a provider and choose the only account to use, and for how long. Open an account to pause it, or to see how long it would last on its own. Every change offers **Undo**. In a terminal, find an account ID with `./conduit accounts list` and use it in place of `ACCOUNT`.
+Yes. On **Pool**, open the menu beside a provider and choose the only account to use, and for how long. Open an account to pause it, or to see how long it would last on its own. Every change offers **Undo**. In a terminal, use a name or ID from `./conduit accounts list` in place of `ACCOUNT`, with quotes around a name that has spaces.
 
 | Goal | Action | What happens next |
 | --- | --- | --- |

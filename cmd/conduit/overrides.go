@@ -99,6 +99,7 @@ func runOverride(op string, args []string) {
 		return
 	}
 	usage, _ := readUsage(origin)
+	titles := titlesOf(usage.Accounts)
 	target := ""
 	if len(rest) == 1 {
 		target = rest[0]
@@ -106,11 +107,8 @@ func runOverride(op string, args []string) {
 	if status >= 300 {
 		// The server names a pinned account by its ID. Say it the way the tables do.
 		if a, ok := findAccount(usage.Accounts, target); ok && op == "resume" && a.Manual != nil && a.Manual.Kind == "sidelined" {
-			by := pool.AccountStatus{Name: a.Manual.By}
-			if pinned, ok := findAccount(usage.Accounts, a.Manual.By); ok {
-				by = pinned
-			}
-			fatalf("%s is set aside while %s is pinned. Bring it back: conduit unpin %s", accountTitle(a), accountTitle(by), a.Provider)
+			by := firstNonEmpty(titles[a.Manual.By], strings.TrimSuffix(a.Manual.By, ".json"))
+			fatalf("%s is set aside while %s is pinned. Bring it back: conduit unpin %s", accountTitle(titles, a), by, a.Provider)
 		}
 		fatalf("%s", extractAPIError(out))
 	}
@@ -132,10 +130,10 @@ func findAccount(accounts []pool.AccountStatus, query string) (pool.AccountStatu
 // writeOverrides says what the command did, then what is still in force, so an
 // answer of "nothing to remove" never hides a rule that remains.
 func writeOverrides(w io.Writer, op, target string, result overrideResult, usage usageReply) {
-	now := evaluatedAt(usage.EvaluatedAt)
+	now, titles := evaluatedAt(usage.EvaluatedAt), titlesOf(usage.Accounts)
 	title := func(id string) string {
 		if a, ok := findAccount(usage.Accounts, id); ok {
-			return accountTitle(a)
+			return accountTitle(titles, a)
 		}
 		return strings.TrimSuffix(id, ".json")
 	}
@@ -155,7 +153,7 @@ func writeOverrides(w io.Writer, op, target string, result overrideResult, usage
 			fmt.Fprintf(w, "Pinned %s.\n", target)
 			break
 		}
-		fmt.Fprintf(w, "%s now uses only %s.\n", usage.ProviderNames.Label(a.Provider), accountTitle(a))
+		fmt.Fprintf(w, "%s now uses only %s.\n", usage.ProviderNames.Label(a.Provider), accountTitle(titles, a))
 		for _, p := range poolViews(usage.Accounts, usage.ProviderNames, now) {
 			for _, v := range p.accounts {
 				if v.Name == a.Name && !v.onPlan && !v.onCredits {

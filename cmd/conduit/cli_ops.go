@@ -499,10 +499,10 @@ func writeTrafficTable(w io.Writer, records []telemetry.RequestRecord, usage usa
 		return
 	}
 	now := evaluatedAt(usage.EvaluatedAt)
-	names := map[string]string{}
+	names, titles := map[string]string{}, titlesOf(usage.Accounts)
 	for _, a := range usage.Accounts {
 		if a.AuthIndex != "" {
-			names[a.AuthIndex] = accountTitle(a)
+			names[a.AuthIndex] = accountTitle(titles, a)
 		}
 	}
 	account := func(index, upstream string) string {
@@ -1184,11 +1184,12 @@ func writeSignedIn(w io.Writer, provider, wanted string, res loginResult, usage 
 			account = a
 		}
 	}
+	title := firstNonEmpty(titlesOf(usage.Accounts)[res.Account], strings.TrimSuffix(res.Account, ".json"))
 	label, again := pool.ProviderNames(nil).Label(pool.Provider(provider)), "."
 	if res.Restored {
 		again = ", and no longer archived."
 	}
-	fmt.Fprintf(w, "This %s account was already here, as %s. It is signed in again%s\n", label, accountTitle(account), again)
+	fmt.Fprintf(w, "This %s account was already here, as %s. It is signed in again%s\n", label, title, again)
 	if account.DisplayName != "" && wanted != "" && wanted != account.DisplayName {
 		fmt.Fprintf(w, "It keeps that name. To change it: %s %s %s\n", asTyped("conduit accounts rename"), shellWord(res.Account), shellWord(wanted))
 	}

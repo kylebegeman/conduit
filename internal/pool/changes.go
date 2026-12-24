@@ -2,7 +2,6 @@ package pool
 
 import (
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -120,6 +119,7 @@ func changesBetween(before, after []AccountStatus, led, leads map[Provider]strin
 	}
 	byName := make(map[string]AccountStatus, len(after))
 	present := map[Provider]bool{}
+	titles := PoolSnapshot{Accounts: after}.Titles()
 	var out []Change
 	for _, a := range after {
 		byName[a.Name] = a
@@ -128,7 +128,7 @@ func changesBetween(before, after []AccountStatus, led, leads map[Provider]strin
 		if !known || was.State == a.State {
 			continue
 		}
-		change := Change{Provider: a.Provider, Account: accountName(a)}
+		change := Change{Provider: a.Provider, Account: titles[a.Name]}
 		served := was.State == StateReady || was.State == StateSessionLimited
 		switch {
 		case a.State == StateSignedOut:
@@ -165,17 +165,17 @@ func changesBetween(before, after []AccountStatus, led, leads map[Provider]strin
 		case to == "":
 			change.Kind = ChangeStopped
 			if a, ok := byName[from]; ok {
-				change.From = accountName(a)
+				change.From = titles[from]
 				change.Cause, change.Until = causeOf(a, now)
 			}
 		case from == "":
-			change.Kind, change.Account = ChangeRunning, accountName(byName[to])
+			change.Kind, change.Account = ChangeRunning, titles[to]
 		case pinned[provider]:
 			continue
 		default:
-			change.Kind, change.Account = ChangeLeader, accountName(byName[to])
+			change.Kind, change.Account = ChangeLeader, titles[to]
 			if a, ok := byName[from]; ok {
-				change.From = accountName(a)
+				change.From = titles[from]
 				change.Cause, change.Until = steppedBack(a, byName[to], now)
 			}
 		}
@@ -323,13 +323,6 @@ func isoTime(ms *int64) string {
 		return ""
 	}
 	return time.UnixMilli(*ms).UTC().Format(time.RFC3339)
-}
-
-func accountName(a AccountStatus) string {
-	if a.DisplayName != "" {
-		return a.DisplayName
-	}
-	return strings.TrimSuffix(a.Name, ".json")
 }
 
 // OnChanges registers a listener for what each check changed.

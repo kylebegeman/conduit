@@ -65,30 +65,19 @@ func (s *Server) storeOverrides(previous, next []pool.Override) error {
 	return s.pool.CompareAndSetOverrides(previous, next)
 }
 
-func accountLabel(a pool.AccountStatus) string {
-	switch {
-	case a.DisplayName != "":
-		return a.DisplayName
-	case a.Email != "":
-		return a.Email
-	default:
-		return a.Name
-	}
-}
-
 // overrideEnd works out when a rule ends: at the account's weekly reset, after a number
 // of minutes, or never (empty).
-func overrideEnd(req overrideRequest, account pool.AccountStatus, now time.Time) (string, error) {
+func overrideEnd(req overrideRequest, account pool.AccountStatus, title string, now time.Time) (string, error) {
 	if req.UntilReset {
 		if req.Minutes != 0 {
 			return "", fmt.Errorf("choose either minutes or the weekly reset")
 		}
 		if account.Usage == nil || account.Usage.Weekly == nil || account.Usage.Weekly.ResetsAt == nil {
-			return "", fmt.Errorf("%s has no weekly reset on record", accountLabel(account))
+			return "", fmt.Errorf("%s has no weekly reset on record", title)
 		}
 		reset := time.UnixMilli(*account.Usage.Weekly.ResetsAt)
 		if !reset.After(now) {
-			return "", fmt.Errorf("%s's weekly reset has already passed", accountLabel(account))
+			return "", fmt.Errorf("%s's weekly reset has already passed", title)
 		}
 		return reset.UTC().Format(time.RFC3339), nil
 	}
@@ -123,7 +112,7 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.nowFn()
 	accounts := s.accountSnapshot(r)
-	names := accounts.ProviderNames
+	names, titles := accounts.ProviderNames, accounts.Titles()
 	current := s.currentOverrides()
 	fail := func(status int, err error) {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
@@ -154,9 +143,9 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusConflict, pool.ErrOverridesChanged)
 			return
 		}
-		title = accountLabel(account) + " follows the credit rules again"
+		title = titles[account.Name] + " follows the credit rules again"
 		if req.AllowCredits {
-			title = accountLabel(account) + " may spend credits on every model"
+			title = titles[account.Name] + " may spend credits on every model"
 		}
 	case "pin", "pause":
 		account, err := accounts.FindActiveAccount(req.Account)
@@ -164,7 +153,7 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusNotFound, err)
 			return
 		}
-		until, err := overrideEnd(req, account, now)
+		until, err := overrideEnd(req, account, titles[account.Name], now)
 		if err != nil {
 			fail(http.StatusBadRequest, err)
 			return
@@ -183,13 +172,13 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 		if req.Op == "pin" {
 			rule.Kind = pool.OverridePin
 			rule.AllowCredits = req.AllowCredits
-			title = fmt.Sprintf("%s is the only %s account in use", accountLabel(account), names.Label(account.Provider))
+			title = fmt.Sprintf("%s is the only %s account in use", titles[account.Name], names.Label(account.Provider))
 			detail = "Every other " + names.Label(account.Provider) + " account is set aside " + ends + "."
 			if rule.AllowCredits {
 				detail += " It may spend credits on every model."
 			}
 		} else {
-			title = accountLabel(account) + " is paused"
+			title = titles[account.Name] + " is paused"
 			detail = "Conduit skips it " + ends + "."
 		}
 		next = pool.SetOverride(current, rule)
@@ -207,18 +196,14 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 			// Say why, when the account is out of rotation for another reason.
 			for _, o := range current {
 				if o.Kind == pool.OverridePin && o.Provider == account.Provider && o.Account != account.Name {
-					pinned := o.Account
-					if other, err := accounts.FindActiveAccount(o.Account); err == nil {
-						pinned = accountLabel(other)
-					}
-					fail(http.StatusConflict, fmt.Errorf("%s is set aside while %s is pinned. Take %s back to automatic to bring it back", accountLabel(account), pinned, names.Label(account.Provider)))
+					fail(http.StatusConflict, fmt.Errorf("%s is set aside while %s is pinned. Take %s back to automatic to bring it back", titles[account.Name], titleOf(titles, o.Account), names.Label(account.Provider)))
 					return
 				}
 			}
-			fail(http.StatusConflict, fmt.Errorf("%s is not paused", accountLabel(account)))
+			fail(http.StatusConflict, fmt.Errorf("%s is not paused", titles[account.Name]))
 			return
 		}
-		title = fmt.Sprintf("%s is back in line", accountLabel(account))
+		title = fmt.Sprintf("%s is back in line", titles[account.Name])
 	case "unpin", "clear":
 		provider := pool.Provider(strings.ToLower(strings.TrimSpace(req.Provider)))
 		if provider == "" && strings.TrimSpace(req.Account) != "" {

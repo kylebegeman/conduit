@@ -350,6 +350,49 @@ func TestAccountMetadataValidationAndSaveFailure(t *testing.T) {
 	}
 }
 
+// The dashboard names the same accounts in web/test/accounts.test.mjs.
+func TestTitles(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "titles.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap PoolSnapshot
+	var want struct {
+		Accounts, ArchivedAccounts []struct{ Name, Title string }
+	}
+	if err := errors.Join(json.Unmarshal(raw, &snap), json.Unmarshal(raw, &want)); err != nil {
+		t.Fatal(err)
+	}
+	titles := snap.Titles()
+	for _, a := range slices.Concat(want.Accounts, want.ArchivedAccounts) {
+		if titles[a.Name] != a.Title {
+			t.Errorf("%s is called %q, want %q", a.Name, titles[a.Name], a.Title)
+		}
+		// Whatever a person is shown, they can type.
+		if found, err := snap.FindAccount(a.Title); err != nil || found.Name != a.Name {
+			t.Errorf("%q found %q: %v", a.Title, found.Name, err)
+		}
+	}
+	for typed, name := range map[string]string{
+		"Morgan.Reyes": "codex-3f9a1c2b-morgan.reyes@example.test-pro.json",
+		"studio":       "claude-ada@example.test.json",
+		"pat":          "antigravity-5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef.json",
+	} {
+		if found, err := snap.FindAccount(typed); err != nil || found.Name != name {
+			t.Errorf("%q found %q: %v", typed, found.Name, err)
+		}
+	}
+	snap.Accounts = append(snap.Accounts, AccountStatus{Name: "codex-studio.json", Provider: ProviderCodex, DisplayName: "Codex · Studio"})
+	if found, err := snap.FindAccount("Studio"); err == nil {
+		t.Errorf("a name two accounts share found %q", found.Name)
+	}
+	// A full name goes before the short form of another, as it always did.
+	snap.Accounts = append(snap.Accounts, AccountStatus{Name: "xai-main.json", Provider: ProviderXAI, DisplayName: "Studio"})
+	if found, err := snap.FindAccount("studio"); err != nil || found.Name != "xai-main.json" {
+		t.Errorf("a full name found %q: %v", found.Name, err)
+	}
+}
+
 func TestAccountIDWinsOverLabel(t *testing.T) {
 	snap := PoolSnapshot{Accounts: []AccountStatus{{Name: "first.json", DisplayName: "second.json", Email: "shared@example.test"}}, ArchivedAccounts: []ArchivedAccount{{Name: "second.json", Email: "shared@example.test"}}}
 	if a, err := snap.FindAccount("second.json"); err != nil || a.Name != "second.json" {

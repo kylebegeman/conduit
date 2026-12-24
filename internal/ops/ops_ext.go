@@ -486,6 +486,7 @@ func (s *Server) handleAccountName(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pool controller is not enabled"})
 		return
 	}
+	titles := s.pool.Snapshot().Titles() // The log tells what it was called until now.
 	resolved, err := s.pool.SetDisplayName(body.Account, clean)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -498,9 +499,9 @@ func (s *Server) handleAccountName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.telemetry != nil {
-		title := fmt.Sprintf("%s has its original name again", strings.TrimSuffix(resolved, ".json"))
+		title := titleOf(titles, resolved) + " has its original name again"
 		if clean != "" {
-			title = fmt.Sprintf("%s is now called %s", strings.TrimSuffix(resolved, ".json"), clean)
+			title = fmt.Sprintf("%s is now called %s", titleOf(titles, resolved), clean)
 		}
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{
 			Severity: "info",
@@ -637,6 +638,7 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "account is required"})
 			return
 		}
+		titles := s.pool.Snapshot().Titles()
 		target, err := s.pool.DeleteAccount(r.Context(), target)
 		if err != nil {
 			status := http.StatusBadRequest
@@ -652,7 +654,7 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			s.telemetry.RecordActivity(telemetry.ActivityEvent{
 				Severity: "warn",
 				Category: "account",
-				Title:    fmt.Sprintf("%s was removed", strings.TrimSuffix(target, ".json")),
+				Title:    titleOf(titles, target) + " was removed",
 				Detail:   "Its saved sign-in was deleted.",
 			})
 		}

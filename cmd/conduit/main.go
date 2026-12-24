@@ -1048,9 +1048,10 @@ func accountsCheck(embedded bool, saved int, answered bool, live []pool.AccountS
 	if answered && len(live) > 0 {
 		var out []string
 		var provider pool.Provider
+		titles := titlesOf(live)
 		for _, a := range live {
 			if a.LoginRejected || a.State == pool.StateSignedOut {
-				out, provider = append(out, accountTitle(a)), a.Provider
+				out, provider = append(out, accountTitle(titles, a)), a.Provider
 			}
 		}
 		if len(out) == 0 {

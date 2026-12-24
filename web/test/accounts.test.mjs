@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { changeArchive, rename } from "../src/api.ts";
 import { loginCommand } from "../src/connection.ts";
@@ -26,20 +27,11 @@ test("a display name changes presentation but retains the provider ID and search
   assert.match(alertDescription(data, { kind: "pool_exhausted", provider: "antigravity" }), /Engineering/);
 });
 
-test("an account nobody named goes by the start of its address, and by all of it only where two are alike", () => {
-  const account = (name, provider, email, displayName) => ({ id: name, name, provider, email, displayName });
-  const pool = {
-    accounts: [
-      account("codex-3f9a1c2b-morgan.reyes@example.test-pro.json", "codex", "morgan.reyes@example.test"),
-      account("claude-sam@work.test.json", "claude", "sam@work.test"),
-      account("claude-studio.json", "claude", "sam@work.test"),
-      account("claude-ada@example.test.json", "claude", "ada@example.test", "Claude · Studio"),
-    ],
-    archivedAccounts: [account("claude-sam@home.test.json", "claude", "sam@home.test")],
-  };
+test("an account nobody named goes by the start of its address, and by more only where two are alike", () => {
+  // The gateway names the same accounts in internal/pool/accounts_test.go.
+  const pool = JSON.parse(readFileSync(new URL("../../internal/pool/testdata/titles.json", import.meta.url), "utf8"));
   nameUnnamed(pool);
-  assert.deepEqual(pool.accounts.map(accountTitle), ["Codex · morgan.reyes", "Claude · sam@work.test", "claude-studio", "Claude · Studio"]);
-  assert.equal(accountTitle(pool.archivedAccounts[0]), "Claude · sam@home.test");
+  for (const account of [...pool.accounts, ...pool.archivedAccounts]) assert.equal(accountTitle(account), account.title, account.name);
   assert.equal(accountShortName(pool.accounts[0]), "morgan.reyes");
   // A name chosen later wins at once.
   assert.equal(accountTitle({ ...pool.accounts[0], displayName: "Codex · Pro" }), "Codex · Pro");

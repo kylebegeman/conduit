@@ -123,6 +123,11 @@ func TestAccountCommands(t *testing.T) {
 	if !strings.Contains(run(true, "unpin", "codex"), "Team models has no pin to remove.") {
 		t.Fatal("missing provider label")
 	}
+	// The tables show "Studio" under Claude, so that is what a person types.
+	if out := run(true, "pause", "studio"); !strings.Contains(out, "Paused Claude · Studio.") {
+		t.Fatalf("a short name was not understood: %s", out)
+	}
+	run(true, "resume", "Studio")
 	run(true, "pin", "codex-promax.json")
 	if out := run(false, "resume", "Codex · Reserve"); !strings.Contains(out, "Codex · Reserve is set aside while Codex · Pro Max is pinned. Bring it back: conduit unpin codex") {
 		t.Fatalf("a refusal needs names and a command: %s", out)
