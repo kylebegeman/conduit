@@ -74,8 +74,13 @@ type Server struct {
 	allowedOrigins    map[config.HTTPOrigin]struct{}
 	handler           http.Handler
 
+	// signIns wait for browser redirects of sign-ins started from the dashboard.
+	signIns signInReceivers
+
 	demoMu                               sync.Mutex
 	demoAnchor                           time.Time
+	demoSignIns                          map[string]*demoSignIn
+	demoConnected                        map[string][]demoConnection
 	demoPolicyVersion, demoClientVersion int
 	demoSettings                         *pool.PolicySettings
 	demoClients                          *policy.MutablePoliciesFile
@@ -346,7 +351,8 @@ func (s *Server) requireMutation(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) demoFor(r *http.Request) DemoData {
 	now := s.nowFn()
 	scenario := strings.TrimSpace(r.URL.Query().Get("scenario"))
-	data := BuildDemoData(scenario, s.demoAnchor)
+	anchor, connected := s.demoState(scenario, now)
+	data := buildDemoData(scenario, anchor, connected, now)
 	if len(data.Cooldowns) > 0 {
 		active := data.Cooldowns[:0]
 		for _, cd := range data.Cooldowns {
@@ -942,7 +948,8 @@ func (s *Server) handleLimitsHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.demo {
 		d := s.demoFor(r)
-		cutoff := s.demoAnchor.Add(-time.Duration(hours) * time.Hour).UnixMilli()
+		anchor, _ := s.demoState("", s.nowFn())
+		cutoff := anchor.Add(-time.Duration(hours) * time.Hour).UnixMilli()
 		pts := []pool.HistoryPoint{}
 		for name, history := range d.HistoryByAcct {
 			if account != "" && name != account {

@@ -524,6 +524,9 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 		State       string `json:"state"`
 		CallbackURL string `json:"callbackUrl"`
 		Account     string `json:"account"`
+		// Receive asks Conduit to wait for the browser redirect itself. The CLI runs its
+		// own receiver and leaves this out.
+		Receive bool `json:"receive"`
 	}
 	if err := readJSONBody(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -535,7 +538,7 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.demo {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "account sign-in is disabled in demo mode"})
+		s.demoConnect(w, r, action, body.Provider, body.State)
 		return
 	}
 	if s.pool == nil || s.pool.Management() == nil {
@@ -567,6 +570,7 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			"authUrl":  authURL,
 			"state":    state,
 			"userCode": userCode,
+			"callback": s.receiveSignIn(r, pool.Provider(prov), authURL, state, userCode, body.Receive),
 		})
 	case "status":
 		status, account, connected, err := s.pool.LoginStatus(r.Context(), body.State)
@@ -577,6 +581,9 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, code, map[string]any{"error": err.Error()})
 			return
+		}
+		if signInEnded(status) {
+			s.signIns.release(body.State)
 		}
 		if connected && s.telemetry != nil {
 			s.telemetry.RecordActivity(telemetry.ActivityEvent{
@@ -602,6 +609,7 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"accepted": true})
 	case "cancel":
+		s.signIns.release(body.State)
 		if err := mgmt.CancelLogin(r.Context(), body.State); err != nil {
 			code := http.StatusBadGateway
 			if err == pool.ErrLoginState {

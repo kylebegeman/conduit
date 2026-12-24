@@ -526,6 +526,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 			Pool:              poolCtrl,
 			UI:                uiMgr,
 		})
+		defer opsSrv.Close()
 		ctrlHandler, err := ingress.ProtectControl(ctx, control, opsSrv)
 		if err != nil {
 			return fmt.Errorf("control access initialization failed: %w", err)

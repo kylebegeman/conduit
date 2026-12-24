@@ -3,6 +3,7 @@ package ops
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/policy"
@@ -101,6 +102,12 @@ func demoCrowdAccounts(provider pool.Provider, label string, models []string, ha
 // across scenarios: "healthy" (default), "credits", "attention", "stale", "empty",
 // and the large pools "many" (24 accounts), "fleet" (40) and "swarm" (64).
 func BuildDemoData(scenario string, now time.Time) DemoData {
+	return buildDemoData(scenario, now, nil, now)
+}
+
+// buildDemoData draws a scenario as of now, plus the accounts the reader has connected in it
+// through the pretend sign-in. at is the reader's own clock, which runs ahead of now.
+func buildDemoData(scenario string, now time.Time, connected []demoConnection, at time.Time) DemoData {
 	if scenario == "" {
 		scenario = "healthy"
 	}
@@ -143,6 +150,10 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 	}
 
 	if scenario == "empty" {
+		// Nothing has been connected, so nothing has been used either.
+		ledger.Clients = map[string]policy.ClientCounter{}
+	}
+	if scenario == "empty" && len(connected) == 0 {
 		return DemoData{
 			Scenario: scenario,
 			Pool: pool.PoolSnapshot{
@@ -297,22 +308,61 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 		},
 	}
 
+	have := map[pool.Provider]int{}
+	for _, in := range inputs {
+		have[in.Provider]++
+	}
+	groups := []struct {
+		provider pool.Provider
+		label    string
+		models   []string
+	}{
+		{pool.ProviderClaude, "Claude", claudeModels},
+		{pool.ProviderCodex, "Codex", codexModels},
+		{pool.ProviderAntigravity, "Google", geminiModels},
+		{pool.ProviderXAI, "xAI", grokModels},
+	}
 	if crowd, ok := demoCrowds[scenario]; ok {
-		have := map[pool.Provider]int{}
-		for _, in := range inputs {
-			have[in.Provider]++
-		}
-		for _, group := range []struct {
-			provider pool.Provider
-			label    string
-			models   []string
-		}{
-			{pool.ProviderClaude, "Claude", claudeModels},
-			{pool.ProviderCodex, "Codex", codexModels},
-			{pool.ProviderAntigravity, "Google", geminiModels},
-			{pool.ProviderXAI, "xAI", grokModels},
-		} {
+		for _, group := range groups {
 			inputs = append(inputs, demoCrowdAccounts(group.provider, group.label, group.models, have[group.provider], crowd[group.provider], &usageAt, now)...)
+			have[group.provider] = max(have[group.provider], crowd[group.provider])
+		}
+	}
+	if len(connected) > 0 {
+		// An empty pool takes the sample accounts one at a time. Any other pool already
+		// shows them, so it grows by generated ones.
+		base := inputs
+		if scenario == "empty" {
+			inputs = nil
+		}
+		taken := map[pool.Provider]int{}
+		for _, c := range connected {
+			nth := taken[c.Provider]
+			taken[c.Provider]++
+			read := c.At
+			var next []pool.AccountInput
+			if scenario == "empty" {
+				seen := 0
+				for _, in := range base {
+					if in.Provider == c.Provider {
+						if seen == nth {
+							next = []pool.AccountInput{in}
+						}
+						seen++
+					}
+				}
+			}
+			for _, group := range groups {
+				if len(next) == 0 && group.provider == c.Provider {
+					from := have[c.Provider] + nth
+					if scenario == "empty" {
+						from = nth
+					}
+					next = demoCrowdAccounts(group.provider, group.label, group.models, from, from+1, &read, now)
+				}
+			}
+			next[0].UsageAt = &read
+			inputs = append(inputs, next...)
 		}
 	}
 
@@ -341,7 +391,7 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 			Reason:         d.Reason,
 			Models:         in.Models,
 			Usage:          in.Usage,
-			UsageAt:        ptrStr(usageAtISO),
+			UsageAt:        ptrStr(in.UsageAt.UTC().Format(time.RFC3339Nano)),
 			Stale:          stale,
 			Error:          in.Error,
 			LoginRejected:  in.LoginRejected,
@@ -363,8 +413,9 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 		accounts = append(accounts, acct)
 
 		// Hourly history, with 15-minute observations for the last six hours.
-		// Keep the terminal observation identical to the dashboard reading.
-		if u := in.Usage; u != nil {
+		// Keep the terminal observation identical to the dashboard reading. An account the
+		// reader has only just connected has no past to show.
+		if u := in.Usage; u != nil && in.UsageAt == &usageAt {
 			pts := make([]pool.HistoryPoint, 0, 190)
 			for minutes := 167 * 60; minutes >= 0; {
 				at := usageAt.Add(-time.Duration(minutes) * time.Minute)
@@ -479,6 +530,26 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 		{ID: "ev-1", At: now.Add(-2 * time.Minute).UTC().Format(time.RFC3339), Severity: "info", Category: "system", Title: fmt.Sprintf("Burn order reconciled across %d subscription accounts", len(inputs)), Detail: "Claude · Studio (#1) and Codex · Pro Max (#1) lead their pools"},
 		{ID: "ev-2", At: now.Add(-9 * time.Minute).UTC().Format(time.RFC3339), Severity: "warn", Category: "cooldown", Title: "Failover handled on gpt-6-astra", Detail: "Account cooled after HTTP 429; switched cleanly to next ready subscription", Model: "gpt-6-astra"},
 		{ID: "ev-3", At: now.Add(-14 * time.Minute).UTC().Format(time.RFC3339), Severity: "warn", Category: "policy", Title: "Refused forbidden Claude model from app-assistant", Detail: "Client policy restricts app-assistant to non-Claude allowlist", Client: "app-assistant", Model: "claude-opus-5-5"},
+	}
+	if scenario == "empty" {
+		// The story of a first run: an account arrives, then the first request does.
+		activity = nil
+		for i, c := range slices.Backward(connected) {
+			activity = append(activity, telemetry.ActivityEvent{
+				ID: fmt.Sprintf("ev-connected-%d", i+1), At: c.At.UTC().Format(time.RFC3339), Severity: "info", Category: "account", Title: "Connected subscription account",
+			})
+		}
+		traffic = nil
+		if first := connected[0].At.Add(demoFirstRequest); !at.Before(first) {
+			model := inputs[0].Models[0]
+			traffic = []telemetry.RequestRecord{{
+				ID: "req-first", StartedAt: first.Add(-1800 * time.Millisecond).UTC().Format(time.RFC3339), CompletedAt: first.UTC().Format(time.RFC3339),
+				LatencyMs: 1800, Client: "personal", Device: "workstation", Method: "POST", Route: "/v1/responses", Transport: "http",
+				Upstream: "cliproxy", Model: model, Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
+				InputTokens: ptrI64(1240), OutputTokens: ptrI64(96), CacheReadTokens: ptrI64(0),
+			}}
+			ledger.Clients["personal"] = policy.ClientCounter{Requests: 1, Tokens: 1336}
+		}
 	}
 	if scenario == "attention" {
 		activity = append([]telemetry.ActivityEvent{{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html/template"
 	"net/http"
 	"net/url"
 	"strings"
@@ -95,18 +96,58 @@ func (m *ManagementClient) SubmitLogin(ctx context.Context, provider Provider, s
 // LoginCallbackHandler receives the CLI browser redirect on loopback. Only
 // submit the exact endpoint and state for this invocation of the CLI.
 func LoginCallbackHandler(redirect, state string, submit func(string) bool) http.Handler {
+	return LoginCallbackPage(redirect, state, "your terminal", submit)
+}
+
+// LoginCallbackPage is the same receiver with a named place to return to: the
+// terminal for the CLI, Conduit for a sign-in started from the dashboard.
+func LoginCallbackPage(redirect, state, back string, submit func(string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		h := w.Header()
+		h.Set("Cache-Control", "no-store")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Content-Type-Options", "nosniff")
+		// This address still carries the one-time code. Load nothing, run nothing.
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		h.Set("Content-Type", "text/html; charset=utf-8")
 		q, ok := callbackValues(r.URL.RawQuery, state)
-		if r.Method != http.MethodGet || "http://"+r.Host+r.URL.EscapedPath() != redirect || !ok {
-			http.Error(w, "This callback does not match the active sign-in.", http.StatusBadRequest)
-			return
+		page := callbackMessage{Title: "Almost there", Text: "Conduit has the sign-in and is checking it. You can close this tab and go back to " + back + "."}
+		status := http.StatusOK
+		switch {
+		case r.Method != http.MethodGet || "http://"+r.Host+r.URL.EscapedPath() != redirect || !ok:
+			status = http.StatusBadRequest
+			page = callbackMessage{Title: "This is not the sign-in Conduit is waiting for", Text: "Go back to " + back + " and start again."}
+		case !submit(redirect + "?" + q.Encode()):
+			status = http.StatusBadGateway
+			page = callbackMessage{Title: "Conduit could not use this sign-in", Text: "Nothing was connected. Go back to " + back + " and start again."}
+		case q.Has("error"):
+			page = callbackMessage{Title: "Sign-in was not approved", Text: "Nothing was connected. Go back to " + back + " if you want to try again."}
 		}
-		if !submit(redirect + "?" + q.Encode()) {
-			http.Error(w, "Callback rejected. Return to the terminal to continue.", http.StatusBadGateway)
-			return
-		}
-		_, _ = w.Write([]byte("Callback received. Return to the terminal to confirm sign-in."))
+		w.WriteHeader(status)
+		_ = callbackTemplate.Execute(w, page)
 	})
 }
+
+type callbackMessage struct{ Title, Text string }
+
+var callbackTemplate = template.Must(template.New("callback").Parse(`<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+<style>
+:root { color-scheme: light dark; --page: #f0eff1; --ink: #27222b; --quiet: #68616e; --byte: #8660ee; --face: #1f1237 }
+@media (prefers-color-scheme: dark) { :root { --page: #1a1720; --ink: #eee9f1; --quiet: #b5aabb; --byte: #c4a1ff } }
+body { margin: 0; min-height: 100vh; display: grid; place-content: center; padding: 24px; box-sizing: border-box; background: var(--page); color: var(--ink); font: 400 16px/1.55 ui-sans-serif, system-ui, sans-serif }
+main { max-width: 26rem }
+svg { width: 48px; height: 40px }
+h1 { margin: 20px 0 8px; font-size: 28px; line-height: 1.15; font-weight: 650; letter-spacing: -.02em; text-wrap: balance }
+p { margin: 0; color: var(--quiet) }
+</style>
+<main>
+<svg viewBox="0 0 12 10" shape-rendering="crispEdges" aria-hidden="true"><path fill="var(--byte)" d="M1 0H2V1H3V2H9V1H10V0H11V3H12V7H11V8H10V9H11V10H9V9H8V8H4V9H3V10H1V9H2V8H1V7H0V3H1Z"/><path fill="var(--face)" d="M2 4H4V6H2ZM8 4H10V6H8ZM4 6H8V7H4Z"/></svg>
+<h1>{{.Title}}</h1>
+<p>{{.Text}}</p>
+</main>
+</html>
+`))
