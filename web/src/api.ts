@@ -24,13 +24,22 @@ function scenarioQuery(scenario?: string): string {
 
 export class RevisionConflict extends Error {}
 
+/** Every request to Conduit. The browsers' own words for getting no answer differ, and help nobody. */
+async function ask(path: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(path, init);
+  } catch (cause) {
+    throw new Error("Conduit did not answer.", { cause });
+  }
+}
+
 async function parseJSON<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const msg =
       data && typeof data === "object" && "error" in data && typeof data.error === "string"
         ? data.error
-        : `HTTP ${res.status}`;
+        : `Conduit answered with HTTP ${res.status}.`;
     if (res.status === 409) throw new RevisionConflict(msg);
     throw new Error(msg);
   }
@@ -41,7 +50,7 @@ async function parseJSON<T>(res: Response): Promise<T> {
 }
 
 export async function fetchDashboard(scenario?: string): Promise<DashboardPayload> {
-  const res = await fetch(`/api/dashboard${scenarioQuery(scenario)}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
+  const res = await ask(`/api/dashboard${scenarioQuery(scenario)}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
   const data = await parseJSON<DashboardPayload>(res);
   if (typeof data.csrfToken !== "string" || !data.csrfToken ||
       typeof data.gatewayAddr !== "string" || typeof data.controlAddr !== "string" ||
@@ -55,7 +64,7 @@ export async function fetchDashboard(scenario?: string): Promise<DashboardPayloa
 }
 
 export async function fetchTraffic(scenario?: string): Promise<TrafficPayload> {
-  const res = await fetch(`/api/traffic${scenarioQuery(scenario)}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
+  const res = await ask(`/api/traffic${scenarioQuery(scenario)}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
   const data = await parseJSON<TrafficPayload>(res);
   if (!Array.isArray(data.records) || !data.insights || !data.retention) {
     throw new Error("Conduit returned incomplete traffic data.");
@@ -76,7 +85,7 @@ function alertSnapshot(payload: AlertsPayload) {
 }
 
 export async function fetchAlerts(scenario?: string): Promise<AlertsPayload> {
-  const res = await fetch(`/api/alerts${scenarioQuery(scenario)}`, {
+  const res = await ask(`/api/alerts${scenarioQuery(scenario)}`, {
     cache: "no-store", signal: AbortSignal.timeout(10_000),
   });
   if (res.status === 503) {
@@ -101,13 +110,13 @@ export async function fetchLimitsHistory(
   const q = new URLSearchParams({ hours: String(hours) });
   if (account) q.set("account", account);
   if (scenario) q.set("scenario", scenario);
-  const res = await fetch(`/api/limits/history?${q}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
+  const res = await ask(`/api/limits/history?${q}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
   const out = await parseJSON<{ points: HistoryPoint[] }>(res);
   return out.points ?? [];
 }
 
 async function postMutation<T>(path: string, csrf: string, body: unknown, scenario?: string): Promise<T> {
-  const res = await fetch(`${path}${scenarioQuery(scenario)}`, {
+  const res = await ask(`${path}${scenarioQuery(scenario)}`, {
     method: "POST",
     redirect: "error",
     headers: {
@@ -123,7 +132,7 @@ export async function requestRefresh(
   csrf: string,
   scenario?: string,
 ): Promise<{ accepted: boolean; nextAllowedAt?: string }> {
-  const res = await fetch(`/api/v1/refresh${scenarioQuery(scenario)}`, {
+  const res = await ask(`/api/v1/refresh${scenarioQuery(scenario)}`, {
     method: "POST",
     redirect: "error",
     headers: { "Content-Type": "application/json", "X-Conduit-CSRF": csrf },
@@ -198,7 +207,7 @@ export function removeAccount(csrf: string, account: string, scenario?: string) 
 /** Asks to be told once a model can run again. */
 export function watchModel(csrf: string, model: string, on: boolean, scenario?: string) {
   if (on) return postMutation<{ watches: ModelWatch[] }>("/api/v1/watches", csrf, { model }, scenario);
-  return fetch(`/api/v1/watches?${new URLSearchParams({ model, ...(scenario ? { scenario } : {}) })}`, {
+  return ask(`/api/v1/watches?${new URLSearchParams({ model, ...(scenario ? { scenario } : {}) })}`, {
     method: "DELETE", redirect: "error", headers: { "X-Conduit-CSRF": csrf },
   }).then(parseJSON<{ watches: ModelWatch[] }>);
 }
@@ -206,7 +215,7 @@ export function watchModel(csrf: string, model: string, on: boolean, scenario?: 
 /** Whether one client could use one model right now, and the reason if not. */
 export async function readiness(model: string, client: string, scenario?: string) {
   const q = new URLSearchParams({ model, client, ...(scenario ? { scenario } : {}) });
-  const res = await fetch(`/api/v1/readiness?${q}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
+  const res = await ask(`/api/v1/readiness?${q}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
   return parseJSON<{ ready: boolean; reasonCode: string; explanation: string }>(res);
 }
 
@@ -270,7 +279,7 @@ export function reloadOverrideStylesheets() {
 export async function checkConnection(scenario?: string) {
   const signal = AbortSignal.timeout(8_000);
   async function read<T>(name: string) {
-    const res = await fetch(`/api/v1/${name}${scenarioQuery(scenario)}`, { cache: "no-store", signal });
+    const res = await ask(`/api/v1/${name}${scenarioQuery(scenario)}`, { cache: "no-store", signal });
     if (!res.ok) throw new Error(`${name} returned HTTP ${res.status}.`);
     const body = await parseJSON<T & { version: number }>(res);
     if (body?.version !== 1) throw new Error(`Unexpected ${name} response.`);

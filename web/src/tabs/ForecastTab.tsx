@@ -36,7 +36,11 @@ export default function ForecastTab() {
   }
   const dry = runs.filter((run) => run.gaps[0] && run.gaps[0].from < now + WEEK_MS && run.perHour !== null).sort((a, b) => a.gaps[0]!.from - b.gaps[0]!.from);
   const at = drawn === 1 ? "At the pace of the last few hours" : `At ${said(drawn)} that pace`;
-  const summary = !known ? "Conduit is still learning the pace. It needs about 20 minutes of readings."
+  const summary = !known
+    ? offline ? "The forecast is paused until Conduit answers again."
+      : stale ? "The forecast is paused until usage has been checked again."
+      : historyFailed ? "The forecast is paused."
+      : "Conduit is still learning the pace. It needs about 20 minutes of readings."
     : dry.length
       ? `${at}, ${words(dry.slice(0, 3).map((run) => `${run.pool.label} runs out ${run.gaps[0]!.from <= now ? "now" : formatAbout(run.gaps[0]!.from, now)}`))}${dry.length > 3 ? `, and ${plural(dry.length - 3, "more provider")}` : ""}.`
       : `${at}, ${pools.length === 1 ? `${pools[0]!.label} lasts` : "everything lasts"} the week.`;

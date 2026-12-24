@@ -25,7 +25,7 @@ const NEWS_MS = 48 * 3_600_000;
 
 export function buildHeadline(
   data: DashboardPayload, pools: readonly ProviderPool[],
-  { now = Date.now(), ahead = new Map(), offline = false }: { now?: number; ahead?: AheadByProvider; offline?: boolean } = {},
+  { now = Date.now(), ahead = new Map(), offline = false, historyFailed = false }: { now?: number; ahead?: AheadByProvider; offline?: boolean; historyFailed?: boolean } = {},
 ): Headline {
   const { accounts, health, archivedAccounts } = data.pool;
   const names = data.pool.providerNames;
@@ -90,7 +90,7 @@ export function buildHeadline(
       action: { do: "model", label: "Show the model", model: hold.model },
     };
   }
-  return whetherItLasts(pools, ahead, now);
+  return whetherItLasts(pools, ahead, now, historyFailed);
 }
 
 const label = (pool: ProviderPool) => pool.label;
@@ -172,7 +172,7 @@ function whyStopped(stopped: readonly ProviderPool[], now: number, readOnly?: bo
 }
 
 /** With nothing wrong, the useful sentence is how long this lasts. */
-function whetherItLasts(pools: readonly ProviderPool[], ahead: AheadByProvider, now: number): Headline {
+function whetherItLasts(pools: readonly ProviderPool[], ahead: AheadByProvider, now: number, historyFailed: boolean): Headline {
   const runs = pools.flatMap((pool) => ahead.get(pool.provider) ?? []);
   const known = runs.filter((run) => run.perHour !== null);
   const week = now + WEEK_MS;
@@ -206,7 +206,9 @@ function whetherItLasts(pools: readonly ProviderPool[], ahead: AheadByProvider, 
   }
   return {
     tone: "ok", title: pools.length === 1 ? `${pools[0]!.label} can take requests` : "Everything can take requests",
-    detail: pools.some((pool) => pool.burning) ? "Conduit needs about 20 minutes of readings to say how long it lasts." : "",
+    detail: !pools.some((pool) => pool.burning) ? ""
+      : historyFailed ? "The recent readings could not be read, so there is no pace to go by."
+      : "Conduit needs about 20 minutes of readings to say how long it lasts.",
   };
 }
 

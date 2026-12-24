@@ -89,22 +89,42 @@ export function requestWord(record: Pick<RequestRecord, "status">): { word: stri
   }
 }
 
+const BROKE_OFF = "The provider's connection broke off. The request may have run, so check for finished work before trying again.";
+/** What was wrong with a request that Conduit could not use, whoever sent it. */
+const UNUSABLE: Readonly<Record<number, string>> = {
+  400: "Conduit could not make sense of the request.",
+  408: "The request did not arrive in time.",
+  409: "It came while another answer was running, or without the whole conversation it belongs to.",
+  413: "The request was too large.",
+};
+
+/** Whether rules or limits stopped a request, and not the request itself. They change, so the same request may do better now. */
+export const stoppedByRules = (record: RequestRecord) =>
+  record.status === "refused" && record.attempts === 0 && record.reason !== "history" && !(record.reason === "policy" && record.httpStatus in UNUSABLE);
+
 /** Why a request did not get its answer, or an empty string when it did. */
 export function requestCause(record: RequestRecord): string {
-  if (record.status === "aborted") return "The tool closed the connection before the answer was complete.";
   if (record.status === "success") return "";
+  // What became of the provider's connection comes first. It says whether the request may have run.
+  switch (record.errorCode) {
+    case "upstream_websocket_not_sent": return "The provider's connection closed before the request was sent, so it never ran.";
+    case "upstream_websocket_expired": return "The provider's connection reached its time limit. The request may have run, so check for finished work before trying again.";
+    case "upstream_websocket_lost": case "upstream_interrupted": return BROKE_OFF;
+  }
+  if (record.status === "aborted") return record.reason === "timeout" ? "Nothing came through for too long, so Conduit closed the connection." : "The tool stopped it before the answer was complete.";
   switch (record.reason) {
-    case "policy": return record.httpStatus === 401 ? "The key was not accepted." : "Conduit refused it. The client's rules do not allow it, or no account may run the model.";
+    case "policy": return record.httpStatus === 401 ? "The key was not accepted."
+      : record.httpStatus === 429 ? "Only credits could have run it, and the client may not spend them."
+      : UNUSABLE[record.httpStatus] ?? "Conduit refused it. The client's rules do not allow it, or no account may run the model.";
     case "concurrency": return "The client already had as many requests running as it may.";
     case "requests": return "The client had used its requests for the day.";
     case "tokens": return "The client had used its tokens for the day.";
     case "cooldown": return "The model was cooling down.";
-    case "maintenance": return "Conduit was finishing its last requests before a restart.";
-    case "authentication": return "The provider refused the sign-in.";
+    case "maintenance": return record.errorCode === "pool_starting" ? "Conduit had just started, and had not read its accounts yet." : "Conduit was finishing its last requests before a restart.";
+    case "authentication": return record.status === "refused" ? "Conduit does not know the client key, or the request had none." : "The provider refused the sign-in.";
+    case "history": return "Conduit no longer had the start of this conversation.";
     case "rate-limit": return "The provider limited the rate, and no other account could take over.";
-    case "upstream": return record.httpStatus === 502
-      ? "The provider's connection broke off. The request may have run, so check for finished work before trying again."
-      : "The provider returned an error.";
+    case "upstream": return record.httpStatus === 502 ? BROKE_OFF : "The provider returned an error.";
     default: return full(record.reason);
   }
 }

@@ -70,6 +70,13 @@ test("a signed-out account is a request for one thing", () => {
   assert.deepEqual({ ...say().action }, { do: "sign-in", label: "Sign in again", provider: "claude", account: "Backup.json" });
 });
 
+test("without a pace the headline gives the true reason", () => {
+  const { say } = scene([account("codex", "Solo")]);
+  assert.equal(say().title, "Codex can take requests");
+  assert.equal(say().detail, "Conduit needs about 20 minutes of readings to say how long it lasts.");
+  assert.equal(say({ historyFailed: true }).detail, "The recent readings could not be read, so there is no pace to go by.");
+});
+
 test("with nothing wrong the headline says how long it lasts", () => {
   const solo = account("codex", "Solo"), front = account("codex", "Front"), behind = account("codex", "Behind", { priority: 99, resets: 90, week: 10 });
   assert.equal(scene([solo], { forecasts: [pace(solo, 0.1)] }).say().title, "Codex lasts the week");

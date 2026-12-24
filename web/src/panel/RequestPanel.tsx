@@ -6,8 +6,8 @@ import { Button, DescriptionList } from "../iris/react";
 import { inferProviderFromModel, modelProviders } from "../model";
 import { useConduitData } from "../store";
 import { useAnsweredBy, useTraffic } from "../traffic";
-import type { RequestRecord } from "../types";
-import { attemptWord, requestCause, requestWord } from "../words";
+import type { RequestRecord, RouteAttempt } from "../types";
+import { attemptWord, requestCause, requestWord, stoppedByRules } from "../words";
 import { SidePanel } from "./SidePanel";
 
 /** One request: what became of it, why, and every account it was tried on. */
@@ -39,14 +39,19 @@ export default function RequestPanel({ id }: { id: string }) {
           <dt>Client</dt><dd>{[record.client, record.device].filter(Boolean).join(" on ")}</dd>
           {record.threadKey ? <><dt>Thread</dt><dd className="cd-code">{record.threadKey}</dd></> : null}
           {record.continuation ? <><dt>Kind</dt><dd>Continuation of an earlier answer</dd></> : null}
-          {record.recovery ? <><dt>Recovery</dt><dd>Sent again with its full context, {record.recovery === "succeeded" ? "which worked" : record.recovery === "failed" ? "which failed" : "still running"}</dd></> : null}
+          {record.recovery ? <><dt>Recovery</dt><dd>{record.recovery === "requested" ? "Conduit asked the client to send the full conversation again" : `The client sent the full conversation again, ${record.recovery === "succeeded" ? "which worked" : "which failed"}`}</dd></> : null}
           <dt>Route</dt><dd><span className="cd-code">{record.method} {record.route}</span> over {record.transport === "websocket" ? "WebSocket" : "HTTP"}</dd>
           <dt>Sent to</dt><dd>{record.attempts === 0 ? "Nobody" : record.upstream || "Unknown"}</dd>
-          <dt>Status</dt><dd>HTTP {record.httpStatus}{record.errorCode ? <>, <span className="cd-code">{record.errorCode}</span></> : null}</dd>
+          {record.httpStatus || record.errorCode ? <><dt>Status</dt><dd><Codes of={record} /></dd></> : null}
         </DescriptionList>
       </section>
     </SidePanel>
   );
+}
+
+/** The HTTP status and the error code. A WebSocket turn often has only the second. */
+function Codes({ of }: { of: RequestRecord | RouteAttempt }) {
+  return <>{of.httpStatus ? `HTTP ${of.httpStatus}` : null}{of.httpStatus && of.errorCode ? ", " : null}{of.errorCode ? <span className="cd-code">{of.errorCode}</span> : null}</>;
 }
 
 function Story({ record }: { record: RequestRecord }) {
@@ -57,8 +62,8 @@ function Story({ record }: { record: RequestRecord }) {
   const by = answeredBy(record.account);
   const hold = record.model ? cooldowns.get(record.model) : undefined;
   const [current, setCurrent] = useState<{ ready: boolean; explanation: string } | null>(null);
-  const refused = record.status === "refused" && record.attempts === 0;
-  // A refusal is about rules, and rules change. Say how the same request would fare now.
+  const refused = stoppedByRules(record);
+  // Rules change. Say how the same request would fare now.
   useEffect(() => {
     if (!refused || !record.model) return;
     let cancelled = false;
@@ -84,7 +89,7 @@ function Story({ record }: { record: RequestRecord }) {
                   {tried ? <button type="button" className="cd-link" data-quiet="" onClick={() => openAccount(tried.id)}>{accountTitle(tried)}</button> : <strong>{attempt.upstream || "A server"}</strong>} {attemptWord(attempt)}
                 </span>
                 <span className="cd-subtle cd-num">{formatLatency(attempt.latencyMs)}</span>
-                {attempt.status !== "success" && attempt.httpStatus ? <p>HTTP {attempt.httpStatus}{attempt.errorCode ? <>, <span className="cd-code">{attempt.errorCode}</span></> : null}</p> : null}
+                {attempt.status !== "success" && (attempt.httpStatus || attempt.errorCode) ? <p><Codes of={attempt} /></p> : null}
               </li>
             );
           })}

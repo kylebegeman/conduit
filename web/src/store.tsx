@@ -288,8 +288,8 @@ export function ConduitProvider({
   const ahead = useMemo<AheadByProvider>(() => new Map(pools.map((pool) => [pool.provider, lookAhead(pool, forecasts, now)])), [pools, forecasts, now]);
   const scene = useMemo<Scene>(() => ({ now, names, served: data?.served, forecasts, ahead }), [now, names, data?.served, forecasts, ahead]);
   const headline = useMemo<Headline>(
-    () => data ? buildHeadline(data, pools, { now, ahead, offline }) : { tone: "unknown", title: "", detail: "" },
-    [data, pools, now, ahead, offline],
+    () => data ? buildHeadline(data, pools, { now, ahead, offline, historyFailed }) : { tone: "unknown", title: "", detail: "" },
+    [data, pools, now, ahead, offline, historyFailed],
   );
   const facts = useMemo(() => data ? buildFacts(data, pools, ahead, now) : [], [data, pools, ahead, now]);
 

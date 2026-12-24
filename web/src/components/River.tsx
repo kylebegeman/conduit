@@ -224,7 +224,7 @@ export function river(run: Ahead, now: number, most?: number): { who: string; ve
     : perHour === null ? `${name(turn.cell)} goes first, then ${name(then.cell)}.`
     : `${name(turn.cell)} goes first. ${name(then.cell)} takes over ${turn.ends === "reset" ? formatWhen(then.from, now) : `around ${formatAbout(then.from, now)}`}.`;
   if (gap && gap.from <= now) return { who, verdict: gap.to < now + 14 * DAY ? `Out until ${formatWhen(gap.to, now)}` : "Out", tone: "danger" };
-  if (perHour === null) return { who, verdict: "Learning its pace" };
+  if (perHour === null) return { who, verdict: "No pace to go by yet" };
   if (gap && gap.from < week) {
     return { who, verdict: `Runs out ${formatAbout(gap.from, now)}${gap.to < now + 14 * DAY ? `, for ${formatDuration(now + gap.to - gap.from, now)}` : ""}`, tone: gap.from - now < DAY ? "danger" : "warn" };
   }
