@@ -136,8 +136,8 @@ func TestTopBandFollowsTheThemeUnlessChosenSinceVersion3(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := NewManager(dir).LoadOverrides().Layout
-		if got.Masthead != tc.want || got.Version != 3 {
-			t.Errorf("%s: masthead %q version %d, want %q version 3", name, got.Masthead, got.Version, tc.want)
+		if got.Masthead != tc.want || got.Version != 4 {
+			t.Errorf("%s: masthead %q version %d, want %q version 4", name, got.Masthead, got.Version, tc.want)
 		}
 	}
 	// The other choices in an older layout are kept.
@@ -145,6 +145,41 @@ func TestTopBandFollowsTheThemeUnlessChosenSinceVersion3(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "layout.json"), []byte(`{"version":2,"masthead":"dark","view":"bars"}`), 0o600)
 	if got := NewManager(dir).LoadOverrides().Layout.View; got != "bars" {
 		t.Errorf("an older layout lost its view: %q", got)
+	}
+}
+
+func TestTabOrderFromBeforeVersion4IsKeptOnlyIfChosen(t *testing.T) {
+	old := []string{"accounts", "models", "resets", "traffic", "activity"}
+	own := []string{"traffic", "accounts", "models", "resets", "activity"}
+	for name, tc := range map[string]struct {
+		in   LayoutConfig
+		want []string
+	}{
+		"the old default moves on":    {LayoutConfig{Version: 3, Tabs: old}, DefaultLayout().Tabs},
+		"another order stays":         {LayoutConfig{Version: 3, Tabs: own}, own},
+		"the same order chosen since": {LayoutConfig{Version: 4, Tabs: old}, old},
+	} {
+		if got := normalizeLayout(tc.in).Tabs; !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestUnreadableLayoutIsReported(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "layout.json")
+	if err := os.WriteFile(file, []byte(`{"title":"Mine",}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(dir)
+	if got := m.LoadOverrides(); got.LayoutError == "" || got.Layout.Title != "Conduit" {
+		t.Fatalf("a broken layout passed silently: %+v", got)
+	}
+	if err := os.WriteFile(file, []byte(`{"title":"Mine"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.LoadOverrides(); got.LayoutError != "" || got.Layout.Title != "Mine" {
+		t.Fatalf("a repaired layout is still reported: %+v", got)
 	}
 }
 

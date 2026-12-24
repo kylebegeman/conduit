@@ -42,6 +42,7 @@ type oauthSession struct {
 	expires                time.Time
 	candidate, savedID     string
 	status, account        string
+	reason                 string // why it failed, from the short list in failureReason
 	handled                bool
 }
 
@@ -180,6 +181,7 @@ func (m *ManagementClient) LoginStatus(ctx context.Context, state string) (statu
 	case "wait", "pending":
 		return "wait", "", nil
 	case "failed", "error", "canceled", "cancelled", "expired":
+		login.reason = failureReason(resp.Error)
 	case "ok", "completed", "complete", "succeeded":
 		if resp.Error != "" || login.savedID != resp.AuthID || (resp.Saved != nil && !*resp.Saved) ||
 			(resp.AuthID != "" && (resp.Saved == nil || resp.Adopted == nil)) ||
@@ -215,10 +217,37 @@ func (m *ManagementClient) LoginStatus(ctx context.Context, state string) (statu
 		if current.candidate != login.candidate || current.savedID != login.savedID {
 			return "wait", "", nil
 		}
-		current.status, current.account = status, account
+		current.status, current.account, current.reason = status, account, login.reason
 		current.expires = time.Now().Add(time.Minute)
 	}
 	return current.status, current.account, nil
+}
+
+// LoginFailure says why a finished sign-in failed, or "" when it did not or nobody knows.
+func (m *ManagementClient) LoginFailure(state string) string {
+	login, _ := m.logins.lookup(state)
+	return login.reason
+}
+
+// failureReason sorts the engine's messages into a few causes a person can act on. The text
+// itself can end in provider details, so only its beginning is read and none of it is kept.
+func failureReason(message string) string {
+	for _, known := range []struct{ prefix, reason string }{
+		{"Timeout waiting", "timed-out"},
+		{"OAuth flow timed out", "timed-out"},
+		{"Authenticated account does not match", "other-account"},
+		{"Failed to verify project or account eligibility", "not-eligible"},
+		{"Failed to fetch project ID", "not-eligible"},
+		{"Failed to exchange", "exchange"},
+		{"Failed to save", "not-saved"},
+		{"Bad Request", "denied"},
+		{"Bad request", "denied"},
+	} {
+		if strings.HasPrefix(message, known.prefix) {
+			return known.reason
+		}
+	}
+	return ""
 }
 
 func confirmedAccount(files []credentialFile, login oauthSession, resp oauthStatus) string {

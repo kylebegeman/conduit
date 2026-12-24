@@ -50,7 +50,9 @@ type ServerOptions struct {
 	Pool              *pool.Controller
 	UI                *ui.Manager
 	Demo              bool
-	NowFn             func() time.Time
+	// Command is how a person on this computer runs Conduit in a terminal.
+	Command string
+	NowFn   func() time.Time
 }
 
 // Server serves Conduit's cached operational API (/status, /api/v1/*), dashboard
@@ -69,13 +71,15 @@ type Server struct {
 	demo              bool
 	nowFn             func() time.Time
 	csrfToken         string
+	command           string
 	serviceName       string
 	allowedHosts      map[string]struct{}
 	allowedOrigins    map[config.HTTPOrigin]struct{}
 	handler           http.Handler
 
 	// signIns wait for browser redirects of sign-ins started from the dashboard.
-	signIns signInReceivers
+	signIns     signInReceivers
+	signInNotes signInNotes
 
 	demoMu                               sync.Mutex
 	demoAnchor                           time.Time
@@ -139,6 +143,7 @@ func NewServer(opts ServerOptions) *Server {
 		demoPolicyVersion: 1, demoClientVersion: 1,
 		nowFn:          nowFn,
 		csrfToken:      hex.EncodeToString(tokBytes),
+		command:        opts.Command,
 		serviceName:    svc,
 		allowedHosts:   allowedHosts,
 		allowedOrigins: allowedOrigins,
@@ -693,6 +698,7 @@ type dashboardResponse struct {
 	EvaluatedAt  string                     `json:"evaluatedAt"`
 	GatewayAddr  string                     `json:"gatewayAddr"`
 	ControlAddr  string                     `json:"controlAddr"`
+	Command      string                     `json:"command,omitempty"`
 	Upstreams    []upstreamSummary          `json:"upstreams"`
 	Overrides    []pool.Override            `json:"overrides"`
 	Watches      []pool.ModelWatch          `json:"watches"`
@@ -720,6 +726,7 @@ type dashboardLiveHeader struct {
 	EvaluatedAt  string                     `json:"evaluatedAt"`
 	GatewayAddr  string                     `json:"gatewayAddr"`
 	ControlAddr  string                     `json:"controlAddr"`
+	Command      string                     `json:"command,omitempty"`
 	Upstreams    []upstreamSummary          `json:"upstreams"`
 	Overrides    []pool.Override            `json:"overrides"`
 	Watches      []pool.ModelWatch          `json:"watches"`
@@ -734,6 +741,15 @@ type dashboardLiveHeader struct {
 	Served   map[string]string         `json:"served"`
 	Activity []telemetry.ActivityEvent `json:"activity"`
 	UI       ui.OverrideBundle         `json:"ui"`
+}
+
+// commandFor returns the command that runs Conduit on this computer. The path can name its
+// owner, so only a dashboard opened here gets to see it.
+func (s *Server) commandFor(r *http.Request) string {
+	if !directLoopback(r) || s.fc != nil && s.fc.Listeners.Control.ReadOnly {
+		return ""
+	}
+	return s.command
 }
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -761,6 +777,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			EvaluatedAt:  nowISO,
 			GatewayAddr:  "127.0.0.1:8317",
 			ControlAddr:  "127.0.0.1:8318",
+			Command:      s.commandFor(r),
 			Upstreams: []upstreamSummary{
 				{Name: "cliproxy", Kind: "cliproxyapi", Origin: "http://127.0.0.1:8316"},
 				{Name: "ollama", Kind: "ollama", Origin: "http://127.0.0.1:11434"},
@@ -862,6 +879,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		EvaluatedAt:  nowISO,
 		GatewayAddr:  gwAddr,
 		ControlAddr:  ctrlAddr,
+		Command:      s.commandFor(r),
 		Upstreams:    upstreams,
 		Overrides:    s.currentOverrides(),
 		Watches:      s.currentWatches(),
@@ -1270,7 +1288,23 @@ func (s *Server) handleUIConfigSave(w http.ResponseWriter, r *http.Request) {
 		ThemeCSS  *string          `json:"themeCss,omitempty"`
 		CustomCSS *string          `json:"customCss,omitempty"`
 	}
-	if err := readJSONBodyLimited(r, &body, maxUIConfigBodyBytes); err != nil {
+	// Decode onto the saved layout, so a request may leave any field out, as the file may.
+	saved := s.ui.LoadOverrides().Layout
+	body.Layout = &saved
+	raw, err := readControlDocument(r, maxUIConfigBodyBytes)
+	if err == nil {
+		err = json.Unmarshal(raw, &body)
+	}
+	var sent struct {
+		Layout json.RawMessage `json:"layout"`
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &sent)
+	}
+	if len(sent.Layout) == 0 {
+		body.Layout = nil
+	}
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}

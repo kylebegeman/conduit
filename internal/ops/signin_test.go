@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/pool"
+	"github.com/kylebegeman/conduit/internal/ui"
 )
 
 const codexRedirect = "http://localhost:1455/auth/callback"
@@ -28,10 +29,12 @@ type signInFixture struct {
 	busy      bool
 	callbacks atomic.Int32
 	done      atomic.Bool
+	files     string // the engine's saved sign-ins
+	outcome   string // the engine's status reply once the redirect has arrived
 }
 
 func newSignInFixture(t *testing.T) *signInFixture {
-	f := &signInFixture{t: t}
+	f := &signInFixture{t: t, outcome: `{"status":"error","error":"Failed to exchange authorization code: private provider detail"}`}
 	attempts := 0
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -51,14 +54,18 @@ func newSignInFixture(t *testing.T) *signInFixture {
 			_, _ = io.WriteString(w, `{"status":"ok"}`)
 		case "/oauth/status":
 			if f.done.Load() {
-				_, _ = io.WriteString(w, `{"status":"failed"}`)
+				_, _ = io.WriteString(w, f.outcome)
 				return
 			}
 			_, _ = io.WriteString(w, `{"status":"wait"}`)
 		case "/oauth/session":
 			_, _ = io.WriteString(w, `{"cancelled":true}`)
 		default:
-			_, _ = io.WriteString(w, `{"files":[]}`)
+			files := f.files
+			if files == "" {
+				files = "[]"
+			}
+			_, _ = io.WriteString(w, `{"files":`+files+`}`)
 		}
 	}))
 	t.Cleanup(engine.Close)
@@ -106,7 +113,8 @@ func (f *signInFixture) redirect(ln net.Listener, query string) (int, string, ht
 	defer cancel()
 	r, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ln.Addr().String()+"/auth/callback?"+query, nil)
 	r.Host = "localhost:1455"
-	resp, err := http.DefaultClient.Do(r)
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(r)
 	if err != nil {
 		return 0, "", nil
 	}
@@ -154,21 +162,106 @@ func TestDashboardSignInFinishesInTheBrowser(t *testing.T) {
 		t.Fatalf("a foreign redirect got %d and reached the engine %d times", code, f.callbacks.Load())
 	}
 	code, page, header := f.redirect(live, "code=one-time-code&state="+second["state"].(string))
-	if code != http.StatusOK || f.callbacks.Load() != 1 {
+	if code != http.StatusSeeOther || f.callbacks.Load() != 1 {
 		t.Fatalf("redirect = %d, engine saw %d", code, f.callbacks.Load())
 	}
-	if strings.Contains(page, "one-time-code") || !strings.Contains(page, "go back to Conduit") || strings.Contains(page, "<script") {
-		t.Errorf("unexpected return page: %s", page)
+	// The browser goes straight back to the dashboard it came from, without the code.
+	if got := header.Get("Location"); got != "http://127.0.0.1/?connect=codex" || strings.Contains(page, "one-time-code") {
+		t.Errorf("sent back to %q with %q", got, page)
 	}
 	if header.Get("Cache-Control") != "no-store" || header.Get("Referrer-Policy") != "no-referrer" || !strings.HasPrefix(header.Get("Content-Security-Policy"), "default-src 'none'") {
-		t.Errorf("return page headers: %v", header)
+		t.Errorf("return headers: %v", header)
 	}
 	// The outcome gives the port back.
-	if got := f.connect(map[string]any{"action": "status", "state": second["state"]}, here); got["status"] != "failed" {
+	got := f.connect(map[string]any{"action": "status", "state": second["state"]}, here)
+	if got["status"] != "error" || got["reason"] != "exchange" || got["known"] != false {
 		t.Fatalf("status = %v", got)
+	}
+	if raw, _ := json.Marshal(got); strings.Contains(string(raw), "private") {
+		t.Fatalf("provider detail reached the page: %s", raw)
 	}
 	if code, _, _ := f.redirect(live, "code=again&state="+second["state"].(string)); code != 0 {
 		t.Errorf("a finished sign-in still answers with %d", code)
+	}
+}
+
+func TestSignInFinishesWithNobodyWatching(t *testing.T) {
+	f := newSignInFixture(t)
+	f.outcome = `{"status":"ok","account":"codex-work.json"}`
+	f.files = `[{"name":"codex-work.json","auth_index":"1","provider":"codex","source":"file"}]`
+	started := f.connect(map[string]any{"action": "start", "provider": "codex", "name": "Work", "receive": true}, here)
+	if code, _, _ := f.redirect(f.opened[0], "code=one&state="+started["state"].(string)); code != http.StatusSeeOther {
+		t.Fatalf("redirect = %d", code)
+	}
+	// No page polls. The server still finishes it, and gives the port back.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f.signIns.mu.Lock()
+		open := len(f.signIns.open)
+		f.signIns.mu.Unlock()
+		if open == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the sign-in was never followed to its end")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := f.connect(map[string]any{"action": "status", "state": started["state"]}, here); got["account"] != "codex-work.json" || got["known"] != false {
+		t.Fatalf("status = %v", got)
+	}
+	// The next collection pass publishes the account, under the name that was asked for.
+	if err := f.pool.RunPass(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if accounts := f.pool.Snapshot().Accounts; len(accounts) != 1 || accounts[0].DisplayName != "Work" {
+		t.Fatalf("accounts after sign-in: %+v", accounts)
+	}
+	// Signing in again with the same provider login is not a second account, and it says so.
+	f.done.Store(false)
+	again := f.connect(map[string]any{"action": "start", "provider": "codex", "receive": true}, here)
+	f.done.Store(true)
+	if got := f.connect(map[string]any{"action": "status", "state": again["state"]}, here); got["account"] != "codex-work.json" || got["known"] != true {
+		t.Fatalf("a repeated login = %v", got)
+	}
+	if got := f.pool.Snapshot().Accounts[0].DisplayName; got != "Work" {
+		t.Fatalf("a repeated login renamed the account to %q", got)
+	}
+}
+
+func TestLayoutSavesKeepWhatTheyLeaveOut(t *testing.T) {
+	s := NewServer(ServerOptions{Demo: true, UI: ui.NewManager(t.TempDir())})
+	save := func(body string) (layout ui.LayoutConfig) {
+		t.Helper()
+		var out ui.OverrideBundle
+		if err := json.Unmarshal(sendControl(t, s, "POST", "/api/ui/config", json.RawMessage(body), 200), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Layout
+	}
+	save(`{"layout":{"title":"Mine","view":"bars","showRemaining":false,"hiddenTabs":["activity"]}}`)
+	got := save(`{"layout":{"accent":"cobalt"}}`)
+	if got.Accent != "cobalt" || got.Title != "Mine" || got.View != "bars" || got.ShowRemaining || len(got.HiddenTabs) != 1 {
+		t.Fatalf("a one-field save changed the rest: %+v", got)
+	}
+	if got := save(`{"themeCss":":root{}"}`); got.Title != "Mine" {
+		t.Fatalf("saving a stylesheet changed the layout: %+v", got)
+	}
+	if got := save(`{"layout":{"showRemaining":true}}`); !got.ShowRemaining || got.Accent != "cobalt" {
+		t.Fatalf("could not turn a choice back on: %+v", got)
+	}
+}
+
+func TestCommandIsShownOnThisComputerOnly(t *testing.T) {
+	s := NewServer(ServerOptions{Demo: true, Command: "/Users/someone/conduit"})
+	for remote, want := range map[string]bool{here: true, elsewhere: false} {
+		r := httptest.NewRequest("GET", "http://127.0.0.1/api/dashboard", nil)
+		r.RemoteAddr = remote
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if got := strings.Contains(w.Body.String(), "/Users/someone"); got != want {
+			t.Errorf("from %s the path is shown: %v", remote, got)
+		}
 	}
 }
 

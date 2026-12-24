@@ -559,10 +559,22 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
+		before := map[string]bool{}
+		snap := s.pool.Snapshot()
+		for _, a := range snap.Accounts {
+			before[a.Name] = true
+		}
+		for _, a := range snap.ArchivedAccounts {
+			before[a.Name] = true
+		}
 		authURL, state, userCode, err := mgmt.StartLogin(r.Context(), pool.Provider(prov), label)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
+		}
+		s.signInNotes.keep(state, before)
+		if body.Receive {
+			go s.followSignIn(state)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"accepted": true,
@@ -585,17 +597,13 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 		if signInEnded(status) {
 			s.signIns.release(body.State)
 		}
-		if connected && s.telemetry != nil {
-			s.telemetry.RecordActivity(telemetry.ActivityEvent{
-				Severity: "info",
-				Category: "account",
-				Title:    "Connected subscription account",
-			})
-		}
+		s.noteConnected(connected)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":    status,
 			"account":   account,
 			"confirmed": account != "",
+			"known":     s.signInNotes.knew(body.State, account),
+			"reason":    mgmt.LoginFailure(body.State),
 		})
 	case "callback":
 		prov := strings.ToLower(strings.TrimSpace(body.Provider))

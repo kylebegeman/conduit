@@ -9,12 +9,12 @@ import (
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/pool"
+	"github.com/kylebegeman/conduit/internal/telemetry"
 )
 
 // signInWindow is how long Conduit waits for the provider to send the browser back. The
-// engine keeps an attempt for longer, so a late one can still be finished by pasting its
-// address.
-const signInWindow = 10 * time.Minute
+// engine gives up on an attempt after the same five minutes.
+const signInWindow = 5 * time.Minute
 
 // signInReceivers hold the loopback ports that providers send the browser back to, for
 // sign-ins started from the dashboard. The CLI runs its own receiver. Each provider has
@@ -32,10 +32,37 @@ type signInReceiver struct {
 	timer *time.Timer
 }
 
+// signInNotes remember which accounts existed when a sign-in began. The same provider login
+// always gives the same account, so a person can believe they added a second one.
+type signInNotes struct {
+	mu     sync.Mutex
+	before map[string]map[string]bool // by state
+}
+
+func (n *signInNotes) keep(state string, accounts map[string]bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.before == nil {
+		n.before = make(map[string]map[string]bool)
+	}
+	n.before[state] = accounts
+	time.AfterFunc(35*time.Minute, func() {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		delete(n.before, state)
+	})
+}
+
+func (n *signInNotes) knew(state, account string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return account != "" && n.before[state][account]
+}
+
 // receive waits for one redirect on this computer's loopback interface and hands it to
 // submit. It reports false when the port is taken, for example by a CLI that is signing in
 // at the same moment. The caller then asks for the address to be pasted instead.
-func (r *signInReceivers) receive(redirect, state string, submit func(string) bool) bool {
+func (r *signInReceivers) receive(redirect, state, next string, submit func(string) bool) bool {
 	u, err := url.Parse(redirect)
 	if err != nil || u.Port() == "" {
 		return false
@@ -53,7 +80,7 @@ func (r *signInReceivers) receive(redirect, state string, submit func(string) bo
 		return false
 	}
 	srv := &http.Server{
-		Handler: pool.LoginCallbackPage(redirect, state, "Conduit", func(callbackURL string) bool {
+		Handler: pool.LoginCallbackPage(redirect, state, "Conduit", next, func(callbackURL string) bool {
 			if !submit(callbackURL) {
 				return false
 			}
@@ -131,7 +158,12 @@ func (s *Server) receiveSignIn(r *http.Request, provider pool.Provider, authURL,
 		return callbackPaste
 	}
 	mgmt := s.pool.Management()
-	if s.signIns.receive(redirect, state, func(callbackURL string) bool {
+	// guardHost has already matched this Host against the listener's own names.
+	next := url.URL{Scheme: "http", Host: r.Host, Path: "/", RawQuery: url.Values{"connect": {string(provider)}}.Encode()}
+	if r.TLS != nil {
+		next.Scheme = "https"
+	}
+	if s.signIns.receive(redirect, state, next.String(), func(callbackURL string) bool {
 		// The request that started this has long been answered.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -140,6 +172,34 @@ func (s *Server) receiveSignIn(r *http.Request, provider pool.Provider, authURL,
 		return callbackAutomatic
 	}
 	return callbackPaste
+}
+
+// followSignIn sees an attempt through to its end. The account is only named and read when
+// someone asks how the attempt went, and the page that started it may be long gone.
+func (s *Server) followSignIn(state string) {
+	ctx, cancel := context.WithTimeout(context.Background(), signInWindow+time.Minute)
+	defer cancel()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		status, _, connected, err := s.pool.LoginStatus(ctx, state)
+		s.noteConnected(connected)
+		if err == pool.ErrLoginState || signInEnded(status) {
+			s.signIns.release(state)
+			return
+		}
+	}
+}
+
+func (s *Server) noteConnected(connected bool) {
+	if connected && s.telemetry != nil {
+		s.telemetry.RecordActivity(telemetry.ActivityEvent{Severity: "info", Category: "account", Title: "Connected subscription account"})
+	}
 }
 
 // Close gives back any port that is still waiting for a sign-in.

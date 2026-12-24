@@ -96,12 +96,14 @@ func (m *ManagementClient) SubmitLogin(ctx context.Context, provider Provider, s
 // LoginCallbackHandler receives the CLI browser redirect on loopback. Only
 // submit the exact endpoint and state for this invocation of the CLI.
 func LoginCallbackHandler(redirect, state string, submit func(string) bool) http.Handler {
-	return LoginCallbackPage(redirect, state, "your terminal", submit)
+	return LoginCallbackPage(redirect, state, "your terminal", "", submit)
 }
 
 // LoginCallbackPage is the same receiver with a named place to return to: the
-// terminal for the CLI, Conduit for a sign-in started from the dashboard.
-func LoginCallbackPage(redirect, state, back string, submit func(string) bool) http.Handler {
+// terminal for the CLI, Conduit for a sign-in started from the dashboard. With
+// a dashboard address in next, the browser goes straight back there instead,
+// which also takes the one-time code out of the address bar.
+func LoginCallbackPage(redirect, state, back, next string, submit func(string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
@@ -111,7 +113,7 @@ func LoginCallbackPage(redirect, state, back string, submit func(string) bool) h
 		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		q, ok := callbackValues(r.URL.RawQuery, state)
-		page := callbackMessage{Title: "Almost there", Text: "Conduit has the sign-in and is checking it. You can close this tab and go back to " + back + "."}
+		page := callbackMessage{Title: "Conduit has your sign-in", Text: "It is being checked now. You can close this tab and go back to " + back + "."}
 		status := http.StatusOK
 		switch {
 		case r.Method != http.MethodGet || "http://"+r.Host+r.URL.EscapedPath() != redirect || !ok:
@@ -120,6 +122,9 @@ func LoginCallbackPage(redirect, state, back string, submit func(string) bool) h
 		case !submit(redirect + "?" + q.Encode()):
 			status = http.StatusBadGateway
 			page = callbackMessage{Title: "Conduit could not use this sign-in", Text: "Nothing was connected. Go back to " + back + " and start again."}
+		case next != "":
+			http.Redirect(w, r, next, http.StatusSeeOther)
+			return
 		case q.Has("error"):
 			page = callbackMessage{Title: "Sign-in was not approved", Text: "Nothing was connected. Go back to " + back + " if you want to try again."}
 		}
