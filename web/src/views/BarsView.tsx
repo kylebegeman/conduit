@@ -1,62 +1,56 @@
 import type { CSSProperties } from "react";
-import { formatPercent } from "../format";
-import type { PoolCell } from "../model";
+import { accountShortName } from "../format";
+import { shown } from "../components/AccountRow";
+import { useEntered } from "../components/Gauge";
+import { PoolFigure, ProviderColumns, type Drawing } from "../components/ProviderColumns";
 import { useConduitData } from "../store";
-import type { Density } from "./layout";
-import { ProviderGroups, shown, useEntered, weeklyFigure } from "./shared";
 
 /**
- * Bars: every account on one baseline. The wide column is the weekly allowance and the
- * narrow one beside it the 5-hour window, so heights compare across providers at a glance.
- * Lines mark the full allowance and half of it.
+ * Bars: every account on one baseline, first in line on the left. The wide column is the week,
+ * the narrow one the 5-hour window, and the mark across the column is how much of the week
+ * itself is left: a column that stands above its mark has allowance to spare.
  */
-// One line of plots. Folded onto more lines the plots get shorter, by the same shares the
-// stylesheet uses (--cd-plot-scale in app.css), so a large pool does not become a very tall band.
-const SCALE = [1, 0.7, 0.52];
-const lineHeight = (_slot: number, depth: number, density: Density, plot: number) =>
-  plot * SCALE[Math.min(depth, SCALE.length) - 1]! + (density === "snug" ? 78 : 62);
-
 export function BarsView() {
   const { layout } = useConduitData();
-  const entered = useEntered();
   return (
-    <ProviderGroups label="Allowance bars by account" lineHeight={lineHeight}>
-      {(cell) => <Columns cell={cell} showRemaining={layout.showRemaining} entered={entered} />}
-    </ProviderGroups>
+    <ProviderColumns
+      draw={(drawing) => (
+        <div className="cd-bars">
+          <PoolFigure pool={drawing.pool} hot={drawing.hot} showRemaining={layout.showRemaining} />
+          <Plot {...drawing} />
+        </div>
+      )}
+    />
   );
 }
 
-function Columns({ cell, showRemaining, entered }: { cell: PoolCell; showRemaining: boolean; entered: boolean }) {
-  const weekly = weeklyFigure(cell, showRemaining);
-  const hasSession = Boolean(cell.session) && cell.tone !== "blocked";
-  const session = shown(cell.sessionLeft, showRemaining);
-  const height = (value: number | null) => ({ "--cd-bar": `${entered && value ? value : 0}%` }) as CSSProperties;
-  return (
-    <span className="cd-columns" data-tone={cell.tone} data-burning={cell.burning || undefined} data-parked={cell.parked || undefined}>
-      <span className="cd-columns-plot" aria-hidden="true">
-        {/* The full and half levels. Only a provider's first account shows their labels. */}
-        <span className="cd-gridline" data-at="100">
-          <small>100%</small>
-        </span>
-        <span className="cd-gridline" data-at="50">
-          <small>50</small>
-        </span>
-        {weekly === null ? (
-          // No figure to draw: an outlined, empty column with the reason written on it.
-          <span className="cd-column cd-column-unknown">
-            <span className="cd-column-value" data-tone={cell.tone === "blocked" ? "danger" : undefined}>
-              {cell.tone === "blocked" ? "Off" : "Unknown"}
-            </span>
+function Plot({ pool, hot, onHot, tile }: Drawing) {
+  const { layout, openAccount } = useConduitData();
+  const entered = useEntered();
+  const height = (left: number | null) => ({ height: `${entered ? shown(left, layout.showRemaining) ?? 0 : 0}%` }) as CSSProperties;
+  const plot = (
+    <div className="cd-plot" data-hot={hot ? "" : undefined} data-many={pool.cells.length > 8 || undefined} aria-hidden="true">
+      <i className="cd-plot-line" style={{ bottom: "50%" }} />
+      {pool.cells.map((cell) => {
+        const time = shown(cell.weeklyTimeLeft, layout.showRemaining);
+        return (
+          <span
+            key={cell.account.id} className="cd-bar-pair" data-hot={hot === cell || undefined} data-first={cell.burning || undefined}
+            data-low={cell.tone === "low" || undefined} data-parked={cell.parked || undefined}
+            onPointerEnter={() => onHot(cell)} onPointerLeave={() => onHot(null)} onClick={() => openAccount(cell.account.id)}
+          >
+            {cell.weeklyLeft === null || cell.tone === "blocked"
+              ? <i className="cd-bar-none" />
+              : <i className="cd-bar-week" style={height(cell.weeklyLeft)} />}
+            {cell.sessionLeft !== null && cell.tone !== "blocked" ? <i className="cd-bar-five" style={height(cell.sessionLeft)} /> : null}
+            {time !== null && cell.weeklyLeft !== null ? <i className="cd-bar-time" style={{ bottom: `${time}%` }} /> : null}
           </span>
-        ) : (
-          <span className="cd-column" data-series="weekly" style={height(weekly)}>
-            <span className="cd-column-value" data-tone={cell.carrying ? "warn" : undefined}>
-              {cell.carrying ? "Credits" : formatPercent(weekly)}
-            </span>
-          </span>
-        )}
-        {hasSession ? <span className="cd-column cd-column-thin" data-series="session" style={height(session)} /> : null}
-      </span>
-    </span>
+        );
+      })}
+    </div>
   );
+  // Where the accounts are not listed beneath, each column carries its name, as long as names fit.
+  return tile && pool.cells.length < 4
+    ? <div>{plot}<p className="cd-bar-names" aria-hidden="true">{pool.cells.map((cell) => <span key={cell.account.id}>{accountShortName(cell.account)}</span>)}</p></div>
+    : plot;
 }

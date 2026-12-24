@@ -14,18 +14,18 @@ const tones = {
 export function AlertEvents({ events, active = false }: { events: AlertEvent[]; active?: boolean }) {
   const { data, now } = useConduit();
   const [limit, setLimit] = useState(active ? 2 : 20);
-  if (active && !events.length) return <p className="cd-subtle">No active alerts</p>;
+  if (active && !events.length) return null;
   return (
     <SettingsSection
-      title={active ? "Active alerts" : "Event history"}
-      description={active ? undefined : "Newest first, including recoveries and webhook tests."}
+      title={active ? "Active now" : "History"}
+      description={active ? undefined : "Newest first, with every delivery."}
       action={active && events.length > 2 ? (
         <Button size="sm" variant="outline" aria-expanded={limit > 2} onClick={() => setLimit(limit > 2 ? 2 : Infinity)}>
           {limit > 2 ? "Show fewer" : `Show all ${events.length}`}
         </Button>
       ) : undefined}
     >
-      {!events.length && <SettingsRow title="No events yet" description="Delivery results will appear here when a rule fires or you test a webhook." />}
+      {!events.length && <SettingsRow title="Nothing yet" description="Alerts and webhook tests are kept here with their deliveries." />}
       {events.slice(0, limit).map((event) => (
         <SettingsRow
           key={event.id}

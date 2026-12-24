@@ -3,7 +3,7 @@ import { accountTitle, providerChoice, PROVIDER_ORDER } from "../format";
 import { Button, Checkbox, ChoiceGroup, Dialog, Field, Notice, Select } from "../iris/react";
 import { useConduit } from "../store";
 import type { AlertKind, AlertRule, AlertsPayload, WebhookInput } from "../types";
-import { alertErrors, changeCondition, CONDITIONS, type AlertEdit } from "./alerts";
+import { alertErrors, changeCondition, CONDITIONS, creditsNow, suggestions, type AlertEdit } from "./alerts";
 import { useUnsavedChanges } from "./useDraft";
 
 export interface AlertSession {
@@ -103,13 +103,13 @@ function RuleFields({ base, rule, errors, change }: {
   return (
     <>
       <Select
-        label="Condition" value={rule.kind} hint={hint} className={limit ? "" : "cd-form-wide"}
+        label="When" value={rule.kind} hint={hint} className={limit ? "" : "cd-form-wide"}
         options={(Object.keys(CONDITIONS) as AlertKind[]).map((value) => ({ value, label: CONDITIONS[value].label }))}
-        onChange={(kind) => change(changeCondition(rule, kind))}
+        onChange={(kind) => change(changeCondition(rule, kind, suggestions(data).find((item) => item.kind === kind)?.threshold))}
       />
       {limit && (
-        <Field type="number" label={`Threshold (${limit.unit})`} min={0} max={limit.max} step="any" required
-          value={Number.isFinite(rule.threshold) ? rule.threshold : ""} error={errors.threshold}
+        <Field type="number" label={limit.unit === "%" ? "Percent" : limit.unit[0]!.toUpperCase() + limit.unit.slice(1)} min={0} max={limit.max} step="any" required
+          value={Number.isFinite(rule.threshold) ? rule.threshold : ""} error={errors.threshold} hint={creditsNow(data, rule) || undefined}
           onChange={(event) => patch({ threshold: event.target.valueAsNumber })} />
       )}
       {(scope === "account" || scope === "provider") && (
@@ -125,7 +125,7 @@ function RuleFields({ base, rule, errors, change }: {
           value={rule.pinned ? "pinned" : rule.account ? `account:${rule.account}` : ""}
           options={[
             { value: "", label: "All accounts" },
-            { value: "pinned", label: "Currently pinned account" },
+            { value: "pinned", label: "Whichever is pinned" },
             ...accounts.map((account) => ({ value: `account:${account.name}`, label: accountTitle(account) })),
             ...(missing ? [{
               value: `account:${rule.account}`,
@@ -135,17 +135,17 @@ function RuleFields({ base, rule, errors, change }: {
           onChange={(value) => patch({ pinned: value === "pinned", account: value.startsWith("account:") ? value.slice(8) : "" })}
         />
       )}
-      <Field type="number" label="Cooldown (minutes)" min={0} max={10080} required error={errors.cooldown}
-        hint="Minimum time between new incidents. Use 0 for no delay."
+      <Field type="number" label="Minutes between two alerts" min={0} max={10080} required error={errors.cooldown}
+        hint="0 sends every one."
         value={Number.isFinite(rule.cooldownMinutes) ? rule.cooldownMinutes : ""}
         onChange={(event) => patch({ cooldownMinutes: event.target.valueAsNumber })} />
-      <ChoiceGroup className="cd-form-wide" label="Notifications" description="Every alert appears on the dashboard and in history.">
+      <ChoiceGroup className="cd-form-wide" label="Where" description="Every alert also shows on the dashboard and in the history.">
         {rule.kind !== "reset_confirmed" && (
-          <Checkbox label="Notify on recovery" checked={rule.recovery} onCheckedChange={(recovery) => patch({ recovery })} />
+          <Checkbox label="Tell me again when it is over" checked={rule.recovery} onCheckedChange={(recovery) => patch({ recovery })} />
         )}
         {(base.desktopAvailable || rule.desktop) && (
-          <Checkbox label="Desktop notification" checked={rule.desktop} disabled={!base.desktopAvailable}
-            description={base.desktopAvailable ? undefined : "Unavailable on this host."}
+          <Checkbox label="Notify this computer" checked={rule.desktop} disabled={!base.desktopAvailable}
+            description={base.desktopAvailable ? undefined : "The computer Conduit runs on cannot show notifications."}
             onCheckedChange={(desktop) => patch({ desktop })} />
         )}
         {base.webhooks.map((hook) => (
@@ -154,9 +154,9 @@ function RuleFields({ base, rule, errors, change }: {
               webhooks: checked ? [...rule.webhooks, hook.id] : rule.webhooks.filter((id) => id !== hook.id),
             })} />
         ))}
-        {!base.webhooks.length && <p className="cd-subtle">Add a destination in Webhooks to send signed notifications.</p>}
+        {!base.webhooks.length && <p className="cd-subtle">To send alerts elsewhere, add a webhook first.</p>}
         <Checkbox label="Quiet hours" checked={rule.quietStart !== undefined}
-          description={`Skip deliveries during these hours on the gateway (${base.timeZone || "local time"}). History stays on.`}
+          description={`Send nothing between these times (${base.timeZone || "local time"}). The history goes on.`}
           onCheckedChange={(quiet) => patch({ quietStart: quiet ? "22:00" : undefined, quietEnd: quiet ? "07:00" : undefined })} />
       </ChoiceGroup>
       {rule.quietStart !== undefined && (
@@ -178,12 +178,12 @@ function WebhookFields({ base, hook, adding, errors, change }: {
   return (
     <div className="cd-form-wide cd-recipe">
       <Field label="Webhook URL" type="url" autoComplete="off" spellCheck={false} required={adding}
-        hint={adding ? "Use a public HTTPS endpoint." : `Leave blank to keep the URL on ${host}. A new URL needs a new signing secret.`}
+        hint={adding ? "A public HTTPS address." : `Leave blank to keep the URL on ${host}. A new URL needs a new signing secret.`}
         value={hook.url ?? ""} error={errors.url} onChange={(event) => change({ ...hook, url: event.target.value })} />
       <Field label="Signing secret" type="password" autoComplete="new-password" required={adding || !!hook.url?.trim()}
         hint={adding ? "Use 16 to 256 bytes. Conduit won’t show the URL or secret again." : "Leave blank to keep the current secret."}
         value={hook.secret ?? ""} error={errors.secret} onChange={(event) => change({ ...hook, secret: event.target.value })} />
-      {base.simulated && <Notice>Demo deliveries are simulated. Use a sample URL and secret.</Notice>}
+      {base.simulated && <Notice>This is the demo. Use a made-up address and secret.</Notice>}
     </div>
   );
 }

@@ -58,7 +58,7 @@ jobs:
         env:
           CONDUIT_TEST_BINARY: /tmp/conduit
         run: |
-          go test -count=1 -run '^(TestGatewayRuntime|TestAccountCommands)$' ./cmd/conduit
+          go test -count=1 -run '^(TestGatewayRuntime|TestAccountCommands|TestSetupStartsOnceAndThenOnlyPointsAtTheDashboard)$' ./cmd/conduit
           ./web/node_modules/.bin/playwright install --with-deps chromium
           npm --prefix web run test:browser
       - name: Package verified binaries

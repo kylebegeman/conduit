@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -19,7 +20,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"text/tabwriter"
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/alerts"
@@ -49,6 +49,8 @@ func main() {
 	switch args[0] {
 	case "serve":
 		runServe(args[1:])
+	case "setup":
+		runSetup(args[1:])
 	case "init":
 		runInit(args[1:])
 	case "doctor":
@@ -108,86 +110,22 @@ func main() {
 	case "version", "-version", "--version":
 		fmt.Printf("conduit %s\n", proxy.Version)
 	case "help", "-h", "--help":
-		printUsage()
+		printUsage(os.Stdout)
 	default:
 		// Backwards compatibility: flag-only invocations (`conduit --upstream ...`) map to `serve`.
 		if strings.HasPrefix(args[0], "-") {
 			runServe(args)
 			return
 		}
-		fmt.Fprintf(os.Stderr, "conduit: unknown command %q\n\n", args[0])
-		printUsage()
-		os.Exit(1)
+		fatalf("%s", unknownCommand(args[0]))
 	}
 }
 
-func printUsage() {
-	fmt.Print(`Conduit, a multi-subscription AI pool router, burn-order controller, gateway & dashboard.
+func runServe(args []string) { serve(args, terminal(os.Stderr)) }
 
-Usage:
-  conduit [serve] [flags]         Start the gateway, pool controller, and minimalist dashboard
-  conduit serve --demo            Preview the dashboard with synthetic multi-provider pools
-  conduit init [--preset t3-code|local]
-                                  Initialize ~/.config/conduit/config.yaml (default preset: t3-code)
-  conduit doctor [--json]         Read-only health & configuration diagnostics
-  conduit status [--json]         Show running gateway and subscription pool health
-  conduit burn [--json]           Show automatic burn-order priorities, limits, and resets
-  conduit explain <model>         Explain per-account model eligibility and next reset
-  conduit preflight <model>       Check live or offline readiness (--client, --provider, --snapshot)
-  conduit pin <account> [--credits] [--for 2h | --until-reset]
-                                  Route a whole provider through one account
-  conduit pause <account> [--for 2h | --until-reset]
-                                  Take one account out of rotation
-  conduit resume <account>        Put a paused account back
-  conduit unpin [provider]        Remove a pin
-  conduit auto [provider]         Remove every manual rule: back to the automatic order
-  conduit clients [show|preview <file>|apply <file>]
-                                  Inspect, preview, or apply client resource policies
-  conduit traffic [--client c] [--status s] [--model m] [--limit 50]
-                                  View recent request telemetry and latency percentiles
-  conduit watch [list|add <model>|remove <model>]
-                                  Manage one-shot model recovery watches
-  conduit providers [list|rename <provider> <name>|reset <provider>]
-                                  Set display names without changing provider IDs
-  conduit accounts list [--archived]
-                                  List accounts in the pool or in the archive
-  conduit accounts rename <account> <name>
-                                  Label a subscription account
-  conduit accounts archive <account>   Take it out of the pool and keep the sign-in
-  conduit accounts restore <account>   Return an archived account to the pool
-  conduit accounts remove <account>    Permanently delete the saved sign-in
-  conduit login <claude|codex|antigravity|xai> [--name label]
-                                  Start OAuth sign-in via CLIProxyAPI
-  conduit migrate --source DIR [--personal-client NAME] [--accounts DIR] [--stage NEW_DIR]
-                                  Rehearse or stage a private offline migration
-  conduit upgrade --from PATH --target PATH --sha256 HEX
-                                  Verify and replace a stopped installation, keeping a backup
-  conduit rollback --backup PATH --target PATH --sha256 HEX --current-sha256 HEX
-                                  Verify both binaries and restore an earlier backup
-  conduit reload                 Reload client keys, permissions, budgets and model routes
-  conduit rotate-key <client> [--device name] [--apply]
-                                  Preview or rotate a client credential and reload
-  conduit key --client NAME [--device NAME] [--copy]
-  conduit key <account> [--service conduit] [--copy]
-                                  Read or copy a stored secret key (never passed on argv)
-  conduit snapshot --output <file> Save a private snapshot for offline replay (0600, no overwrite)
-  conduit replay <snapshot> [--settings <file>] [--at <RFC3339>]
-                                  Evaluate a policy snapshot completely offline
-  conduit models [--json]         List discovered models from Conduit
-  conduit t3-code [--client NAME] [--device NAME] [--config PATH] [--copy]
-                                  Generate T3 Code launch arguments without exposing a key
-  conduit dashboard               Open the minimalist dashboard in your browser
-  conduit run claude|codex [args] Launch a CLI session routed through Conduit
-  conduit service install|uninstall|stop|restart|logs [lines]|status
-                                  Manage start-on-login service (macOS/Linux)
-  conduit version                 Print version and exit
-
-Legacy single-upstream flags (v0.2.0 compatible):
-  conduit --addr 127.0.0.1:8317 --upstream http://127.0.0.1:11434/v1 --allowed-origins ...
-`)
-}
-
-func runServe(args []string) {
+// serve runs Conduit until it is told to stop. A person at a terminal is also told, in
+// plain lines before the log, where to go next.
+func serve(args []string, person bool) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	envCfg := config.LoadFromEnv()
 
@@ -230,9 +168,12 @@ func runServe(args []string) {
 		}
 		overridesDir := filepath.Join(config.DefaultStateDir(), "ui")
 		uiMgr := ui.NewManager(overridesDir)
-		opsSrv := ops.NewServer(ops.ServerOptions{UI: uiMgr, Demo: true})
+		opsSrv := ops.NewServer(ops.ServerOptions{UI: uiMgr, Demo: true, Command: runCommand(), DemoAddr: listener.Addr().String()})
 		httpSrv := &http.Server{Addr: addr, Handler: opsSrv, ReadHeaderTimeout: 15 * time.Second}
 
+		if person {
+			fmt.Fprintf(os.Stderr, "The demo is at http://%s. It runs for as long as this window is open.\n", listener.Addr())
+		}
 		go func() {
 			logger.Info("conduit demo dashboard listening",
 				"url", "http://"+listener.Addr().String(),
@@ -316,6 +257,9 @@ func runServe(args []string) {
 		fc.Timeouts.DrainShutdown.Duration = time.Duration(*drainSec) * time.Second
 	}
 
+	if person {
+		writeStarting(os.Stderr, fc)
+	}
 	if err := serveGateway(ctx, fc, original, logger); err != nil {
 		logger.Error("gateway stopped", "err", err)
 		os.Exit(1)
@@ -494,6 +438,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		}
 	}
 	uiByDir := make(map[string]*ui.Manager)
+	dashboards := make(map[*http.Server]bool)
 	for i, c := range fc.Listeners.Controls() {
 		if c.Addr == "" {
 			continue
@@ -525,7 +470,9 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 			Telemetry:         telStore,
 			Pool:              poolCtrl,
 			UI:                uiMgr,
+			Command:           runCommand(),
 		})
+		defer opsSrv.Close()
 		ctrlHandler, err := ingress.ProtectControl(ctx, control, opsSrv)
 		if err != nil {
 			return fmt.Errorf("control access initialization failed: %w", err)
@@ -542,6 +489,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		if tlsReloader != nil {
 			ctrlHTTP.TLSConfig = tlsReloader.TLSConfig()
 		}
+		dashboards[ctrlHTTP] = control.DashboardEnabled()
 		servers = append(servers, ctrlHTTP)
 	}
 
@@ -599,7 +547,11 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		} else if i <= len(fc.Listeners.Restricted) {
 			role = "restricted:" + fc.Listeners.Restricted[i-1].Name
 		}
-		logger.Info("conduit listener active", "role", role, "addr", listener.Addr().String(), "tls", srv.TLSConfig != nil)
+		about := []any{"role", role, "addr", listener.Addr().String(), "tls", srv.TLSConfig != nil}
+		if dashboards[srv] {
+			about = append(about, "dashboard", origin(listener.Addr().String(), srv.TLSConfig != nil))
+		}
+		logger.Info("conduit listener active", about...)
 		go func() {
 			var err error
 			if srv.TLSConfig != nil {
@@ -617,7 +569,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		Severity: "info",
 		Category: "system",
 		Title:    fmt.Sprintf("Conduit %s started", proxy.Version),
-		Detail:   fmt.Sprintf("Gateway %s · %d upstream(s)", fc.Listeners.Local.Addr, len(fc.Upstreams)),
+		Detail:   fmt.Sprintf("The gateway is at %s, with %s behind it.", fc.Listeners.Local.Addr, countOf(len(fc.Upstreams), "server")),
 	})
 
 	var failure error
@@ -696,14 +648,25 @@ func runInit(args []string) {
 		fatalf("init: unknown preset %q (choose t3-code or local)", *preset)
 	}
 
-	dir := config.ExpandPath(*stateDir)
-	cfgPath := filepath.Join(dir, "config.yaml")
+	cfgPath, created := initConfig(*preset, *stateDir, *force)
+	if !created {
+		fmt.Printf("%s already exists and was left alone. To replace it, add --force.\n", cfgPath)
+		return
+	}
+	fmt.Printf("Created %s\n\n", cfgPath)
+	writeFirstSteps(os.Stdout, *preset, cfgPath, config.DefaultConfigPath())
+}
+
+// initConfig writes the starter configuration for a preset. It reports false when one is
+// already there and force does not say to replace it.
+func initConfig(preset, stateDir string, force bool) (cfgPath string, created bool) {
+	dir := config.ExpandPath(stateDir)
+	cfgPath = filepath.Join(dir, "config.yaml")
 	uiDir := filepath.Join(dir, "ui")
 
 	if info, err := os.Lstat(cfgPath); err == nil {
-		if !*force {
-			fmt.Printf("Config already exists at %s (pass --force to overwrite).\n", cfgPath)
-			return
+		if !force {
+			return cfgPath, false
 		}
 		if !info.Mode().IsRegular() {
 			fatalf("config.yaml must be a regular file")
@@ -719,7 +682,7 @@ func runInit(args []string) {
 	}
 
 	var yamlText string
-	if *preset == "local" {
+	if preset == "local" {
 		yamlText = fmt.Sprintf(`version: 1
 state_dir: %q
 
@@ -800,23 +763,42 @@ clients:
 `, dir, uiDir, keyRef)
 	}
 
-	if err := writeStarterConfig(cfgPath, []byte(yamlText), *force); err != nil {
+	if err := writeStarterConfig(cfgPath, []byte(yamlText), force); err != nil {
 		fatalf("write config: %v", err)
 	}
+	return cfgPath, true
+}
 
-	fmt.Printf("Wrote starter config: %s\n", cfgPath)
-	if *preset == "local" {
-		fmt.Println("Using Ollama at http://127.0.0.1:11434/v1 without client authentication.")
+// writeFirstSteps is the shortest true path from a new config to an answer.
+func writeFirstSteps(w io.Writer, preset, cfgPath, defaultPath string) {
+	var steps []string
+	if cfgPath != defaultPath {
+		// Every later command would otherwise read a different configuration.
+		steps = append(steps, "Use this configuration in each terminal:  export CONDUIT_CONFIG="+shellWord(cfgPath))
+	}
+	if preset == "local" {
+		steps = append(steps,
+			"Start Conduit and leave it running:       conduit serve",
+			"See the models Ollama offers:             conduit models",
+			"Point a tool at Conduit:                  http://127.0.0.1:8317/v1")
 	} else {
-		fmt.Println("Using the embedded subscription engine. Run conduit login <provider> after starting Conduit.")
-		fmt.Println("To copy the gateway key, use conduit key --client personal --copy with this configuration.")
+		steps = append(steps,
+			"Start Conduit and open its dashboard:     conduit setup",
+			"Connect an account and a tool there.\n     On a computer without a browser, use conduit login codex (or claude, antigravity, xai).",
+			"Ask something:                            conduit run codex, or conduit run claude")
 	}
-	fmt.Println("\nNext steps:")
-	fmt.Println("  1. Start Conduit with conduit serve, or use conduit service install to start at login on macOS or Linux.")
-	fmt.Println("  2. In another terminal, open the dashboard with conduit dashboard.")
-	if *preset != "local" {
-		fmt.Println("  3. For T3 Code, run conduit t3-code and paste the result into Codex > Launch arguments.")
+	fmt.Fprintln(w, "To get a first answer:")
+	for i, step := range steps {
+		fmt.Fprintf(w, "  %d. %s\n", i+1, asTyped(step))
 	}
+	fmt.Fprintln(w)
+	if preset == "local" {
+		fmt.Fprintln(w, "Requests go to Ollama at http://127.0.0.1:11434/v1. This setup asks for no client key.")
+	} else {
+		fmt.Fprintln(w, asTyped("Other tools use http://127.0.0.1:8317/v1 with the key from conduit key --client personal --copy."))
+		fmt.Fprintln(w, asTyped("For T3 Code, paste the output of conduit t3-code into Codex > Launch arguments."))
+	}
+	fmt.Fprintln(w, asTyped("To start Conduit at login on macOS or Linux, run conduit service install."))
 }
 
 func initClientKeyRef(dir string) string {
@@ -824,7 +806,7 @@ func initClientKeyRef(dir string) string {
 	keyRef := "store:conduit/client-api-key"
 	if created, err := secrets.EnsureKey(ctx, "conduit", "client-api-key"); err == nil {
 		if created {
-			fmt.Println("Created OS secret store key: conduit/client-api-key")
+			fmt.Println("Saved a new client key in the system secret store: conduit/client-api-key")
 		}
 	} else {
 		// Fallback for headless environments without Keychain/Secret Service
@@ -844,7 +826,7 @@ func initClientKeyRef(dir string) string {
 			fatalf("client key unavailable")
 		}
 		keyRef = "file:" + keyFile
-		fmt.Printf("OS secret store unavailable; saved key to %s (mode 0600)\n", keyFile)
+		fmt.Printf("No system secret store here, so the client key is in %s. Only you can read it.\n", keyFile)
 	}
 	return keyRef
 }
@@ -852,7 +834,7 @@ func initClientKeyRef(dir string) string {
 func runDoctor(args []string) {
 	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 	cfgFlag := fs.String("config", config.DefaultConfigPath(), "Config file path")
-	asJSON := fs.Bool("json", false, "Output JSON report")
+	asJSON := jsonFlag(fs, "Output JSON report")
 	_ = fs.Parse(args)
 
 	type check struct {
@@ -863,6 +845,7 @@ func runDoctor(args []string) {
 	}
 
 	var checks []check
+	embedded, saved := false, 0
 	errCount := 0
 	warnCount := 0
 	add := func(name, status, msg, repair string) {
@@ -878,7 +861,7 @@ func runDoctor(args []string) {
 	if err != nil {
 		add("config", "warn", fmt.Sprintf("No valid config at %s (%v)", *cfgFlag, err), "Run: conduit init --preset t3-code")
 	} else {
-		add("config", "ok", fmt.Sprintf("Loaded valid config (%d upstream(s), %d client(s))", len(fc.Upstreams), len(fc.Clients)), "")
+		add("config", "ok", fmt.Sprintf("Valid, with %s and %s", countOf(len(fc.Upstreams), "upstream"), countOf(len(fc.Clients), "client")), "")
 		ctx := context.Background()
 		upNames := make([]string, 0, len(fc.Upstreams))
 		for name := range fc.Upstreams {
@@ -888,29 +871,31 @@ func runDoctor(args []string) {
 		for _, name := range upNames {
 			up := fc.Upstreams[name]
 			if up.Embedded {
-				add("upstream:"+name, "ok", "Embedded CLIProxyAPI configured", "")
+				add("upstream:"+name, "ok", "Runs subscriptions inside Conduit", "")
 				if err := engine.CheckEnvironment(); err != nil {
 					add("engine:environment", "error", err.Error(), "Remove the override from the service environment")
 				}
 				if err := engine.CheckAccountDir(up.AuthDir); err != nil && !errors.Is(err, os.ErrNotExist) {
 					add("engine:accounts", "error", err.Error(), "Check auth_dir and account file permissions")
+				} else {
+					embedded, saved = true, saved+savedSignIns(up.AuthDir)
 				}
 				continue
 			}
 			var resolvedKey string
 			if up.APIKey != "" {
 				if val, err := secrets.Resolve(ctx, up.APIKey); err != nil {
-					add("secret:upstream:"+name, "error", "Could not resolve upstream api_key", "Check OS Keychain or secret reference")
+					add("secret:upstream:"+name, "error", "Could not read the api_key of this upstream", secretRepair(up.APIKey))
 				} else {
 					resolvedKey = val
-					add("secret:upstream:"+name, "ok", "Resolved upstream api_key", "")
+					add("secret:upstream:"+name, "ok", "Read its api_key", "")
 				}
 			}
 			if up.ManagementKey != "" {
 				if _, err := secrets.Resolve(ctx, up.ManagementKey); err != nil {
-					add("secret:mgmt:"+name, "error", "Could not resolve upstream management_key", "Check OS Keychain or secret reference")
+					add("secret:mgmt:"+name, "error", "Could not read the management_key of this upstream", secretRepair(up.ManagementKey))
 				} else {
-					add("secret:mgmt:"+name, "ok", "Resolved upstream management_key", "")
+					add("secret:mgmt:"+name, "ok", "Read its management_key", "")
 				}
 			}
 			// Probe upstream health/models without polling provider allowances.
@@ -925,7 +910,7 @@ func runDoctor(args []string) {
 			}
 			resp, pErr := probeClient.Do(req)
 			if pErr != nil {
-				add("upstream:"+name, "warn", fmt.Sprintf("Upstream %s is unreachable", name), "Ensure upstream service is running")
+				add("upstream:"+name, "warn", fmt.Sprintf("Upstream %s is unreachable", name), "Start it, or correct its url in config.yaml")
 			} else {
 				_ = resp.Body.Close()
 				status := "ok"
@@ -946,72 +931,70 @@ func runDoctor(args []string) {
 			cl := fc.Clients[name]
 			if cl.Key != "" {
 				if _, err := secrets.Resolve(ctx, cl.Key); err != nil {
-					add("secret:client:"+name, "error", fmt.Sprintf("Could not resolve client %q key", name), "Provision key in OS secret store")
+					add("secret:client:"+name, "error", fmt.Sprintf("Could not read the key of client %q", name), secretRepair(cl.Key))
 				} else {
-					add("secret:client:"+name, "ok", fmt.Sprintf("Resolved client %q key", name), "")
+					add("secret:client:"+name, "ok", "Read its key", "")
 				}
 			}
 			for device, ref := range cl.DeviceKeys {
 				label := "secret:device:" + name + ":" + device
 				if secret, err := secrets.Resolve(ctx, ref); err != nil || secret == "" {
-					add(label, "error", "Device key unavailable", "Provision the device key")
+					add(label, "error", "Could not read this device key", secretRepair(ref))
 				} else {
-					add(label, "ok", "Resolved device key", "")
+					add(label, "ok", "Read its key", "")
 				}
 			}
 			if cl.UpstreamKey != "" {
 				if _, err := secrets.Resolve(ctx, cl.UpstreamKey); err != nil {
-					add("secret:client-upstream:"+name, "error", fmt.Sprintf("Could not resolve client %q upstream_key", name), "Provision upstream key in OS secret store")
+					add("secret:client-upstream:"+name, "error", fmt.Sprintf("Could not read the upstream_key of client %q", name), secretRepair(cl.UpstreamKey))
 				} else {
-					add("secret:client-upstream:"+name, "ok", fmt.Sprintf("Resolved client %q upstream_key", name), "")
+					add("secret:client-upstream:"+name, "ok", "Read its upstream_key", "")
 				}
 			}
 		}
 	}
 
-	gwAddr := "127.0.0.1:8317"
-	ctrlAddr := "127.0.0.1:8318"
-	if fc != nil {
-		gwAddr = dialAddress(fc.Listeners.Local.Addr)
-		if fc.Listeners.Control.Addr != "" {
-			ctrlAddr = dialAddress(fc.Listeners.Control.Addr)
-		}
-	}
+	gateway, control := doctorTargets(fc, flagVisited(fs, "config"))
 
 	httpClient := cliHTTPClient(2 * time.Second)
-	if resp, err := httpClient.Get("http://" + gwAddr + "/healthz"); err == nil {
+	if resp, err := httpClient.Get(gateway + "/healthz"); err == nil {
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			add("gateway", "warn", fmt.Sprintf("Gateway health returned HTTP %d", resp.StatusCode), "Verify the local gateway listener")
 		} else {
-			add("gateway", "ok", "Gateway responding at http://"+gwAddr, "")
+			add("gateway", "ok", "Answering at "+bareOrigin(gateway), "")
 		}
 	} else {
-		add("gateway", "warn", "Gateway not running at http://"+gwAddr, "Run: conduit serve  or  conduit service install")
+		add("gateway", "warn", "Not answering at "+bareOrigin(gateway), "Start it: conduit serve, or conduit service install to start it at login too")
 	}
 
-	ctrlScheme := "http"
-	if fc != nil && fc.Listeners.Control.TLS != nil {
-		ctrlScheme = "https"
-	}
-	if resp, err := httpClient.Get(ctrlScheme + "://" + ctrlAddr + "/api/v1/health"); err == nil {
+	var live []pool.AccountStatus
+	answered := false
+	if resp, err := httpClient.Get(control + "/api/v1/health"); err == nil {
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			add("control", "warn", fmt.Sprintf("Control health returned HTTP %d", resp.StatusCode), "Verify control access and listener settings")
 		} else {
-			add("control", "ok", "Control API & dashboard responding at "+ctrlScheme+"://"+ctrlAddr, "")
+			add("control", "ok", "Dashboard answering at "+bareOrigin(control), "")
+			if usage, ok := readUsage(control); ok {
+				live = usage.Accounts
+				answered = true
+			}
 		}
 	} else {
-		add("control", "warn", "Control API not running at "+ctrlScheme+"://"+ctrlAddr, "Run: conduit serve")
+		add("control", "warn", "Dashboard not answering at "+bareOrigin(control), "Start it: conduit serve")
+	}
+	if status, message, repair := accountsCheck(embedded, saved, answered, live); message != "" {
+		add("accounts", status, message, repair)
 	}
 
 	inst, running, svcPath := service.Status(context.Background())
 	if running {
-		add("service", "ok", "Login service active ("+svcPath+")", "")
+		add("service", "ok", "Start at login: on ("+svcPath+")", "")
 	} else if inst {
-		add("service", "warn", "Login service installed but not active ("+svcPath+")", "Stop any foreground instance before running conduit service install")
+		add("service", "warn", "Start at login: set up, but not running ("+svcPath+")", "If Conduit runs in a terminal, stop it there first. Then: conduit service restart")
 	} else if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
-		add("service", "ok", "Start at login is optional and currently off", "")
+		add("service", "ok", "Start at login: off. To turn it on: conduit service install", "")
 	} else {
 		add("service", "ok", "Run Conduit in the foreground on this platform", "")
 	}
@@ -1023,14 +1006,22 @@ func runDoctor(args []string) {
 			"checks":   checks,
 		})
 	} else {
-		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		t := table{note: 2}
+		words := map[string]cell{"ok": {"OK", good}, "warn": {"Warning", warn}, "error": {"Error", bad}}
 		for _, c := range checks {
-			_, _ = fmt.Fprintf(tw, "[%s]\t%s\t%s\n", strings.ToUpper(c.Status), c.Name, c.Message)
+			var notes []string
 			if c.Repair != "" {
-				_, _ = fmt.Fprintf(tw, "\t\t↳ %s\n", c.Repair)
+				notes = []string{c.Repair}
 			}
+			t.add(notes, words[c.Status], cell{text: c.Name}, cell{text: asTyped(c.Message)})
 		}
-		_ = tw.Flush()
+		t.write(os.Stdout, useColour(os.Stdout))
+		switch {
+		case errCount+warnCount == 0:
+			fmt.Println("\nNothing to fix.")
+		default:
+			fmt.Printf("\n%s, %s.\n", countOf(errCount, "error"), countOf(warnCount, "warning"))
+		}
 	}
 
 	if errCount > 0 {
@@ -1038,69 +1029,69 @@ func runDoctor(args []string) {
 	}
 }
 
-func runStatus(args []string) {
-	fs := flag.NewFlagSet("status", flag.ExitOnError)
-	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
-	_ = fs.Parse(args)
-
-	raw := mustGET(strings.TrimRight(*ctrl, "/") + "/api/v1/health")
-	if *asJSON {
-		fmt.Println(string(raw))
-		return
-	}
-	var payload map[string]any
-	_ = json.Unmarshal(raw, &payload)
-	b, _ := json.MarshalIndent(payload, "", "  ")
-	fmt.Println(string(b))
+// savedSignIns counts account files without opening one.
+func savedSignIns(dir string) int {
+	n := 0
+	_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() && strings.EqualFold(filepath.Ext(path), ".json") {
+			n++
+		}
+		return nil
+	})
+	return n
 }
 
-func runBurn(args []string) {
-	fs := flag.NewFlagSet("burn", flag.ExitOnError)
-	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
-	_ = fs.Parse(args)
+// accountsCheck reports sign-ins from the running server when it answers, and
+// from the saved files when it does not. A setup without subscriptions says nothing.
+func accountsCheck(embedded bool, saved int, answered bool, live []pool.AccountStatus) (status, message, repair string) {
+	const connect = "Connect one in the dashboard, or run conduit login codex (or claude, antigravity, xai)"
+	if answered && len(live) > 0 {
+		var out []string
+		var provider pool.Provider
+		titles := titlesOf(live)
+		for _, a := range live {
+			if a.LoginRejected || a.State == pool.StateSignedOut {
+				out, provider = append(out, accountTitle(titles, a)), a.Provider
+			}
+		}
+		if len(out) == 0 {
+			return "ok", countOf(len(live), "account") + " signed in", ""
+		}
+		message = fmt.Sprintf("%d of %s signed in. Signed out: %s", len(live)-len(out), countOf(len(live), "account"), listWords(out))
+		if len(out) == len(live) {
+			message = "No account is signed in. Signed out: " + listWords(out)
+		}
+		return "warn", message, "Sign in again: conduit login " + string(provider)
+	}
+	switch {
+	case !embedded:
+		return "", "", ""
+	case saved == 0:
+		return "warn", "No account is signed in", connect
+	case answered:
+		return "warn", fmt.Sprintf("No account is in use. Saved sign-ins: %d", saved), "Look for archived accounts: conduit accounts list --archived"
+	}
+	return "ok", countOf(saved, "saved sign-in"), ""
+}
 
-	raw := mustGET(strings.TrimRight(*ctrl, "/") + "/api/v1/usage")
-	if *asJSON {
-		fmt.Println(string(raw))
-		return
+// secretRepair says where a key is supposed to come from, never what it is.
+func secretRepair(ref string) string {
+	scheme, _, _ := strings.Cut(strings.TrimSpace(ref), ":")
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "env":
+		return "Set the environment variable named in config.yaml where Conduit starts"
+	case "file":
+		return "Check that the key file named in config.yaml exists and that only you can read it"
+	case "store", "keychain", "secret-service":
+		return "Save the key named in config.yaml in the system secret store"
 	}
-	var resp struct {
-		ProviderNames pool.ProviderNames   `json:"providerNames"`
-		Accounts      []pool.AccountStatus `json:"accounts"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		fatalf("decode usage: %v", err)
-	}
-	if len(resp.Accounts) == 0 {
-		fmt.Println("No pooled subscription accounts reported yet.")
-		return
-	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "PROVIDER\tACCOUNT\tSTATE\tPRIO\t5H USED\tWEEKLY\tREASON")
-	for _, a := range resp.Accounts {
-		s5 := "Unknown"
-		if a.Usage != nil && a.Usage.Session != nil {
-			s5 = fmt.Sprintf("%.0f%%", a.Usage.Session.UsedPercent)
-		}
-		wk := "Unknown"
-		if a.Usage != nil && a.Usage.Weekly != nil {
-			wk = fmt.Sprintf("%.0f%%", a.Usage.Weekly.UsedPercent)
-		}
-		label := a.DisplayName
-		if label == "" {
-			label = a.Name
-		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\tP%d\t%s\t%s\t%s\n", providerText(resp.ProviderNames, a.Provider), label, a.State, a.Priority, s5, wk, a.Reason)
-	}
-	_ = tw.Flush()
+	return "Check this key in config.yaml"
 }
 
 func runExplain(args []string) {
 	fs := flag.NewFlagSet("explain", flag.ExitOnError)
-	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
+	asJSON := jsonFlag(fs, "Output raw JSON")
 	flagArgs, posArgs := splitOverrideArgs(args, map[string]bool{"control": true})
 	_ = fs.Parse(flagArgs)
 	if len(posArgs) != 1 || strings.TrimSpace(posArgs[0]) == "" {
@@ -1108,7 +1099,8 @@ func runExplain(args []string) {
 	}
 	targetModel := strings.TrimSpace(posArgs[0])
 
-	raw := mustGET(strings.TrimRight(*ctrl, "/") + "/api/v1/availability")
+	base := strings.TrimRight(*ctrl, "/")
+	raw := mustGET(base, "/api/v1/availability")
 	var resp struct {
 		ProviderNames pool.ProviderNames       `json:"providerNames"`
 		Models        []pool.ModelAvailability `json:"models"`
@@ -1131,7 +1123,14 @@ func runExplain(args []string) {
 	}
 	if m.ID == "" {
 		if !cooling {
-			fatalf("model %q not found in cached availability catalog", targetModel)
+			ids := make([]string, 0, len(resp.Models))
+			for _, item := range resp.Models {
+				ids = append(ids, item.ID)
+			}
+			if match := closest(targetModel, ids); match != "" {
+				fatalf("no account offers a model called %q. Did you mean %s?", targetModel, match)
+			}
+			fatalf("no account offers a model called %q. See the names with conduit models", targetModel)
 		}
 		// External routes can be held without a matching account catalog entry.
 		m.ID, m.Accounts = targetModel, []pool.ModelAccountDecision{}
@@ -1157,24 +1156,20 @@ func runExplain(args []string) {
 		fmt.Println(string(b))
 		return
 	}
-	label := firstNonEmpty(providerText(resp.ProviderNames, m.Provider), "gateway")
-	fmt.Printf("%s (%s): %s. %s\n", m.ID, label, strings.ToUpper(m.State), m.Reason)
-	printRetryTime(hold.RetryAfterSec, hold.Until)
-	if cooling && len(m.Accounts) != 0 {
-		fmt.Println("  Account eligibility after the gateway cooldown")
+	usage, _ := readUsage(base)
+	held := ""
+	if cooling {
+		held = fmt.Sprintf("%s is cooling down%s.%s", m.ID, cooldownCause(hold.Reason), retryLine(hold.RetryAfterSec, evaluatedAt(usage.EvaluatedAt)))
+	} else if m.Provider != "" {
+		fmt.Printf("%s: ", providerHeading(resp.ProviderNames, m.Provider))
 	}
-	for _, a := range m.Accounts {
-		fmt.Printf("  P%-4d %-24s eligible=%-5v (%s) %s\n", a.Priority, firstNonEmpty(a.DisplayName, a.Account), a.Eligible, a.ReasonCode, a.Explanation)
-	}
-	if len(m.Alternatives) > 0 {
-		fmt.Printf("Alternatives: %s\n", strings.Join(m.Alternatives, ", "))
-	}
+	writeExplain(os.Stdout, m, held, usage, useColour(os.Stdout))
 }
 
 func runModels(args []string) {
 	fs := flag.NewFlagSet("models", flag.ExitOnError)
 	gw := endpointFlag(fs, "gateway", defaultGatewayURL(), "Gateway origin")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
+	asJSON := jsonFlag(fs, "Output raw JSON")
 	_ = fs.Parse(args)
 
 	target := strings.TrimRight(*gw, "/") + "/v1/models"
@@ -1187,10 +1182,13 @@ func runModels(args []string) {
 	}
 	raw, status, err := doCLIRequest(req, 5*time.Second)
 	if err != nil {
-		fatalf("gateway: %v", err)
+		fatalf("%v", err)
 	}
 	if status < 200 || status >= 300 {
-		fatalf("gateway: %s", extractAPIError(raw))
+		fatalf("%s answered %s", bareOrigin(*gw), extractAPIError(raw))
+	}
+	if !json.Valid(raw) {
+		fatalf("%v", notModels(strings.TrimRight(*gw, "/")))
 	}
 	if *asJSON {
 		fmt.Println(string(raw))
@@ -1202,12 +1200,39 @@ func runModels(args []string) {
 			OwnedBy string `json:"owned_by"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		fatalf("decode models: %v", err)
+	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Data == nil {
+		fatalf("%v", notModels(strings.TrimRight(*gw, "/")))
 	}
 	for _, m := range parsed.Data {
 		fmt.Printf("%-36s %s\n", m.ID, m.OwnedBy)
 	}
+	if len(parsed.Data) == 0 {
+		fmt.Println(asTyped(noModels(strings.TrimRight(*gw, "/"))))
+	}
+}
+
+// noModels says why a gateway offers nothing, and what to do about it. The gateway names what
+// is behind it, so the answer is never about another Conduit.
+func noModels(gateway string) string {
+	var health struct {
+		Upstreams []struct{ Kind, Origin string } `json:"upstreams"`
+	}
+	if raw, _, err := httpGET(gateway+"/healthz", 5*time.Second); err != nil || json.Unmarshal(raw, &health) != nil || len(health.Upstreams) == 0 {
+		return "No models yet. Look for the cause: conduit doctor"
+	}
+	for _, up := range health.Upstreams {
+		if up.Kind != "cliproxyapi" {
+			continue
+		}
+		if usage, ok := readUsage(defaultControlURL()); ok && len(usage.Accounts) > 0 {
+			return fmt.Sprintf("No models for this client now, though Conduit has %s. See what they need with conduit status, and what the client may use with conduit clients.", countOf(len(usage.Accounts), "account"))
+		}
+		return "No models yet. Connect an account in the dashboard (conduit dashboard), or run conduit login codex (or claude, antigravity, xai)."
+	}
+	if len(health.Upstreams) > 1 {
+		return "No models yet. The servers behind Conduit offer none. Add a model to one of them, then run conduit models again."
+	}
+	return fmt.Sprintf("No models yet. The server behind Conduit at %s offers none. Add a model there, then run conduit models again.", health.Upstreams[0].Origin)
 }
 
 func resolveCLIGatewayToken() string {
@@ -1258,25 +1283,13 @@ func runDashboard(args []string) {
 	if err != nil {
 		fatalf("invalid dashboard URL. Use HTTP or HTTPS without credentials")
 	}
-	fallback := func() {
-		if _, ok := config.ParseHTTPOrigin(*target); ok {
-			fmt.Println("Open in browser:", *target)
-		} else {
-			fmt.Println("Open the configured dashboard URL in your browser.")
-		}
-	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", u.String())
-	case "linux":
-		cmd = exec.Command("xdg-open", u.String())
-	default:
-		fallback()
+	if openBrowser(u.String()) {
 		return
 	}
-	if err := cmd.Start(); err != nil {
-		fallback()
+	if _, ok := config.ParseHTTPOrigin(*target); ok {
+		fmt.Println("Open in browser:", *target)
+	} else {
+		fmt.Println("Open the configured dashboard URL in your browser.")
 	}
 }
 
@@ -1365,22 +1378,22 @@ func runService(args []string) {
 		if err != nil {
 			fatalf("service install: %v", err)
 		}
-		fmt.Printf("Installed and started login service: %s\n", path)
+		fmt.Printf("Conduit is running, and starts at login from now on: %s\n", path)
 	case "uninstall":
 		if err := service.Uninstall(ctx); err != nil {
 			fatalf("service uninstall: %v", err)
 		}
-		fmt.Println("Uninstalled Conduit login service.")
+		fmt.Println("Conduit no longer starts at login.")
 	case "stop":
 		if err := service.Stop(ctx); err != nil {
 			fatalf("service stop: %v", err)
 		}
-		fmt.Println("Stopped Conduit login service.")
+		fmt.Println("Stopped Conduit.")
 	case "restart":
 		if err := service.Restart(ctx); err != nil {
 			fatalf("service restart: %v", err)
 		}
-		fmt.Println("Restarted Conduit login service.")
+		fmt.Println("Restarted Conduit.")
 	case "logs":
 		lines := 100
 		if len(args) > 1 {
@@ -1435,17 +1448,6 @@ func filterEnv(env []string, drop ...string) []string {
 	return out
 }
 
-func mustGET(targetURL string) []byte {
-	raw, status, err := httpGET(targetURL, 5*time.Second)
-	if err != nil {
-		fatalf("control: %v", err)
-	}
-	if status < 200 || status >= 300 {
-		fatalf("control: %s", extractAPIError(raw))
-	}
-	return raw
-}
-
 func flagVisited(fs *flag.FlagSet, name string) bool {
 	visited := false
 	fs.Visit(func(f *flag.Flag) {
@@ -1466,7 +1468,22 @@ func splitCSV(raw string) []string {
 	return out
 }
 
+// inJSON is set by --json. A script then reads an error from the same place, and in the same
+// shape, as the control API gives one.
+var inJSON bool
+
+func jsonFlag(fs *flag.FlagSet, usage string) *bool {
+	fs.BoolVar(&inJSON, "json", false, usage)
+	return &inJSON
+}
+
 func fatalf(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "conduit: "+format+"\n", args...)
+	message := fmt.Sprintf(format, args...)
+	if inJSON {
+		raw, _ := json.Marshal(map[string]string{"error": message})
+		fmt.Println(string(raw))
+	} else {
+		fmt.Fprintln(os.Stderr, "conduit: "+asTyped(message))
+	}
 	os.Exit(1)
 }

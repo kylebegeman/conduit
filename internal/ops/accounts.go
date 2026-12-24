@@ -77,9 +77,10 @@ func (s *Server) handleProviderName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.demo && s.telemetry != nil {
-		title := "Reset the display name for " + id
+		original := pool.ProviderNames(nil).Label(p)
+		title := original + " has its own name again"
 		if clean != "" {
-			title = fmt.Sprintf("Renamed provider %s to %q", id, clean)
+			title = fmt.Sprintf("%s is now called %s", original, clean)
 		}
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{Category: "account", Severity: "info", Title: title})
 	}
@@ -130,9 +131,9 @@ func (s *Server) changeArchive(w http.ResponseWriter, r *http.Request, query str
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	title := "Restored account " + name
+	title := s.accountName(name) + " is back in the pool"
 	if archive {
-		title = "Archived account " + name
+		title = s.accountName(name) + " was archived"
 	}
 	if !s.demo && s.telemetry != nil {
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{Category: "account", Severity: "info", Title: title})

@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { changeArchive, rename } from "../src/api.ts";
 import { loginCommand } from "../src/connection.ts";
-import { providerChoice, providerKeywords, providerLabel } from "../src/format.ts";
-import { accountDetails, accountLabel, archiveRestriction, buildPools, buildVerdict, findAccount, initials } from "../src/model.ts";
+import { accountShortName, accountTitle, nameUnnamed, providerChoice, providerKeywords, providerLabel, sentence, withArticle } from "../src/format.ts";
+import { buildHeadline } from "../src/headline.ts";
+import { accountDetails, accountLabel, archiveRestriction, buildPools, findAccount, initials } from "../src/model.ts";
 import { alertDescription } from "../src/settings/alerts.ts";
 
 test("a display name changes presentation but retains the provider ID and search terms", () => {
   const names = { antigravity: "Engineering" };
   assert.equal(providerLabel("antigravity"), "Google");
+  assert.deepEqual(["Codex", "Google", "xAI", "OpenAI", "Xenon"].map(withArticle), ["a Codex", "a Google", "an xAI", "an OpenAI", "a Xenon"]);
   assert.equal(providerLabel("antigravity", names), "Engineering");
   assert.equal(providerChoice("antigravity", names), "Engineering (antigravity)");
   assert.equal(providerLabel("claude", names), "Claude");
@@ -24,6 +27,16 @@ test("a display name changes presentation but retains the provider ID and search
   assert.match(alertDescription(data, { kind: "pool_exhausted", provider: "antigravity" }), /Engineering/);
 });
 
+test("an account nobody named goes by the start of its address, and by more only where two are alike", () => {
+  // The gateway names the same accounts in internal/pool/accounts_test.go.
+  const pool = JSON.parse(readFileSync(new URL("../../internal/pool/testdata/titles.json", import.meta.url), "utf8"));
+  nameUnnamed(pool);
+  for (const account of [...pool.accounts, ...pool.archivedAccounts]) assert.equal(accountTitle(account), account.title, account.name);
+  assert.equal(accountShortName(pool.accounts[0]), "morgan.reyes");
+  // A name chosen later wins at once.
+  assert.equal(accountTitle({ ...pool.accounts[0], displayName: "Codex · Pro" }), "Codex · Pro");
+});
+
 test("archived names remain available to details and history only", () => {
   const archived = { id: "one.json", name: "one.json", provider: "codex", displayName: "Former team", archivedAt: "2026-12-14T00:00:00Z" };
   const data = { pool: { accounts: [], archivedAccounts: [archived], health: { enabled: true } } };
@@ -32,10 +45,10 @@ test("archived names remain available to details and history only", () => {
   assert.equal(accountLabel(data, archived.id), archived.displayName);
   assert.equal(accountLabel(data, "missing.json"), "missing");
   assert.match(alertDescription(data, { kind: "account_unavailable", account: archived.id }), /Former team/);
-  assert.equal(buildVerdict(data, []).headline, "All accounts are archived");
-  assert.match(buildVerdict({ ...data, readOnly: true }, []).detail, /writable dashboard/);
+  assert.equal(buildHeadline(data, []).title, "All accounts are archived");
+  assert.match(buildHeadline({ ...data, readOnly: true }, []).detail, /writable dashboard/);
   delete data.pool.archivedAccounts;
-  assert.equal(buildVerdict(data, []).headline, "No accounts connected yet");
+  assert.equal(buildHeadline(data, []).title, "No accounts connected yet");
 });
 
 test("archive actions require a saved sign-in and a writable pool", () => {
@@ -86,7 +99,15 @@ test("a gateway cooldown expires independently of account eligibility", async ()
   assert.equal(external.id, model.id);
   assert.deepEqual(external.accounts, []);
   assert.equal(external.provider, undefined);
-  assert.match(buildVerdict(data, [], now).headline, /cooling down/);
+  assert.match(buildHeadline(data, [], { now }).title, /cooling down/);
   assert.equal(activeCooldowns(data.cooldowns, now + 7800).size, 0);
-  assert.equal(buildVerdict(data, [], now + 7800).tone, "ok");
+  assert.equal(buildHeadline(data, [], { now: now + 7800 }).tone, "ok");
+});
+
+test("a note of the gateway reads as a sentence, and a name in it stays as it is", () => {
+  assert.equal(sentence("account changed, refresh and try again"), "Account changed, refresh and try again.");
+  assert.equal(sentence("The saved state could not be read"), "The saved state could not be read.");
+  assert.equal(sentence("Is it on?"), "Is it on?");
+  for (const named of ["theme.css is too large.", "gpt-6-astra cannot run.", "intervalSeconds is out of range."]) assert.equal(sentence(named), named);
+  assert.equal(sentence(undefined), "");
 });

@@ -1,10 +1,12 @@
 package pool
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -35,47 +37,103 @@ func (a AccountStatus) Archived(at string) ArchivedAccount {
 	return ArchivedAccount{ID: a.ID, Name: a.Name, Provider: a.Provider, Email: a.Email, DisplayName: a.DisplayName, ArchivedAt: at}
 }
 
-// FindAccount resolves an ID, short filename, email or friendly name. A literal
-// ID always wins over another account's label, including for recovery commands.
+// signInFile matches the name of a sign-in's file, which is called after the provider, a hash,
+// the address and the plan, or after a long hash alone.
+var signInFile = regexp.MustCompile(`^(?:(?:claude|codex|antigravity|xai)-)?(?:(?:[0-9a-f]{8}-)?([^\s@]+@.+?)|[0-9a-f]{64})(?:\.json)?$`)
+
+// Titles is what people are told each account is called, by the name of its file. A sign-in
+// nobody named goes by the start of its address: "Codex · sam". Only where two would be alike
+// does it take the whole address, then the plan as well, then the name of the file. The
+// dashboard has the same rule in web/src/format.ts, tested with the same accounts.
+func (s PoolSnapshot) Titles() map[string]string {
+	type unnamed struct {
+		file  string
+		names [3]string
+	}
+	type level struct {
+		at   int
+		name string
+	}
+	titles := make(map[string]string, len(s.Accounts)+len(s.ArchivedAccounts))
+	alike := map[level]int{}
+	var waiting []unnamed
+	add := func(a ArchivedAccount) {
+		if a.Name == "" {
+			return
+		}
+		name := strings.TrimSpace(a.DisplayName)
+		titles[a.Name] = cmp.Or(name, strings.TrimSuffix(a.Name, ".json"))
+		file := signInFile.FindStringSubmatch(a.Name)
+		if name != "" || file == nil || file[1] == "" && a.Email == "" {
+			return
+		}
+		whole := cmp.Or(file[1], a.Email)
+		local, _, _ := strings.Cut(whole, "@")
+		u := unnamed{file: a.Name, names: [3]string{local, cmp.Or(a.Email, whole), whole}}
+		for i := range u.names {
+			u.names[i] = ProviderNames(nil).Label(a.Provider) + " · " + u.names[i]
+			alike[level{i, u.names[i]}]++
+		}
+		waiting = append(waiting, u)
+	}
+	for _, a := range s.Accounts {
+		add(a.Archived(""))
+	}
+	for _, a := range s.ArchivedAccounts {
+		add(a)
+	}
+	for _, u := range waiting {
+		for i, name := range u.names {
+			if alike[level{i, name}] == 1 {
+				titles[u.file] = name
+				break
+			}
+		}
+	}
+	return titles
+}
+
+// FindAccount resolves an ID, short filename, email or name. A literal ID always wins over
+// another account's label, including for recovery commands. Lists that group by provider show
+// "Studio" for "Claude · Studio", so that works too, unless it is the full name of another.
 func (s PoolSnapshot) FindAccount(query string) (AccountStatus, error) {
 	want := strings.TrimSpace(query)
 	if want == "" {
 		return AccountStatus{}, errors.New("account is required")
 	}
-	var found AccountStatus
-	var matched []string
-	visit := func(a AccountStatus) bool {
-		if a.ID == want || a.Name == want {
-			found = a
-			return true
-		}
-		for _, v := range []string{a.ID, a.Name, strings.TrimSuffix(a.Name, ".json"), a.Email, a.DisplayName} {
-			if strings.EqualFold(v, want) {
-				matched = append(matched, a.Name)
-				found = a
-				break
-			}
-		}
-		return false
-	}
-	for _, a := range s.Accounts {
-		if visit(a) {
-			return found, nil
-		}
-	}
+	accounts := slices.Clone(s.Accounts)
 	for _, a := range s.ArchivedAccounts {
-		if visit(AccountStatus{ID: a.ID, Name: a.Name, Provider: a.Provider, Email: a.Email, DisplayName: a.DisplayName}) {
-			return found, nil
+		accounts = append(accounts, AccountStatus{ID: a.ID, Name: a.Name, Provider: a.Provider, Email: a.Email, DisplayName: a.DisplayName})
+	}
+	titles := s.Titles()
+	same := func(v string) bool { return strings.EqualFold(v, want) }
+	var full, short []AccountStatus
+	for _, a := range accounts {
+		if a.ID == want || a.Name == want {
+			return a, nil
 		}
+		_, rest, _ := strings.Cut(titles[a.Name], " · ")
+		if slices.ContainsFunc([]string{a.ID, a.Name, strings.TrimSuffix(a.Name, ".json"), a.Email, a.DisplayName, titles[a.Name]}, same) {
+			full = append(full, a)
+		} else if same(rest) {
+			short = append(short, a)
+		}
+	}
+	matched := full
+	if len(matched) == 0 {
+		matched = short
 	}
 	switch len(matched) {
 	case 0:
 		return AccountStatus{}, fmt.Errorf("%w %q", ErrAccountNotFound, query)
 	case 1:
-		return found, nil
-	default:
-		return AccountStatus{}, fmt.Errorf("%q matches multiple accounts (%s). Use the exact account ID", query, strings.Join(matched, ", "))
+		return matched[0], nil
 	}
+	ids := make([]string, len(matched))
+	for i, a := range matched {
+		ids[i] = a.Name
+	}
+	return AccountStatus{}, fmt.Errorf("%q matches multiple accounts (%s). Use the exact account ID", query, strings.Join(ids, ", "))
 }
 
 // FindActiveAccount resolves both lists first so an archived ID can never
@@ -83,7 +141,7 @@ func (s PoolSnapshot) FindAccount(query string) (AccountStatus, error) {
 func (s PoolSnapshot) FindActiveAccount(query string) (AccountStatus, error) {
 	a, err := s.FindAccount(query)
 	if err == nil && s.isArchived(a.Name) {
-		return AccountStatus{}, fmt.Errorf("%s is archived. Restore it first", a.Name)
+		return AccountStatus{}, fmt.Errorf("%s is archived. Restore it first", s.Titles()[a.Name])
 	}
 	return a, err
 }

@@ -125,7 +125,7 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if cd, ok := cooling[qModel]; qModel != "" && ok {
-		reply(false, "cooldown", fmt.Sprintf("Model %s is cooling down (%s).", qModel, cd.Reason), false, map[string]any{
+		reply(false, "cooldown", fmt.Sprintf("%s is cooling down (%s).", qModel, cd.Reason), false, map[string]any{
 			"retryAfterSeconds": cd.RetryAfterSec,
 			"cooldownUntil":     cd.Until,
 		})
@@ -236,7 +236,7 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 			return
 		case "restricted":
 			if preserveCredits {
-				reply(false, "credits_preserve", "Model currently requires credits, which client policy preserves.", true, nil)
+				reply(false, "credits_preserve", "Only paid credits are left for this model, and this client may not spend them.", true, nil)
 				return
 			}
 			reply(true, "ready_credits", matched.Reason, true, nil)
@@ -253,7 +253,7 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 
 	if qModel != "" {
 		if inPool, _ := pooled(qModel); inPool || qProvider != "" {
-			reply(false, "model_not_found", fmt.Sprintf("Model %q was not found for this route and provider in cached pool availability.", qModel), false, nil)
+			reply(false, "model_not_found", fmt.Sprintf("No connected account offers %s.", qModel), false, nil)
 			return
 		}
 	} else if qProvider != "" {
@@ -371,7 +371,7 @@ func (s *Server) handleV1WatchesPost(w http.ResponseWriter, r *http.Request) {
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{
 			Severity: "info",
 			Category: "watch",
-			Title:    fmt.Sprintf("Watching %s for recovery", watch.Model),
+			Title:    fmt.Sprintf("You will be told when %s can run again", watch.Model),
 			Detail:   watch.Note,
 			Model:    watch.Model,
 		})
@@ -486,6 +486,7 @@ func (s *Server) handleAccountName(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pool controller is not enabled"})
 		return
 	}
+	titles := s.pool.Snapshot().Titles() // The log tells what it was called until now.
 	resolved, err := s.pool.SetDisplayName(body.Account, clean)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -498,9 +499,9 @@ func (s *Server) handleAccountName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.telemetry != nil {
-		title := fmt.Sprintf("Cleared friendly name for %s", resolved)
+		title := titleOf(titles, resolved) + " has its original name again"
 		if clean != "" {
-			title = fmt.Sprintf("Renamed %s to %q", resolved, clean)
+			title = fmt.Sprintf("%s is now called %s", titleOf(titles, resolved), clean)
 		}
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{
 			Severity: "info",
@@ -524,6 +525,9 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 		State       string `json:"state"`
 		CallbackURL string `json:"callbackUrl"`
 		Account     string `json:"account"`
+		// Receive asks Conduit to wait for the browser redirect itself. The CLI runs its
+		// own receiver and leaves this out.
+		Receive bool `json:"receive"`
 	}
 	if err := readJSONBody(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -535,7 +539,7 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.demo {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "account sign-in is disabled in demo mode"})
+		s.demoConnect(w, r, action, body.Provider, body.State)
 		return
 	}
 	if s.pool == nil || s.pool.Management() == nil {
@@ -556,10 +560,23 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
+		before := map[string]accountBefore{}
+		snap := s.pool.Snapshot()
+		for _, a := range snap.Accounts {
+			before[a.Name] = accountHere
+		}
+		for _, a := range snap.ArchivedAccounts {
+			before[a.Name] = accountArchived
+		}
 		authURL, state, userCode, err := mgmt.StartLogin(r.Context(), pool.Provider(prov), label)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
+		}
+		lasts := mgmt.LoginLasts(state)
+		s.signInNotes.keep(state, lasts, before)
+		if body.Receive {
+			go s.followSignIn(state, lasts)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"accepted": true,
@@ -567,6 +584,8 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			"authUrl":  authURL,
 			"state":    state,
 			"userCode": userCode,
+			"lasts":    int(lasts.Seconds()),
+			"callback": s.receiveSignIn(r, pool.Provider(prov), authURL, state, userCode, body.Receive),
 		})
 	case "status":
 		status, account, connected, err := s.pool.LoginStatus(r.Context(), body.State)
@@ -578,17 +597,18 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, code, map[string]any{"error": err.Error()})
 			return
 		}
-		if connected && s.telemetry != nil {
-			s.telemetry.RecordActivity(telemetry.ActivityEvent{
-				Severity: "info",
-				Category: "account",
-				Title:    "Connected subscription account",
-			})
+		if signInEnded(status) {
+			s.signIns.release(body.State)
 		}
+		s.noteConnected(connected)
+		before := s.signInNotes.knew(body.State, account)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":    status,
 			"account":   account,
 			"confirmed": account != "",
+			"known":     before != accountNew,
+			"restored":  before == accountArchived,
+			"reason":    mgmt.LoginFailure(body.State),
 		})
 	case "callback":
 		prov := strings.ToLower(strings.TrimSpace(body.Provider))
@@ -602,6 +622,7 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"accepted": true})
 	case "cancel":
+		s.signIns.release(body.State)
 		if err := mgmt.CancelLogin(r.Context(), body.State); err != nil {
 			code := http.StatusBadGateway
 			if err == pool.ErrLoginState {
@@ -617,6 +638,7 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "account is required"})
 			return
 		}
+		titles := s.pool.Snapshot().Titles()
 		target, err := s.pool.DeleteAccount(r.Context(), target)
 		if err != nil {
 			status := http.StatusBadRequest
@@ -632,7 +654,8 @@ func (s *Server) handleAccountConnect(w http.ResponseWriter, r *http.Request) {
 			s.telemetry.RecordActivity(telemetry.ActivityEvent{
 				Severity: "warn",
 				Category: "account",
-				Title:    fmt.Sprintf("Removed credential %s", target),
+				Title:    titleOf(titles, target) + " was removed",
+				Detail:   "Its saved sign-in was deleted.",
 			})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"accepted": true, "account": target})

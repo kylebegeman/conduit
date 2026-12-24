@@ -29,6 +29,29 @@ func (c *Controller) WaitForInitialCheck(ctx context.Context) bool {
 	}
 }
 
+// Unconnected says what a request lacks before it is tried: none when no account is
+// connected at all, other when there are accounts but none at this provider or with this
+// model. It reads the published index, so asking costs a request next to nothing.
+func (c *Controller) Unconnected(provider Provider, model string) (none, other bool) {
+	if c == nil || !c.initialReady.Load() {
+		return false, false
+	}
+	idx := c.availIdx.Load()
+	if idx == nil {
+		return true, false
+	}
+	if provider == "" || len(idx.byProvider[provider]) > 0 {
+		return false, false
+	}
+	// Google accounts can offer another provider's models.
+	for i := range idx.accounts {
+		if idx.accounts[i].supportsModel(model) {
+			return false, false
+		}
+	}
+	return false, true
+}
+
 // Dispatch checks the runtime credential against the last published pool
 // decision. SDK indexes identify file locations, not token generations.
 func (c *Controller) Dispatch(name, index, provider, model string, preserve bool, now time.Time) (priority int, plan string, ok bool) {

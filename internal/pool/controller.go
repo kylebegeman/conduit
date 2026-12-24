@@ -79,6 +79,7 @@ type Controller struct {
 	histHead       int
 	histCount      int
 	histSorted     bool
+	histThinned    time.Time
 	historyDirty   bool
 	stateDirReady  bool
 	lastRefreshReq time.Time
@@ -99,7 +100,10 @@ type Controller struct {
 	metadata       AccountMetadata
 	watchCompleted func(WatchCompletion)
 	watchCooling   func(string) bool
-	desktopAlerts  bool
+	// leaders remembers who served each provider at the last published check.
+	leaders       map[Provider]string
+	poolChanged   func([]Change)
+	desktopAlerts bool
 }
 
 // NewController initializes a pool controller backed by stateDir. It logs an
@@ -309,7 +313,7 @@ func (c *Controller) RecheckAccount(name string) (status int, nextAllowed time.T
 		return 404, time.Time{}, resolveErr
 	}
 	if found.State != StateSignedOut {
-		return 409, time.Time{}, fmt.Errorf("account %q is %s, not signed-out", found.Name, found.State)
+		return 409, time.Time{}, fmt.Errorf("%s is not signed out", c.snapshot.Titles()[found.Name])
 	}
 	rt := c.ensureRuntimeLocked(found.Name)
 	if rt.LastRecheckAt != nil && now.Sub(*rt.LastRecheckAt) < recheckCooldown {
@@ -802,6 +806,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	completedAt := c.nowFn()
 	nowISO := now.UTC().Format(time.RFC3339)
 	completedISO := completedAt.UTC().Format(time.RFC3339)
+	before := c.snapshot.Accounts
 	settingsChangedMidPass := c.settingsRev != settingsRev
 	c.snapshot = PoolSnapshot{
 		Version:          1,
@@ -845,6 +850,10 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	c.persistRuntimeLocked()
 	completedWatches := c.evaluateWatchesLocked(statuses, completedAt)
 	watchCb := c.watchCompleted
+	leaders := Leaders(c.availabilityLocked(completedAt))
+	changes := changesBetween(before, statuses, c.leaders, leaders, ActiveOverrides(c.overrides, completedAt), completedAt)
+	c.leaders = leaders
+	changedCb := c.poolChanged
 	c.mu.Unlock()
 	c.accountMu.Unlock()
 	if settingsChangedMidPass {
@@ -854,6 +863,9 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		for _, wc := range completedWatches {
 			watchCb(wc)
 		}
+	}
+	if changedCb != nil && len(changes) > 0 {
+		changedCb(changes)
 	}
 	return nil
 }
@@ -1086,6 +1098,9 @@ func (c *Controller) setHistoryLocked(pts []HistoryPoint) {
 }
 
 func (c *Controller) appendHistoryLocked(name string, prov Provider, u *Usage, now time.Time) {
+	if since := now.Sub(c.histThinned); since >= thinEvery || since < 0 {
+		c.thinHistoryLocked(now)
+	}
 	atMs := now.UnixMilli()
 	pt := HistoryPoint{
 		Account:  name,
@@ -1283,6 +1298,7 @@ func (c *Controller) loadStateLocked() error {
 		return err
 	}
 	c.setHistoryLocked(hist)
+	c.thinHistoryLocked(c.nowFn())
 	if err := readPoolFile(dir, "overrides.json", &c.overrides); err != nil {
 		return err
 	}

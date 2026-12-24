@@ -1,0 +1,101 @@
+/* Settings: a page with its sections down the side. Rows are ruled, never boxed. */
+
+.cd-settings { display: grid; grid-template-columns: 210px minmax(0, 780px); gap: 72px; }
+.cd-settings-nav { position: sticky; top: calc(var(--cd-bar-h) + 30px); align-self: start; }
+.cd-settings-nav nav { display: grid; gap: 2px; margin: 18px -12px 0; }
+.cd-settings-nav nav button { display: flex; align-items: center; gap: 11px; min-height: 38px; padding: 0 12px; border: 0; border-radius: 10px; background: none; color: var(--iris-ui-text-2); font-weight: 600; text-align: left; }
+.cd-settings-nav nav button:hover { background: var(--iris-ui-hover); color: var(--iris-ui-text); }
+.cd-settings-nav nav button[aria-current] { background: var(--iris-ui-panel-2); color: var(--iris-ui-text); font-weight: 650; }
+.cd-settings-body { min-width: 0; }
+.cd-settings-body > header { padding-bottom: 22px; }
+.cd-settings-body > header h2 { font-size: 22px; letter-spacing: -0.02em; }
+.cd-settings-body > header p { margin-top: 4px; color: var(--iris-ui-text-2); font-size: var(--iris-t-copy); }
+.cd-settings-body > .iris-notice, .cd-settings-body > .iris-note { margin-bottom: 22px; }
+
+.cd-settings .iris-settings-section { margin: 0; padding: 0 0 34px; border: 0; background: none; }
+.cd-settings .iris-settings-section > header { display: flex; align-items: end; justify-content: space-between; gap: 16px; padding: 0 0 10px; }
+.cd-settings .iris-settings-section > header > div { min-width: 0; flex: 1; }
+.cd-settings .iris-settings-section h2 { font-size: 16px; font-weight: 650; }
+.cd-settings .iris-settings-section > header p { max-width: 64ch; margin-top: 3px; color: var(--iris-ui-text-2); font-size: 13.5px; line-height: 1.5; }
+.cd-settings .iris-settings-rows { overflow: visible; border: 0; border-top: 1px solid var(--iris-ui-border-strong); border-radius: 0; background: none; box-shadow: none; }
+.cd-settings .iris-settings-row { padding: 0; border: 0; border-bottom: 1px solid var(--iris-ui-border); background: none; }
+.cd-settings .iris-settings-row-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; min-height: 56px; padding: 12px 0; }
+.cd-settings .iris-settings-row-icon { flex: none; color: var(--iris-ui-text-2); }
+.cd-settings .iris-settings-row-copy { flex: 1 1 260px; min-width: 0; }
+.cd-settings .iris-settings-row h3 { font-size: 14.5px; font-weight: 600; overflow-wrap: anywhere; }
+.cd-settings .iris-settings-row p { max-width: 62ch; margin-top: 2px; color: var(--iris-ui-text-2); font-size: 13.5px; line-height: 1.5; text-wrap: pretty; }
+.cd-settings .iris-settings-row-control { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
+.cd-settings .iris-settings-row-content { padding: 0 0 16px; }
+.cd-settings-free { padding: 18px 0 4px; }
+.cd-settings .iris-seg button { padding-inline: 12px; }
+.cd-settings .iris-btn.iris-sm { padding-inline: 16px; }
+.cd-input { width: 210px; }
+.cd-bare-select .iris-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.cd-bare-select { min-width: 190px; }
+.cd-own { padding: 6px 0 0; }
+.cd-own:empty { padding: 0; }
+.cd-row-full { display: block; }
+.cd-draft { min-width: 0; margin: 0; padding: 0; border: 0; }
+.cd-row-usage { font-variant-numeric: tabular-nums; }
+
+.cd-credit-models { display: grid; gap: 14px; }
+.cd-credit-models > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.cd-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 13px; border: 1px solid var(--iris-ui-border-strong); border-radius: var(--iris-radius-pill); background: none; font: 12.5px var(--iris-font-mono); }
+.cd-chip:hover { background: var(--iris-ui-hover); }
+.cd-chip[aria-pressed="true"] { border-color: var(--iris-ui-accent); background: var(--iris-ui-accent-weak); color: var(--iris-ui-accent-text); }
+.cd-field-line { display: grid; gap: 6px; max-width: 420px; color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); }
+.cd-field-line .iris-field { color: var(--iris-ui-text); font-size: 14px; }
+.cd-sentence { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; line-height: 2; }
+.cd-settings .iris-settings-row p.cd-sentence { max-width: none; }
+.cd-sentence .iris-field { width: 76px; text-align: right; }
+
+.cd-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 18px 24px; padding: 6px 0 8px; }
+.cd-form-wide { grid-column: 1 / -1; }
+.cd-form label.cd-form-wide, .cd-form > div { display: grid; justify-items: start; gap: 6px; align-content: start; }
+.cd-form .cd-input { width: 100%; }
+.cd-unit { display: inline-flex; align-items: center; gap: 8px; }
+.cd-unit .cd-input-num { width: 130px; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Changes wait here until they are saved. The bar stays in reach, with what would change above it. */
+.cd-savebar { position: sticky; bottom: 16px; z-index: 5; margin-top: 4px; border: 1px solid var(--iris-ui-border); border-radius: 16px; background: var(--iris-ui-popover); box-shadow: var(--iris-ui-pop-shadow); }
+.cd-savebar .iris-change-bar { position: static; padding: 12px 14px 12px 18px; border: 0; background: none; box-shadow: none; }
+.cd-preview { max-height: 34dvh; overflow: auto; padding: 14px 18px; border-bottom: 1px solid var(--iris-ui-border); }
+.cd-preview ul { display: grid; gap: 5px; margin: 8px 0 0; padding: 0; list-style: none; color: var(--iris-ui-text-2); }
+.cd-preview strong { color: var(--iris-ui-text); font-weight: 600; }
+
+.cd-account-chips { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 0 0 0 -8px; padding: 0; list-style: none; }
+.cd-account-chips button { display: flex; align-items: center; gap: 10px; padding: 6px 14px 6px 8px; border: 0; border-radius: 12px; background: none; text-align: left; }
+.cd-account-chips button:hover { background: var(--iris-ui-hover); }
+.cd-account-chips strong { font-weight: 600; overflow-wrap: anywhere; }
+.cd-account-chips small { color: var(--iris-ui-text-2); font-size: 12.5px; }
+
+.cd-advanced { padding-bottom: 34px; }
+.cd-advanced > summary { padding: 14px 0; border-block: 1px solid var(--iris-ui-border); font-weight: 600; cursor: pointer; }
+.cd-advanced > p { padding: 16px 0; }
+.cd-editor { display: grid; gap: 10px; padding-bottom: 22px; }
+.cd-editor textarea { width: 100%; font: 12.5px/1.6 var(--iris-font-mono); }
+.cd-editor > div:last-child { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
+.cd-hint { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 24px; padding-bottom: 30px; }
+.cd-hint .cd-say { flex: 1 1 300px; color: var(--iris-ui-text); }
+
+.cd-alerts > .cd-subtle { padding-bottom: 16px; }
+.cd-alert-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding-bottom: 24px; }
+.cd-alert-deliveries { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
+.cd-alert-deliveries li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 13px; }
+.cd-alert-error { color: var(--iris-ui-danger); }
+
+@media (max-width: 859px) {
+  .cd-settings { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .cd-settings-nav { position: static; display: grid; gap: 14px; }
+  /* Something short to press stays at the right of its row. What needs room gets its own line. */
+  .cd-settings .iris-settings-row-line { flex-wrap: nowrap; }
+  .cd-settings .iris-settings-row-copy { flex-basis: 0; }
+  .cd-settings .iris-settings-row-control { flex: none; flex-wrap: nowrap; }
+  .cd-settings .iris-settings-row-line:has(> .iris-settings-row-control :is(.iris-seg, .iris-field, .iris-select, .cd-swatch-dot, .cd-code)) { flex-wrap: wrap; }
+  .cd-settings .iris-settings-row-line:has(> .iris-settings-row-control :is(.iris-seg, .iris-field, .iris-select, .cd-swatch-dot, .cd-code)) .iris-settings-row-copy { flex-basis: 260px; }
+  .cd-settings .iris-settings-row-line > .iris-settings-row-control:has(.iris-seg, .iris-field, .iris-select, .cd-swatch-dot, .cd-code) { flex: 1 0 100%; flex-wrap: wrap; width: 100%; }
+  .cd-settings .iris-icon-btn { width: 44px; height: 44px; }
+  .cd-input, .cd-unit, .cd-unit .cd-input-num { width: 100%; }
+  .cd-savebar { bottom: calc(74px + env(safe-area-inset-bottom)); }
+  .cd-chip { min-height: 44px; }
+}

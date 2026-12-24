@@ -1,12 +1,14 @@
-import { useLayoutEffect, useState } from "react";
+import { useId, useLayoutEffect, useState } from "react";
 import { useConduit } from "../store";
 import { draftConflict, editDraft, type Draft } from "./drafts";
 
+/** Holds the reader back from leaving while this editor has something unsaved. */
 export function useUnsavedChanges(dirty: boolean, saving: boolean) {
-  const { setSettingsState } = useConduit();
+  const { setEditor } = useConduit();
+  const id = useId();
   useLayoutEffect(() => {
     if (!dirty && !saving) return;
-    setSettingsState(saving ? "saving" : "dirty");
+    setEditor(id, saving ? "saving" : "dirty");
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = true;
@@ -14,9 +16,9 @@ export function useUnsavedChanges(dirty: boolean, saving: boolean) {
     window.addEventListener("beforeunload", warn);
     return () => {
       window.removeEventListener("beforeunload", warn);
-      setSettingsState("clean");
+      setEditor(id, null);
     };
-  }, [dirty, saving, setSettingsState]);
+  }, [id, dirty, saving, setEditor]);
 }
 
 export function useDraft<T>(saved: T, revision: string) {

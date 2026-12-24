@@ -1,71 +1,87 @@
 import { useState } from "react";
+import { removeAccount } from "../api";
 import { accountProvider, accountTitle, formatWhen } from "../format";
-import { Button, Icon } from "../iris/react";
+import { Button, Dialog, Icon } from "../iris/react";
 import { archiveRestriction } from "../model";
 import { useConduit } from "../store";
 import type { ArchivedAccount } from "../types";
-import { AccountDisc } from "./Identity";
-import { RowList } from "./RowList";
+import { ProviderDisc } from "./Identity";
 
-export function RestoreButton({ account, compact = false }: { account: ArchivedAccount; compact?: boolean }) {
-  const { data, changeArchive } = useConduit();
-  const [busy, setBusy] = useState(false);
+const said = (cause: unknown, fallback: string) => cause instanceof Error ? cause.message : fallback;
+
+/** Restore puts an account back in the pool. Remove deletes its sign-in, and asks first. */
+export function ArchivedActions({ account, small }: { account: ArchivedAccount; small?: boolean }) {
+  const { data, changeArchive, reload, notify, scenario, closePanel, accountId } = useConduit();
+  const [busy, setBusy] = useState<"restore" | "remove" | null>(null);
   const [error, setError] = useState("");
+  const [asking, setAsking] = useState(false);
   if (data.readOnly || archiveRestriction(data)) return null;
-
-  async function restore() {
-    setBusy(true);
+  const name = accountTitle(account);
+  const size = small ? "sm" as const : undefined;
+  const run = async (what: "restore" | "remove", work: () => Promise<unknown>) => {
+    setBusy(what);
     setError("");
     try {
-      await changeArchive(account.id, "restore");
+      await work();
+      setAsking(false);
+      if (what === "remove") {
+        await reload();
+        notify({ message: `${name} is removed`, tone: "ok", duration: 4000 });
+        if (accountId === account.id) closePanel();
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not restore this account. Try again.");
+      setError(said(cause, `Could not ${what} this account. Try again.`));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
-  }
-
+  };
   return (
     <>
-      {error ? <p role="alert" className="cd-alert-error">{error}</p> : null}
-      <Button
-        variant={compact ? "outline" : "primary"} size={compact ? "sm" : undefined}
-        aria-label={compact ? `Restore ${accountTitle(account)}` : undefined}
-        onClick={() => void restore()} pending={busy} pendingLabel={compact ? undefined : "Restoring"}
+      {error && !asking ? <p role="alert" className="cd-tone" data-tone="danger">{error}</p> : null}
+      <span className="cd-panel-do">
+        <Button variant={small ? "outline" : "primary"} size={size} aria-label={`Restore ${name}`} pending={busy === "restore"} onClick={() => void run("restore", () => changeArchive(account.id, "restore"))}>
+          <Icon name="archive-restore" size={15} />Restore
+        </Button>
+        <Button variant="outline" size={size} aria-label={`Remove ${name}`} onClick={() => { setError(""); setAsking(true); }}>Remove</Button>
+      </span>
+      <Dialog
+        size="sm" open={asking} title={`Remove ${name}?`} closeLabel="Cancel"
+        onClose={() => { if (!busy) setAsking(false); }}
+        footer={<>
+          {error ? <p role="alert" className="cd-tone" data-tone="danger">{error}</p> : null}
+          <Button disabled={Boolean(busy)} onClick={() => setAsking(false)}>Cancel</Button>
+          <Button variant="danger" pending={busy === "remove"} pendingLabel="Removing" onClick={() => void run("remove", () => removeAccount(data.csrfToken, account.id, scenario))}>Remove account</Button>
+        </>}
       >
-        {compact ? null : <Icon name="archive-restore" size={15} />}
-        {compact ? "Restore" : "Restore account"}
-      </Button>
+        <p className="cd-say">This deletes the saved sign-in from the computer Conduit runs on. To use the account again, you sign in again.</p>
+      </Dialog>
     </>
   );
 }
 
-/** Settings keeps recovery available when the Accounts tab is hidden. */
-export function ArchivedAccounts({ accounts, inSettings = false }: { accounts: ArchivedAccount[]; inSettings?: boolean }) {
+/** Accounts out of the pool. Conduit skips them, and keeps their sign-in and history. */
+export function ArchivedAccounts({ accounts }: { accounts: ArchivedAccount[] }) {
   const { data, openAccount, now } = useConduit();
   const restriction = !data.readOnly && archiveRestriction(data);
   return (
     <>
       {restriction ? <p className="cd-subtle">{restriction}</p> : null}
-      <RowList label="Archived accounts" rows={accounts} rowKey={(a) => a.id} empty={null}>
-        {(account) => (
-          <div className="cd-archive-row">
-            <div className="cd-who">
-              <AccountDisc account={account} />
-              <div className="cd-cellstack">
-                {inSettings ? <strong>{accountTitle(account)}</strong> : (
-                  <button type="button" className="cd-rowlink" onClick={() => openAccount(account.id)}>{accountTitle(account)}</button>
-                )}
+      <ul className="cd-ruled" aria-label="Archived accounts">
+        {accounts.map((account) => (
+          <li key={account.id}>
+            <span className="cd-who">
+              <ProviderDisc provider={account.provider} />
+              <span className="cd-stack">
+                <button type="button" className="cd-link" data-quiet="" onClick={() => openAccount(account.id)}>{accountTitle(account)}</button>
                 <span className="cd-subtle">
-                  {[accountProvider(account, data.pool.providerNames), account.email || account.name].filter(Boolean).join(" · ")}
+                  {[accountProvider(account, data.pool.providerNames), account.email || account.name].filter(Boolean).join(" · ")}. Archived <time dateTime={account.archivedAt}>{formatWhen(account.archivedAt, now)}</time>
                 </span>
-                <span className="cd-subtle">Archived <time dateTime={account.archivedAt}>{formatWhen(account.archivedAt, now)}</time></span>
-              </div>
-            </div>
-            <RestoreButton account={account} compact />
-          </div>
-        )}
-      </RowList>
+              </span>
+            </span>
+            <ArchivedActions account={account} small />
+          </li>
+        ))}
+      </ul>
     </>
   );
 }

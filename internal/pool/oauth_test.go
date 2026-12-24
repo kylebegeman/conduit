@@ -144,6 +144,9 @@ func TestOAuthWaitForAdoptionAndFileThenRecover(t *testing.T) {
 	if err != nil || status != "ok" || account != "codex.json" || !fresh || rt.PausedUntil != nil || len(ctrl.wakeCh) != 1 {
 		t.Fatalf("recovery %q, %q, %v, %v", status, account, fresh, err)
 	}
+	if ctrl.Snapshot().Accounts[0].DisplayName != "Work" {
+		t.Fatal("an account without a name did not get the one that was asked for")
+	}
 	if _, err := ctrl.SetDisplayName("codex.json", "Updated"); err != nil {
 		t.Fatal(err)
 	}
@@ -242,6 +245,34 @@ func TestOAuthValidationCancellationAndRedaction(t *testing.T) {
 	}
 	if st, acct, err := m.LoginStatus(t.Context(), state); err != nil || st != "cancelled" || acct != "" {
 		t.Fatal("cancelled session still active")
+	}
+}
+
+// A phone that slept asks late, and must hear how the sign-in went. A device code is good for
+// as long as its provider says.
+func TestOAuthOutcomeOutlivesItsAttempt(t *testing.T) {
+	expiry := ""
+	m := oauthClient(t, func(r *http.Request) string {
+		if r.URL.Path == "/oauth/auth-url" {
+			return `{"status":"ok","url":"https://example.test/device","state":"s","user_code":"ABCD"` + expiry + `}`
+		}
+		return `{"status":"error","error":"Bad Request"}`
+	})
+	for _, tc := range []struct {
+		expiry string
+		lasts  time.Duration
+	}{{"", 5 * time.Minute}, {`,"expires_in":1800`, 30 * time.Minute}, {`,"expires_in":999999`, time.Hour}} {
+		expiry, m.logins.byRequest = tc.expiry, nil
+		state := startOAuth(t, m, ProviderXAI, "")
+		if got := m.LoginLasts(state); got != tc.lasts {
+			t.Errorf("%s: lasts %s, want %s", tc.expiry, got, tc.lasts)
+		}
+		if status, _, err := m.LoginStatus(t.Context(), state); err != nil || status != "error" {
+			t.Fatalf("status = %q %v", status, err)
+		}
+		if login, err := m.logins.lookup(state); err != nil || time.Until(login.expires) < tc.lasts+loginKept-time.Minute {
+			t.Errorf("%s: the outcome is forgotten after %s", tc.expiry, time.Until(login.expires))
+		}
 	}
 }
 
@@ -375,5 +406,33 @@ func TestManagementRequiresConsistentCredentialNames(t *testing.T) {
 		if err := m.Patch(t.Context(), CredentialPatch{Name: name}); err == nil {
 			t.Error("accepted invalid patch identity")
 		}
+	}
+}
+
+// Every provider gives back the account its page is signed in to, so a person who asks for a
+// second one often gets the first. Its name is theirs, and stays.
+func TestSigningInAgainKeepsTheSavedName(t *testing.T) {
+	m := oauthClient(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/oauth/auth-url":
+			return `{"url":"https://example.test/","state":"again"}`
+		case "/oauth/status":
+			return `{"status":"ok","auth_id":"runtime","saved":true,"adopted":true}`
+		}
+		return `{"files":[{"id":"runtime","name":"codex.json","provider":"codex","auth_index":"1","source":"file","adopted":true}]}`
+	})
+	dir := t.TempDir()
+	ctrl := NewController(m, DefaultPolicySettings(), dir, false, nil, nil)
+	ctrl.snapshot.Accounts = []AccountStatus{{Name: "codex.json", Provider: ProviderCodex}}
+	if _, err := ctrl.SetDisplayName("codex.json", "Work"); err != nil {
+		t.Fatal(err)
+	}
+	state := startOAuth(t, m, ProviderCodex, "Second")
+	if status, account, fresh, err := ctrl.LoginStatus(t.Context(), state); err != nil || status != "ok" || account != "codex.json" || !fresh {
+		t.Fatalf("sign-in = %q %q %v %v", status, account, fresh, err)
+	}
+	restored := NewController(m, DefaultPolicySettings(), dir, false, nil, nil)
+	if now, saved := ctrl.Snapshot().Accounts[0].DisplayName, restored.metadata.DisplayNames["codex.json"]; now != "Work" || saved != "Work" {
+		t.Fatalf("renamed to %q, saved as %q", now, saved)
 	}
 }

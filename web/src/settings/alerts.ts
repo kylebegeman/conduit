@@ -15,62 +15,103 @@ const usage = { unit: "%", initial: 80, max: 100, comparison: "≥" } as const;
 
 export const CONDITIONS: Record<AlertKind, Condition> = {
   low_credits: {
-    label: "Low credits", scope: "codex", hint: "Codex credits fall to this balance or below.",
+    label: "Codex credits run low", scope: "codex", hint: "The balance falls to this many credits or fewer.",
     limit: { unit: "credits", initial: 10_000, max: 1e9, comparison: "≤" },
   },
   depletion: {
-    label: "Credit depletion", scope: "codex", hint: "At the current pace, Codex credits will run out within this time.",
+    label: "Codex credits will run out soon", scope: "codex", hint: "At the recent pace, the credits last no longer than this.",
     limit: { unit: "minutes", initial: 20, max: 1_440, comparison: "≤" },
   },
   weekly_usage: {
-    label: "Weekly usage", scope: "account", hint: "Weekly usage reaches this percentage or higher.", limit: usage,
+    label: "Week used", scope: "account", hint: "This much of an account's week is used, or more.", limit: usage,
   },
   session_usage: {
-    label: "Session usage", scope: "account", hint: "Session usage reaches this percentage or higher.", limit: usage,
+    label: "5-hour window used", scope: "account", hint: "This much of an account's 5-hour window is used, or more.", limit: usage,
   },
   reset_available: {
-    label: "Reset available", scope: "codex", hint: "A banked Codex reset is available.",
+    label: "Banked reset available", scope: "codex", hint: "A Codex account has a banked reset you could use.",
   },
   reset_expiring: {
-    label: "Reset expiring", scope: "codex", hint: "A banked Codex reset expires within this time.",
+    label: "Banked reset expires soon", scope: "codex", hint: "A banked Codex reset expires within this time.",
     limit: { unit: "hours", initial: 24, max: 8_760, comparison: "≤" },
   },
   reset_confirmed: {
-    label: "Reset confirmed", scope: "account", hint: "Weekly usage drops by at least 50 percentage points between readings.",
+    label: "Week was reset", scope: "account", hint: "An account has its allowance back: its use drops by 50 points or more between two readings.",
   },
   credit_spend: {
-    label: "Credit spend", scope: "codex", hint: "The Codex credit balance drops.",
+    label: "Codex credits are being spent", scope: "codex", hint: "The balance goes down.",
   },
   account_unavailable: {
-    label: "Account unavailable", scope: "account", hint: "An account signs out or its proxy becomes unavailable.",
+    label: "Account cannot be used", scope: "account", hint: "An account is signed out, or the server behind it stops answering.",
   },
   pool_exhausted: {
-    label: "Pool exhausted", scope: "provider", hint: "A provider has no eligible model left.",
+    label: "Provider has nobody left", scope: "provider", hint: "No account of a provider can take requests.",
   },
   stale_pool: {
-    label: "Stale pool", scope: "global", hint: "The controller’s usage readings are stale.",
+    label: "Readings are out of date", scope: "global", hint: "The last usage check failed, or the last one that worked is more than 30 minutes old.",
   },
   error_rate: {
-    label: "Upstream error rate", scope: "global", hint: "At least 10 recent requests finished in five minutes and failures reach this percentage.",
+    label: "Requests are failing", scope: "global", hint: "This share of the requests of the last five minutes failed, out of at least 10.",
     limit: { ...usage, initial: 5 },
   },
 };
 
-export function newRule(id: string): AlertRule {
+/** A new rule starts complete: named, and heard on this computer where that is possible. */
+export function newRule(id: string, start: Partial<AlertRule> = {}, desktop = false): AlertRule {
+  const kind = start.kind ?? "pool_exhausted";
   return {
-    id, name: "", enabled: true, kind: "low_credits", provider: "codex", account: "", pinned: false,
-    threshold: CONDITIONS.low_credits.limit!.initial, cooldownMinutes: 0, recovery: false, desktop: false, webhooks: [],
+    id, name: CONDITIONS[kind].label, enabled: true, provider: CONDITIONS[kind].scope === "codex" ? "codex" : "", account: "", pinned: false,
+    threshold: CONDITIONS[kind].limit?.initial ?? 0, cooldownMinutes: 0, recovery: false, desktop, webhooks: [], ...start, kind,
   };
 }
 
-/** Don't carry an account filter, unit or recovery action into a condition that cannot use it. */
-export function changeCondition(rule: AlertRule, kind: AlertKind): AlertRule {
+/** The credits each account has, most first. */
+const balances = (data: DashboardPayload) => data.pool.accounts.flatMap((account) => {
+  const credits = account.usage?.credits;
+  return credits && !credits.unlimited && credits.balance !== null ? [{ account, balance: credits.balance }] : [];
+}).sort((a, b) => b.balance - a.balance);
+
+/** What the accounts a credit rule watches have now, and which of them are at its level already. */
+export function creditsNow(data: DashboardPayload, rule: AlertRule): string {
+  const held = balances(data).filter(({ account }) => rule.pinned ? account.manual?.kind === "pinned" : !rule.account || account.name === rule.account);
+  const most = held[0], least = held.at(-1);
+  if (rule.kind !== "low_credits" || !most || !least) return "";
+  const figure = (balance: number) => formatCount(Math.round(balance));
+  const now = held.length === 1 ? `${accountLabel(data, most.account.name)} has ${figure(most.balance)} now.` : `The accounts have ${figure(least.balance)} to ${figure(most.balance)} now.`;
+  const there = held.filter(({ balance }) => balance <= rule.threshold);
+  return !there.length ? now : `${now} ${held.length === 1 ? "It is" : there.length === held.length ? "All of them are" : there.length === 1 ? `${accountLabel(data, there[0]!.account.name)} is` : `${there.length} of them are`} that low already, so this alerts at once.`;
+}
+
+/** What most people want to be told, ready to add with one press. */
+export function suggestions(data: DashboardPayload): (Partial<AlertRule> & { kind: AlertKind; name: string; why: string })[] {
+  // The rule judges every account by itself, so its level is a fifth of the largest balance, as a round number.
+  const held = balances(data);
+  const most = held[0];
+  const low = most?.balance > 0 ? Number((most.balance / 5).toPrecision(1)) : 0;
+  // Accounts that are down there already would all alert at once. Then only the one with the most is watched.
+  const any = held.every(({ balance }) => balance > low);
+  return [
+    { kind: "pool_exhausted", name: "A provider has nobody left", why: "No account of a provider can take requests." },
+    { kind: "account_unavailable", name: "An account needs me to sign in", why: "A provider no longer accepts a sign-in." },
+    { kind: "weekly_usage", name: "A week is 90% used", threshold: 90, why: "Any account, once 90% of its week is used." },
+    ...(low >= 1 ? [{
+      kind: "low_credits" as const, name: "Codex credits run low", threshold: low, account: any ? "" : most.account.name,
+      why: `${any ? "Any Codex account" : accountLabel(data, most.account.name)}, once it has ${formatCount(low)} credits or fewer. ${
+        any ? "The most one has now is" : "Now it has"} ${formatCount(Math.round(most.balance))}.`,
+    }] : []),
+  ];
+}
+
+/** Don't carry an account filter, unit or recovery action into a condition that cannot use it. `level` replaces the usual one. */
+export function changeCondition(rule: AlertRule, kind: AlertKind, level?: number): AlertRule {
   const { scope, limit } = CONDITIONS[kind];
   const previous = CONDITIONS[rule.kind].scope;
   const accounts = scope === "account" || scope === "codex";
   const keepAccount = accounts && (scope !== "codex" || rule.provider === "codex");
   return {
-    ...rule, kind, threshold: limit?.initial ?? 0,
+    ...rule, kind, threshold: level ?? limit?.initial ?? 0,
+    // A name nobody chose follows the condition it was taken from.
+    name: rule.name === CONDITIONS[rule.kind].label ? CONDITIONS[kind].label : rule.name,
     provider: scope === "codex" ? "codex" : scope === "global" || previous === "codex" ? "" : rule.provider,
     account: keepAccount ? rule.account : "",
     pinned: accounts && rule.pinned,
@@ -161,20 +202,26 @@ function reading(value: number, unit: string) {
   return unit === "%" ? `${formatCount(value)}%` : `${formatCount(value)} ${unit}`;
 }
 
-/** Match the account labels on the dashboard, even though rules refer to file names. */
+/**
+ * A rule or an alert in a sentence: whose, what, and what it reads now. Accounts carry their
+ * names, although rules refer to files, and a condition the name already gives is left out.
+ */
 export function alertDescription(data: DashboardPayload, item: AlertRule | AlertEvent) {
-  if ("phase" in item && item.phase === "test") return "Webhook test";
+  if ("phase" in item && item.phase === "test") return "A test of this webhook.";
   const condition = CONDITIONS[item.kind as AlertKind];
   const limit = condition?.limit;
   const subject = item.account ? accountLabel(data, item.account)
-    : [item.provider ? providerLabel(item.provider, data.pool.providerNames) : condition?.scope === "global" ? "" : "All providers",
-      "pinned" in item && item.pinned ? "Pinned account" : ""].filter(Boolean).join(" · ");
-  const threshold = limit ? ` ${limit.comparison} ${reading(item.threshold, limit.unit)}` : "";
-  let measured = "";
+    : "pinned" in item && item.pinned ? "The pinned account"
+    : item.provider ? `Any ${providerLabel(item.provider, data.pool.providerNames)} account`
+    : condition?.scope === "account" ? "Any account" : condition?.scope === "provider" ? "Any provider" : "";
+  const what = condition && condition.label !== item.name ? condition.label : "";
+  const level = limit ? `${what ? "at " : "At "}${reading(item.threshold, limit.unit)} or ${limit.comparison === "≥" ? "more" : limit.unit === "credits" ? "fewer" : "less"}` : "";
+  let now = "";
   if ("value" in item && item.value != null) {
-    if (limit) measured = `Observed ${reading(item.value, limit.unit)}`;
-    if (item.kind === "credit_spend" && item.value > 0) measured = `Down ${reading(item.value, "credits")}`;
-    if (item.kind === "reset_available") measured = `${formatCount(item.value)} available`;
+    if (limit) now = `It was at ${reading(item.value, limit.unit)}.`;
+    if (item.kind === "credit_spend" && item.value > 0) now = `Down by ${reading(item.value, "credits")}.`;
+    if (item.kind === "reset_available") now = `${formatCount(item.value)} available.`;
   }
-  return [subject, (condition?.label ?? item.kind) + threshold, measured].filter(Boolean).join(" · ");
+  const rule = [what, level].filter(Boolean).join(", ");
+  return [subject && `${subject}.`, rule && `${rule}.`, now].filter(Boolean).join(" ");
 }

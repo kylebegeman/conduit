@@ -36,6 +36,10 @@ func (f *archiveFixture) controller(t *testing.T, dir string, embedded bool) *Co
 				provider = ProviderAntigravity
 			}
 			return fmt.Sprintf(`{"files":[{"name":"work.json","provider":%q,"email":"one@example.test","auth_index":%q,"disabled":%t,"project_id":%q,"runtime_only":%t},{"name":"hold.json","provider":"codex","auth_index":"other","disabled":true}]}`, provider, f.index, f.disabled, f.project, f.runtimeOnly)
+		case "GET /v8/management/oauth/auth-url":
+			return `{"status":"ok","url":"https://example.test/?state=again","state":"again"}`
+		case "GET /v8/management/oauth/status":
+			return `{"status":"ok","account":"work.json"}`
 		case "GET /v8/management/credentials/models":
 			if f.disabled || r.URL.Query().Get("name") != "work.json" {
 				t.Fatal("fetched a disabled catalog")
@@ -122,6 +126,28 @@ func TestArchivePreservesProviderBackoff(t *testing.T) {
 	after := quotaPass(t, c, true)
 	if !after.RateLimited || after.PausedUntil == nil || *before.PausedUntil != *after.PausedUntil || f.reads != 1 {
 		t.Fatalf("restoring bypassed a provider backoff: %+v", after)
+	}
+}
+
+// The engine keeps an archived account switched off through a new sign-in. Whoever signs in
+// again wants to use it.
+func TestSigningInBringsAnArchivedAccountBack(t *testing.T) {
+	f := archiveFixture{index: "work-index"}
+	c := f.controller(t, t.TempDir(), true)
+	quotaPass(t, c, true)
+	if _, err := c.SetArchived(t.Context(), "work", true); err != nil || !f.disabled {
+		t.Fatalf("archive: %v", err)
+	}
+	state := startOAuth(t, c.mgmt, ProviderCodex, "")
+	status, account, connected, err := c.LoginStatus(t.Context(), state)
+	if err != nil || status != "ok" || account != "work.json" || !connected {
+		t.Fatalf("sign-in = %q %q %v %v", status, account, connected, err)
+	}
+	if snap := c.Snapshot(); f.disabled || len(snap.Accounts) != 1 || len(snap.ArchivedAccounts) != 0 {
+		t.Fatalf("still switched off (%v): %+v", f.disabled, snap)
+	}
+	if quotaPass(t, c, true); f.reads != 2 {
+		t.Fatalf("its allowance was read %d times", f.reads)
 	}
 }
 
@@ -321,6 +347,49 @@ func TestAccountMetadataValidationAndSaveFailure(t *testing.T) {
 	}
 	if _, err := c.SetArchived(t.Context(), "work", true); !errors.Is(err, ErrSaveMetadata) || f.statusWrites != 0 || len(c.Snapshot().Accounts) != 1 {
 		t.Fatal("disabled a credential without a durable archive record")
+	}
+}
+
+// The dashboard names the same accounts in web/test/accounts.test.mjs.
+func TestTitles(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "titles.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap PoolSnapshot
+	var want struct {
+		Accounts, ArchivedAccounts []struct{ Name, Title string }
+	}
+	if err := errors.Join(json.Unmarshal(raw, &snap), json.Unmarshal(raw, &want)); err != nil {
+		t.Fatal(err)
+	}
+	titles := snap.Titles()
+	for _, a := range slices.Concat(want.Accounts, want.ArchivedAccounts) {
+		if titles[a.Name] != a.Title {
+			t.Errorf("%s is called %q, want %q", a.Name, titles[a.Name], a.Title)
+		}
+		// Whatever a person is shown, they can type.
+		if found, err := snap.FindAccount(a.Title); err != nil || found.Name != a.Name {
+			t.Errorf("%q found %q: %v", a.Title, found.Name, err)
+		}
+	}
+	for typed, name := range map[string]string{
+		"Morgan.Reyes": "codex-3f9a1c2b-morgan.reyes@example.test-pro.json",
+		"studio":       "claude-ada@example.test.json",
+		"pat":          "antigravity-5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef.json",
+	} {
+		if found, err := snap.FindAccount(typed); err != nil || found.Name != name {
+			t.Errorf("%q found %q: %v", typed, found.Name, err)
+		}
+	}
+	snap.Accounts = append(snap.Accounts, AccountStatus{Name: "codex-studio.json", Provider: ProviderCodex, DisplayName: "Codex · Studio"})
+	if found, err := snap.FindAccount("Studio"); err == nil {
+		t.Errorf("a name two accounts share found %q", found.Name)
+	}
+	// A full name goes before the short form of another, as it always did.
+	snap.Accounts = append(snap.Accounts, AccountStatus{Name: "xai-main.json", Provider: ProviderXAI, DisplayName: "Studio"})
+	if found, err := snap.FindAccount("studio"); err != nil || found.Name != "xai-main.json" {
+		t.Errorf("a full name found %q: %v", found.Name, err)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -297,7 +298,7 @@ func TestWatchesNamingAndAccountConnectEndpoints(t *testing.T) {
 				_, _ = w.Write([]byte(`{"ok":true}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"files":[{"name":"claude-main.json","auth_index":"1","provider":"claude","email":"main@example.test","priority":0}]}`))
+			_, _ = w.Write([]byte(`{"files":[{"name":"claude-1a2b3c4d-main@example.test.json","auth_index":"1","provider":"claude","email":"main@example.test","priority":0}]}`))
 		case "/v8/management/credentials/models":
 			_, _ = w.Write([]byte(`{"models":[{"id":"claude-opus-4-6"}]}`))
 		case "/v8/management/requests/api-call":
@@ -354,7 +355,7 @@ func TestWatchesNamingAndAccountConnectEndpoints(t *testing.T) {
 	}
 
 	// 2. Rename account
-	rec = doMut(http.MethodPost, "/api/accounts/name", `{"account":"claude-main.json","displayName":"Claude Primary"}`)
+	rec = doMut(http.MethodPost, "/api/accounts/name", `{"account":"claude-1a2b3c4d-main@example.test.json","displayName":"Claude Primary"}`)
 	if rec.Code != 200 {
 		t.Fatalf("rename account = %d %s", rec.Code, rec.Body.String())
 	}
@@ -370,7 +371,7 @@ func TestWatchesNamingAndAccountConnectEndpoints(t *testing.T) {
 	}
 	foundWatchActivity := false
 	for _, ev := range tel.Activity() {
-		if ev.Category == "watch" && ev.Model == "claude-opus-4-6" && strings.Contains(ev.Title, "is back") {
+		if ev.Category == "watch" && ev.Model == "claude-opus-4-6" && strings.Contains(ev.Title, "can run again") {
 			foundWatchActivity = true
 			break
 		}
@@ -409,8 +410,19 @@ func TestWatchesNamingAndAccountConnectEndpoints(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("connect remove = %d %s", rec.Code, rec.Body.String())
 	}
-	if got, _ := removedName.Load().(string); got != "claude-main.json" {
-		t.Fatalf("expected claude-main.json to be removed, got %q", got)
+	if got, _ := removedName.Load().(string); got != "claude-1a2b3c4d-main@example.test.json" {
+		t.Fatalf("removed %q", got)
+	}
+	// The log calls an account what the dashboard calls it, and never by its file.
+	var titles []string
+	for _, ev := range tel.Activity() {
+		if ev.Category == "account" {
+			titles = append(titles, ev.Title)
+		}
+	}
+	slices.Sort(titles)
+	if want := []string{"Claude Primary is back", "Claude Primary was removed", "Claude · main is now called Claude Primary"}; !slices.Equal(titles, want) {
+		t.Fatalf("account activity = %q, want %q", titles, want)
 	}
 }
 

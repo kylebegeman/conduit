@@ -7,9 +7,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/kylebegeman/conduit/internal/config"
+	"github.com/kylebegeman/conduit/internal/policy"
+	"github.com/kylebegeman/conduit/internal/service"
+	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/kylebegeman/conduit/internal/ui"
 )
 
@@ -173,5 +180,91 @@ func TestParseRequestHostnameParity(t *testing.T) {
 		if got, ok := parseRequestHostname(in); ok {
 			t.Errorf("parseRequestHostname(%q) = (%q, true), want rejected", in, got)
 		}
+	}
+}
+
+func TestDashboardCountsTodaysUnansweredRequests(t *testing.T) {
+	now := time.Now().UTC()
+	log := telemetry.NewStore("")
+	for _, status := range []string{"success", "failed", "refused", "aborted"} {
+		log.RecordRequest(telemetry.RequestRecord{Status: status, CompletedAt: now.Format(time.RFC3339)})
+		log.RecordRequest(telemetry.RequestRecord{Status: status, CompletedAt: now.AddDate(0, 0, -1).Format(time.RFC3339)})
+	}
+	ask := func(opts ServerOptions) (dash struct {
+		Unanswered int                   `json:"unanswered"`
+		Ledger     policy.LedgerSnapshot `json:"ledger"`
+	}) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		NewServer(opts).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/api/dashboard", nil))
+		if err := json.Unmarshal(w.Body.Bytes(), &dash); err != nil {
+			t.Fatal(err)
+		}
+		return dash
+	}
+	got := ask(ServerOptions{Telemetry: log})
+	if got.Ledger.Day != now.Format(time.DateOnly) {
+		t.Skip("midnight passed during the test")
+	}
+	if got.Unanswered != 2 {
+		t.Errorf("%d not answered, want the failed and the refused one of today", got.Unanswered)
+	}
+	if none := ask(ServerOptions{}); none.Unanswered != 0 {
+		t.Errorf("%d not answered without a log", none.Unanswered)
+	}
+}
+
+func TestDashboardSaysWhetherConduitStartsAtLogin(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if service.StartsAtLogin() == nil {
+		t.Skip("this computer has no login service")
+	}
+	ask := func(opts ServerOptions, remote string, header ...string) *bool {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/api/dashboard", nil)
+		r.RemoteAddr = remote
+		if len(header) == 2 {
+			r.Header.Set(header[0], header[1])
+		}
+		w := httptest.NewRecorder()
+		NewServer(opts).ServeHTTP(w, r)
+		var dash struct {
+			StartsAtLogin *bool `json:"startsAtLogin"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &dash); err != nil {
+			t.Fatal(err)
+		}
+		return dash.StartsAtLogin
+	}
+	const here, elsewhere = "127.0.0.1:5000", "192.0.2.1:5000"
+	if got := ask(ServerOptions{}, here); got == nil || *got {
+		t.Error("without the service: want false")
+	}
+	for _, path := range []string{"Library/LaunchAgents/" + service.DarwinLabel + ".plist", ".config/systemd/user/" + service.LinuxUnit} {
+		path = filepath.Join(home, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := ask(ServerOptions{}, here); got == nil || !*got {
+		t.Error("with the service: want true")
+	}
+	readOnly := &config.FileConfig{}
+	readOnly.Listeners.Control.ReadOnly = true
+	for name, got := range map[string]*bool{
+		"read-only":       ask(ServerOptions{Config: readOnly}, here),
+		"another machine": ask(ServerOptions{}, elsewhere),
+		"behind a proxy":  ask(ServerOptions{}, here, "X-Forwarded-For", "192.0.2.1"),
+	} {
+		if got != nil {
+			t.Errorf("%s: told %v", name, *got)
+		}
+	}
+	if got := ask(ServerOptions{Demo: true}, here); got == nil || *got {
+		t.Error("the demo told about this computer")
 	}
 }

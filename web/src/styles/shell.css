@@ -1,0 +1,395 @@
+/* The page around everything: document, header, navigation, headings, and the small pieces
+   every page shares. Classes are prefixed cd-. Nothing on a page sits in a box: zones are told
+   apart by space and by neutral hairlines. */
+
+html {
+  /* Focus moving up a long page must not stop underneath the header. */
+  scroll-padding-top: calc(var(--cd-bar-h) + 12px);
+}
+/* Nor underneath what is fixed to the foot of the window: unsaved changes, and on a phone the pages. */
+html:has(.cd-savebar) { scroll-padding-bottom: 100px; }
+@media (max-width: 860px) {
+  html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
+  html:has(.cd-savebar) { scroll-padding-bottom: calc(200px + env(safe-area-inset-bottom)); }
+}
+body {
+  background: var(--iris-ui-canvas);
+  caret-color: var(--iris-ui-accent);
+  /* A name can be one long word, such as an address. It breaks where it would stick out. */
+  overflow-wrap: break-word;
+}
+.cd-num { font-variant-numeric: tabular-nums; }
+.cd-strong { font-weight: 600; color: var(--iris-ui-text); }
+.cd-subtle { color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); }
+.cd-nowrap { white-space: nowrap; }
+.cd-code { font-family: var(--iris-font-mono); font-size: var(--cd-t-code); overflow-wrap: anywhere; }
+.cd-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.cd-skip {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  z-index: 60;
+  padding: 10px 18px;
+  border-radius: var(--iris-radius-pill);
+  background: var(--iris-ui-accent);
+  color: var(--iris-ui-on-accent);
+  font-weight: 600;
+  transform: translate(-50%, -80px);
+}
+.cd-skip:focus { transform: translate(-50%, 0); }
+
+/* A text button inside a sentence or a row: reads as ink until it is pointed at. */
+.cd-link {
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--iris-ui-text);
+  font-weight: 600;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--iris-ui-border-strong);
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+.cd-link:hover { color: var(--iris-ui-accent-text); text-decoration-color: currentColor; }
+.cd-link[data-quiet] { text-decoration-color: transparent; }
+.cd-link[data-quiet]:hover { text-decoration-color: currentColor; }
+
+/* ---------- Header ---------- */
+
+.cd-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  border-bottom: 1px solid var(--iris-ui-border);
+  background: var(--iris-ui-canvas);
+}
+.cd-bar-inner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--cd-bar-h);
+  max-width: var(--cd-page-max);
+  margin: 0 auto;
+  padding: 0 var(--cd-gutter);
+}
+.cd-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin-right: 14px;
+  font-size: var(--cd-t-brand);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+}
+.cd-brand > button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: -6px;
+  padding: 6px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  font-weight: inherit;
+}
+.cd-brand > button > span { overflow: hidden; text-overflow: ellipsis; }
+.cd-mark, .cd-brand > .iris-chip { flex: none; }
+.cd-nav { display: flex; gap: 2px; min-width: 0; }
+.cd-nav button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: var(--iris-radius-pill);
+  background: none;
+  color: var(--iris-ui-text-2);
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color var(--iris-ui-fast) var(--iris-ui-ease), color var(--iris-ui-fast) var(--iris-ui-ease);
+}
+.cd-nav button svg { display: none; }
+.cd-nav button:hover { background: var(--iris-ui-hover); color: var(--iris-ui-text); }
+.cd-nav button[aria-current] { background: var(--iris-ui-panel-2); box-shadow: inset 0 0 0 1px var(--cd-outline); color: var(--iris-ui-text); font-weight: 650; }
+.cd-tools { display: flex; flex: none; align-items: center; gap: 2px; margin-left: auto; }
+.cd-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--iris-radius-pill);
+  background: none;
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: background-color var(--iris-ui-fast) var(--iris-ui-ease), color var(--iris-ui-fast) var(--iris-ui-ease);
+}
+.cd-tool:hover:not([aria-disabled="true"]), .cd-tool[aria-current] { background: var(--iris-ui-hover); color: var(--iris-ui-text); }
+.cd-tool[aria-current] { box-shadow: inset 0 0 0 1px var(--cd-outline); }
+.cd-tool[data-tone="warn"] { color: var(--iris-ui-warn); }
+.cd-tool > svg { flex: none; }
+.cd-tool[aria-busy="true"] > svg { animation: cd-turn 0.9s linear infinite; }
+@keyframes cd-turn { to { transform: rotate(360deg); } }
+
+/* ---------- Page ---------- */
+
+.cd-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  max-width: var(--cd-page-max);
+  min-height: calc(100dvh - var(--cd-bar-h) - 1px);
+  margin: 0 auto;
+  padding: 30px var(--cd-gutter) 72px;
+}
+.cd-page:focus { outline: none; }
+.cd-page h1 {
+  font-size: var(--cd-t-page);
+  font-weight: 650;
+  line-height: 1.12;
+  letter-spacing: -0.024em;
+  text-wrap: balance;
+}
+.cd-page h2 {
+  font-size: var(--cd-t-section);
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+/* A page opens with its name, one fact worth reading, and its controls on the right. */
+.cd-pagehead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: 14px 28px;
+  padding-bottom: 20px;
+}
+.cd-pagehead > div:first-child { min-width: min(100%, 320px); flex: 1; }
+.cd-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
+.cd-pagehead p { max-width: 68ch; margin-top: 7px; color: var(--iris-ui-text-2); font-size: var(--iris-t-copy); line-height: 1.5; text-wrap: pretty; }
+.cd-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.cd-controls .iris-search-field { width: 220px; }
+.cd-section { padding-top: 26px; }
+.cd-section > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; padding-bottom: 12px; }
+.cd-section > header p { color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); }
+.cd-section + .cd-section { margin-top: 26px; border-top: 1px solid var(--iris-ui-border); }
+
+/* The page narrowed to one provider says so, and says how to leave. */
+.cd-scope { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 6px 0 12px; border-radius: var(--iris-radius-pill); background: var(--iris-ui-accent-weak); font-size: var(--iris-t-caption); font-weight: 600; }
+.cd-scope > span { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cd-scope button { display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 50%; background: none; }
+.cd-scope button:hover { background: color-mix(in oklab, var(--iris-ui-accent) 18%, transparent); }
+
+/* One of several, chosen. Iris's trough and thumb, with an edge of at least 3:1. */
+.iris-seg-thumb, .iris-tab-thumb { background: var(--cd-chosen); box-shadow: 0 0 0 1px var(--cd-outline); }
+.iris-seg button[aria-pressed="true"] { font-weight: 650; }
+/* The palette's chosen row is what Enter will run. */
+.iris-command-option[aria-selected="true"] { background: var(--iris-ui-accent-weak); box-shadow: inset 0 0 0 1.5px var(--iris-ui-accent); }
+.iris-command-option[aria-selected="true"] small { color: var(--iris-ui-text); }
+
+/* ---------- Identity ---------- */
+
+.cd-disc {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--cd-hue);
+  color: var(--cd-hue-ink, #fff);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.cd-disc[data-size="sm"] { width: 22px; height: 22px; font-size: 9.5px; }
+
+/* ---------- Shared bits ---------- */
+
+.cd-who { display: flex; align-items: center; gap: 11px; min-width: 0; overflow-wrap: anywhere; }
+.cd-stack { display: grid; gap: 1px; min-width: 0; text-wrap: balance; }
+.cd-rows { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--iris-ui-border-strong); }
+.cd-rows > li { border-bottom: 1px solid var(--iris-ui-border); }
+.cd-tone[data-tone="ok"] { color: var(--iris-ui-ok); }
+.cd-tone[data-tone="accent"] { color: var(--iris-ui-accent-text); font-weight: 650; }
+.cd-tone[data-tone="warn"] { color: var(--iris-ui-warn); font-weight: 600; }
+.cd-tone[data-tone="danger"] { color: var(--iris-ui-danger); font-weight: 600; }
+.cd-tone[data-tone="quiet"] { color: var(--iris-ui-text-2); font-weight: 650; }
+/* A list of facts with one thing to do, such as banked resets. */
+.cd-ruled { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--iris-ui-border); }
+.cd-ruled > li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 12px 0; border-bottom: 1px solid var(--iris-ui-border); }
+.cd-ruled > li > :first-child { flex: 1 1 260px; }
+
+/* ---------- Tables ---------- */
+
+.cd-table { container: cd-table / inline-size; }
+.cd-table table { width: 100%; border-collapse: collapse; }
+.cd-table th, .cd-table td { padding: 11px 24px 11px 0; border-bottom: 1px solid var(--iris-ui-border); text-align: left; vertical-align: middle; }
+.cd-table :is(th, td):last-child { padding-right: 0; }
+.cd-table th {
+  position: sticky;
+  top: calc(var(--cd-bar-h) + 1px);
+  z-index: 2;
+  height: 40px;
+  padding-block: 0;
+  border-bottom-color: var(--iris-ui-border-strong);
+  background: var(--iris-ui-canvas);
+  color: var(--iris-ui-text-2);
+  font-size: var(--iris-t-caption);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cd-table th button { display: inline-flex; align-items: center; gap: 4px; margin: -5px -8px; padding: 5px 8px; border: 0; border-radius: 8px; background: none; color: inherit; font-weight: inherit; }
+.cd-table th button:hover, .cd-table th[aria-sort] button { color: var(--iris-ui-text); }
+.cd-table th button:hover { background: var(--iris-ui-hover); }
+.cd-table [data-numeric] { text-align: right; font-variant-numeric: tabular-nums; }
+.cd-table tbody tr { position: relative; }
+/* What the keyboard reaches stops below the headings, which stay in view. */
+.cd-table tbody :is(button, a) { scroll-margin-top: 48px; }
+.cd-table tbody tr:hover { background: color-mix(in oklab, var(--iris-ui-hover) 60%, transparent); }
+.cd-table tr[data-group] td { border-top: 1px solid var(--iris-ui-border-strong); }
+/* The whole row opens its detail; the name carries the link for the keyboard. */
+.cd-cover::after { content: ""; position: absolute; inset: 0; }
+.cd-table td :is(button, a):not(.cd-cover) { position: relative; z-index: 1; }
+.cd-table-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 0 2px; }
+.cd-table-tools .iris-search-field { width: 260px; margin-left: auto; }
+
+/* An account's row: its place, who it is, and each limit as a figure over a bar. */
+.cd-line-who { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 12px; min-width: 190px; }
+.cd-line-who > .cd-num { width: 2ch; text-align: right; }
+.cd-line-who .cd-link { font-size: var(--cd-t-row); }
+.cd-line-who .cd-link svg { margin-right: 5px; vertical-align: -1px; }
+.cd-line-who .cd-tone { font-size: 12.5px; }
+.cd-line-who .cd-tone:not([data-tone]) { color: var(--iris-ui-text-2); }
+.cd-read { display: grid; grid-template-columns: 50px minmax(0, 1fr); align-items: center; gap: 3px 12px; }
+.cd-read strong { font-size: 21px; font-weight: 650; line-height: 1; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cd-read strong small { color: var(--iris-ui-text-2); font-size: 0.58em; letter-spacing: 0; }
+.cd-read > small { grid-column: 2; overflow: hidden; color: var(--iris-ui-text-2); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+.cd-read-bar { position: relative; display: block; height: 14px; border-radius: 4px; background: var(--cd-track); }
+/* Full strength for the account in use, quieter for the rest of the line, neutral for a parked one. */
+.cd-read-bar i { display: block; width: calc(100% * var(--cd-fill)); height: 100%; border-radius: inherit; background: var(--cd-weekly-quiet); transition: width var(--iris-t-data) var(--iris-ease); }
+.cd-read[data-first] .cd-read-bar i { background: var(--cd-weekly); }
+.cd-read[data-series="five"] .cd-read-bar { height: 8px; }
+.cd-read[data-series="five"] .cd-read-bar i { background: var(--cd-session-quiet); }
+.cd-read[data-series="five"][data-first] .cd-read-bar i { background: var(--cd-session); }
+.cd-read[data-series="five"] strong { font-size: 17px; }
+.cd-read[data-low] .cd-read-bar i { background: var(--cd-critical); }
+.cd-read[data-parked] .cd-read-bar i { background: var(--cd-parked); }
+.cd-read-bar b { position: absolute; inset-block: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--iris-ui-text); box-shadow: 0 0 0 1.5px var(--cd-surface); }
+.cd-read[data-none] .cd-read-bar { border: 1px dashed var(--cd-outline); background: none; }
+.cd-read[data-none] strong { color: var(--iris-ui-text-2); }
+.cd-accounts td[data-col="week"] { width: 30%; }
+.cd-accounts td[data-col="five"] { width: 20%; }
+.cd-accounts td[data-col="pace"] { font-size: 13.5px; }
+.cd-steer-buttons { display: flex; justify-content: flex-end; gap: 6px; }
+.cd-steer-buttons .iris-btn { flex: none; max-width: none; white-space: nowrap; }
+.cd-steer-buttons .iris-btn-labels > span { flex-wrap: nowrap; }
+@container cd-table (max-width: 1040px) {
+  .cd-table [data-minor] { display: none; }
+}
+@container cd-table (max-width: 760px) {
+  /* Too narrow for columns: each row becomes a short stack that names its own figures. */
+  .cd-accounts thead { display: none; }
+  .cd-accounts td:is([data-col="week"], [data-col="five"])::before { content: attr(data-label); display: block; margin-bottom: 5px; color: var(--iris-ui-text-2); font-size: 12.5px; }
+  .cd-accounts tbody { display: block; border-top: 1px solid var(--iris-ui-border-strong); }
+  .cd-accounts tr { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 10px 20px; padding: 14px 0; border-bottom: 1px solid var(--iris-ui-border); }
+  .cd-accounts tbody td[data-col] { width: auto; padding: 0; border: 0; }
+  .cd-accounts tbody td[data-col="account"] { grid-column: 1 / -1; }
+  /* The row opens the account, and routing is there. */
+  .cd-accounts tbody td[data-col="steer"] { display: none; }
+  .cd-accounts tr[data-group] { margin-top: -1px; border-top: 1px solid var(--iris-ui-border-strong); }
+  .cd-accounts .cd-read { gap: 6px 10px; }
+  .cd-accounts .cd-read > small { grid-column: 1 / -1; white-space: normal; }
+}
+
+/* Messages stay clear of whatever is fixed to the foot of the page. */
+body:has(.cd-savebar) .iris-toast-region { bottom: 96px; }
+
+/* ---------- States ---------- */
+
+.cd-center { place-content: center; }
+.cd-empty { max-width: 46ch; padding: 40px 0; }
+.cd-empty p { margin-top: 6px; color: var(--iris-ui-text-2); line-height: 1.5; }
+.cd-empty .iris-btn { margin-top: 16px; }
+
+/* ---------- Narrower screens ---------- */
+
+@media (max-width: 1080px) {
+  .cd-tool > span:not(.iris-shortcut), .cd-tool .iris-shortcut { display: none; }
+  .cd-tool { width: 36px; padding: 0; justify-content: center; }
+  /* An age in amber is a warning, and a warning keeps its words. */
+  .cd-tool[data-tone="warn"] { width: auto; padding: 0 10px; }
+  .cd-tool[data-tone="warn"] > span { display: inline; }
+}
+@media (max-width: 860px) {
+  /* The pages move to the thumb: a bar along the bottom, one word under each icon. */
+  .cd-nav {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 20;
+    justify-content: space-around;
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--iris-ui-border);
+    background: var(--iris-ui-canvas);
+  }
+  .cd-nav button { flex: 1; flex-direction: column; justify-content: center; gap: 3px; height: 48px; padding: 0 4px; border-radius: 12px; font-size: 11.5px; }
+  .cd-nav button svg { display: block; }
+  .cd-page { padding-top: 22px; padding-bottom: 104px; }
+  .iris-toast-region, body:has(.cd-savebar) .iris-toast-region { bottom: calc(76px + env(safe-area-inset-bottom)); }
+  .cd-brand { margin-right: 0; }
+  .cd-tool { width: 44px; height: 44px; }
+  .cd-page .iris-seg button, .cd-panel .iris-seg button { min-height: 40px; }
+  .cd-page :is(.iris-btn, .iris-field, .iris-search-field, .iris-search-field input) { min-height: 44px; }
+  /* Small things keep their size and gain a finger's worth of room around them. */
+  .cd-link:not(.cd-cover) { padding-block: 12px; margin-block: -12px; }
+  .iris-switch { position: relative; }
+  .iris-switch::before { content: ""; position: absolute; inset: -12px -8px; }
+  .cd-scope { height: 44px; }
+  .cd-scope button { width: 40px; height: 40px; }
+  .cd-swatch-dot { width: 40px; height: 40px; }
+}
+@media (max-width: 560px) {
+  /* No room for the age beside the name. The page's own headline says it. */
+  .cd-tool[data-tone="warn"] { width: 44px; padding: 0; }
+  .cd-tool[data-tone="warn"] > span { display: none; }
+}
+@media (max-width: 360px) {
+  /* The mark says whose page this is. One letter of its name beside a badge would not. */
+  .cd-brand:has(> .iris-chip) > button > span { display: none; }
+}
+@media (max-width: 520px) {
+  .cd-controls, .cd-controls .iris-search-field { width: 100%; }
+  /* A row of choices too wide for the screen takes a second row, so the chosen one marks itself. */
+  .iris-seg:not(.cd-viewswitch) { display: flex; flex-wrap: wrap; max-width: 100%; border-radius: 23px; }
+  .iris-seg:not(.cd-viewswitch) .iris-seg-thumb { display: none; }
+  .iris-seg:not(.cd-viewswitch) button[aria-pressed="true"] { background: var(--cd-chosen); box-shadow: 0 0 0 1px var(--cd-outline); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cd-tool[aria-busy="true"] > svg { animation-duration: 3s; }
+  .cd-read-bar i { transition: none; }
+}
+@media (forced-colors: active) {
+  .cd-disc, .cd-swatch-dot, .cd-key i, .iris-seg-thumb { forced-color-adjust: none; }
+  .cd-nav button[aria-current], .cd-settings-nav nav button[aria-current], .cd-tool[aria-current], .cd-scope { outline: 1px solid Highlight; }
+  .iris-switch { border: 1px solid ButtonText; }
+  .iris-switch[aria-checked="true"], .iris-switch[data-checked="true"] { background: Highlight; }
+  .cd-read-bar { border: 1px solid CanvasText; }
+  .iris-command-option[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+}

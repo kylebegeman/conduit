@@ -1,5 +1,5 @@
 import type { Forecast, ResetAdvice } from "./capacity";
-import type { AccountStatus, CooldownInfo, ModelAvailability, Provider, ProviderNames, RequestRecord } from "./types";
+import type { AccountStatus, ArchivedAccount, CooldownInfo, ModelAvailability, Provider, ProviderNames, RequestRecord } from "./types";
 
 export type Tone = "ok" | "warn" | "danger" | "accent";
 
@@ -17,6 +17,9 @@ export function providerLabel(provider: Provider | string, names?: ProviderNames
   return names?.[provider as Provider] || PROVIDER_NAMES[provider as Provider] || provider;
 }
 
+/** "a Codex", "an xAI": a name with the article it is read with. An x before a capital is said "ex". */
+export const withArticle = (name: string) => `${/^[aeiouAEIOU]|^[xX](?![a-z])/.test(name) ? "an" : "a"} ${name}`;
+
 /** A custom label should never make a provider harder to find by its original name or ID. */
 export function providerKeywords(provider: Provider, names?: ProviderNames): string[] {
   return [provider, providerLabel(provider), providerLabel(provider, names)];
@@ -27,21 +30,46 @@ export function providerChoice(provider: Provider, names?: ProviderNames): strin
   return names?.[provider] ? `${names[provider]} (${provider})` : providerLabel(provider);
 }
 
+/** A sign-in is kept in a file called after the provider, a hash, the address and the plan, or after a long hash alone. */
+const SIGN_IN_FILE = /^(?:(?:claude|codex|antigravity|xai)-)?(?:(?:[0-9a-f]{8}-)?([^\s@]+@.+?)|[0-9a-f]{64})(?:\.json)?$/;
+
+/**
+ * Names the accounts nobody has named by the start of their address: "Codex · sam". Only where
+ * two would be alike does one take the whole address, then the plan as well, then the name of its
+ * file. The gateway has the same rule in internal/pool/accounts.go, tested with the same accounts.
+ */
+export function nameUnnamed({ accounts, archivedAccounts = [] }: { accounts: AccountStatus[]; archivedAccounts?: ArchivedAccount[] }): void {
+  const unnamed = [...accounts, ...archivedAccounts].flatMap((account) => {
+    const file = account.displayName?.trim() ? null : SIGN_IN_FILE.exec(account.name);
+    const whole = file?.[1] ?? account.email;
+    if (!file || !whole) return [];
+    return [{ account, names: [whole.split("@")[0], account.email || whole, whole].map((name) => `${providerLabel(account.provider)} · ${name}`) }];
+  });
+  for (const { account, names } of unnamed) {
+    account.label = names.find((name, i) => unnamed.filter((other) => other.names[i] === name).length === 1);
+  }
+}
+
 /** The account's full name: "Claude · Studio". */
-export function accountTitle(account: Pick<AccountStatus, "name" | "displayName">): string {
-  const display = account.displayName?.trim();
+export function accountTitle(account: Pick<AccountStatus, "name" | "displayName" | "label">): string {
+  const display = account.displayName?.trim() || account.label;
   if (display) return display;
   return account.name.endsWith(".json") ? account.name.slice(0, -5) : account.name;
 }
 
 /** Avoid repeating the provider on accounts already named "Claude · Studio". */
-export function accountProvider(account: Pick<AccountStatus, "name" | "displayName" | "provider">, names?: ProviderNames) {
+export function accountProvider(account: Pick<AccountStatus, "name" | "displayName" | "label" | "provider">, names?: ProviderNames) {
   const label = providerLabel(account.provider, names);
   return accountTitle(account).startsWith(`${label} · `) ? "" : label;
 }
 
+/** What the gateway calls the sender of a request without a key. No client can have this name. */
+export const KEYLESS = "no key";
+/** Whoever sent a request, as a label or inside a sentence. */
+export const clientName = (name: string, inSentence = false) => name !== KEYLESS ? name : inSentence ? "a tool without a key" : "Without a key";
+
 /** The name without its provider, for places that already show the provider: "Studio". */
-export function accountShortName(account: Pick<AccountStatus, "name" | "displayName" | "provider">): string {
+export function accountShortName(account: Pick<AccountStatus, "name" | "displayName" | "label" | "provider">): string {
   const title = accountTitle(account);
   const prefix = `${providerLabel(account.provider)} · `;
   return title.startsWith(prefix) ? title.slice(prefix.length) : title;
@@ -170,6 +198,42 @@ export function formatWhen(at: number | string | null | undefined, now = Date.no
   return Math.abs(ms - now) < 6 * 86_400_000 ? dayClock.format(date) : dateClock.format(date);
 }
 
+const hourOnly = new Intl.DateTimeFormat(undefined, { hour: "numeric" });
+const dayHour = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric" });
+const dateOnly = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+/** An estimated time, to the hour: a guess that names a minute claims more than it knows. */
+export function formatAbout(at: number, now = Date.now()): string {
+  if (at - now < 90 * 60_000) return clock.format(Math.round(at / 600_000) * 600_000);
+  const date = new Date(Math.round(at / 3_600_000) * 3_600_000);
+  if (date.toDateString() === new Date(now).toDateString()) return hourOnly.format(date);
+  return at - now < 6 * 86_400_000 ? dayHour.format(date) : dateOnly.format(date);
+}
+
+const shortDay = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+const longDay = new Intl.DateTimeFormat(undefined, { weekday: "long" });
+const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString();
+/** The day of a time within the coming week or so: "today", "Sat", or the date once a weekday would be unclear. */
+const dayWord = (at: number, now: number) => sameDay(at, now) ? "today" : at - now < 6 * 86_400_000 ? shortDay.format(at) : dateOnly.format(at);
+
+/** The end of an allowance in a word or two, for "left until Sat": the hour on its last day, the day before that. */
+export const formatEnd = (at: number, now = Date.now()): string => at - now < 24 * 3_600_000 ? formatAbout(at, now) : dayWord(at, now);
+
+/** "Tuesday", or the date when that weekday could also mean today. */
+export const formatDay = (at: number, now = Date.now()): string => at - now < 6 * 86_400_000 ? longDay.format(at) : dateOnly.format(at);
+
+/**
+ * When several things happen, never as a single time they do not share: "Sat 12:39 PM" when
+ * they do, "Sat, 12 PM to 3 PM" on one day, "Fri to Mon" over several.
+ */
+export function formatRange(from: number, to: number, now = Date.now()): string {
+  const first = formatWhen(from, now);
+  if (first === formatWhen(to, now)) return first;
+  if (!sameDay(from, to)) return sentenceCase(`${dayWord(from, now)} to ${dayWord(to, now)}`);
+  const hours = `${hourOnly.format(Math.floor(from / 3_600_000) * 3_600_000)} to ${hourOnly.format(Math.ceil(to / 3_600_000) * 3_600_000)}`;
+  return sameDay(from, now) ? hours : `${dayWord(from, now)}, ${hours}`;
+}
+
 /** "just now", "2m ago", "3h ago". */
 export function formatAgo(at: string | number | null | undefined, now = Date.now()): string {
   if (at === null || at === undefined) return "never";
@@ -216,6 +280,16 @@ export function sentenceCase(text: string | null | undefined): string {
   return trimmed ? trimmed.charAt(0).toUpperCase() + trimmed.slice(1) : "";
 }
 
+/**
+ * A note of the gateway as a sentence. It words them for programs, "account changed, try again".
+ * One that begins with a name keeps it as it is: "theme.css is too large".
+ */
+export function sentence(text: string | null | undefined): string {
+  const trimmed = (text ?? "").trim();
+  const start = /^[a-z]+([\s,:;]|$)/.test(trimmed) ? sentenceCase(trimmed) : trimmed;
+  return start && !/[.!?]$/.test(start) ? `${start}.` : start;
+}
+
 /** Distinguish a missing estimate from an estimate that lasts to the next reset. */
 export function forecastResult(row: Forecast, now: number): string {
   switch (row.state) {
@@ -237,12 +311,12 @@ export function forecastResult(row: Forecast, now: number): string {
 export function resetAdviceText(advice: ResetAdvice, now: number): string {
   const time = formatWhen(advice.at, now);
   switch (advice.action) {
-    case "refresh": return "Check usage to confirm the weekly allowance and banked balance.";
+    case "refresh": return "Check usage to confirm what is left and how many are banked.";
     case "verify": return "Confirm the balance and expiry with Codex before using a reset.";
-    case "use": return `Weekly allowance is exhausted until ${time}. Use one now if work is waiting.`;
-    case "consider": return `At the recent pace, weekly allowance runs out around ${time}. Recheck then before using one.`;
-    case "review-expiry": return "Review before expiry. This reset expires before the weekly allowance renews.";
-    case "save": return `Save a reset if work can wait. Weekly allowance renews at ${time}.`;
-    case "hold": return `Hold for now. Weekly allowance renews at ${time}, and there is no reliable pace estimate yet.`;
+    case "use": return `The week is used up until ${time}. Use one now if work is waiting.`;
+    case "consider": return `At the recent pace, the week is used up around ${time}. Check again then, before using one.`;
+    case "review-expiry": return "Decide before it expires. That is before the week resets by itself.";
+    case "save": return `Save a reset if work can wait. The week resets by itself at ${time}.`;
+    case "hold": return `Hold for now. The week resets by itself at ${time}, and there is no reliable pace yet.`;
   }
 }

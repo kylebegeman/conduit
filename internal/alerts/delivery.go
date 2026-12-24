@@ -13,27 +13,42 @@ import (
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
 
-// Only these fixed strings may appear on the lock screen. No user-entered
-// names, balances, model identifiers or raw provider responses leave the app.
+// accountMessages end a sentence that begins with "A Codex account": what is so, and what is
+// so once it is over. A lock screen shows them, so no user-entered names, balances, model
+// identifiers or raw provider responses may appear, only the provider's own name.
+var accountMessages = map[string][2]string{
+	"low_credits":         {" is low on credits.", " is no longer low on credits."},
+	"depletion":           {" will run out of credits soon at this pace.", " is no longer about to run out of credits."},
+	"weekly_usage":        {" has used its week up to your alert level.", " is back below your alert level for its week."},
+	"session_usage":       {" has used its 5-hour window up to your alert level.", " is back below your alert level for its 5-hour window."},
+	"reset_available":     {" has a banked reset you could use.", " has no banked reset left."},
+	"reset_expiring":      {" has a banked reset that expires soon.", " no longer has a banked reset that expires soon."},
+	"reset_confirmed":     {"'s week was reset.", "'s week was reset."}, // Happens once. It is never over.
+	"account_unavailable": {" cannot be used right now.", " can be used again."},
+	"credit_spend":        {" is spending credits.", " is no longer spending credits."},
+}
+
+// desktopMessage is empty for a kind that is never shown on this computer.
 func desktopMessage(e Event) string {
+	provider := pool.Provider(e.Provider)
+	messages := [2]string{}
+	switch e.Kind {
+	case "pool_exhausted":
+		messages = [2]string{notify.NobodyLeft(provider), notify.RunningAgain(provider)}
+	case "stale_pool":
+		messages = [2]string{notify.CannotCheck, notify.CanCheck}
+	case "error_rate":
+		messages = [2]string{"Too many requests are failing.", "Requests are no longer failing too often."}
+	default:
+		if ends, ok := accountMessages[e.Kind]; ok {
+			account := notify.Account(provider)
+			messages = [2]string{account + ends[0], account + ends[1]}
+		}
+	}
 	if e.Phase == "recovered" {
-		return "An alert has cleared. Review the latest readings in Conduit."
+		return messages[1]
 	}
-	messages := map[string]string{
-		"low_credits":         "Credits are low. Check your balance and reset options in Conduit.",
-		"depletion":           "Credits may run out soon at the current pace. Review your reset options in Conduit.",
-		"weekly_usage":        "Weekly usage reached your alert threshold. Check Conduit.",
-		"session_usage":       "Session usage reached your alert threshold. Check Conduit.",
-		"reset_available":     "A banked reset is available. Review it in Conduit.",
-		"reset_expiring":      "A banked reset expires soon. Review it in Conduit.",
-		"reset_confirmed":     "A fresh reading shows a weekly refill. Check Conduit.",
-		"account_unavailable": "An account is unavailable. Check its status in Conduit.",
-		"pool_exhausted":      "A provider has no eligible routes. Review routing in Conduit.",
-		"credit_spend":        "A credit balance has decreased. Check spending in Conduit.",
-		"stale_pool":          "Pool updates are stale or failing. Check Conduit.",
-		"error_rate":          "Upstream failures reached your alert threshold. Check traffic in Conduit.",
-	}
-	return messages[e.Kind]
+	return messages[0]
 }
 
 // An explicit allowlist keeps local account IDs, rule names, destinations,

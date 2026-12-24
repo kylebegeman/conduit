@@ -42,6 +42,35 @@ func TestBoundedAttemptsKeepFinalOutcome(t *testing.T) {
 	}
 }
 
+func TestAttemptsNameTheirLoginByIndexOnly(t *testing.T) {
+	var turn Turn
+	first := turn.begin("private-first@example.test.json", "", "http")
+	first.servedBy("a1a1")
+	first.receivedHTTP(first.sendingHTTP("/v1/responses"), &http.Response{StatusCode: 429})
+	// The executor retries inside the same login, then the SDK moves to another one.
+	first.receivedHTTP(first.sendingHTTP("/v1/responses"), &http.Response{StatusCode: 429})
+	second := turn.begin("private-second@example.test.json", "", "http")
+	second.servedBy("b2b2")
+	first.servedBy("late") // A discarded attempt must not relabel its replacement.
+	r := telemetry.RequestRecord{Upstream: "pool", Status: "success", Reason: "none"}
+	turn.Finish(&r)
+	var got []string
+	for _, a := range r.RouteAttempts {
+		got = append(got, a.Account)
+	}
+	if fmt.Sprint(got) != "[a1a1 a1a1 b2b2]" || r.Account != "b2b2" {
+		t.Fatalf("attempts by %v, request by %q", got, r.Account)
+	}
+	if b := telemetry.AppendRequestRecordJSON(nil, &r); bytes.Contains(b, []byte("private")) || !bytes.Contains(b, []byte(`"account":"b2b2"`)) {
+		t.Fatalf("unexpected record: %s", b)
+	}
+	var refused Turn
+	r = telemetry.RequestRecord{HTTPStatus: http.StatusForbidden}
+	if refused.Finish(&r); r.Account != "" {
+		t.Fatal("a refused request names a login")
+	}
+}
+
 func TestStreamAttemptOutcome(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

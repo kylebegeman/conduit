@@ -3,7 +3,9 @@ package ui
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,12 +24,22 @@ var embeddedDist embed.FS
 
 const maxOverrideBytes = 256 << 10 // 256 KiB
 
-// Only the appearance bootstrap in web/index.html runs inline. React and
-// the user-editable theme still need styles on individual elements.
-const dashboardCSP = "default-src 'none'; " +
-	"script-src 'self' 'sha256-TGp80y3CNNe5QIQontTV+lCu99SjLb4q/ortUSX9O2M='; " +
-	"style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; " +
-	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+// dashboardCSP allows exactly the inline script the page was built with, the appearance
+// bootstrap in web/index.html. React and the user-editable theme still need styles on
+// individual elements.
+func dashboardCSP(page []byte) string {
+	allowed := "'self'"
+	if _, rest, ok := bytes.Cut(page, []byte("<script>")); ok {
+		if script, _, closed := bytes.Cut(rest, []byte("</script>")); closed {
+			// Browsers hash the script after normalizing its line endings.
+			digest := sha256.Sum256(bytes.ReplaceAll(script, []byte("\r\n"), []byte("\n")))
+			allowed += " 'sha256-" + base64.StdEncoding.EncodeToString(digest[:]) + "'"
+		}
+	}
+	return "default-src 'none'; script-src " + allowed + "; " +
+		"style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; " +
+		"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+}
 
 const (
 	maxLayoutTabs    = 32
@@ -46,7 +59,7 @@ type LayoutConfig struct {
 	Appearance    string   `json:"appearance"`    // system | light | dark
 	Accent        string   `json:"accent"`        // plum | cobalt | any color as #rrggbb
 	Density       string   `json:"density"`       // comfortable | compact
-	View          string   `json:"view"`          // dials | bars | cells | timeline
+	View          string   `json:"view"`          // dials | bars | cells | timeline | table
 	Masthead      string   `json:"masthead"`      // match (follows the theme) | dark
 	ShowRemaining bool     `json:"showRemaining"` // allowance left (true) or used (false)
 	Tabs          []string `json:"tabs"`          // tab IDs in display order
@@ -57,7 +70,7 @@ type LayoutConfig struct {
 // DefaultLayout returns the dashboard's default configuration.
 func DefaultLayout() LayoutConfig {
 	return LayoutConfig{
-		Version:       3,
+		Version:       4,
 		Title:         "Conduit",
 		Appearance:    "system",
 		Accent:        "plum",
@@ -65,7 +78,7 @@ func DefaultLayout() LayoutConfig {
 		View:          "dials",
 		Masthead:      "match",
 		ShowRemaining: true,
-		Tabs:          []string{"accounts", "models", "resets", "traffic", "activity"},
+		Tabs:          []string{"accounts", "resets", "models", "traffic", "activity"},
 		HiddenTabs:    []string{},
 		DefaultTab:    "accounts",
 	}
@@ -79,6 +92,9 @@ type OverrideBundle struct {
 	CustomCSS    string       `json:"customCss"`
 	HasThemeCSS  bool         `json:"hasThemeCss"`
 	HasCustomCSS bool         `json:"hasCustomCss"`
+	// LayoutError says why layout.json was left out. Its owner may be editing it by hand, so
+	// nothing is saved over it until it can be read again.
+	LayoutError string `json:"layoutError,omitempty"`
 }
 
 type overrideStatKey struct {
@@ -90,6 +106,7 @@ type overrideStatKey struct {
 type cachedAsset struct {
 	contentType  string
 	cacheControl string
+	csp          string // pages only
 	raw          []byte
 	rawLen       string
 	gz           []byte
@@ -99,6 +116,7 @@ type cachedAsset struct {
 // Manager serves embedded dashboard assets alongside live ~/.config/conduit/ui/ overrides.
 type Manager struct {
 	overridesDir string
+	saveMu       sync.Mutex // held from reading the saved layout to writing the changed one
 	layoutPath   string
 	themePath    string
 	customPath   string
@@ -189,6 +207,8 @@ func (m *Manager) LoadOverrides() OverrideBundle {
 			parsed := DefaultLayout()
 			if err := json.Unmarshal(raw, &parsed); err == nil {
 				bundle.Layout = normalizeLayout(parsed)
+			} else {
+				bundle.LayoutError = err.Error()
 			}
 		}
 	}
@@ -215,8 +235,9 @@ func (m *Manager) LoadOverrides() OverrideBundle {
 	return bundle
 }
 
-// SaveOverrides writes layout.json, theme.css, and/or custom.css atomically to overridesDir.
-func (m *Manager) SaveOverrides(layout *LayoutConfig, themeCSS, customCSS *string) (OverrideBundle, error) {
+// SaveOverrides changes the saved layout, and writes theme.css and custom.css where they are
+// given, each atomically. One save runs at a time, so two that change different fields both stand.
+func (m *Manager) SaveOverrides(change func(*LayoutConfig) error, themeCSS, customCSS *string) (OverrideBundle, error) {
 	if m.overridesDir == "" {
 		return m.LoadOverrides(), errors.New("UI overrides directory is not configured (running in ephemeral mode)")
 	}
@@ -225,6 +246,19 @@ func (m *Manager) SaveOverrides(layout *LayoutConfig, themeCSS, customCSS *strin
 	}
 	if customCSS != nil && len(*customCSS) > maxOverrideBytes {
 		return m.LoadOverrides(), errors.New("custom.css exceeds 256 KiB limit")
+	}
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
+	var layout *LayoutConfig
+	if change != nil {
+		saved := m.LoadOverrides()
+		if saved.LayoutError != "" {
+			return saved, errors.New("layout.json has a mistake in it, so nothing was saved over it. Correct or delete the file first")
+		}
+		if err := change(&saved.Layout); err != nil {
+			return m.LoadOverrides(), err
+		}
+		layout = &saved.Layout
 	}
 	if err := os.MkdirAll(m.overridesDir, 0o700); err != nil {
 		return m.LoadOverrides(), err
@@ -376,6 +410,9 @@ func (m *Manager) getAsset(name string) (*cachedAsset, bool) {
 		raw:          data,
 		rawLen:       strconv.Itoa(len(data)),
 	}
+	if strings.HasPrefix(contentType, "text/html") {
+		asset.csp = dashboardCSP(data)
+	}
 	if compressible && len(data) >= 256 {
 		var buf bytes.Buffer
 		if zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression); err == nil {
@@ -399,8 +436,8 @@ func (m *Manager) getAsset(name string) (*cachedAsset, bool) {
 func writeCachedAsset(w http.ResponseWriter, r *http.Request, asset *cachedAsset) {
 	hdr := w.Header()
 	hdr.Set("Content-Type", asset.contentType)
-	if strings.HasPrefix(asset.contentType, "text/html") {
-		hdr.Set("Content-Security-Policy", dashboardCSP)
+	if asset.csp != "" {
+		hdr.Set("Content-Security-Policy", asset.csp)
 	}
 	if asset.cacheControl != "" {
 		hdr.Set("Cache-Control", asset.cacheControl)
@@ -506,6 +543,11 @@ func normalizeLayout(in LayoutConfig) LayoutConfig {
 	// the band follows the theme. A layout saved since keeps whatever its owner picked.
 	if in.Version < 3 {
 		in.Masthead = def.Masthead
+	}
+	// Until version 4 every save wrote the whole layout, so the order below is the old
+	// default rather than a choice. Any other order is kept.
+	if in.Version < 4 && slices.Equal(cleanTabIDs(in.Tabs), []string{"accounts", "models", "resets", "traffic", "activity"}) {
+		in.Tabs = def.Tabs
 	}
 	in.Version = def.Version
 	in.Title = strings.TrimSpace(in.Title)

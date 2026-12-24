@@ -1,0 +1,18 @@
+{
+  "accounts": [
+    {"name": "codex-3f9a1c2b-morgan.reyes@example.test-pro.json", "provider": "codex", "email": "morgan.reyes@example.test", "title": "Codex · morgan.reyes"},
+    {"name": "claude-sam@work.test.json", "provider": "claude", "email": "sam@work.test", "title": "Claude · sam@work.test"},
+    {"name": "codex-1a2b3c4d-kim@example.test-team.json", "provider": "codex", "email": "kim@example.test", "title": "Codex · kim@example.test-team"},
+    {"name": "codex-kim@example.test-plus.json", "provider": "codex", "email": "kim@example.test", "title": "Codex · kim@example.test-plus"},
+    {"name": "claude-11111111-lee@example.test.json", "provider": "claude", "email": "lee@example.test", "title": "claude-11111111-lee@example.test"},
+    {"name": "claude-22222222-lee@example.test.json", "provider": "claude", "email": "lee@example.test", "title": "claude-22222222-lee@example.test"},
+    {"name": "antigravity-5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef.json", "provider": "antigravity", "email": "pat@example.test", "title": "Google · pat"},
+    {"name": "antigravity-0000000000000000000000000000000000000000000000000000000000000000.json", "provider": "antigravity", "title": "antigravity-0000000000000000000000000000000000000000000000000000000000000000"},
+    {"name": "xai-robin@example.test-0123456789abcdef.json", "provider": "xai", "email": "robin@example.test", "title": "xAI · robin"},
+    {"name": "claude-studio.json", "provider": "claude", "email": "sam@work.test", "title": "claude-studio"},
+    {"name": "claude-ada@example.test.json", "provider": "claude", "email": "ada@example.test", "displayName": "Claude · Studio", "title": "Claude · Studio"}
+  ],
+  "archivedAccounts": [
+    {"name": "claude-sam@home.test.json", "provider": "claude", "email": "sam@home.test", "title": "Claude · sam@home.test"}
+  ]
+}

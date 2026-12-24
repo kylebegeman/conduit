@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -141,6 +142,17 @@ func NewGateway(opts GatewayOptions) (*Server, error) {
 	mux := http.NewServeMux()
 	if !s.restricted {
 		mux.HandleFunc("GET /healthz", s.handleHealth)
+		// Someone who opens the gateway port in a browser wants the dashboard.
+		// Same status and headers as any other unknown path, with a way on.
+		wayOn := "There is no dashboard here. To get one, stop Conduit and run conduit setup."
+		if slices.ContainsFunc(opts.Config.Listeners.Controls(), func(c *config.ControlListenerConfig) bool {
+			return c.Addr != "" && c.DashboardEnabled()
+		}) {
+			wayOn = "To see the dashboard, run conduit dashboard."
+		}
+		mux.HandleFunc("/{$}", func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "This is the Conduit gateway, for tools. "+wayOn, http.StatusNotFound)
+		})
 	}
 	mux.HandleFunc("GET /v1/models", s.withAuth("models", s.handleModels))
 	mux.HandleFunc("GET /v1/responses", s.withAuth("responses", func(w http.ResponseWriter, r *http.Request, cl *policy.Client) {
@@ -204,7 +216,11 @@ func (s *Server) withAuth(route string, next authedHandler) http.HandlerFunc {
 		}
 		if !ok {
 			s.recordRefusal(time.Now(), r, "unknown", "", "", "http", "", http.StatusUnauthorized, "authentication")
-			writeLocalError(w, route, http.StatusUnauthorized, "authentication_error", "Invalid or missing proxy API key.")
+			message := "Conduit does not recognize this client key."
+			if token == "" {
+				message = "This request has no client key, and Conduit needs one."
+			}
+			writeLocalError(w, route, http.StatusUnauthorized, "authentication_error", message)
 			return
 		}
 
@@ -656,16 +672,24 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 			return
 		}
 		requestedTier = turn.Tier
-		if !s.pool.WaitForInitialCheck(r.Context()) {
-			if r.Context().Err() == nil {
-				s.recordTelemetry(telemetry.RequestRecord{
-					StartedAt: start.UTC().Format(time.RFC3339), CompletedAt: time.Now().UTC().Format(time.RFC3339),
-					LatencyMs: time.Since(start).Milliseconds(), Client: clientName, Device: device, ThreadKey: threadKey,
-					Method: r.Method, Route: registeredRouteLabel(r), Transport: "http", Model: modelKey,
-					Status: "refused", HTTPStatus: 503, Reason: "maintenance", ErrorCode: poolStarting,
-				})
-				writeHTTPFailure(w, 503, http.Header{"Retry-After": {"1"}}, routeName, poolStarting)
-			}
+		ready := s.pool.WaitForInitialCheck(r.Context())
+		if r.Context().Err() != nil {
+			return
+		}
+		status, reason, code, message := 503, "maintenance", poolStarting, ""
+		headers := http.Header{"Retry-After": {"1"}}
+		if ready {
+			status, reason, code, headers = 400, "policy", modelNotFound, nil
+			message = s.missingAccount(modelKey)
+		}
+		if !ready || message != "" {
+			s.recordTelemetry(telemetry.RequestRecord{
+				StartedAt: start.UTC().Format(time.RFC3339), CompletedAt: time.Now().UTC().Format(time.RFC3339),
+				LatencyMs: time.Since(start).Milliseconds(), Client: clientName, Device: device, ThreadKey: threadKey,
+				Method: r.Method, Route: registeredRouteLabel(r), Transport: "http", Model: modelKey,
+				Status: "refused", HTTPStatus: status, Reason: reason, ErrorCode: code,
+			})
+			writeHTTPFailure(w, status, headers, routeName, code, message)
 			return
 		}
 	}
@@ -680,7 +704,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 			safeHTTPError(w, 429, hdr, routeName)
 			return
 		}
-		writeCooldownError(w, routeName, retrySec, until, reason)
+		writeCooldownError(w, routeName, modelKey, retrySec, until, reason)
 		return
 	}
 
@@ -691,7 +715,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 			w.Header().Set("Retry-After", strconv.Itoa(retrySec))
 		}
 		writeLocalError(w, routeName, http.StatusTooManyRequests, "credits_preserve",
-			fmt.Sprintf("Model %q currently requires paid credits, which client policy preserves.", modelKey))
+			"No account has confirmed allowance left for this model, and this client may not spend credits.")
 		return
 	}
 
@@ -771,12 +795,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		if rec.Status == "aborted" {
 			return
 		}
-		message := "The upstream did not respond. Check for completed work before retrying."
-		var netErr net.Error
-		if errors.As(err, &netErr) && netErr.Timeout() {
-			message = "Timed out waiting for the upstream. Check for completed work before retrying."
-		}
-		writeLocalError(w, routeName, http.StatusBadGateway, "upstream_unreachable", message)
+		writeLocalError(w, routeName, http.StatusBadGateway, "upstream_unreachable", unreachableMessage(up, err))
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -818,7 +837,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	var outcome eventResult
 	if embeddedError {
 		rec.ErrorCode = httpFailureCode(resp.StatusCode, routeName, resp.Body)
-		writeHTTPFailure(w, resp.StatusCode, w.Header(), routeName, rec.ErrorCode)
+		writeHTTPFailure(w, resp.StatusCode, w.Header(), routeName, rec.ErrorCode, signedOutMessage(resp.StatusCode, modelKey))
 	} else {
 		w.WriteHeader(resp.StatusCode)
 		if isSSE {
@@ -930,14 +949,29 @@ func (s *Server) recordCooldown(model, upstream string, status int, now time.Tim
 	}
 	seconds, until := s.cooldowns.record(model, now, delay, fmt.Sprintf("Upstream returned HTTP %d", status))
 	if s.telemetry != nil {
+		title, detail := cooldownEvent(model, status, seconds)
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{
-			Severity: "warn", Category: "cooldown",
-			Title:  fmt.Sprintf("Model %s entered cooldown (%ds)", model, seconds),
-			Detail: fmt.Sprintf("Upstream %s returned HTTP %d", upstream, status),
-			Model:  model, Upstream: upstream,
+			Severity: "warn", Category: "cooldown", Title: title, Detail: detail, Model: model, Upstream: upstream,
 		})
 	}
 	return seconds, until
+}
+
+// cooldownEvent says that a model was put on hold, for how long and why. The activity log is
+// read hours later, so it is told in the past tense.
+func cooldownEvent(model string, status, seconds int) (title, detail string) {
+	why := "The provider could not take the request"
+	if status == http.StatusTooManyRequests {
+		why = "The provider asked for a break after too many requests"
+	}
+	wait := fmt.Sprintf("%d seconds", seconds)
+	switch {
+	case seconds == 1:
+		wait = "a second"
+	case seconds >= 120:
+		wait = fmt.Sprintf("%d minutes", (seconds+59)/60)
+	}
+	return fmt.Sprintf("%s had to cool down for %s", model, wait), fmt.Sprintf("%s (HTTP %d).", why, status)
 }
 
 func (s *Server) creditPreserveBlocked(client *policy.Client, modelKey string, up *router.Upstream) (blocked bool, retryAfterSec int) {
@@ -1318,7 +1352,7 @@ func (s *Server) recordRefusal(start time.Time, r *http.Request, clientName, dev
 
 func clientLabel(c *policy.Client) string {
 	if c == nil || c.Name == "" {
-		return "local"
+		return policy.Keyless
 	}
 	return c.Name
 }
@@ -1361,12 +1395,39 @@ func registeredRouteLabel(r *http.Request) string {
 	return "unmatched"
 }
 
-func writeCooldownError(w http.ResponseWriter, route string, retryAfterSec int, until time.Time, reason string) {
+// unreachableMessage separates a server that was never reached, where nothing can
+// have run, from one that went silent after the request was sent.
+func unreachableMessage(up *router.Upstream, err error) string {
+	name := up.Name
+	if up.Embedded {
+		name = "The provider"
+	} else if name == "default" {
+		name = "The model server" // the single server of a setup without config.yaml
+	}
+	var network *net.OpError
+	if errors.As(err, &network) && network.Op == "dial" && !up.Embedded {
+		return fmt.Sprintf("Conduit could not connect to %s. Nothing was sent. Check that it is running.", strings.Replace(name, "The ", "the ", 1))
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return name + " took too long to respond. Check for completed work before retrying."
+	}
+	return name + " did not respond. Check for completed work before retrying."
+}
+
+func writeCooldownError(w http.ResponseWriter, route, model string, retryAfterSec int, until time.Time, reason string) {
 	deadline := until.UTC().Format(time.RFC3339Nano)
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfterSec))
 	w.Header().Set("X-Conduit-Cooldown-Until", deadline)
+	cause := ""
+	switch {
+	case strings.Contains(reason, "HTTP 429"):
+		cause = " after a rate limit (HTTP 429)"
+	case strings.Contains(reason, "HTTP 503"):
+		cause = " because its provider was unavailable (HTTP 503)"
+	}
 	writeLocalDetail(w, route, http.StatusTooManyRequests, map[string]any{
-		"message":          fmt.Sprintf("Model is cooling down (%s). Retry in %ds (resets %s). No silent fallback was triggered.", reason, retryAfterSec, deadline),
+		"message":          fmt.Sprintf("%s is cooling down%s. Try again in %ds.", model, cause, retryAfterSec),
 		"type":             "rate_limit_cooldown",
 		"retry_after_secs": retryAfterSec,
 		"cooldown_until":   deadline,

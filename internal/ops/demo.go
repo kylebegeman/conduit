@@ -3,6 +3,7 @@ package ops
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/policy"
@@ -80,9 +81,9 @@ func demoCrowdAccounts(provider pool.Provider, label string, models []string, ha
 			usage.Plan = "pro"
 			usage.Session = &pool.UsageWindow{UsedPercent: sessionUsed, ResetsAt: &sessionAt}
 		case pool.ProviderAntigravity:
-			// Google reports its allowance per model; the weekly figure is the tightest of them.
 			usage.SupportedModels = models
-			usage.Session = &pool.UsageWindow{UsedPercent: sessionUsed, ResetsAt: &sessionAt}
+			usage.Weekly = nil
+			usage.Windows = demoGoogleWindows(sessionUsed, weeklyUsed, &sessionAt, &weeklyAt)
 			for i, model := range models {
 				usage.Scoped = append(usage.Scoped, pool.ScopedLimit{Model: model, UsedPercent: math.Max(0, weeklyUsed-float64(i*25)), ResetsAt: &weeklyAt})
 			}
@@ -97,16 +98,48 @@ func demoCrowdAccounts(provider pool.Provider, label string, models []string, ha
 	return out
 }
 
+// demoGoogleWindows is what a live Google account reports: two families of models, each with
+// windows of its own, and no figure for the whole account.
+func demoGoogleWindows(session, week float64, sessionAt, weekAt *int64) []pool.SubscriptionWindow {
+	return []pool.SubscriptionWindow{
+		{ID: "gemini-argon-5h", Label: "Gemini Argon · 5-hour", Kind: "session", UsedPercent: session, ResetsAt: sessionAt},
+		{ID: "gemini-carbon-5h", Label: "Gemini Carbon · 5-hour", Kind: "session", UsedPercent: math.Round(session / 3), ResetsAt: sessionAt},
+		{ID: "gemini-argon-weekly", Label: "Gemini Argon · Weekly", Kind: "weekly", UsedPercent: week, ResetsAt: weekAt},
+		{ID: "gemini-carbon-weekly", Label: "Gemini Carbon · Weekly", Kind: "weekly", UsedPercent: math.Max(0, week-25), ResetsAt: weekAt},
+	}
+}
+
 // BuildDemoData generates a rich multi-provider subscription pool dataset
 // across scenarios: "healthy" (default), "credits", "attention", "stale", "empty",
 // and the large pools "many" (24 accounts), "fleet" (40) and "swarm" (64).
 func BuildDemoData(scenario string, now time.Time) DemoData {
+	return buildDemoData(scenario, now, nil, now)
+}
+
+// buildDemoData draws a scenario as of now, plus the accounts the reader has connected in it
+// through the pretend sign-in. at is the reader's own clock, which runs ahead of now.
+func buildDemoData(scenario string, now time.Time, connected []demoConnection, at time.Time) DemoData {
 	if scenario == "" {
 		scenario = "healthy"
 	}
 	nowISO := now.UTC().Format(time.RFC3339)
 	settings := pool.DefaultPolicySettings()
 	settings.CodexCreditModels = []string{"gpt-6-luna", "gpt-5.6-luna"}
+
+	// The accounts stay as they were drawn, and the readings keep up with the reader's clock,
+	// as often as a live Conduit asks. In the stale scenario the checks stopped answering.
+	interval := time.Duration(settings.IntervalSeconds) * time.Second
+	stale := scenario == "stale"
+	// Whole seconds, like a live Conduit. A page is judged at a whole second too, and a
+	// fraction later would be a reading from the future.
+	usageAt := now.Add(-2 * time.Minute).Truncate(time.Second)
+	usageAt = usageAt.Add(at.Sub(usageAt).Truncate(interval))
+	nextCheck := usageAt.Add(interval)
+	if stale {
+		usageAt = now.Add(-46 * time.Minute).Truncate(time.Second)
+	}
+	usageAtISO := usageAt.UTC().Format(time.RFC3339)
+	nextCheckISO := nextCheck.UTC().Format(time.RFC3339)
 
 	appModels := []string{"gpt-6.2-sol", "gemini-4-neon-xhigh"}
 	ciModels := []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}
@@ -143,11 +176,15 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 	}
 
 	if scenario == "empty" {
+		// Nothing has been connected, so nothing has been used either.
+		ledger.Clients = map[string]policy.ClientCounter{}
+	}
+	if scenario == "empty" && len(connected) == 0 {
 		return DemoData{
 			Scenario: scenario,
 			Pool: pool.PoolSnapshot{
 				Version: 1, Service: "conduit", UpdatedAt: nowISO, SettingsRevision: "demo-empty",
-				Settings: settings, Health: pool.PoolHealth{Enabled: true, LastSuccessAt: nowISO},
+				Settings: settings, Health: pool.PoolHealth{Enabled: true, LastSuccessAt: usageAtISO, NextScheduledAt: nextCheckISO},
 				Accounts: []pool.AccountStatus{},
 			},
 			Availability:  []pool.ModelAvailability{},
@@ -175,12 +212,6 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 	codexModels := []string{"gpt-6-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-luna"}
 	geminiModels := []string{"gemini-4-neon-xhigh", "gemini-4-flash"}
 	grokModels := []string{"grok-4-code"}
-
-	usageAt := now.Add(-2 * time.Minute)
-	if scenario == "stale" {
-		usageAt = now.Add(-46 * time.Minute)
-	}
-	usageAtISO := usageAt.UTC().Format(time.RFC3339Nano)
 
 	balPrimary := 142.50
 	balReserve := 48.00
@@ -278,8 +309,7 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 			Usage: &pool.Usage{
 				Provider:        pool.ProviderAntigravity,
 				SupportedModels: geminiModels,
-				Session:         &pool.UsageWindow{UsedPercent: 22, ResetsAt: &h3},
-				Weekly:          &pool.UsageWindow{UsedPercent: 39, ResetsAt: &d2},
+				Windows:         demoGoogleWindows(22, 39, &h3, &d2),
 				Scoped: []pool.ScopedLimit{
 					{Model: "gemini-4-neon-xhigh", UsedPercent: 39, ResetsAt: &d2},
 					{Model: "gemini-4-flash", UsedPercent: 14, ResetsAt: &d2},
@@ -297,32 +327,91 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 		},
 	}
 
+	have := map[pool.Provider]int{}
+	for _, in := range inputs {
+		have[in.Provider]++
+	}
+	groups := []struct {
+		provider pool.Provider
+		label    string
+		models   []string
+	}{
+		{pool.ProviderClaude, "Claude", claudeModels},
+		{pool.ProviderCodex, "Codex", codexModels},
+		{pool.ProviderAntigravity, "Google", geminiModels},
+		{pool.ProviderXAI, "xAI", grokModels},
+	}
+	extra := len(inputs)
 	if crowd, ok := demoCrowds[scenario]; ok {
-		have := map[pool.Provider]int{}
-		for _, in := range inputs {
-			have[in.Provider]++
-		}
-		for _, group := range []struct {
-			provider pool.Provider
-			label    string
-			models   []string
-		}{
-			{pool.ProviderClaude, "Claude", claudeModels},
-			{pool.ProviderCodex, "Codex", codexModels},
-			{pool.ProviderAntigravity, "Google", geminiModels},
-			{pool.ProviderXAI, "xAI", grokModels},
-		} {
+		for _, group := range groups {
 			inputs = append(inputs, demoCrowdAccounts(group.provider, group.label, group.models, have[group.provider], crowd[group.provider], &usageAt, now)...)
+			have[group.provider] = max(have[group.provider], crowd[group.provider])
+		}
+	}
+	if len(connected) > 0 {
+		// An empty pool takes the sample accounts one at a time. Any other pool already
+		// shows them, so it grows by generated ones.
+		base := inputs
+		if scenario == "empty" {
+			inputs = nil
+		}
+		taken := map[pool.Provider]int{}
+		for _, c := range connected {
+			nth := taken[c.Provider]
+			taken[c.Provider]++
+			// It is read on arrival, and with all the others from then on.
+			read := usageAt
+			if arrived := c.At.Truncate(time.Second); arrived.After(read) {
+				read = arrived
+			}
+			var next []pool.AccountInput
+			if scenario == "empty" {
+				seen := 0
+				for _, in := range base {
+					if in.Provider == c.Provider {
+						if seen == nth {
+							next = []pool.AccountInput{in}
+						}
+						seen++
+					}
+				}
+			}
+			for _, group := range groups {
+				if len(next) == 0 && group.provider == c.Provider {
+					from := have[c.Provider] + nth
+					if scenario == "empty" {
+						from = nth
+					}
+					next = demoCrowdAccounts(group.provider, group.label, group.models, from, from+1, &read, now)
+				}
+			}
+			next[0].UsageAt = &read
+			if at.Sub(c.At) < demoFirstReading {
+				next[0].Usage, next[0].UsageAt = nil, nil
+			}
+			inputs = append(inputs, next...)
 		}
 	}
 
-	decisions := pool.Decide(inputs, settings, now)
+	// Like the live controller, keep the decisions of the last check and mark the readings
+	// old. The accounts still look ready, and nothing may run on them.
+	decided := at
+	if stale {
+		decided = usageAt.Add(2 * time.Minute)
+	}
+	decisions := pool.Decide(inputs, settings, decided)
 	decByName := make(map[string]pool.Decision, len(decisions))
 	for _, d := range decisions {
 		decByName[d.Name] = d
 	}
 
-	stale := scenario == "stale"
+	first := map[pool.Provider]string{}
+	for _, in := range inputs {
+		if d := decByName[in.Name]; d.State == pool.StateReady && (first[in.Provider] == "" || d.Priority > decByName[first[in.Provider]].Priority) {
+			first[in.Provider] = in.Name
+		}
+	}
+
 	accounts := make([]pool.AccountStatus, 0, len(inputs))
 	historyByAcct := make(map[string][]pool.HistoryPoint, len(inputs))
 
@@ -341,7 +430,6 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 			Reason:         d.Reason,
 			Models:         in.Models,
 			Usage:          in.Usage,
-			UsageAt:        ptrStr(usageAtISO),
 			Stale:          stale,
 			Error:          in.Error,
 			LoginRejected:  in.LoginRejected,
@@ -351,6 +439,9 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 				ExcludedModels: d.ExcludedModels,
 				AppliedAt:      usageAtISO,
 			},
+		}
+		if in.UsageAt != nil {
+			acct.UsageAt = ptrStr(in.UsageAt.UTC().Format(time.RFC3339))
 		}
 		if in.Usage != nil && in.Usage.BankedResets > 0 {
 			acct.ResetCredits = &pool.ResetCreditsInfo{
@@ -363,9 +454,16 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 		accounts = append(accounts, acct)
 
 		// Hourly history, with 15-minute observations for the last six hours.
-		// Keep the terminal observation identical to the dashboard reading.
-		if u := in.Usage; u != nil {
+		// Keep the terminal observation identical to the dashboard reading. An account the
+		// reader has only just connected has no past to show.
+		if u := in.Usage; u != nil && in.UsageAt == &usageAt {
 			pts := make([]pool.HistoryPoint, 0, 190)
+			// Conduit uses up one account at a time. In a large pool the generated ones that
+			// wait in line have stood still for the hours that a pace is read from.
+			still := 0
+			if _, crowd := demoCrowds[scenario]; crowd && i >= extra && first[in.Provider] != in.Name {
+				still = 6 * 60
+			}
 			for minutes := 167 * 60; minutes >= 0; {
 				at := usageAt.Add(-time.Duration(minutes) * time.Minute)
 				point := pool.HistoryPoint{Account: in.Name, Provider: in.Provider, At: at.UnixMilli()}
@@ -386,7 +484,8 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 						elapsed = max(1, period-int((*reset-usageAt.UnixMilli())/60000))
 					}
 					if minutes < elapsed {
-						return math.Round(current*float64(elapsed-minutes)/float64(elapsed)*100) / 100, reset
+						stood := min(still, elapsed-1)
+						return math.Round(current*float64(elapsed-max(minutes, stood))/float64(elapsed-stood)*100) / 100, reset
 					}
 					prior := minutes - elapsed
 					value := math.Round(80*(1-float64(prior%period)/float64(period))*100) / 100
@@ -426,8 +525,9 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 		}
 	}
 
-	avail := pool.ComputeAvailability(accounts, now)
-	resetNotices := pool.ComputeResetWindows(accounts, settings, now)
+	// Judged at the reader's time, like the readings. To a moment before it, a reading is not one yet.
+	avail := pool.ComputeAvailability(accounts, at)
+	resetNotices := pool.ComputeResetWindows(accounts, settings, at)
 
 	th1 := telemetry.HashThreadKey("loom-thread-conduit-refactor")
 	th2 := telemetry.HashThreadKey("loom-thread-dashboard-tokens")
@@ -437,29 +537,29 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 		{
 			ID: "req-1001", StartedAt: now.Add(-40 * time.Second).UTC().Format(time.RFC3339), CompletedAt: now.Add(-38 * time.Second).UTC().Format(time.RFC3339),
 			LatencyMs: 1840, Client: "t3-code", Device: "workstation", ThreadKey: th1, Method: "POST", Route: "/v1/messages", Transport: "http",
-			Upstream: "cliproxy", Model: "claude-opus-5-5", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
+			Upstream: "cliproxy", Account: "auth-1", Model: "claude-opus-5-5", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
 			InputTokens: ptrI64(4200), OutputTokens: ptrI64(1180), CacheReadTokens: ptrI64(38400), CacheWriteTokens: ptrI64(2100),
 		},
 		{
 			ID: "req-1002", StartedAt: now.Add(-2 * time.Minute).UTC().Format(time.RFC3339), CompletedAt: now.Add(-115 * time.Second).UTC().Format(time.RFC3339),
 			LatencyMs: 4920, Client: "t3-code", Device: "macbook-air", ThreadKey: th2, Method: "GET", Route: "/v1/responses", Transport: "websocket",
-			Upstream: "cliproxy", Model: "gpt-6.2-sol", Status: "success", HTTPStatus: 101, Reason: "none", Attempts: 1,
+			Upstream: "cliproxy", Account: "auth-4", Model: "gpt-6.2-sol", Status: "success", HTTPStatus: 101, Reason: "none", Attempts: 1,
 			InputTokens: ptrI64(18200), OutputTokens: ptrI64(2340), CacheReadTokens: ptrI64(14900),
 		},
 		{
 			ID: "req-1003", StartedAt: now.Add(-5 * time.Minute).UTC().Format(time.RFC3339), CompletedAt: now.Add(-297 * time.Second).UTC().Format(time.RFC3339),
 			LatencyMs: 890, Client: "app-assistant", Method: "POST", Route: "/v1/chat/completions", Transport: "http",
-			Upstream: "cliproxy", Model: "gemini-4-neon-xhigh", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
+			Upstream: "cliproxy", Account: "auth-7", Model: "gemini-4-neon-xhigh", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
 			InputTokens: ptrI64(2600), OutputTokens: ptrI64(640), CacheReadTokens: ptrI64(1200),
 		},
 		{
 			ID: "req-1004", StartedAt: now.Add(-9 * time.Minute).UTC().Format(time.RFC3339), CompletedAt: now.Add(-537 * time.Second).UTC().Format(time.RFC3339),
 			LatencyMs: 2650, Client: "personal", Device: "workstation", ThreadKey: th3, Method: "POST", Route: "/v1/responses", Transport: "http",
-			Upstream: "cliproxy", Model: "gpt-6-astra", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 2, Failovers: 1,
+			Upstream: "cliproxy", Account: "auth-5", Model: "gpt-6-astra", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 2, Failovers: 1,
 			InputTokens: ptrI64(9100), OutputTokens: ptrI64(1420), CacheReadTokens: ptrI64(6800),
 			RouteAttempts: []telemetry.RouteAttempt{
-				{Upstream: "cliproxy", Status: "failed", Transport: "http", Reason: "rate-limit", HTTPStatus: 429, LatencyMs: 310},
-				{Upstream: "cliproxy", Status: "success", Transport: "http", Reason: "none", HTTPStatus: 200, LatencyMs: 2340, InputTokens: ptrI64(9100), OutputTokens: ptrI64(1420), CacheReadTokens: ptrI64(6800)},
+				{Upstream: "cliproxy", Account: "auth-4", Status: "failed", Transport: "http", Reason: "rate-limit", HTTPStatus: 429, LatencyMs: 310},
+				{Upstream: "cliproxy", Account: "auth-5", Status: "success", Transport: "http", Reason: "none", HTTPStatus: 200, LatencyMs: 2340, InputTokens: ptrI64(9100), OutputTokens: ptrI64(1420), CacheReadTokens: ptrI64(6800)},
 			},
 		},
 		{
@@ -470,20 +570,57 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 		{
 			ID: "req-1006", StartedAt: now.Add(-19 * time.Minute).UTC().Format(time.RFC3339), CompletedAt: now.Add(-1138 * time.Second).UTC().Format(time.RFC3339),
 			LatencyMs: 1410, Client: "ci-runner", Method: "POST", Route: "/v1/messages", Transport: "http",
-			Upstream: "cliproxy", Model: "claude-sonnet-5-5", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
+			Upstream: "cliproxy", Account: "auth-1", Model: "claude-sonnet-5-5", Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
 			InputTokens: ptrI64(6400), OutputTokens: ptrI64(910), CacheReadTokens: ptrI64(42000), CacheWriteTokens: ptrI64(1800),
 		},
 	}
 
+	traffic = append(traffic, demoDay(now)...)
+
+	// Only events the live server writes, in its words (see activity.go), over a day or so.
+	ago := func(d time.Duration) string { return now.Add(-d).UTC().Format(time.RFC3339) }
+	changed := func(id string, d time.Duration, change pool.Change) telemetry.ActivityEvent {
+		ev := changeEvent(change, nil)
+		ev.ID, ev.At = id, ago(d)
+		return ev
+	}
+	clock := func(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.RFC3339) }
+	ended := overrideEnded(pool.Override{Kind: pool.OverridePin, Provider: pool.ProviderCodex}, "Codex · Reserve", nil)
+	ended.ID, ended.At = "ev-6", ago(9*time.Hour+4*time.Minute)
 	activity := []telemetry.ActivityEvent{
-		{ID: "ev-1", At: now.Add(-2 * time.Minute).UTC().Format(time.RFC3339), Severity: "info", Category: "system", Title: fmt.Sprintf("Burn order reconciled across %d subscription accounts", len(inputs)), Detail: "Claude · Studio (#1) and Codex · Pro Max (#1) lead their pools"},
-		{ID: "ev-2", At: now.Add(-9 * time.Minute).UTC().Format(time.RFC3339), Severity: "warn", Category: "cooldown", Title: "Failover handled on gpt-6-astra", Detail: "Account cooled after HTTP 429; switched cleanly to next ready subscription", Model: "gpt-6-astra"},
-		{ID: "ev-3", At: now.Add(-14 * time.Minute).UTC().Format(time.RFC3339), Severity: "warn", Category: "policy", Title: "Refused forbidden Claude model from app-assistant", Detail: "Client policy restricts app-assistant to non-Claude allowlist", Client: "app-assistant", Model: "claude-opus-5-5"},
+		changed("ev-1", 11*time.Minute, pool.Change{Kind: pool.ChangeLeader, Provider: pool.ProviderCodex, Account: "Codex · Pro Max", From: "Codex · Pro #2", Cause: pool.CauseSooner, Until: clock(h18)}),
+		changed("ev-2", 68*time.Minute, pool.Change{Kind: pool.ChangeLeader, Provider: pool.ProviderClaude, Account: "Claude · Studio", From: "Claude · Backup", Cause: pool.CauseNearlyFull, Until: clock(h1)}),
+		{ID: "ev-3", At: ago(3 * time.Hour), Severity: "warn", Category: "cooldown", Title: "gemini-4-flash had to cool down for 4 minutes", Detail: "The provider asked for a break after too many requests (HTTP 429).", Model: "gemini-4-flash"},
+		{ID: "ev-4", At: ago(5 * time.Hour), Severity: "info", Category: "watch", Title: "gemini-4-flash can run again", Model: "gemini-4-flash"},
+		changed("ev-5", 9*time.Hour, pool.Change{Kind: pool.ChangeCredits, Provider: pool.ProviderCodex, Account: "Codex · Reserve", Resets: clock(d2), Period: "week", Spend: pool.CreditModels{Known: true, Names: settings.CodexCreditModels}}),
+		ended,
+		{ID: "ev-7", At: ago(26 * time.Hour), Severity: "info", Category: "client", Title: "Client rules were saved"},
+		{ID: "ev-8", At: ago(27 * time.Hour), Severity: "info", Category: "system", Title: "Conduit " + proxy.Version + " started", Detail: "The gateway is at 127.0.0.1:8317, with 2 servers behind it."},
+	}
+	if scenario == "empty" {
+		// The story of a first run: an account arrives, then the first request does.
+		activity = nil
+		for i, c := range slices.Backward(connected) {
+			activity = append(activity, telemetry.ActivityEvent{
+				ID: fmt.Sprintf("ev-connected-%d", i+1), At: c.At.UTC().Format(time.RFC3339), Severity: "info", Category: "account", Title: "An account was connected",
+			})
+		}
+		traffic = nil
+		if first := connected[0].At.Add(demoFirstRequest); !at.Before(first) {
+			model := inputs[0].Models[0]
+			traffic = []telemetry.RequestRecord{{
+				ID: "req-first", StartedAt: first.Add(-1800 * time.Millisecond).UTC().Format(time.RFC3339), CompletedAt: first.UTC().Format(time.RFC3339),
+				LatencyMs: 1800, Client: "personal", Device: "workstation", Method: "POST", Route: "/v1/responses", Transport: "http",
+				Upstream: "cliproxy", Account: "auth-1", Model: model, Status: "success", HTTPStatus: 200, Reason: "none", Attempts: 1,
+				InputTokens: ptrI64(1240), OutputTokens: ptrI64(96), CacheReadTokens: ptrI64(0),
+			}}
+			ledger.Clients["personal"] = policy.ClientCounter{Requests: 1, Tokens: 1336}
+		}
 	}
 	if scenario == "attention" {
-		activity = append([]telemetry.ActivityEvent{{
-			ID: "ev-0", At: nowISO, Severity: "error", Category: "upstream", Title: "Claude · Backup login rejected (HTTP 401)", Detail: "Run `conduit login claude` or click Recheck after fixing billing",
-		}}, activity...)
+		activity = append([]telemetry.ActivityEvent{
+			changed("ev-0", 2*time.Minute, pool.Change{Kind: pool.ChangeSignedOut, Provider: pool.ProviderClaude, Account: "Claude · Backup"}),
+		}, activity...)
 	}
 
 	cooldowns := []proxy.CooldownInfo{}
@@ -507,7 +644,7 @@ func BuildDemoData(scenario string, now time.Time) DemoData {
 				LastCompletedAt: usageAtISO,
 				LastSuccessAt:   usageAtISO,
 				Stale:           stale,
-				NextScheduledAt: now.Add(3 * time.Minute).UTC().Format(time.RFC3339),
+				NextScheduledAt: nextCheckISO,
 			},
 			Accounts: accounts,
 		},

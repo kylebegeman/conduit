@@ -39,14 +39,22 @@ type oauthSessions struct {
 type oauthSession struct {
 	state, label, redirect string
 	provider               Provider
-	expires                time.Time
+	lasts                  time.Duration // how long the engine waits for the person
+	expires                time.Time     // when the outcome is forgotten here
 	candidate, savedID     string
 	status, account        string
+	reason                 string // why it failed, from the short list in failureReason
 	handled                bool
 }
 
-// find is called with mu held. Keep the same lifetimes as the SDK, including
-// its one-minute window for repeated completion polls.
+const (
+	// The engine waits this long for a browser to come back. A device code has its own time.
+	loginLasts = 5 * time.Minute
+	// An outcome outlives its attempt. The page that asks may be on a phone that slept.
+	loginKept = 30 * time.Minute
+)
+
+// find is called with mu held.
 func (s *oauthSessions) find(state string) *oauthSession {
 	now := time.Now()
 	var match *oauthSession
@@ -105,16 +113,17 @@ func (m *ManagementClient) StartLogin(ctx context.Context, provider Provider, na
 	if s.byRequest == nil {
 		s.byRequest = make(map[string]*oauthSession)
 	}
-	login := &oauthSession{provider: provider, label: label, expires: time.Now().Add(30 * time.Minute)}
+	login := &oauthSession{provider: provider, label: label, lasts: loginLasts, expires: time.Now().Add(loginKept)}
 	s.byRequest[id] = login
 	s.mu.Unlock()
 
 	raw, err := m.doJSONWithLoginID(ctx, http.MethodGet, "/oauth/auth-url?provider="+string(provider), nil, id)
 	var resp struct {
-		Status   string `json:"status"`
-		URL      string `json:"url"`
-		State    string `json:"state"`
-		UserCode string `json:"user_code"`
+		Status    string `json:"status"`
+		URL       string `json:"url"`
+		State     string `json:"state"`
+		UserCode  string `json:"user_code"`
+		ExpiresIn int    `json:"expires_in"`
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -134,7 +143,19 @@ func (m *ManagementClient) StartLogin(ctx context.Context, provider Provider, na
 		return "", "", "", errLoginStart
 	}
 	login.state, login.redirect = resp.State, redirect
+	if resp.ExpiresIn > 0 {
+		login.lasts = time.Duration(min(resp.ExpiresIn, 3600)) * time.Second
+	}
+	login.expires = time.Now().Add(login.lasts + loginKept)
 	return resp.URL, resp.State, resp.UserCode, nil
+}
+
+// LoginLasts says how long the engine waits for an attempt that has just started.
+func (m *ManagementClient) LoginLasts(state string) time.Duration {
+	if login, err := m.logins.lookup(state); err == nil {
+		return login.lasts
+	}
+	return loginLasts
 }
 
 type oauthStatus struct {
@@ -180,6 +201,7 @@ func (m *ManagementClient) LoginStatus(ctx context.Context, state string) (statu
 	case "wait", "pending":
 		return "wait", "", nil
 	case "failed", "error", "canceled", "cancelled", "expired":
+		login.reason = failureReason(resp.Error)
 	case "ok", "completed", "complete", "succeeded":
 		if resp.Error != "" || login.savedID != resp.AuthID || (resp.Saved != nil && !*resp.Saved) ||
 			(resp.AuthID != "" && (resp.Saved == nil || resp.Adopted == nil)) ||
@@ -215,10 +237,36 @@ func (m *ManagementClient) LoginStatus(ctx context.Context, state string) (statu
 		if current.candidate != login.candidate || current.savedID != login.savedID {
 			return "wait", "", nil
 		}
-		current.status, current.account = status, account
-		current.expires = time.Now().Add(time.Minute)
+		current.status, current.account, current.reason = status, account, login.reason
 	}
 	return current.status, current.account, nil
+}
+
+// LoginFailure says why a finished sign-in failed, or "" when it did not or nobody knows.
+func (m *ManagementClient) LoginFailure(state string) string {
+	login, _ := m.logins.lookup(state)
+	return login.reason
+}
+
+// failureReason sorts the engine's messages into a few causes a person can act on. The text
+// itself can end in provider details, so only its beginning is read and none of it is kept.
+func failureReason(message string) string {
+	for _, known := range []struct{ prefix, reason string }{
+		{"Timeout waiting", "timed-out"},
+		{"OAuth flow timed out", "timed-out"},
+		{"Authenticated account does not match", "other-account"},
+		{"Failed to verify project or account eligibility", "not-eligible"},
+		{"Failed to fetch project ID", "not-eligible"},
+		{"Failed to exchange", "exchange"},
+		{"Failed to save", "not-saved"},
+		{"Bad Request", "denied"},
+		{"Bad request", "denied"},
+	} {
+		if strings.HasPrefix(message, known.prefix) {
+			return known.reason
+		}
+	}
+	return ""
 }
 
 func confirmedAccount(files []credentialFile, login oauthSession, resp oauthStatus) string {
@@ -289,7 +337,9 @@ func (c *Controller) LoginStatus(ctx context.Context, state string) (status, acc
 		return status, "", false, nil
 	}
 	c.mu.Lock()
-	if label != "" {
+	// The name asked for is for an account that has none. A new sign-in must not rename one
+	// that was already here.
+	if label != "" && c.metadata.DisplayNames[account] == "" {
 		if c.metadata.DisplayNames == nil {
 			c.metadata.DisplayNames = make(map[string]string)
 		}
@@ -304,7 +354,17 @@ func (c *Controller) LoginStatus(ctx context.Context, state string) (status, acc
 	c.invalidateLocked(account)
 	c.persistRuntimeLocked()
 	c.rebuildAvailIndexLocked()
+	archived := c.snapshot.isArchived(account)
 	c.mu.Unlock()
+	if archived {
+		// Whoever signs in to an archived account wants it back. The engine keeps it switched
+		// off, so it would otherwise be saved and never used. The page that asked may be gone.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*mgmtTimeout)
+		defer cancel()
+		if _, err := c.SetArchived(ctx, account, false); err != nil {
+			c.log.Warn("an archived account signed in but stays archived")
+		}
+	}
 	c.TriggerSync()
 	return status, account, true, nil
 }
@@ -329,7 +389,6 @@ func (m *ManagementClient) CancelLogin(ctx context.Context, state string) error 
 	defer s.mu.Unlock()
 	if current := s.find(state); current != nil {
 		current.status, current.account = "cancelled", ""
-		current.expires = time.Now().Add(time.Minute)
 	}
 	return nil
 }

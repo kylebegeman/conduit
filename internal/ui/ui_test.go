@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -91,7 +93,7 @@ func TestSaveOverridesRoundTrips(t *testing.T) {
 	layout.Tabs = []string{"traffic", "accounts"}
 	layout.HiddenTabs = []string{"activity"}
 	theme := ":root { --iris-accent: #0a6b5c; }"
-	bundle, err := manager.SaveOverrides(&layout, &theme, nil)
+	bundle, err := manager.SaveOverrides(replaceWith(layout), &theme, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,8 +138,8 @@ func TestTopBandFollowsTheThemeUnlessChosenSinceVersion3(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := NewManager(dir).LoadOverrides().Layout
-		if got.Masthead != tc.want || got.Version != 3 {
-			t.Errorf("%s: masthead %q version %d, want %q version 3", name, got.Masthead, got.Version, tc.want)
+		if got.Masthead != tc.want || got.Version != 4 {
+			t.Errorf("%s: masthead %q version %d, want %q version 4", name, got.Masthead, got.Version, tc.want)
 		}
 	}
 	// The other choices in an older layout are kept.
@@ -145,6 +147,58 @@ func TestTopBandFollowsTheThemeUnlessChosenSinceVersion3(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "layout.json"), []byte(`{"version":2,"masthead":"dark","view":"bars"}`), 0o600)
 	if got := NewManager(dir).LoadOverrides().Layout.View; got != "bars" {
 		t.Errorf("an older layout lost its view: %q", got)
+	}
+}
+
+func TestTabOrderFromBeforeVersion4IsKeptOnlyIfChosen(t *testing.T) {
+	old := []string{"accounts", "models", "resets", "traffic", "activity"}
+	own := []string{"traffic", "accounts", "models", "resets", "activity"}
+	for name, tc := range map[string]struct {
+		in   LayoutConfig
+		want []string
+	}{
+		"the old default moves on":    {LayoutConfig{Version: 3, Tabs: old}, DefaultLayout().Tabs},
+		"another order stays":         {LayoutConfig{Version: 3, Tabs: own}, own},
+		"the same order chosen since": {LayoutConfig{Version: 4, Tabs: old}, old},
+	} {
+		if got := normalizeLayout(tc.in).Tabs; !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func replaceWith(next LayoutConfig) func(*LayoutConfig) error {
+	return func(saved *LayoutConfig) error { *saved = next; return nil }
+}
+
+// Someone is halfway through editing the file. A choice made on the page must not cost them
+// what they wrote.
+func TestUnreadableLayoutIsReportedAndKept(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "layout.json")
+	const typo = `{"title":"Mine",}`
+	if err := os.WriteFile(file, []byte(typo), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(dir)
+	if got := m.LoadOverrides(); got.LayoutError == "" || got.Layout.Title != "Conduit" {
+		t.Fatalf("a broken layout passed silently: %+v", got)
+	}
+	css := "body {}"
+	if _, err := m.SaveOverrides(replaceWith(DefaultLayout()), &css, nil); err == nil || !strings.Contains(err.Error(), "layout.json") {
+		t.Fatalf("saved over a file nobody could read: %v", err)
+	}
+	if raw, _ := os.ReadFile(file); string(raw) != typo {
+		t.Fatalf("the file now holds %s", raw)
+	}
+	if got, err := m.SaveOverrides(nil, &css, nil); err != nil || got.ThemeCSS != css {
+		t.Fatalf("a stylesheet does not depend on the layout: %v", err)
+	}
+	if err := os.WriteFile(file, []byte(`{"title":"Mine"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.LoadOverrides(); got.LayoutError != "" || got.Layout.Title != "Mine" {
+		t.Fatalf("a repaired layout is still reported: %+v", got)
 	}
 }
 
@@ -265,18 +319,41 @@ func TestServeStaticGzipAndHeadParity(t *testing.T) {
 	}
 }
 
+// Two devices, or an agent that sends its changes side by side.
+func TestLayoutSavesAtTheSameMomentAllStand(t *testing.T) {
+	m := NewManager(t.TempDir())
+	for round := range 20 {
+		title, accent := fmt.Sprint("Round ", round), []string{"cobalt", "plum"}[round%2]
+		var both sync.WaitGroup
+		for _, change := range []func(*LayoutConfig) error{
+			func(saved *LayoutConfig) error { saved.Title = title; return nil },
+			func(saved *LayoutConfig) error { saved.Accent = accent; return nil },
+		} {
+			both.Go(func() {
+				if _, err := m.SaveOverrides(change, nil, nil); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		both.Wait()
+		if got := m.LoadOverrides().Layout; got.Title != title || got.Accent != accent {
+			t.Fatalf("round %d kept title %q and accent %q", round, got.Title, got.Accent)
+		}
+	}
+}
+
 func TestOverrideSizeValidationPrecedesAllWrites(t *testing.T) {
 	m := NewManager(t.TempDir())
 	original := DefaultLayout()
 	original.Title = "Original"
 	css := "body {}"
-	if _, err := m.SaveOverrides(&original, &css, &css); err != nil {
+	if _, err := m.SaveOverrides(replaceWith(original), &css, &css); err != nil {
 		t.Fatal(err)
 	}
 	next := DefaultLayout()
 	updated := "html {}"
 	oversize := strings.Repeat(" ", maxOverrideBytes+1)
-	if _, err := m.SaveOverrides(&next, &updated, &oversize); err == nil {
+	if _, err := m.SaveOverrides(replaceWith(next), &updated, &oversize); err == nil {
 		t.Fatal("accepted oversize CSS")
 	}
 	got := NewManager(m.overridesDir).LoadOverrides()

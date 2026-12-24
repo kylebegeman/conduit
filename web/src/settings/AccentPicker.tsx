@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Icon } from "../iris/react";
-import { ACCENTS, isHexColor } from "../prefs";
+import { accentClash, ACCENTS, isHexColor } from "../prefs";
 
 /**
  * Chooses the accent color: a preset, or any color from the system picker.
@@ -24,7 +24,9 @@ export function AccentPicker({ value, onChange }: { value: string; onChange: (ac
     timer.current = window.setTimeout(() => onChange(color.toLowerCase()), 160);
   };
 
+  const clash = custom ? accentClash(custom) : null;
   return (
+    <>
     <div className="cd-swatches" role="radiogroup" aria-label="Accent color">
       {ACCENTS.map((item) => (
         <label key={item.value} className="cd-swatch" title={item.label}>
@@ -63,5 +65,7 @@ export function AccentPicker({ value, onChange }: { value: string; onChange: (ac
         )}
       </label>
     </div>
+    <p className="cd-own cd-tone" data-tone="warn" role="status">{clash ? `This is close to ${clash}, so the drawings are harder to read.` : ""}</p>
+    </>
   );
 }

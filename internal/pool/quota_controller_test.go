@@ -215,6 +215,76 @@ func TestQuotaCodexBankedResetMetadata(t *testing.T) {
 	}
 }
 
+// Usage is read every three minutes and banked resets at most every ten. The page knows about
+// them the whole time, also when the provider misses an answer.
+func TestQuotaBankedResetsStayKnownBetweenReads(t *testing.T) {
+	now := quotaNow
+	credential := `{"name":"codex","provider":"codex","auth_index":"test-index"}`
+	usage := string(quotaFixture(t, "codex-usage"))
+	const details = `{"credits":[
+		{"status":"available","reset_type":"codex_rate_limits","id":"first","expires_at":"2030-04-05T10:00:00Z"},
+		{"status":"available","reset_type":"codex_rate_limits","id":"second","expires_at":"2030-04-09T10:00:00Z"}]}`
+	down := false
+	var asked []time.Duration
+	c := quotaController(t, &now, &credential, []string{"gpt-6-luna"}, func(r quotaRequest) string {
+		if r.URL == codexUsageURL {
+			return `{"status_code":200,"body":` + usage + `}`
+		}
+		asked = append(asked, now.Sub(quotaNow))
+		if down {
+			return `{"status_code":503}`
+		}
+		return fmt.Sprintf(`{"status_code":200,"body":%q}`, details)
+	})
+	known := func() bool {
+		info := c.Snapshot().Accounts[0].ResetCredits
+		return info != nil && info.Error == "" && info.NextExpiresAt != ""
+	}
+	// Each check comes a little late, and somebody looks just before the next.
+	run := func(checks int) (lost []time.Duration) {
+		for range checks {
+			quotaPass(t, c, true)
+			for _, wait := range []time.Duration{0, 182 * time.Second} {
+				now = now.Add(wait)
+				if !known() {
+					lost = append(lost, now.Sub(quotaNow))
+				}
+			}
+		}
+		return lost
+	}
+	if lost := run(12); lost != nil {
+		t.Errorf("not confirmed after %v", lost)
+	}
+	for i := 1; i < len(asked); i++ {
+		if asked[i]-asked[i-1] < resetCreditInterval {
+			t.Errorf("asked after %s and again after %s", asked[i-1], asked[i])
+		}
+	}
+	down = true
+	last, before := asked[len(asked)-1], len(asked)
+	lost := run(14)
+	if len(lost) == 0 || lost[0]-last <= StaleUsageMaxAge {
+		t.Errorf("last read after %s, lost after %v", last, lost)
+	}
+	if n := len(asked) - before; n < 3 || n > 5 {
+		t.Errorf("asked %d times in 42 minutes without an answer", n)
+	}
+	// Another count is another set of resets.
+	down = false
+	now = now.Add(resetCreditInterval)
+	quotaPass(t, c, true)
+	if !known() {
+		t.Fatal("did not recover")
+	}
+	down = true
+	now = now.Add(3 * time.Minute)
+	usage = strings.Replace(usage, `"applicable_available_count": 2`, `"applicable_available_count": 1`, 1)
+	if quotaPass(t, c, true); known() {
+		t.Error("kept the old expiry for a changed count")
+	}
+}
+
 func TestQuotaFailureCannotBeReusedAsSuccess(t *testing.T) {
 	for _, p := range []Provider{ProviderClaude, ProviderCodex, ProviderXAI} {
 		t.Run(string(p), func(t *testing.T) {

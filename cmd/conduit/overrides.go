@@ -4,10 +4,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/pool"
@@ -41,8 +42,8 @@ func splitOverrideArgs(args []string, valued map[string]bool) (flags, rest []str
 // runOverride handles every manual routing command. `op` is the control API operation.
 func runOverride(op string, args []string) {
 	fs := flag.NewFlagSet(op, flag.ExitOnError)
-	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
-	asJSON := fs.Bool("json", false, "Output raw JSON")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
+	asJSON := jsonFlag(fs, "Output raw JSON")
 	credits := new(bool)
 	lasts := new(time.Duration)
 	untilReset := new(bool)
@@ -87,9 +88,15 @@ func runOverride(op string, args []string) {
 	}
 
 	origin := strings.TrimRight(*ctrl, "/")
+	// A pin or a pause can leave models with nobody to run them. Only the difference says so.
+	limits := (op == "pin" || op == "pause") && !*asJSON
+	var before []pool.ModelAvailability
+	if limits {
+		before = modelsNow(origin)
+	}
 	out, status, err := doControlMutation(http.MethodPost, origin, "/api/v1/overrides", body)
 	if err != nil {
-		fatalf("request failed: %v", err)
+		fatalf("%v", err)
 	}
 	if *asJSON {
 		fmt.Println(strings.TrimSpace(string(out)))
@@ -98,23 +105,162 @@ func runOverride(op string, args []string) {
 		}
 		return
 	}
-	var result struct {
-		Changed       bool               `json:"changed"`
-		Summary       string             `json:"summary"`
-		ProviderNames pool.ProviderNames `json:"providerNames"`
-		Overrides     []pool.Override    `json:"overrides"`
+	usage, _ := readUsage(origin)
+	titles := titlesOf(usage.Accounts)
+	target := ""
+	if len(rest) == 1 {
+		target = rest[0]
 	}
-	_ = json.Unmarshal(out, &result)
 	if status >= 300 {
+		// The server names a pinned account by its ID. Say it the way the tables do.
+		if a, ok := findAccount(usage.Accounts, target); ok && op == "resume" && a.Manual != nil && a.Manual.Kind == "sidelined" {
+			by := firstNonEmpty(titles[a.Manual.By], strings.TrimSuffix(a.Manual.By, ".json"))
+			fatalf("%s is set aside while %s is pinned. Bring it back: conduit unpin %s", accountTitle(titles, a), by, a.Provider)
+		}
 		fatalf("%s", extractAPIError(out))
 	}
-	switch {
-	case result.Summary != "":
-		fmt.Println(result.Summary + ".")
-	case !result.Changed:
-		fmt.Println("Routing is already automatic: no manual rules to remove.")
+	var result overrideResult
+	_ = json.Unmarshal(out, &result)
+	stops := ""
+	if a, ok := findAccount(usage.Accounts, target); ok && limits {
+		stops = whatStops(a.Provider, usage.ProviderNames.Label(a.Provider), before, modelsNow(origin))
 	}
-	printOverrides(result.Overrides, result.ProviderNames)
+	writeOverrides(os.Stdout, op, target, result, usage, stops)
+}
+
+// modelsNow is every model Conduit knows, with whether it can run, or nil when that cannot be read.
+func modelsNow(origin string) []pool.ModelAvailability {
+	var reply struct {
+		Models []pool.ModelAvailability `json:"models"`
+	}
+	if raw, err := controlGET(origin, "/api/v1/availability"); err != nil || json.Unmarshal(raw, &reply) != nil {
+		return nil
+	}
+	return reply.Models
+}
+
+// whatStops says what no account of a provider can run any more, in the dashboard's words
+// (routeResult in web/src/notices.ts). It is empty while everything that ran before still does.
+func whatStops(p pool.Provider, label string, before, after []pool.ModelAvailability) string {
+	if after == nil {
+		return ""
+	}
+	runs := func(models []pool.ModelAvailability) []string {
+		var ids []string
+		for _, m := range models {
+			if m.Provider == p && (m.State == "available" || m.State == "restricted") {
+				ids = append(ids, m.ID)
+			}
+		}
+		return ids
+	}
+	able := runs(after)
+	lost := slices.DeleteFunc(runs(before), func(id string) bool { return slices.Contains(able, id) })
+	switch {
+	case len(lost) == 0:
+		return ""
+	case len(able) == 0:
+		return label + " can take no requests while this lasts."
+	case len(lost) > 3:
+		return countOf(len(lost), "model") + " cannot run while this lasts."
+	}
+	return listWords(lost) + " cannot run while this lasts."
+}
+
+type overrideResult struct {
+	Changed   bool            `json:"changed"`
+	Overrides []pool.Override `json:"overrides"`
+}
+
+func findAccount(accounts []pool.AccountStatus, query string) (pool.AccountStatus, bool) {
+	a, err := pool.PoolSnapshot{Accounts: accounts}.FindAccount(query)
+	return a, err == nil
+}
+
+// writeOverrides says what the command did, then what is still in force, so an
+// answer of "nothing to remove" never hides a rule that remains. stops is what the
+// command left with nobody to run it, from whatStops.
+func writeOverrides(w io.Writer, op, target string, result overrideResult, usage usageReply, stops string) {
+	now, titles := evaluatedAt(usage.EvaluatedAt), titlesOf(usage.Accounts)
+	title := func(id string) string {
+		if a, ok := findAccount(usage.Accounts, id); ok {
+			return accountTitle(titles, a)
+		}
+		return strings.TrimSuffix(id, ".json")
+	}
+	// unpin and auto take a provider, an account whose provider is meant, or nothing.
+	scope := ""
+	if op == "unpin" || op == "clear" {
+		if pool.IsValidProvider(strings.ToLower(target)) {
+			scope = usage.ProviderNames.Label(pool.Provider(strings.ToLower(target)))
+		} else if a, ok := findAccount(usage.Accounts, target); ok {
+			scope = usage.ProviderNames.Label(a.Provider)
+		}
+	}
+	switch op {
+	case "pin":
+		a, ok := findAccount(usage.Accounts, target)
+		if !ok {
+			fmt.Fprintf(w, "Pinned %s.\n", target)
+			break
+		}
+		fmt.Fprintf(w, "%s now uses only %s.\n", usage.ProviderNames.Label(a.Provider), accountTitle(titles, a))
+		for _, p := range poolViews(usage.Accounts, usage.ProviderNames, now) {
+			for _, v := range p.accounts {
+				if v.Name == a.Name && !v.onPlan && !v.onCredits {
+					fmt.Fprintf(w, "It cannot take requests yet: %s.\n", strings.ToLower(v.state))
+					stops = "" // nor can anything else at this provider
+				}
+			}
+		}
+	case "pause":
+		fmt.Fprintf(w, "Paused %s.\n", title(target))
+	case "resume":
+		fmt.Fprintf(w, "%s is back in the burn order.\n", title(target))
+	case "unpin":
+		switch {
+		case result.Changed && scope != "":
+			fmt.Fprintf(w, "Removed the %s pin.\n", scope)
+		case result.Changed:
+			fmt.Fprintln(w, "Removed every pin.")
+		case scope != "":
+			fmt.Fprintf(w, "%s has no pin to remove.\n", scope)
+		default:
+			fmt.Fprintln(w, "No pins to remove.")
+		}
+	case "clear":
+		who := firstNonEmpty(scope, "Every provider")
+		if result.Changed {
+			fmt.Fprintf(w, "%s is back to automatic.\n", who)
+		} else {
+			fmt.Fprintf(w, "%s was already automatic.\n", who)
+		}
+	}
+	if stops != "" {
+		fmt.Fprintln(w, stops)
+	}
+	if len(result.Overrides) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nIn force now:")
+	t := table{note: 1}
+	t.head("RULE", "ACCOUNT", "ENDS", "UNDO")
+	for _, o := range result.Overrides {
+		rule, undo := "Paused", "conduit resume "+shellWord(o.Account)
+		var notes []string
+		if o.Kind == pool.OverridePin {
+			rule, undo = "Pinned", "conduit unpin "+string(o.Provider)
+			if o.AllowCredits {
+				notes = []string{"Every model may spend its credits."}
+			}
+		}
+		ends := "when you undo it"
+		if until, err := time.Parse(time.RFC3339, o.Until); err == nil {
+			ends = fmt.Sprintf("%s, %s", inTime(until, now), clock(until, now))
+		}
+		t.add(notes, cell{text: rule}, cell{text: clip(title(o.Account), 40)}, cell{text: ends}, cell{text: asTyped(undo)})
+	}
+	t.write(w, false)
 }
 
 func firstNonEmpty(values ...string) string {
@@ -124,26 +270,4 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func printOverrides(rules []pool.Override, names pool.ProviderNames) {
-	if len(rules) == 0 {
-		fmt.Println("No manual rules: every provider follows the automatic burn order.")
-		return
-	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "RULE\tPROVIDER\tACCOUNT\tCREDITS\tENDS")
-	for _, o := range rules {
-		credits := ""
-		if o.AllowCredits {
-			credits = "allowed"
-		}
-		ends := "when turned off"
-		if until, err := time.Parse(time.RFC3339, o.Until); err == nil {
-			ends = until.Local().Format("Mon Jan 2 15:04")
-		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", o.Kind, providerText(names, o.Provider), o.Account, credits, ends)
-	}
-	_ = tw.Flush()
-	fmt.Println("Go back with: conduit auto")
 }

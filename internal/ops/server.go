@@ -2,6 +2,7 @@ package ops
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -28,6 +29,7 @@ import (
 	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/proxy"
 	"github.com/kylebegeman/conduit/internal/router"
+	"github.com/kylebegeman/conduit/internal/service"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/kylebegeman/conduit/internal/ui"
 )
@@ -50,7 +52,11 @@ type ServerOptions struct {
 	Pool              *pool.Controller
 	UI                *ui.Manager
 	Demo              bool
-	NowFn             func() time.Time
+	// Command is how a person on this computer runs Conduit in a terminal.
+	Command string
+	// DemoAddr is where the demo's dashboard really listens. The demo has no gateway.
+	DemoAddr string
+	NowFn    func() time.Time
 }
 
 // Server serves Conduit's cached operational API (/status, /api/v1/*), dashboard
@@ -69,13 +75,21 @@ type Server struct {
 	demo              bool
 	nowFn             func() time.Time
 	csrfToken         string
+	command           string
+	demoAddr          string
 	serviceName       string
 	allowedHosts      map[string]struct{}
 	allowedOrigins    map[config.HTTPOrigin]struct{}
 	handler           http.Handler
 
+	// signIns wait for browser redirects of sign-ins started from the dashboard.
+	signIns     signInReceivers
+	signInNotes signInNotes
+
 	demoMu                               sync.Mutex
 	demoAnchor                           time.Time
+	demoSignIns                          map[string]*demoSignIn
+	demoConnected                        map[string][]demoConnection
 	demoPolicyVersion, demoClientVersion int
 	demoSettings                         *pool.PolicySettings
 	demoClients                          *policy.MutablePoliciesFile
@@ -134,6 +148,8 @@ func NewServer(opts ServerOptions) *Server {
 		demoPolicyVersion: 1, demoClientVersion: 1,
 		nowFn:          nowFn,
 		csrfToken:      hex.EncodeToString(tokBytes),
+		command:        opts.Command,
+		demoAddr:       opts.DemoAddr,
 		serviceName:    svc,
 		allowedHosts:   allowedHosts,
 		allowedOrigins: allowedOrigins,
@@ -145,18 +161,20 @@ func NewServer(opts ServerOptions) *Server {
 	if s.pool != nil && s.telemetry != nil {
 		// A manual routing rule that ends by itself is written to the activity log.
 		s.pool.OnOverrideEnded(func(o pool.Override) {
-			title := fmt.Sprintf("Pause on %s ended", o.Account)
-			if o.Kind == pool.OverridePin {
-				title = fmt.Sprintf("Pin on %s ended; %s is back to the automatic order", o.Account, s.providerNames().Label(o.Provider))
+			s.telemetry.RecordActivity(overrideEnded(o, s.accountName(o.Account), s.providerNames()))
+		})
+		s.pool.OnChanges(func(changes []pool.Change) {
+			names := s.providerNames()
+			for _, change := range changes {
+				s.telemetry.RecordActivity(changeEvent(change, names))
 			}
-			s.telemetry.RecordActivity(telemetry.ActivityEvent{Severity: "info", Category: "policy", Title: title})
 		})
 		s.pool.OnWatchCompleted(func(comp pool.WatchCompletion) {
 			s.telemetry.RecordActivity(telemetry.ActivityEvent{
 				Severity: "info",
 				Category: "watch",
-				Title:    fmt.Sprintf("Model %s is back (%s)", comp.Model, comp.State),
-				Detail:   comp.Reason,
+				Title:    comp.Model + " can run again",
+				Detail:   sentence(comp.Reason),
 				Model:    comp.Model,
 			})
 		})
@@ -346,7 +364,8 @@ func (s *Server) requireMutation(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) demoFor(r *http.Request) DemoData {
 	now := s.nowFn()
 	scenario := strings.TrimSpace(r.URL.Query().Get("scenario"))
-	data := BuildDemoData(scenario, s.demoAnchor)
+	anchor, connected := s.demoState(scenario, now)
+	data := buildDemoData(scenario, anchor, connected, now)
 	if len(data.Cooldowns) > 0 {
 		active := data.Cooldowns[:0]
 		for _, cd := range data.Cooldowns {
@@ -671,53 +690,103 @@ type upstreamSummary struct {
 }
 
 type dashboardResponse struct {
-	AlertCount   int                        `json:"alertCount"`
-	ReadOnly     bool                       `json:"readOnly"`
-	Service      string                     `json:"service"`
-	Version      string                     `json:"version"`
-	Demo         bool                       `json:"demo"`
-	DemoScenario string                     `json:"demoScenario,omitempty"`
-	CSRFToken    string                     `json:"csrfToken"`
-	EvaluatedAt  string                     `json:"evaluatedAt"`
-	GatewayAddr  string                     `json:"gatewayAddr"`
-	ControlAddr  string                     `json:"controlAddr"`
-	Upstreams    []upstreamSummary          `json:"upstreams"`
-	Overrides    []pool.Override            `json:"overrides"`
-	Watches      []pool.ModelWatch          `json:"watches"`
-	Pool         pool.PoolSnapshot          `json:"pool"`
-	Availability []pool.ModelAvailability   `json:"availability"`
-	ResetWindows []pool.ResetWindowNotice   `json:"resetWindows"`
-	Cooldowns    []proxy.CooldownInfo       `json:"cooldowns"`
-	Clients      []policy.ClientSummary     `json:"clients"`
-	ClientPolicy policy.MutablePoliciesFile `json:"clientPolicy"`
-	ClientRev    string                     `json:"clientRev"`
-	Ledger       policy.LedgerSnapshot      `json:"ledger"`
-	Activity     []telemetry.ActivityEvent  `json:"activity"`
-	UI           ui.OverrideBundle          `json:"ui"`
+	AlertCount   int    `json:"alertCount"`
+	ReadOnly     bool   `json:"readOnly"`
+	Service      string `json:"service"`
+	Version      string `json:"version"`
+	Demo         bool   `json:"demo"`
+	DemoScenario string `json:"demoScenario,omitempty"`
+	CSRFToken    string `json:"csrfToken"`
+	EvaluatedAt  string `json:"evaluatedAt"`
+	GatewayAddr  string `json:"gatewayAddr"`
+	ControlAddr  string `json:"controlAddr"`
+	Command      string `json:"command,omitempty"`
+	// StartsAtLogin is absent where Conduit has no login service, or may not say.
+	StartsAtLogin *bool             `json:"startsAtLogin,omitempty"`
+	Upstreams     []upstreamSummary `json:"upstreams"`
+	Overrides     []pool.Override   `json:"overrides"`
+	Watches       []pool.ModelWatch `json:"watches"`
+	// DesktopNotices is true where a finished watch also shows a notification on this computer.
+	DesktopNotices bool                       `json:"desktopNotices"`
+	Pool           pool.PoolSnapshot          `json:"pool"`
+	Availability   []pool.ModelAvailability   `json:"availability"`
+	ResetWindows   []pool.ResetWindowNotice   `json:"resetWindows"`
+	Cooldowns      []proxy.CooldownInfo       `json:"cooldowns"`
+	Clients        []policy.ClientSummary     `json:"clients"`
+	ClientPolicy   policy.MutablePoliciesFile `json:"clientPolicy"`
+	ClientRev      string                     `json:"clientRev"`
+	Ledger         policy.LedgerSnapshot      `json:"ledger"`
+	// Served maps an account's authIndex to when it last answered a request.
+	Served map[string]string `json:"served"`
+	// Unanswered counts today's requests in the traffic log that failed or were refused.
+	Unanswered int                       `json:"unanswered,omitempty"`
+	Activity   []telemetry.ActivityEvent `json:"activity"`
+	UI         ui.OverrideBundle         `json:"ui"`
 }
 
 type dashboardLiveHeader struct {
-	AlertCount   int                        `json:"alertCount"`
-	ReadOnly     bool                       `json:"readOnly"`
-	Service      string                     `json:"service"`
-	Version      string                     `json:"version"`
-	Demo         bool                       `json:"demo"`
-	CSRFToken    string                     `json:"csrfToken"`
-	EvaluatedAt  string                     `json:"evaluatedAt"`
-	GatewayAddr  string                     `json:"gatewayAddr"`
-	ControlAddr  string                     `json:"controlAddr"`
-	Upstreams    []upstreamSummary          `json:"upstreams"`
-	Overrides    []pool.Override            `json:"overrides"`
-	Watches      []pool.ModelWatch          `json:"watches"`
-	Pool         pool.PoolSnapshot          `json:"pool"`
-	ResetWindows []pool.ResetWindowNotice   `json:"resetWindows"`
-	Cooldowns    []proxy.CooldownInfo       `json:"cooldowns"`
-	Clients      []policy.ClientSummary     `json:"clients"`
-	ClientPolicy policy.MutablePoliciesFile `json:"clientPolicy"`
-	ClientRev    string                     `json:"clientRev"`
-	Ledger       policy.LedgerSnapshot      `json:"ledger"`
-	Activity     []telemetry.ActivityEvent  `json:"activity"`
-	UI           ui.OverrideBundle          `json:"ui"`
+	AlertCount  int    `json:"alertCount"`
+	ReadOnly    bool   `json:"readOnly"`
+	Service     string `json:"service"`
+	Version     string `json:"version"`
+	Demo        bool   `json:"demo"`
+	CSRFToken   string `json:"csrfToken"`
+	EvaluatedAt string `json:"evaluatedAt"`
+	GatewayAddr string `json:"gatewayAddr"`
+	ControlAddr string `json:"controlAddr"`
+	Command     string `json:"command,omitempty"`
+	// StartsAtLogin is absent where Conduit has no login service, or may not say.
+	StartsAtLogin *bool             `json:"startsAtLogin,omitempty"`
+	Upstreams     []upstreamSummary `json:"upstreams"`
+	Overrides     []pool.Override   `json:"overrides"`
+	Watches       []pool.ModelWatch `json:"watches"`
+	// DesktopNotices is true where a finished watch also shows a notification on this computer.
+	DesktopNotices bool                       `json:"desktopNotices"`
+	Pool           pool.PoolSnapshot          `json:"pool"`
+	ResetWindows   []pool.ResetWindowNotice   `json:"resetWindows"`
+	Cooldowns      []proxy.CooldownInfo       `json:"cooldowns"`
+	Clients        []policy.ClientSummary     `json:"clients"`
+	ClientPolicy   policy.MutablePoliciesFile `json:"clientPolicy"`
+	ClientRev      string                     `json:"clientRev"`
+	Ledger         policy.LedgerSnapshot      `json:"ledger"`
+	// Served maps an account's authIndex to when it last answered a request.
+	Served map[string]string `json:"served"`
+	// Unanswered counts today's requests in the traffic log that failed or were refused.
+	Unanswered int                       `json:"unanswered,omitempty"`
+	Activity   []telemetry.ActivityEvent `json:"activity"`
+	UI         ui.OverrideBundle         `json:"ui"`
+}
+
+// onThisComputer reports whether a dashboard may see paths on this computer. They can name
+// its owner, so one that is open elsewhere, or that only looks, does not get them.
+func (s *Server) onThisComputer(r *http.Request) bool {
+	return directLoopback(r) && (s.fc == nil || !s.fc.Listeners.Control.ReadOnly)
+}
+
+// commandFor returns the command that runs Conduit on this computer.
+func (s *Server) commandFor(r *http.Request) string {
+	if !s.onThisComputer(r) {
+		return ""
+	}
+	return s.command
+}
+
+// startsAtLoginFor says whether the login service is installed on this computer.
+func (s *Server) startsAtLoginFor(r *http.Request) *bool {
+	if s.demo {
+		return new(bool) // The demo tells nothing about the computer it runs on.
+	}
+	if !s.onThisComputer(r) {
+		return nil
+	}
+	return service.StartsAtLogin()
+}
+
+func (s *Server) uiFor(r *http.Request, bundle ui.OverrideBundle) ui.OverrideBundle {
+	if !s.onThisComputer(r) {
+		bundle.OverridesDir = ""
+	}
+	return bundle
 }
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -726,7 +795,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	var uiBundle ui.OverrideBundle
 	if s.ui != nil {
-		uiBundle = s.ui.LoadOverrides()
+		uiBundle = s.uiFor(r, s.ui.LoadOverrides())
 	} else {
 		uiBundle = ui.OverrideBundle{Layout: ui.DefaultLayout()}
 	}
@@ -735,16 +804,18 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		d := s.demoFor(r)
 		s.observeDemoAlerts(d)
 		writeJSONCompressed(w, r, http.StatusOK, &dashboardResponse{
-			AlertCount:   s.alerts.Count(),
-			Service:      s.serviceName,
-			Version:      proxy.Version,
-			Demo:         true,
-			ReadOnly:     s.fc != nil && s.fc.Listeners.Control.ReadOnly,
-			DemoScenario: d.Scenario,
-			CSRFToken:    s.csrfToken,
-			EvaluatedAt:  nowISO,
-			GatewayAddr:  "127.0.0.1:8317",
-			ControlAddr:  "127.0.0.1:8318",
+			AlertCount:    s.alerts.Count(),
+			Service:       s.serviceName,
+			Version:       proxy.Version,
+			Demo:          true,
+			ReadOnly:      s.fc != nil && s.fc.Listeners.Control.ReadOnly,
+			DemoScenario:  d.Scenario,
+			CSRFToken:     s.csrfToken,
+			EvaluatedAt:   nowISO,
+			GatewayAddr:   "127.0.0.1:8317",
+			ControlAddr:   cmp.Or(s.demoAddr, "127.0.0.1:8318"),
+			Command:       s.commandFor(r),
+			StartsAtLogin: s.startsAtLoginFor(r),
 			Upstreams: []upstreamSummary{
 				{Name: "cliproxy", Kind: "cliproxyapi", Origin: "http://127.0.0.1:8316"},
 				{Name: "ollama", Kind: "ollama", Origin: "http://127.0.0.1:11434"},
@@ -759,6 +830,8 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			ClientPolicy: d.ClientPols,
 			ClientRev:    d.ClientRev,
 			Ledger:       d.ClientLedger,
+			Served:       telemetry.LastServedIn(d.Traffic),
+			Unanswered:   telemetry.UnansweredIn(d.Traffic, d.ClientLedger.Day),
 			Activity:     d.Activity,
 			UI:           uiBundle,
 		})
@@ -819,8 +892,10 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	activity := []telemetry.ActivityEvent{}
+	served, unanswered := map[string]string{}, 0
 	if s.telemetry != nil {
-		activity = s.telemetry.Activity()
+		activity, served = s.telemetry.Activity(), s.telemetry.LastServed()
+		unanswered = s.telemetry.Unanswered(ledger.Day)
 	}
 
 	gwAddr := "127.0.0.1:8317"
@@ -835,27 +910,32 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	bp := dashBufPool.Get().(*[]byte)
 	buf := getPoolBuffer(&jsonBufPool, 32<<10)
 	_ = json.NewEncoder(buf).Encode(&dashboardLiveHeader{
-		AlertCount:   s.alerts.Count(),
-		Service:      s.serviceName,
-		Version:      proxy.Version,
-		Demo:         false,
-		ReadOnly:     s.fc != nil && s.fc.Listeners.Control.ReadOnly,
-		CSRFToken:    s.csrfToken,
-		EvaluatedAt:  nowISO,
-		GatewayAddr:  gwAddr,
-		ControlAddr:  ctrlAddr,
-		Upstreams:    upstreams,
-		Overrides:    s.currentOverrides(),
-		Watches:      s.currentWatches(),
-		Pool:         poolSnap,
-		ResetWindows: resetWins,
-		Cooldowns:    cds,
-		Clients:      clientSum,
-		ClientPolicy: clientPols,
-		ClientRev:    clientRev,
-		Ledger:       ledger,
-		Activity:     activity,
-		UI:           uiBundle,
+		AlertCount:     s.alerts.Count(),
+		Service:        s.serviceName,
+		Version:        proxy.Version,
+		Demo:           false,
+		ReadOnly:       s.fc != nil && s.fc.Listeners.Control.ReadOnly,
+		CSRFToken:      s.csrfToken,
+		EvaluatedAt:    nowISO,
+		GatewayAddr:    gwAddr,
+		ControlAddr:    ctrlAddr,
+		Command:        s.commandFor(r),
+		StartsAtLogin:  s.startsAtLoginFor(r),
+		Upstreams:      upstreams,
+		Overrides:      s.currentOverrides(),
+		Watches:        s.currentWatches(),
+		DesktopNotices: s.fc != nil && s.fc.Notifications.Desktop,
+		Pool:           poolSnap,
+		ResetWindows:   resetWins,
+		Cooldowns:      cds,
+		Clients:        clientSum,
+		ClientPolicy:   clientPols,
+		ClientRev:      clientRev,
+		Ledger:         ledger,
+		Served:         served,
+		Unanswered:     unanswered,
+		Activity:       activity,
+		UI:             uiBundle,
 	})
 	hdrBytes := bytes.TrimSuffix(buf.Bytes(), []byte("}\n"))
 	b := append((*bp)[:0], hdrBytes...)
@@ -942,7 +1022,8 @@ func (s *Server) handleLimitsHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.demo {
 		d := s.demoFor(r)
-		cutoff := s.demoAnchor.Add(-time.Duration(hours) * time.Hour).UnixMilli()
+		anchor, _ := s.demoState("", s.nowFn())
+		cutoff := anchor.Add(-time.Duration(hours) * time.Hour).UnixMilli()
 		pts := []pool.HistoryPoint{}
 		for name, history := range d.HistoryByAcct {
 			if account != "" && name != account {
@@ -1148,7 +1229,7 @@ func (s *Server) handlePolicySave(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.telemetry != nil {
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{
-			Severity: "info", Category: "policy", Title: "Pool burn-order settings updated",
+			Severity: "info", Category: "policy", Title: "Routing rules were saved",
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"settings": body.Settings, "revision": newRev})
@@ -1225,19 +1306,19 @@ func (s *Server) handleClientsSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.telemetry != nil {
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{
-			Severity: "info", Category: "client", Title: "Client resource policies saved",
+			Severity: "info", Category: "client", Title: "Client rules were saved",
 		})
 	}
 	pols, _, ledger := s.policies.Snapshot()
 	writeJSON(w, http.StatusOK, map[string]any{"policies": pols, "revision": newRev, "ledger": ledger})
 }
 
-func (s *Server) handleUIConfigGet(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleUIConfigGet(w http.ResponseWriter, r *http.Request) {
 	if s.ui == nil {
 		writeJSON(w, http.StatusOK, ui.OverrideBundle{Layout: ui.DefaultLayout()})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.ui.LoadOverrides())
+	writeJSON(w, http.StatusOK, s.uiFor(r, s.ui.LoadOverrides()))
 }
 
 func (s *Server) handleUIConfigSave(w http.ResponseWriter, r *http.Request) {
@@ -1246,20 +1327,25 @@ func (s *Server) handleUIConfigSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Layout    *ui.LayoutConfig `json:"layout,omitempty"`
-		ThemeCSS  *string          `json:"themeCss,omitempty"`
-		CustomCSS *string          `json:"customCss,omitempty"`
+		Layout    json.RawMessage `json:"layout"`
+		ThemeCSS  *string         `json:"themeCss"`
+		CustomCSS *string         `json:"customCss"`
 	}
 	if err := readJSONBodyLimited(r, &body, maxUIConfigBodyBytes); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	bundle, err := s.ui.SaveOverrides(body.Layout, body.ThemeCSS, body.CustomCSS)
+	// Decode onto the saved layout, so a request may leave any field out, as the file may.
+	var change func(*ui.LayoutConfig) error
+	if len(body.Layout) > 0 && string(body.Layout) != "null" {
+		change = func(saved *ui.LayoutConfig) error { return json.Unmarshal(body.Layout, saved) }
+	}
+	bundle, err := s.ui.SaveOverrides(change, body.ThemeCSS, body.CustomCSS)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, bundle)
+	writeJSON(w, http.StatusOK, s.uiFor(r, bundle))
 }
 
 func readJSONBody(r *http.Request, dst any) error {

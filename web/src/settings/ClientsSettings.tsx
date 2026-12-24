@@ -1,16 +1,18 @@
 import { useState } from "react";
 import { RevisionConflict, saveClients } from "../api";
-import { formatCount, formatTokens, plural } from "../format";
-import { DataTable } from "../iris/dashboard";
-import { Badge, Button, ChangeBar, Dialog, EmptyState, Icon, SegmentedControl, SettingsRow, SettingsSection } from "../iris/react";
+import { runs } from "../connection";
+import { formatCount, formatTokens, formatWhen, plural } from "../format";
+import { words } from "../headline";
+import { Button, ChangeBar, SegmentedControl, SettingsRow, SettingsSection } from "../iris/react";
 import { useConduit } from "../store";
-import { clientDiff, commaList, modelText } from "./drafts";
+import { clientDiff, commaList, modelText, nextDay, usedUp } from "./drafts";
+import { settingsLabel } from "./meta";
 import { useDraft, useUnsavedChanges } from "./useDraft";
 import type { ClientSummary, MutableClientPolicy, MutablePoliciesFile } from "../types";
 
 /** Who may use the gateway, which models they get, and how much per day. */
 export function ClientsSettings() {
-  const { data, scenario, notify, reload } = useConduit();
+  const { data, scenario, notify, reload, now } = useConduit();
   const saved: MutablePoliciesFile = {
     ...(data.clientPolicy ?? { version: 1, maxConcurrent: 0, interactiveReserved: 0 }),
     clients: { ...data.clientPolicy?.clients },
@@ -32,6 +34,11 @@ export function ClientsSettings() {
   useUnsavedChanges(dirty, saving);
   const changes = clientDiff(editor.base, draft);
   const invalid = !!badLimit || draft.interactiveReserved > draft.maxConcurrent;
+  const again = formatWhen(nextDay(now), now);
+  const usedBy = (name: string) => data.ledger?.clients?.[name];
+  /** Clients that would get nothing more today once this is saved, and still do now. */
+  const stops = data.clients.map((client) => client.name)
+    .filter((name) => usedUp(policyFor(draft, name, data.clients), usedBy(name)) && !usedUp(policyFor(saved, name, data.clients), usedBy(name)));
 
   const discard = () => {
     editor.discard();
@@ -52,7 +59,7 @@ export function ClientsSettings() {
       await saveClients(data.csrfToken, draft, editor.revision, scenario);
       await reload();
       discard();
-      notify({ message: "Client rules saved", tone: "ok" });
+      notify({ message: "The client rules are saved", tone: "ok" });
     } catch (cause) {
       if (cause instanceof RevisionConflict) {
         editor.reject();
@@ -101,31 +108,31 @@ export function ClientsSettings() {
   return (
     <>
       <fieldset disabled={saving} className="cd-draft">
-        <SettingsSection title="Capacity" description="Background clients can never crowd out the tools you are typing in.">
+        <SettingsSection title="All clients together" description="Keeps scripts and other background clients from crowding out the tools you are typing in.">
           <SettingsRow
             title="Requests at once"
-            description="The most requests Conduit runs together. 0 means no limit."
+            description="The most Conduit runs together. 0 means no limit."
             control={number("Requests at once", draft.maxConcurrent, (maxConcurrent) => editor.change({ ...draft, maxConcurrent }))}
           />
           <SettingsRow
-            title="Held for interactive clients"
-            description="Slots that background clients may never take."
-            control={number("Slots held for interactive clients", draft.interactiveReserved, (interactiveReserved) =>
+            title="Kept free for interactive clients"
+            description="How many of those background clients may never take."
+            control={number("Kept free for interactive clients", draft.interactiveReserved, (interactiveReserved) =>
               editor.change({ ...draft, interactiveReserved }),
             )}
           />
         </SettingsSection>
 
-        <SettingsSection title="Clients" description="Each client has its own key. Budgets reset at midnight UTC.">
+        <SettingsSection title="Each client" description={`A client is a tool with its own key. Daily limits start again at midnight UTC, which is ${again} here. To add a client, edit config.yaml and run ${runs(data.command)} reload.`}>
           {data.clients.length === 0 ? (
-            <EmptyState icon={<Icon name="shield-check" size={22} />} title="No named clients" heading="h3">
-              Add clients to config.yaml to give each tool its own key, models and budget.
-            </EmptyState>
+            <SettingsRow title="No clients yet" description="With clients, each tool has its own key, models and daily limits." />
           ) : (
             data.clients.map((client) => {
               const policy = policyFor(draft, client.name, data.clients);
-              const used = data.ledger?.clients?.[client.name];
+              const limits = policyFor(saved, client.name, data.clients);
+              const used = usedBy(client.name);
               const open = editing === client.name;
+              const full = usedUp(policy, used);
 
               return (
                 <SettingsRow
@@ -134,39 +141,28 @@ export function ClientsSettings() {
                   description={describe(client, policy)}
                   status={
                     <p className="cd-row-usage">
-                      Today: {usedOf(used?.requests ?? 0, policy.requestsPerDay, "request")},{" "}
-                      {tokensOf(used?.tokens ?? 0, policy.tokensPerDay)}
-                      {used?.active ? `, ${used.active} running now` : ""}
+                      {usedOf(used?.requests ?? 0, limits.requestsPerDay, "request")} and {tokensOf(used?.tokens ?? 0, limits.tokensPerDay)} today{used?.active ? `, ${used.active} running now${used.reservedTokens ? `, with ${formatTokens(used.reservedTokens)} tokens held for ${used.active === 1 ? "it" : "them"}` : ""}` : ""}
+                      {changes.some((change) => change.setting.startsWith(`${client.name} · `)) ? <strong className="cd-tone" data-tone="warn"> Not saved yet</strong> : null}
+                      {full ? <span className="cd-tone cd-row-full" data-tone="warn">It has used {full} today, so {stops.includes(client.name) ? "this limit stops it" : "it is stopped"} until {again}.</span> : null}
                     </p>
                   }
                   control={
-                    <>
-                      <Badge tone={client.interactive ? "accent" : undefined}>
-                        {client.interactive ? "Interactive" : "Background"}
-                      </Badge>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        aria-expanded={open}
-                        aria-controls={`client-${client.name}`}
-                        onClick={() => setEditing(open ? null : client.name)}
-                      >
-                        {open ? "Done" : data.readOnly ? "View" : "Edit"}
-                      </Button>
-                    </>
+                    <Button size="sm" variant="outline" aria-expanded={open} aria-controls={`client-${client.name}`} aria-label={`${open ? "Close" : data.readOnly ? "View" : "Edit"} ${client.name}`} onClick={() => setEditing(open ? null : client.name)}>
+                      {open ? "Close" : data.readOnly ? "View" : "Edit"}
+                    </Button>
                   }
                 >
                   {open ? (
                     <fieldset className="cd-draft cd-form" id={`client-${client.name}`} disabled={data.readOnly}>
                       <div className="cd-form-wide">
-                        <span className="iris-label">Models it may use</span>
+                        <span className="iris-label">Models</span>
                         <SegmentedControl
                           label="Model access"
                           value={policy.allowedModels === null ? "all" : "listed"}
                           fit="content"
                           options={[
                             { value: "all", label: "Every model" },
-                            { value: "listed", label: "Only listed" },
+                            { value: "listed", label: "Only these" },
                           ]}
                           onChange={(mode) => {
                             if (mode === "all") {
@@ -191,7 +187,7 @@ export function ClientsSettings() {
                               patchClient(client.name, { allowedModels: commaList(raw) });
                             }}
                           />
-                          <span className="iris-help">Separate model IDs with commas. An empty list blocks every model.</span>
+                          <span className="iris-help">Names separated by commas. An empty list blocks every model.</span>
                         </label>
                       ) : null}
                       <div className="cd-form-wide">
@@ -203,7 +199,7 @@ export function ClientsSettings() {
                           value={policy.credits === "preserve" ? "preserve" : "inherit"}
                           fit="content"
                           options={[
-                            { value: "inherit", label: "Follow routing rules" },
+                            { value: "inherit", label: `As in ${settingsLabel("routing")}` },
                             { value: "preserve", label: "Never spend" },
                           ]}
                           onChange={(credits) => patchClient(client.name, { credits })}
@@ -233,7 +229,7 @@ export function ClientsSettings() {
                           patchClient(client.name, { maxOutputTokens }),
                         )}
                       </div>
-                      <p className="iris-help cd-form-wide">0 means no limit.</p>
+                      <p className="iris-help cd-form-wide">0 means no limit. {client.interactive ? "This is an interactive client, so it may use the places kept free." : "This is a background client."}</p>
                     </fieldset>
                   ) : null}
                 </SettingsRow>
@@ -244,39 +240,31 @@ export function ClientsSettings() {
       </fieldset>
 
       {dirty ? (
-        <ChangeBar
-          label="Client changes"
-          status={conflict
-            ? "Client rules changed elsewhere. Discard this draft to load the latest rules."
-            : !editor.revision
-              ? "Client rules are unavailable. Reload before saving."
-              : badLimit
-                ? `Enter a whole number from 0 to 9,007,199,254,740,991 for ${badLimit}.`
-                : invalid
-                  ? "Reserved slots need a request limit at least as high."
-                  : "You have unsaved client changes."}
-          actions={
-            <>
-              <Button disabled={saving} onClick={discard}>Discard</Button>
-              <Button disabled={saving || !!badLimit} variant="outline" onClick={() => setPreview(true)}>Preview</Button>
-              <Button variant="primary" disabled={data.readOnly || conflict || invalid || !editor.revision} pending={saving} pendingLabel="Saving" onClick={() => void save()}>
-                Save
-              </Button>
-            </>
-          }
-        />
+        <div className="cd-savebar">
+          {preview && changes.length ? (
+            <div role="status" className="cd-preview">
+              <p><strong>{plural(changes.length, "change")}</strong></p>
+              <ul>{changes.map((change) => <li key={change.setting}>{change.setting}: {change.before} <span aria-label="becomes">→</span> <strong>{change.after}</strong></li>)}</ul>
+            </div>
+          ) : null}
+          <ChangeBar
+            label="Client changes"
+            status={conflict ? "The rules changed elsewhere. Discard yours to load them."
+              : !editor.revision ? "The rules cannot be saved right now. Reload the page first."
+              : badLimit ? `Enter a whole number from 0 to 9,007,199,254,740,991 for ${badLimit}.`
+              : invalid ? "Keeping places free needs a limit on requests at once that is at least as high."
+              : stops.length ? `Not saved yet. ${words(stops)} would get nothing more until ${again}.`
+              : "Not saved yet."}
+            actions={
+              <>
+                <Button disabled={saving} onClick={discard}>Discard</Button>
+                <Button disabled={saving || !!badLimit} variant="outline" aria-expanded={preview} onClick={() => setPreview(!preview)}>{preview ? "Hide changes" : "Show changes"}</Button>
+                <Button variant="primary" disabled={data.readOnly || conflict || invalid || !editor.revision} pending={saving} pendingLabel="Saving" onClick={() => void save()}>Save</Button>
+              </>
+            }
+          />
+        </div>
       ) : null}
-
-      <Dialog open={preview} title="Client policy preview" size="lg" onClose={() => setPreview(false)}
-        description={conflict ? "The saved rules changed. This compares your draft with the rules you started from." : "Review the changes before saving."}
-        closeLabel="Close preview">
-        <DataTable caption="Client policy changes" rows={changes} rowKey={(row) => row.setting} responsive="stack" stackBelow={600}
-          columns={[
-            { id: "setting", label: "Setting", render: (row) => row.setting },
-            { id: "before", label: "Before", render: (row) => row.before },
-            { id: "after", label: "After", render: (row) => <strong>{row.after}</strong> },
-          ]} />
-      </Dialog>
     </>
   );
 }
@@ -296,15 +284,9 @@ function policyFor(file: MutablePoliciesFile, name: string, clients: readonly Cl
 }
 
 function describe(client: ClientSummary, policy: MutableClientPolicy): string {
-  const models =
-    policy.allowedModels === null
-      ? "Every model"
-      : policy.allowedModels.length === 0
-        ? "No models"
-        : plural(policy.allowedModels.length, "model");
-  const key = client.hasKey ? "key set" : "no key yet";
-  const credits = policy.credits === "preserve" ? "never spends credits" : "credits follow the routing rules";
-  return `${models}, ${credits}, ${key}.`;
+  const models = policy.allowedModels === null ? "Every model"
+    : policy.allowedModels.length === 0 ? "No models" : plural(policy.allowedModels.length, "model");
+  return [models, policy.credits === "preserve" ? "never spends credits" : "", client.interactive ? "" : "runs in the background", client.hasKey ? "" : "no key yet"].filter(Boolean).join(", ") + ".";
 }
 
 const usedOf = (used: number, limit: number, noun: string) =>

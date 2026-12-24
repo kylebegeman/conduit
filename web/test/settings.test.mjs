@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { checkConnection, fetchDashboard, fetchLimitsHistory, fetchTraffic, requestRefresh, RevisionConflict, saveClients, savePolicy } from "../src/api.ts";
-import { canConnectT3, endpoint, loginCommand, t3LaunchArgs } from "../src/connection.ts";
-import { clientDiff, draftConflict, editDraft, modelText } from "../src/settings/drafts.ts";
+import { asTyped, canConnectT3, endpoint, loginCommand, t3LaunchArgs } from "../src/connection.ts";
+import { clientDiff, draftConflict, editDraft, modelText, nextDay, usedUp } from "../src/settings/drafts.ts";
 
 const policy = {
   version: 1, maxConcurrent: 8, interactiveReserved: 1,
@@ -47,9 +47,21 @@ test("client preview describes changed fields, including unlimited and disabled 
   assert.deepEqual(changes.find((row) => row.setting.endsWith("Models")), {
     setting: "editor · Models", before: "No models", after: "Every model",
   });
-  assert.equal(changes.find((row) => row.setting.endsWith("Paid credits")).after, "Follow routing rules");
+  assert.equal(changes.find((row) => row.setting.endsWith("Paid credits")).after, "As in Routing and spending");
   assert.equal(changes.find((row) => row.setting.endsWith("Requests per day")).after, "Unlimited");
-  assert.equal(changes.find((row) => row.setting.startsWith("Held")).after, "0");
+  assert.equal(changes.find((row) => row.setting.startsWith("Kept free")).after, "0");
+});
+
+test("a daily limit at or below today's use stops the client until midnight UTC", () => {
+  const used = { requests: 34, tokens: 412_000, active: 0, reservedTokens: 0 };
+  const limits = (requestsPerDay, tokensPerDay = 0) => ({ ...policy.clients.editor, requestsPerDay, tokensPerDay });
+  assert.equal(usedUp(limits(35), used), "");
+  assert.equal(usedUp(limits(34), used), "34 requests");
+  assert.equal(usedUp(limits(10, 400_000), used), "34 requests and 412K tokens");
+  // No limit is written as 0, and a client that sent nothing has used nothing up.
+  assert.equal(usedUp(limits(0), used), "");
+  assert.equal(usedUp(limits(1), undefined), "");
+  assert.equal(new Date(nextDay(Date.parse("2026-12-24T16:00:00Z"))).toISOString(), "2026-12-25T00:00:00.000Z");
 });
 
 test("both writes send the draft revision and surface HTTP conflicts", async (t) => {
@@ -96,6 +108,9 @@ test("a rejected or invalid connection check cannot report success", async (t) =
 
 test("login recipes use the configured control listener and a routable host", () => {
   assert.equal(loginCommand("codex", endpoint("127.0.0.1:8318")), "conduit login codex");
+  const said = "Sign in again from the dashboard, or run conduit login codex.";
+  assert.equal(asTyped(said), said);
+  assert.equal(asTyped(said, "/Users/me/New $1 folder/conduit"), 'Sign in again from the dashboard, or run "/Users/me/New $1 folder/conduit" login codex.');
   assert.equal(endpoint("0.0.0.0:8317"), "http://127.0.0.1:8317");
   assert.equal(endpoint(":8317"), "http://127.0.0.1:8317");
   assert.equal(endpoint("[::]:8317"), "http://[::1]:8317");

@@ -1,9 +1,11 @@
+import { sentence } from "./format.ts";
 import type {
   AlertsPayload,
   AlertsUpdate,
   DashboardPayload,
   HistoryPoint,
   LayoutConfig,
+  ModelWatch,
   MutablePoliciesFile,
   Override,
   OverrideRequest,
@@ -14,20 +16,35 @@ import type {
   UIOverrideBundle,
 } from "./types";
 
+/** A read that takes longer than this has stalled. The page says so instead of waiting. */
+const READ_MS = 10_000;
+
 function scenarioQuery(scenario?: string): string {
   return scenario ? `?scenario=${encodeURIComponent(scenario)}` : "";
 }
 
 export class RevisionConflict extends Error {}
+/** Conduit understood the question and will not answer it, however often it is asked. */
+export class Refused extends Error {}
+
+/** Every request to Conduit. The browsers' own words for getting no answer differ, and help nobody. */
+async function ask(path: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(path, init);
+  } catch (cause) {
+    throw new Error("Conduit did not answer.", { cause });
+  }
+}
 
 async function parseJSON<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const msg =
       data && typeof data === "object" && "error" in data && typeof data.error === "string"
-        ? data.error
-        : `HTTP ${res.status}`;
+        ? sentence(data.error)
+        : `Conduit answered with HTTP ${res.status}.`;
     if (res.status === 409) throw new RevisionConflict(msg);
+    if (res.status === 400) throw new Refused(msg);
     throw new Error(msg);
   }
   if (!data || typeof data !== "object" || Array.isArray(data)) {
@@ -37,7 +54,7 @@ async function parseJSON<T>(res: Response): Promise<T> {
 }
 
 export async function fetchDashboard(scenario?: string): Promise<DashboardPayload> {
-  const res = await fetch(`/api/dashboard${scenarioQuery(scenario)}`, { cache: "no-store" });
+  const res = await ask(`/api/dashboard${scenarioQuery(scenario)}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
   const data = await parseJSON<DashboardPayload>(res);
   if (typeof data.csrfToken !== "string" || !data.csrfToken ||
       typeof data.gatewayAddr !== "string" || typeof data.controlAddr !== "string" ||
@@ -51,7 +68,7 @@ export async function fetchDashboard(scenario?: string): Promise<DashboardPayloa
 }
 
 export async function fetchTraffic(scenario?: string): Promise<TrafficPayload> {
-  const res = await fetch(`/api/traffic${scenarioQuery(scenario)}`, { cache: "no-store" });
+  const res = await ask(`/api/traffic${scenarioQuery(scenario)}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
   const data = await parseJSON<TrafficPayload>(res);
   if (!Array.isArray(data.records) || !data.insights || !data.retention) {
     throw new Error("Conduit returned incomplete traffic data.");
@@ -72,7 +89,7 @@ function alertSnapshot(payload: AlertsPayload) {
 }
 
 export async function fetchAlerts(scenario?: string): Promise<AlertsPayload> {
-  const res = await fetch(`/api/alerts${scenarioQuery(scenario)}`, {
+  const res = await ask(`/api/alerts${scenarioQuery(scenario)}`, {
     cache: "no-store", signal: AbortSignal.timeout(10_000),
   });
   if (res.status === 503) {
@@ -97,45 +114,37 @@ export async function fetchLimitsHistory(
   const q = new URLSearchParams({ hours: String(hours) });
   if (account) q.set("account", account);
   if (scenario) q.set("scenario", scenario);
-  const res = await fetch(`/api/limits/history?${q}`, { cache: "no-store" });
+  const res = await ask(`/api/limits/history?${q}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
   const out = await parseJSON<{ points: HistoryPoint[] }>(res);
   return out.points ?? [];
 }
 
-async function postMutation<T>(path: string, csrf: string, body: unknown, scenario?: string): Promise<T> {
-  const res = await fetch(`${path}${scenarioQuery(scenario)}`, {
-    method: "POST",
-    redirect: "error",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Conduit-CSRF": csrf,
-    },
-    body: JSON.stringify(body),
-  });
-  return parseJSON<T>(res);
-}
+const send = (path: string, csrf: string, body: unknown, scenario?: string) => ask(`${path}${scenarioQuery(scenario)}`, {
+  method: "POST",
+  redirect: "error",
+  headers: { "Content-Type": "application/json", "X-Conduit-CSRF": csrf },
+  body: JSON.stringify(body),
+});
 
-export async function requestRefresh(
-  csrf: string,
-  scenario?: string,
-): Promise<{ accepted: boolean; nextAllowedAt?: string }> {
-  const res = await fetch(`/api/v1/refresh${scenarioQuery(scenario)}`, {
-    method: "POST",
-    redirect: "error",
-    headers: { "Content-Type": "application/json", "X-Conduit-CSRF": csrf },
-    body: "{}",
-  });
-  // 429 is an answer, not a failure: Conduit spaces out its checks and says when the next is allowed.
+const postMutation = async <T>(path: string, csrf: string, body: unknown, scenario?: string): Promise<T> =>
+  parseJSON<T>(await send(path, csrf, body, scenario));
+
+interface CheckReply { accepted: boolean; nextAllowedAt?: string }
+
+/** Asks for a check. 429 is an answer, not a failure: Conduit spaces its checks out and says when the next is allowed. */
+async function requestCheck(path: string, csrf: string, body: unknown, scenario?: string): Promise<CheckReply> {
+  const res = await send(path, csrf, body, scenario);
   if (res.status === 429) {
-    const body = (await res.json().catch(() => null)) as { nextAllowedAt?: string } | null;
-    return { accepted: false, nextAllowedAt: body?.nextAllowedAt };
+    const reply = (await res.json().catch(() => null)) as { nextAllowedAt?: string } | null;
+    return { accepted: false, nextAllowedAt: reply?.nextAllowedAt };
   }
   return parseJSON(res);
 }
 
-export function requestRecheck(csrf: string, account: string, scenario?: string) {
-  return postMutation<{ accepted: boolean }>("/api/v1/recheck", csrf, { account }, scenario);
-}
+export const requestRefresh = (csrf: string, scenario?: string) => requestCheck("/api/v1/refresh", csrf, {}, scenario);
+
+/** Tries the sign-in of one signed-out account again. */
+export const requestRecheck = (csrf: string, account: string, scenario?: string) => requestCheck("/api/v1/recheck", csrf, { account }, scenario);
 
 export type NameTarget = { provider: Provider } | { account: string };
 
@@ -146,6 +155,68 @@ export function rename(csrf: string, target: NameTarget, displayName: string, sc
 
 export function changeArchive(csrf: string, account: string, action: "archive" | "restore", scenario?: string) {
   return postMutation<{ accepted: boolean }>("/api/accounts/connect", csrf, { action, account }, scenario);
+}
+
+export type SignInStart = {
+  provider: Provider;
+  state: string;
+  /** The provider's own sign-in page. Empty in the demo. */
+  authUrl?: string;
+  /** For a provider that asks for a code instead of sending the browser back. */
+  userCode?: string;
+  /** How the sign-in returns: by itself, by pasting the address, with a code, or pretended. */
+  callback: "automatic" | "paste" | "device" | "demo";
+  /** How many seconds the provider waits for the person. */
+  lasts?: number;
+};
+
+export interface SignInStatus {
+  /** "wait" while it is pending; anything else is final. */
+  status: string;
+  account: string;
+  confirmed: boolean;
+  /** The provider gave back an account that was already here. */
+  known?: boolean;
+  /** That account was archived when the sign-in began. Signing in brings it back. */
+  restored?: boolean;
+  reason?: "" | "timed-out" | "other-account" | "not-eligible" | "exchange" | "not-saved" | "denied";
+}
+
+export function startSignIn(csrf: string, provider: Provider, scenario?: string) {
+  return postMutation<SignInStart>("/api/accounts/connect", csrf, { action: "start", provider, receive: true }, scenario);
+}
+
+export function signInStatus(csrf: string, state: string, scenario?: string) {
+  return postMutation<SignInStatus>("/api/accounts/connect", csrf, { action: "status", state }, scenario);
+}
+
+/** Hands over the address the browser ended on. In the demo it approves the pretend sign-in. */
+export function finishSignIn(csrf: string, provider: Provider, state: string, callbackUrl: string, scenario?: string) {
+  return postMutation<{ accepted: boolean }>("/api/accounts/connect", csrf, { action: "callback", provider, state, callbackUrl }, scenario);
+}
+
+export function cancelSignIn(csrf: string, state: string, scenario?: string) {
+  return postMutation<{ accepted: boolean }>("/api/accounts/connect", csrf, { action: "cancel", state }, scenario);
+}
+
+/** Deletes the saved sign-in. The account can only come back by signing in again. */
+export function removeAccount(csrf: string, account: string, scenario?: string) {
+  return postMutation<{ accepted: boolean }>("/api/accounts/connect", csrf, { action: "remove", account }, scenario);
+}
+
+/** Asks to be told once a model can run again. */
+export function watchModel(csrf: string, model: string, on: boolean, scenario?: string) {
+  if (on) return postMutation<{ watches: ModelWatch[] }>("/api/v1/watches", csrf, { model }, scenario);
+  return ask(`/api/v1/watches?${new URLSearchParams({ model, ...(scenario ? { scenario } : {}) })}`, {
+    method: "DELETE", redirect: "error", headers: { "X-Conduit-CSRF": csrf },
+  }).then(parseJSON<{ watches: ModelWatch[] }>);
+}
+
+/** Whether one client could use one model right now, and the reason if not. */
+export async function readiness(model: string, client: string, scenario?: string) {
+  const q = new URLSearchParams({ model, client, ...(scenario ? { scenario } : {}) });
+  const res = await ask(`/api/v1/readiness?${q}`, { cache: "no-store", signal: AbortSignal.timeout(READ_MS) });
+  return parseJSON<{ ready: boolean; reasonCode: string; explanation: string }>(res);
 }
 
 /** Sets or removes a manual routing rule. The server answers with the rules now in force. */
@@ -190,7 +261,7 @@ export async function saveClients(csrf: string, policies: MutablePoliciesFile, r
 
 export function saveUIConfig(
   csrf: string,
-  payload: { layout?: LayoutConfig; themeCss?: string; customCss?: string },
+  payload: { layout?: Partial<LayoutConfig>; themeCss?: string; customCss?: string },
 ) {
   return postMutation<UIOverrideBundle>("/api/ui/config", csrf, payload);
 }
@@ -208,7 +279,7 @@ export function reloadOverrideStylesheets() {
 export async function checkConnection(scenario?: string) {
   const signal = AbortSignal.timeout(8_000);
   async function read<T>(name: string) {
-    const res = await fetch(`/api/v1/${name}${scenarioQuery(scenario)}`, { cache: "no-store", signal });
+    const res = await ask(`/api/v1/${name}${scenarioQuery(scenario)}`, { cache: "no-store", signal });
     if (!res.ok) throw new Error(`${name} returned HTTP ${res.status}.`);
     const body = await parseJSON<T & { version: number }>(res);
     if (body?.version !== 1) throw new Error(`Unexpected ${name} response.`);

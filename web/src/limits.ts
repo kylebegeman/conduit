@@ -69,21 +69,36 @@ export function historyValue(point: HistoryPoint, limit: Limit) {
   }
 }
 
-/** Match the controller's summary of shared Google windows, keeping the
- * family label and reset of the most-used bucket together. */
-export function sharedLimit(limits: Limit[], kind: "weekly" | "session") {
+/** Of several windows of one kind, the one nearest its end. Google and xAI can send one for each model family. */
+export function sharedLimit(limits: readonly Limit[], kind: "weekly" | "session") {
   return limits.reduce<Limit | undefined>((best, limit) =>
     limit.kind === kind && (!best || limit.usedPercent > best.usedPercent) ? limit : best, undefined);
 }
 
-/** The outer allowance drawing follows the provider's summary. For model-only
- * plans, identify the exact model behind that summary instead of averaging quotas. */
-export function planLimit(usage: Usage | null, limits = limitsFor(usage)) {
+/**
+ * The window that says how much an account can still do: of those with room, the one nearest
+ * its end. One family of models that is used up does not empty an account that goes on with
+ * another. With all of them used up it is the one that resets first.
+ */
+export function openLimit(limits: readonly Limit[]): Limit | undefined {
+  const open = limits.filter((limit) => limit.usedPercent < 100);
+  if (open.length) return open.reduce((best, limit) => limit.usedPercent > best.usedPercent ? limit : best);
+  return limits.reduce<Limit | undefined>((best, limit) => !best || (limit.resetsAt ?? Infinity) < (best.resetsAt ?? Infinity) ? limit : best, undefined);
+}
+
+/** The allowance the outer drawing shows: the week, or the plan's own period. A plan that only
+ * reports a quota for each model is drawn by the model nearest its end. */
+export function planLimit(usage: Usage | null, limits = limitsFor(usage)): Limit | undefined {
   const plans = limits.filter((limit) => limit.kind !== "session");
-  const weekly = sharedLimit(plans, "weekly");
+  const weekly = openLimit(plans.filter((limit) => limit.kind === "weekly"));
   // Claude can report a model limit before the shared week has started.
   if (weekly || usage?.provider === "claude") return weekly;
-  if (plans.length === 1) return plans[0];
-  return plans.find((limit) => limit.usedPercent === usage?.weekly?.usedPercent &&
-    limit.resetsAt === usage?.weekly?.resetsAt);
+  return openLimit(plans.filter((limit) => limit.kind === "monthly")) ?? openLimit(plans);
 }
+
+/** The family of models a limit is for, without the name of its window: "Gemini Argon". */
+export const familyOf = (limit: Pick<Limit, "label">) => limit.label.replace(/ · (Weekly|5-hour|Monthly)$/, "");
+
+/** What the plan's own period is called: "week", "month", or "allowance" where it is neither. */
+export const periodOf = (plan: Pick<Limit, "kind"> | undefined): "week" | "month" | "allowance" =>
+  plan?.kind === "weekly" ? "week" : plan?.kind === "monthly" ? "month" : "allowance";
