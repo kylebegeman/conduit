@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -102,18 +103,15 @@ func cliHTTPClient(timeout time.Duration) *http.Client {
 }
 
 func fetchControlCSRF(origin string) (string, error) {
-	raw, status, err := httpGET(origin+"/api/dashboard", 10*time.Second)
+	raw, err := controlGET(origin, "/api/dashboard")
 	if err != nil {
 		return "", err
-	}
-	if status < 200 || status >= 300 {
-		return "", fmt.Errorf("dashboard request failed: %s", extractAPIError(raw))
 	}
 	var dash struct {
 		CSRFToken string `json:"csrfToken"`
 	}
 	if err := json.Unmarshal(raw, &dash); err != nil || dash.CSRFToken == "" {
-		return "", errors.New("could not read the dashboard CSRF token")
+		return "", fmt.Errorf("%s did not allow changes. Use the dashboard address on this computer", bareOrigin(origin))
 	}
 	return dash.CSRFToken, nil
 }
@@ -131,10 +129,7 @@ func httpGET(targetURL string, timeout time.Duration) ([]byte, int, error) {
 func doCLIRequest(req *http.Request, timeout time.Duration) ([]byte, int, error) {
 	resp, err := cliHTTPClient(timeout).Do(req)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, 0, errors.New("request timed out")
-		}
-		return nil, 0, errors.New("request failed. Check the configured address, service and TLS settings")
+		return nil, 0, connectionError(req.URL, err, timeout)
 	}
 	defer resp.Body.Close()
 	status := resp.StatusCode
@@ -258,7 +253,7 @@ func diffClientPolicies(current, candidate policy.MutablePoliciesFile) []clientP
 
 func runClients(args []string) {
 	fs := flag.NewFlagSet("clients", flag.ExitOnError)
-	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
 	revision := fs.String("revision", "", "Expected policy revision hash for optimistic locking on apply")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true, "revision": true})
@@ -272,7 +267,7 @@ func runClients(args []string) {
 
 	switch sub {
 	case "show", "list":
-		raw := mustGET(origin + "/api/clients")
+		raw := mustGET(origin, "/api/clients")
 		if *asJSON {
 			fmt.Println(strings.TrimSpace(string(raw)))
 			return
@@ -286,40 +281,8 @@ func runClients(args []string) {
 		if err := json.Unmarshal(raw, &resp); err != nil {
 			fatalf("decode clients: %v", err)
 		}
-		fmt.Printf("Revision: %s  (maxConcurrent=%d, interactiveReserved=%d, day=%s)\n",
-			resp.Revision, resp.Policies.MaxConcurrent, resp.Policies.InteractiveReserved, resp.Ledger.Day)
-		if len(resp.Clients) == 0 {
-			fmt.Println("No named clients configured.")
-			return
-		}
-		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-		_, _ = fmt.Fprintln(tw, "CLIENT\tINTERACTIVE\tCREDITS\tCONC\tREQ/DAY\tTOK/DAY\tMODELS")
-		for _, c := range resp.Clients {
-			ctr := resp.Ledger.Clients[c.Name]
-			reqCol := fmt.Sprintf("%d", ctr.Requests)
-			if c.RequestsPerDay > 0 {
-				reqCol = fmt.Sprintf("%d/%d", ctr.Requests, c.RequestsPerDay)
-			}
-			tokCol := fmt.Sprintf("%d", ctr.Tokens)
-			if c.TokensPerDay > 0 {
-				tokCol = fmt.Sprintf("%d/%d", ctr.Tokens, c.TokensPerDay)
-			}
-			concCol := fmt.Sprintf("%d", ctr.Active)
-			if c.MaxConcurrent > 0 {
-				concCol = fmt.Sprintf("%d/%d", ctr.Active, c.MaxConcurrent)
-			}
-			modelsCol := "all"
-			if c.AllowedModels != nil {
-				if len(*c.AllowedModels) == 0 {
-					modelsCol = "none (disabled)"
-				} else {
-					modelsCol = strings.Join(*c.AllowedModels, ",")
-				}
-			}
-			_, _ = fmt.Fprintf(tw, "%s\t%v\t%s\t%s\t%s\t%s\t%s\n",
-				c.Name, c.Interactive, c.Credits, concCol, reqCol, tokCol, modelsCol)
-		}
-		_ = tw.Flush()
+		writeClients(os.Stdout, resp.Clients, resp.Policies, resp.Ledger)
+		fmt.Printf("Policy revision: %s\n", resp.Revision)
 
 	case "preview", "apply":
 		if len(rest) < 2 {
@@ -334,7 +297,7 @@ func runClients(args []string) {
 			fatalf("parse policy JSON: %v", err)
 		}
 
-		liveRaw := mustGET(origin + "/api/clients")
+		liveRaw := mustGET(origin, "/api/clients")
 		var live struct {
 			Policies policy.MutablePoliciesFile `json:"policies"`
 			Revision string                     `json:"revision"`
@@ -373,7 +336,7 @@ func runClients(args []string) {
 			"revision": expectedRev,
 		})
 		if err != nil {
-			fatalf("apply client policies: %v", err)
+			fatalf("%v", err)
 		}
 		if *asJSON {
 			fmt.Println(strings.TrimSpace(string(out)))
@@ -393,6 +356,47 @@ func runClients(args []string) {
 
 	default:
 		fatalf("usage: conduit clients [show|preview <file>|apply <file> [--revision <hash>]] [--control URL] [--json]")
+	}
+}
+
+func writeClients(w io.Writer, clients []policy.ClientSummary, limits policy.MutablePoliciesFile, ledger policy.LedgerSnapshot) {
+	if len(clients) == 0 {
+		fmt.Fprintln(w, "No clients in config.yaml, so tools need no key of their own.")
+		return
+	}
+	of := func(n, limit string) string {
+		if limit == "" || limit == "0" {
+			return n
+		}
+		return n + " of " + limit
+	}
+	t := table{right: map[int]bool{3: true, 4: true, 5: true}, note: 1}
+	t.head("CLIENT", "INTERACTIVE", "CREDITS", "RUNNING", "REQUESTS TODAY", "TOKENS TODAY")
+	for _, c := range clients {
+		used := ledger.Clients[c.Name]
+		interactive := "no"
+		if c.Interactive {
+			interactive = "yes"
+		}
+		var notes []string
+		if c.AllowedModels != nil && len(*c.AllowedModels) == 0 {
+			notes = []string{"May use no models."}
+		} else if c.AllowedModels != nil {
+			notes = []string{"Only " + strings.Join(*c.AllowedModels, ", ")}
+		}
+		t.add(notes, cell{text: clip(c.Name, 32)}, cell{text: interactive}, cell{text: c.Credits},
+			cell{text: of(fmt.Sprint(used.Active), fmt.Sprint(c.MaxConcurrent))},
+			cell{text: of(fmt.Sprint(used.Requests), fmt.Sprint(c.RequestsPerDay))},
+			cell{text: of(shortCount(int64(used.Tokens)), shortCount(int64(c.TokensPerDay)))})
+	}
+	t.write(w, false)
+	fmt.Fprintf(w, "\nCounts are for %s and start again at midnight UTC.\n", firstNonEmpty(ledger.Day, "today"))
+	if limits.MaxConcurrent > 0 {
+		fmt.Fprintf(w, "Up to %s at once", countOf(limits.MaxConcurrent, "request"))
+		if limits.InteractiveReserved > 0 {
+			fmt.Fprintf(w, ", %d of them kept for interactive clients", limits.InteractiveReserved)
+		}
+		fmt.Fprintln(w, ".")
 	}
 }
 
@@ -426,7 +430,7 @@ func filterTrafficRecords(records []telemetry.RequestRecord, client, status, mod
 
 func runTraffic(args []string) {
 	fs := flag.NewFlagSet("traffic", flag.ExitOnError)
-	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
 	client := fs.String("client", "", "Filter by client name")
 	status := fs.String("status", "", "Filter by status (success|failed|refused|aborted)")
 	model := fs.String("model", "", "Filter by model ID substring")
@@ -434,8 +438,12 @@ func runTraffic(args []string) {
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	flags, _ := splitOverrideArgs(args, map[string]bool{"control": true, "client": true, "status": true, "model": true, "limit": true})
 	_ = fs.Parse(flags)
+	if s := strings.ToLower(strings.TrimSpace(*status)); s != "" && !slices.Contains(trafficStatuses, s) {
+		fatalf("unknown status %q. Use %s or %s", *status, strings.Join(trafficStatuses[:3], ", "), trafficStatuses[3])
+	}
 
-	raw := mustGET(strings.TrimRight(*ctrl, "/") + "/api/traffic")
+	base := strings.TrimRight(*ctrl, "/")
+	raw := mustGET(base, "/api/traffic")
 	var payload struct {
 		Records  []telemetry.RequestRecord `json:"records"`
 		Insights telemetry.TrafficInsights `json:"insights"`
@@ -452,81 +460,163 @@ func runTraffic(args []string) {
 		fmt.Println(string(b))
 		return
 	}
-	ins := telemetry.ComputeInsights(filtered)
-	p50, p95 := "Unknown", "Unknown"
-	if ins.LatencyP50Ms != nil {
-		p50 = fmt.Sprintf("%dms", *ins.LatencyP50Ms)
-	}
-	if ins.LatencyP95Ms != nil {
-		p95 = fmt.Sprintf("%dms", *ins.LatencyP95Ms)
-	}
-	fmt.Printf("Showing %d of %d requests · success=%d failed=%d refused=%d aborted=%d · p50=%s p95=%s\n",
-		len(filtered), len(payload.Records), ins.Succeeded, ins.Failed, ins.Refused, ins.Aborted, p50, p95)
-	writeTrafficTable(os.Stdout, filtered)
+	usage, _ := readUsage(base)
+	writeTrafficSummary(os.Stdout, telemetry.ComputeInsights(filtered), len(filtered), len(payload.Records))
+	writeTrafficTable(os.Stdout, filtered, usage, useColour(os.Stdout))
 }
 
-func writeTrafficTable(w io.Writer, records []telemetry.RequestRecord) {
+var trafficStatuses = []string{"success", "failed", "refused", "aborted"}
+
+func writeTrafficSummary(w io.Writer, ins telemetry.TrafficInsights, shown, total int) {
+	if total == 0 {
+		fmt.Fprintln(w, "No requests yet.")
+		return
+	}
+	var parts []string
+	for _, p := range []struct {
+		n    int
+		word string
+	}{{ins.Succeeded, "answered"}, {ins.Failed, "failed"}, {ins.Refused, "refused"}, {ins.Aborted, "aborted"}} {
+		if p.n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", p.n, p.word))
+		}
+	}
+	fmt.Fprintf(w, "Showing %d of %s", shown, countOf(total, "request"))
+	if len(parts) > 0 {
+		fmt.Fprintf(w, ": %s", strings.Join(parts, ", "))
+	}
+	fmt.Fprint(w, ".")
+	if shown > 1 && ins.LatencyP50Ms != nil && ins.LatencyP95Ms != nil {
+		fmt.Fprintf(w, " Half took under %s, and 95%% under %s.", latencyText(int64(*ins.LatencyP50Ms)), latencyText(int64(*ins.LatencyP95Ms)))
+	}
+	fmt.Fprintln(w)
+}
+
+// writeTrafficTable names the account behind each request. Records hold only
+// the login's index, which the usage reading turns back into a name.
+func writeTrafficTable(w io.Writer, records []telemetry.RequestRecord, usage usageReply, colour bool) {
 	if len(records) == 0 {
 		return
 	}
-	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "TIME\tCLIENT\tMODEL\tSTATUS\tHTTP\tLATENCY\tTOKENS\tDETAILS")
+	now := evaluatedAt(usage.EvaluatedAt)
+	names := map[string]string{}
+	for _, a := range usage.Accounts {
+		if a.AuthIndex != "" {
+			names[a.AuthIndex] = accountTitle(a)
+		}
+	}
+	account := func(index, upstream string) string {
+		if index == "" {
+			return firstNonEmpty(upstream, "-")
+		}
+		// An archived or removed account still has records, but no name here.
+		return firstNonEmpty(names[index], "Unknown")
+	}
+	tones := map[string]tone{"success": good, "failed": bad, "refused": warn}
+	t := table{right: map[int]bool{5: true, 6: true}, note: 1}
+	t.head("TIME", "CLIENT", "MODEL", "ACCOUNT", "STATUS", "TOOK", "TOKENS")
 	for _, r := range records {
 		ts := r.CompletedAt
-		if t, err := time.Parse(time.RFC3339, r.CompletedAt); err == nil {
-			ts = t.Local().Format("15:04:05")
+		if at, err := time.Parse(time.RFC3339, r.CompletedAt); err == nil {
+			ts = clock(at, now)
 		}
 		toks := "Unknown"
 		if r.InputTokens != nil || r.OutputTokens != nil {
-			in, out := "?", "?"
-			if r.InputTokens != nil {
-				in = fmt.Sprint(*r.InputTokens)
+			side := func(n *int64) string {
+				if n == nil {
+					return "?"
+				}
+				return shortCount(*n)
 			}
-			if r.OutputTokens != nil {
-				out = fmt.Sprint(*r.OutputTokens)
-			}
-			toks = in + "/" + out
+			toks = side(r.InputTokens) + "/" + side(r.OutputTokens)
 		}
-		m := r.Model
-		if m == "" {
-			m = r.Route
+		var notes []string
+		if text := trafficNote(r, account); text != "" {
+			notes = []string{text}
 		}
-		httpStatus := "Unknown"
-		if r.HTTPStatus > 0 {
-			httpStatus = fmt.Sprint(r.HTTPStatus)
-		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%dms\t%s\t%s\n",
-			ts, r.Client, m, r.Status, httpStatus, r.LatencyMs, toks, trafficDetails(r))
+		t.add(notes, cell{text: ts}, cell{text: clip(r.Client, 20)}, cell{text: clip(firstNonEmpty(r.Model, r.Route), 32)},
+			cell{text: clip(account(r.Account, r.Upstream), 28)}, cell{text: r.Status, tone: tones[r.Status]},
+			cell{text: latencyText(r.LatencyMs)}, cell{text: toks})
 	}
-	_ = tw.Flush()
+	t.write(w, colour)
 }
 
-func trafficDetails(r telemetry.RequestRecord) string {
-	var details []string
-	if r.Reason != "" && r.Reason != "none" {
-		details = append(details, r.Reason)
-	}
-	if r.ErrorCode != "" {
-		details = append(details, r.ErrorCode)
-	}
-	if r.Status == "refused" && r.Attempts == 0 {
-		details = append(details, "no upstream attempt")
-	}
-	for i, attempt := range r.RouteAttempts {
-		if attempt.ErrorCode != "" && attempt.ErrorCode != r.ErrorCode {
-			details = append(details, fmt.Sprintf("attempt %d (%s)", i+1, attempt.ErrorCode))
+// Why a request did not simply succeed. The words cover the fixed vocabulary
+// telemetry records; anything newer is shown as it is.
+var trafficReasons = map[string]string{
+	"policy":         "This client may not make this request",
+	"concurrency":    "Too many requests were running",
+	"requests":       "The client's daily request budget is used up. It resets at midnight UTC",
+	"tokens":         "The client's daily token budget is used up. It resets at midnight UTC",
+	"cooldown":       "The model was cooling down",
+	"maintenance":    "Conduit was not taking requests",
+	"authentication": "Conduit did not recognize the client key",
+	"rate-limit":     "Rate limited",
+	"upstream":       "The provider did not answer correctly",
+	"aborted":        "The client stopped the request",
+}
+
+func trafficNote(r telemetry.RequestRecord, account func(index, upstream string) string) string {
+	var notes []string
+	if r.Status != "success" {
+		var why string
+		if r.Reason != "" && r.Reason != "none" {
+			why = firstNonEmpty(trafficReasons[r.Reason], r.Reason)
+		}
+		if r.Reason == "authentication" && r.Status == "failed" {
+			why = "The provider refused the sign-in"
+		}
+		var codes []string
+		if r.HTTPStatus > 0 {
+			codes = append(codes, fmt.Sprintf("HTTP %d", r.HTTPStatus))
+		}
+		if r.ErrorCode != "" {
+			codes = append(codes, r.ErrorCode)
+		}
+		if len(codes) > 0 {
+			why = strings.TrimSpace(why + " (" + strings.Join(codes, ", ") + ")")
+		}
+		if why != "" {
+			notes = append(notes, why+".")
+		}
+		if r.Status == "refused" && r.Attempts == 0 {
+			notes = append(notes, "Nothing was sent to a provider.")
 		}
 	}
+	if len(r.RouteAttempts) > 1 {
+		notes = append(notes, attemptsText(r.RouteAttempts, account))
+	}
 	if r.Continuation {
-		details = append(details, "continuation")
+		notes = append(notes, "Continued an earlier response.")
 	}
-	if r.Recovery != "" {
-		details = append(details, "full-context retry "+r.Recovery)
+	switch r.Recovery {
+	case "":
+	case "requested":
+		notes = append(notes, "Conduit asked the client to send the full conversation again.")
+	default:
+		notes = append(notes, "Sending the full conversation again "+r.Recovery+".")
 	}
-	if len(details) == 0 {
-		return r.Reason
+	return strings.Join(notes, " ")
+}
+
+// attemptsText tells a failover in order: who was tried, what stopped each one,
+// and who answered.
+func attemptsText(attempts []telemetry.RouteAttempt, account func(index, upstream string) string) string {
+	parts := make([]string, 0, len(attempts))
+	for _, a := range attempts {
+		did := "answered"
+		if a.Status == "failed" {
+			did = map[string]string{"rate-limit": "was rate limited", "authentication": "was refused", "aborted": "was stopped"}[a.Reason]
+			did = firstNonEmpty(did, "failed")
+			if a.ErrorCode != "" {
+				did += " (" + a.ErrorCode + ")"
+			} else if a.HTTPStatus > 0 && a.Reason != "rate-limit" {
+				did += fmt.Sprintf(" (HTTP %d)", a.HTTPStatus)
+			}
+		}
+		parts = append(parts, account(a.Account, a.Upstream)+" "+did)
 	}
-	return strings.Join(details, " · ")
+	return strings.Join(parts, ", then ") + "."
 }
 
 // --- conduit preflight ---
@@ -623,19 +713,51 @@ func evaluateOfflinePreflight(snapBytes []byte, model, provider string) (preflig
 	return res, nil
 }
 
-func printRetryTime(seconds int, until string) {
-	if seconds > 0 {
-		fmt.Printf("  Retry after %ds", seconds)
-		if until != "" {
-			fmt.Printf(" (%s)", until)
+func writePreflight(w io.Writer, res preflightResult, now time.Time, colour bool) {
+	target := firstNonEmpty(res.Model, res.Provider, res.Client, "Conduit")
+	if name, ok := strings.CutSuffix(res.Explanation, " has eligible capacity."); ok && res.Model == "" {
+		target = name // the server knows what the person calls this provider
+	}
+	state := paint("ready", good, colour)
+	if !res.Ready {
+		state = paint("not ready", warn, colour)
+	}
+	why := res.Explanation
+	switch {
+	case res.ReasonCode == "cooldown":
+		why = "It is cooling down"
+		if res.Explanation != "" {
+			why += cooldownCause(res.Explanation)
 		}
-		fmt.Println()
+		why += "." + retryLine(res.RetryAfterSeconds, now)
+	case res.Ready && res.CreditOnly:
+		why = "It can run only by spending credits."
+	case res.Ready && res.Detail != nil && res.Detail.EligibleCount > 0:
+		why = countOf(res.Detail.EligibleCount, "account") + " can take it now."
+	case res.Ready:
+		why = ""
+	case res.ReasonCode == "pool_unknown" && res.Detail != nil && res.Detail.ReasonCode == "provider-ambiguous":
+		why = "More than one provider lists this model."
+	case res.ReasonCode == "pool_unknown":
+		why = "Conduit has no fresh usage reading for its accounts."
+	case strings.HasPrefix(res.ReasonCode, "pool_"):
+		why = "No account can take it now. See each one: conduit explain " + shellWord(res.Model)
+	case res.ReasonCode == "credits_preserve":
+		why = "It can run only by spending credits, and this client may not."
+	case res.ReasonCode == "model_not_found":
+		why = "No account offers it. See the names: conduit models"
+	case res.ReasonCode == "provider_unavailable":
+		why = "None of its accounts can take requests now. See each one: conduit burn"
+	}
+	fmt.Fprintf(w, "%s\n", strings.TrimSpace(fmt.Sprintf("%s is %s. %s", target, state, why)))
+	if len(res.Alternatives) > 0 {
+		fmt.Fprintf(w, "Can run instead: %s\n", strings.Join(res.Alternatives, ", "))
 	}
 }
 
 func runPreflight(args []string) {
 	fs := flag.NewFlagSet("preflight", flag.ExitOnError)
-	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
 	client := fs.String("client", "", "Client profile name to evaluate policy & budgets against")
 	provider := fs.String("provider", "", "Optional provider scope (claude|codex|antigravity|xai)")
 	snapshotFile := fs.String("snapshot", "", "Evaluate offline against a snapshot JSON file")
@@ -680,7 +802,7 @@ func runPreflight(args []string) {
 		if strings.TrimSpace(*provider) != "" {
 			q.Set("provider", strings.TrimSpace(*provider))
 		}
-		rawOut = mustGET(strings.TrimRight(*ctrl, "/") + "/api/v1/readiness?" + q.Encode())
+		rawOut = mustGET(strings.TrimRight(*ctrl, "/"), "/api/v1/readiness?"+q.Encode())
 		if err := json.Unmarshal(rawOut, &res); err != nil {
 			fatalf("decode readiness: %v", err)
 		}
@@ -689,19 +811,7 @@ func runPreflight(args []string) {
 	if *asJSON {
 		fmt.Println(strings.TrimSpace(string(rawOut)))
 	} else {
-		verdict := "NOT READY"
-		if res.Ready {
-			verdict = "READY"
-		}
-		target := firstNonEmpty(res.Model, res.Provider, res.Client, "gateway")
-		fmt.Printf("%s: %s (%s). %s\n", target, verdict, res.ReasonCode, res.Explanation)
-		printRetryTime(res.RetryAfterSeconds, res.CooldownUntil)
-		if res.CreditOnly {
-			fmt.Println("  Note: credit-backed capacity only.")
-		}
-		if len(res.Alternatives) > 0 {
-			fmt.Printf("  Alternatives: %s\n", strings.Join(res.Alternatives, ", "))
-		}
+		writePreflight(os.Stdout, res, evaluatedAt(res.EvaluatedAt), useColour(os.Stdout))
 	}
 	if !res.Ready {
 		os.Exit(2)
@@ -712,7 +822,7 @@ func runPreflight(args []string) {
 
 func runWatch(args []string) {
 	fs := flag.NewFlagSet("watch", flag.ExitOnError)
-	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
 	credits := fs.Bool("credits", false, "Complete watch even if only credit-backed capacity returns")
 	note := fs.String("note", "", "Optional note attached to the watch")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
@@ -727,7 +837,7 @@ func runWatch(args []string) {
 
 	switch sub {
 	case "list":
-		raw := mustGET(origin + "/api/v1/watches")
+		raw := mustGET(origin, "/api/v1/watches")
 		if *asJSON {
 			fmt.Println(strings.TrimSpace(string(raw)))
 			return
@@ -759,7 +869,7 @@ func runWatch(args []string) {
 			"note":         *note,
 		})
 		if err != nil {
-			fatalf("add watch: %v", err)
+			fatalf("%v", err)
 		}
 		if *asJSON {
 			fmt.Println(strings.TrimSpace(string(out)))
@@ -779,7 +889,7 @@ func runWatch(args []string) {
 		}
 		out, status, err := doControlMutation(http.MethodDelete, origin, "/api/v1/watches?model="+url.QueryEscape(rest[1]), nil)
 		if err != nil {
-			fatalf("remove watch: %v", err)
+			fatalf("%v", err)
 		}
 		if *asJSON {
 			fmt.Println(strings.TrimSpace(string(out)))
@@ -810,7 +920,7 @@ func runWatch(args []string) {
 
 func runLogin(args []string) {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
-	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
 	name := fs.String("name", "", "Optional account label")
 	noOpen := fs.Bool("no-open", false, "Print the sign-in URL instead of opening the browser")
 	callback := fs.String("callback", "", "Submit a localhost OAuth callback URL for an active state")
@@ -851,7 +961,7 @@ func runLogin(args []string) {
 		if !submit(st, strings.TrimSpace(*callback)) {
 			fatalf("sign-in callback was rejected")
 		}
-		fmt.Println("Submitted OAuth callback. Run `conduit accounts` to confirm connection.")
+		fmt.Println("Submitted OAuth callback. Check it with conduit accounts.")
 		return
 	}
 
@@ -861,7 +971,7 @@ func runLogin(args []string) {
 		"name":     strings.TrimSpace(*name),
 	})
 	if err != nil {
-		fatalf("start login: %v", err)
+		fatalf("%v", err)
 	}
 	if status >= 300 {
 		fatalf("%s", extractAPIError(out))
@@ -1092,7 +1202,7 @@ func writeExclusiveSnapshot(path string, data []byte) error {
 
 func runSnapshot(args []string) {
 	fs := flag.NewFlagSet("snapshot", flag.ExitOnError)
-	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
 	output := fs.String("output", "", "New destination file path (mode 0600; refuses overwrite)")
 	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true, "output": true})
 	_ = fs.Parse(flags)
@@ -1105,7 +1215,7 @@ func runSnapshot(args []string) {
 		fatalf("usage: conduit snapshot --output <new-file.json> [--control URL]")
 	}
 
-	raw := mustGET(strings.TrimRight(*ctrl, "/") + "/api/snapshot")
+	raw := mustGET(strings.TrimRight(*ctrl, "/"), "/api/snapshot")
 	var pretty bytes.Buffer
 	if err := json.Indent(&pretty, raw, "", "  "); err != nil {
 		pretty.Write(raw)

@@ -93,7 +93,7 @@ func TestResponsesClassificationsAreBounded(t *testing.T) {
 		raw := `{"error":{"type":"invalid_request_error","message":"private","param":"private","code":"` + code + `"}}`
 		got := httpFailureCode(400, "responses", strings.NewReader(raw))
 		w := httptest.NewRecorder()
-		writeHTTPFailure(w, 400, nil, "responses", got)
+		writeHTTPFailure(w, 400, nil, "responses", got, "")
 		result, event := sanitizeEvent([]byte(`{"type":"response.error","status":400,"sequence_number":52,`+raw[1:]), "responses", "")
 		if got != code || result.code != code || result.status != 400 || !bytes.Contains(event, []byte(`"sequence_number":52`)) {
 			t.Fatal(code, got, result)

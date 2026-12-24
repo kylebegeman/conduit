@@ -8,22 +8,15 @@ import (
 	"os"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/kylebegeman/conduit/internal/pool"
 )
 
-// Keep the ID visible for use in login commands, routing rules and scripts.
-func providerText(names pool.ProviderNames, p pool.Provider) string {
-	if name := names[p]; name != "" {
-		return fmt.Sprintf("%s (%s)", name, p)
-	}
-	return string(p)
-}
-
 func accountMutation(origin, path string, body map[string]string, asJSON bool, success string) {
 	out, status, err := doControlMutation(http.MethodPost, origin, path, body)
 	if err != nil {
-		fatalf("request failed: %v", err)
+		fatalf("%v", err)
 	}
 	if asJSON {
 		fmt.Println(strings.TrimSpace(string(out)))
@@ -42,13 +35,13 @@ func runProviders(args []string) {
 	const usage = "usage: conduit providers [list|rename <provider> <name>|reset <provider>] [--control URL] [--json]"
 	fs := flag.NewFlagSet("providers", flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprintln(fs.Output(), usage); fs.PrintDefaults() }
-	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true})
 	_ = fs.Parse(flags)
 	origin := strings.TrimRight(*ctrl, "/")
 	if len(rest) == 0 || len(rest) == 1 && rest[0] == "list" {
-		raw := mustGET(origin + "/api/providers")
+		raw := mustGET(origin, "/api/providers")
 		if *asJSON {
 			fmt.Println(strings.TrimSpace(string(raw)))
 			return
@@ -83,7 +76,7 @@ func runAccounts(args []string) {
 	const usage = "usage: conduit accounts [list [--archived]|rename <account> <name>|archive <account>|restore <account>|remove <account>] [--control URL] [--json]"
 	fs := flag.NewFlagSet("accounts", flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprintln(fs.Output(), usage); fs.PrintDefaults() }
-	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Control API origin")
+	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 	archived := fs.Bool("archived", false, "List archived accounts instead of the active pool")
 	flags, rest := splitOverrideArgs(args, map[string]bool{"control": true})
@@ -107,7 +100,7 @@ func runAccounts(args []string) {
 			fatalf("%s", usage)
 		}
 		name := strings.Join(rest[2:], " ")
-		success := fmt.Sprintf("Cleared friendly name for %s.", rest[1])
+		success := fmt.Sprintf("Cleared the name of %s.", rest[1])
 		if strings.TrimSpace(name) != "" {
 			success = fmt.Sprintf("Renamed %s to %q.", rest[1], strings.TrimSpace(name))
 		}
@@ -120,9 +113,9 @@ func runAccounts(args []string) {
 			sub = "remove"
 		}
 		success := map[string]string{
-			"archive": "Archived account %s. Recover it with conduit accounts restore <account>.",
-			"restore": "Restored account %s. Routing follows the pool's current rules.",
-			"remove":  "Removed account %s.",
+			"archive": "Archived %s. Its sign-in is kept. Bring it back: conduit accounts restore " + shellWord(rest[1]),
+			"restore": "Restored %s. See its place: conduit burn",
+			"remove":  "Removed %s and its saved sign-in.",
 		}[sub]
 		accountMutation(origin, "/api/accounts/connect", map[string]string{"action": sub, "account": rest[1]}, *asJSON, fmt.Sprintf(success, rest[1]))
 	default:
@@ -135,12 +128,13 @@ func listAccounts(origin string, archived, asJSON bool) {
 	if archived {
 		path = "/api/accounts/archived"
 	}
-	raw := mustGET(origin + path)
+	raw := mustGET(origin, path)
 	if asJSON {
 		fmt.Println(strings.TrimSpace(string(raw)))
 		return
 	}
 	var resp struct {
+		EvaluatedAt   string
 		ProviderNames pool.ProviderNames
 		Accounts      []struct {
 			pool.AccountStatus
@@ -148,35 +142,45 @@ func listAccounts(origin string, archived, asJSON bool) {
 		}
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		fatalf("decode accounts: %v", err)
+		fatalf("could not read the reply from %s", bareOrigin(origin))
 	}
+	now := evaluatedAt(resp.EvaluatedAt)
 	if len(resp.Accounts) == 0 {
 		if archived {
 			fmt.Println("No archived accounts.")
 		} else {
-			fmt.Println("No accounts in the pool. See archived accounts with conduit accounts list --archived.")
+			fmt.Println("No accounts. Connect one with conduit dashboard, or see archived ones with conduit accounts list --archived.")
 		}
 		return
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprint(tw, "PROVIDER\tID\tNAME\tEMAIL\t")
-	if archived {
-		fmt.Fprintln(tw, "ARCHIVED AT")
-	} else {
-		fmt.Fprintln(tw, "STATE\tPRIO\tROUTING")
-	}
-	for _, a := range resp.Accounts {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t", providerText(resp.ProviderNames, a.Provider), a.ID,
-			firstNonEmpty(a.DisplayName, strings.TrimSuffix(a.Name, ".json"), a.ID), firstNonEmpty(a.Email, "Unknown"))
-		if archived {
-			fmt.Fprintln(tw, a.ArchivedAt)
-		} else {
-			routing := "automatic"
-			if a.Manual != nil {
-				routing = a.Manual.Kind
-			}
-			fmt.Fprintf(tw, "%s\tP%d\t%s\n", a.State, a.Priority, routing)
+	accounts := make([]pool.AccountStatus, len(resp.Accounts))
+	archivedAt := map[string]string{}
+	for i, a := range resp.Accounts {
+		accounts[i] = a.AccountStatus
+		if at, err := time.Parse(time.RFC3339, a.ArchivedAt); err == nil {
+			archivedAt[a.Name] = clock(at, now)
 		}
 	}
-	_ = tw.Flush()
+	t := table{note: 1, inset: 2}
+	if archived {
+		t.head("ACCOUNT", "ID", "EMAIL", "ARCHIVED")
+	} else {
+		t.right = map[int]bool{0: true}
+		t.head("", "ACCOUNT", "STATE", "ID", "EMAIL")
+	}
+	for _, p := range poolViews(accounts, resp.ProviderNames, now) {
+		t.group(providerHeading(resp.ProviderNames, p.id))
+		for _, v := range p.accounts {
+			email := firstNonEmpty(v.Email, "Unknown")
+			if archived {
+				t.add(nil, cell{text: clip(v.short, 32)}, cell{text: v.ID}, cell{text: email}, cell{text: firstNonEmpty(archivedAt[v.Name], "Unknown")})
+			} else {
+				t.add(nil, cell{text: placeText(v.place)}, cell{text: clip(v.short, 32)}, cell{text: v.state, tone: v.tone}, cell{text: v.ID}, cell{text: email})
+			}
+		}
+	}
+	t.write(os.Stdout, useColour(os.Stdout))
+	if archived {
+		fmt.Println("Bring one back: conduit accounts restore <id>")
+	}
 }

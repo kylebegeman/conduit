@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/engine"
@@ -13,10 +14,10 @@ import (
 
 // Invoke before copying response headers. Never forward an upstream message.
 func safeHTTPError(w http.ResponseWriter, status int, headers http.Header, route string) {
-	writeHTTPFailure(w, status, headers, route, "")
+	writeHTTPFailure(w, status, headers, route, "", "")
 }
 
-func writeHTTPFailure(w http.ResponseWriter, status int, headers http.Header, route, code string) {
+func writeHTTPFailure(w http.ResponseWriter, status int, headers http.Header, route, code, model string) {
 	if status < 400 || status > 599 {
 		status = http.StatusBadGateway
 	}
@@ -24,11 +25,31 @@ func writeHTTPFailure(w http.ResponseWriter, status int, headers http.Header, ro
 	if retry > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(retry))
 	}
-	body := map[string]any{"error": publicErrorFor(status, retry, route, code)}
+	detail := publicErrorFor(status, retry, route, code)
+	if message := signedOutMessage(model); status == http.StatusUnauthorized && message != "" {
+		detail["message"] = message
+	}
+	body := map[string]any{"error": detail}
 	if claudeRoute(route) {
 		body["type"] = "error"
 	}
 	writeJSON(w, status, body)
+}
+
+// signedOutMessage names the sign-in command when the model ID settles which
+// provider was asked. Without one, the class message points at conduit status.
+func signedOutMessage(model string) string {
+	model = strings.ToLower(model)
+	for _, p := range []struct{ prefix, name, id string }{
+		{"claude", "Claude", "claude"}, {"gpt-", "Codex", "codex"}, {"codex/", "Codex", "codex"},
+		{"gemini-", "Google", "antigravity"}, {"antigravity/", "Google", "antigravity"},
+		{"grok-", "xAI", "xai"}, {"xai/", "xAI", "xai"},
+	} {
+		if strings.HasPrefix(model, p.prefix) {
+			return fmt.Sprintf("The %s account behind this model is signed out. Run conduit login %s on the Conduit computer.", p.name, p.id)
+		}
+	}
+	return ""
 }
 
 // Only these machine-readable causes have public wording. Do not classify
@@ -152,7 +173,7 @@ type publicErrorClass struct {
 func classifyError(status int) publicErrorClass {
 	switch status {
 	case http.StatusUnauthorized:
-		return publicErrorClass{"authentication_error", "authentication_required", "UNAUTHENTICATED", "Model sign-in expired or is unavailable. Ask the administrator to reconnect it."}
+		return publicErrorClass{"authentication_error", "authentication_required", "UNAUTHENTICATED", "The account behind this model is signed out. Run conduit status on the Conduit computer to see which one."}
 	case http.StatusPaymentRequired:
 		return publicErrorClass{"billing_error", "insufficient_quota", "RESOURCE_EXHAUSTED", "This model requires available credits. Check your limits or choose another model."}
 	case http.StatusForbidden:
