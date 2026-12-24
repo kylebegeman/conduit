@@ -67,6 +67,8 @@ If you only need provider sign-in and API translation, you can [run CLIProxyAPI 
 2. Extract it into a new folder. Open a terminal in the folder containing `conduit` or `conduit.exe`.
 3. Run `./conduit --version` or `.\conduit.exe --version` in PowerShell. Check that it matches your download.
 
+**On a Mac, the first run can be blocked.** The macOS builds have no Apple developer signature and are not notarized. macOS then says that Apple could not verify `conduit` is free of malware, or that its developer cannot be verified. Once the checksum matches, run `xattr -d com.apple.quarantine ./conduit` in that folder, or choose **System Settings → Privacy & Security → Open Anyway**. Then start it again.
+
 > [!NOTE]
 > Use **v0.3.1 or newer** for the dashboard and subscription pool. **v0.2.0** only supports a single upstream. If you're upgrading, [keep your old executable and configuration](./docs/upgrades.md#coming-from-v020).
 
@@ -161,7 +163,7 @@ Both presets create `~/.config/conduit/config.yaml`. Running `init` again leaves
 
 ### Connect subscription accounts
 
-One command creates the configuration, starts Conduit and opens the dashboard. Leave it running.
+One command creates the configuration, starts Conduit and opens the dashboard. It prints the dashboard address and the address for tools. Leave it running.
 
 ```sh
 ./conduit setup
@@ -185,7 +187,9 @@ Select **Add account** for each further account you are permitted to use. A supp
 ./conduit models
 ```
 
-Complete sign-in in the browser. If you need to paste a callback URL, use only the waiting CLI or the dashboard's own sign-in panel. Treat it like a password. The provider IDs are `codex`, `claude`, `antigravity` and `xai`.
+Complete sign-in in the browser. A provider returns the account its page is signed in to. If that one is already in Conduit, `login` says so and leaves its name alone. To add a second account of the same provider, sign out on the provider's page first, or use `--no-open` and open the link in a private window.
+
+If you need to paste a callback URL, use only the waiting CLI or the dashboard's own sign-in panel. Treat it like a password. The provider IDs are `codex`, `claude`, `antigravity` and `xai`.
 
 </details>
 
@@ -198,7 +202,7 @@ Start Ollama with a model installed at `http://127.0.0.1:11434/v1`. On a fresh s
 ./conduit serve
 ```
 
-Run `./conduit models` in a second terminal. Look for your local model ID. This preset needs no provider login or client key. Anyone who can reach the gateway can use it.
+Run `./conduit models` in a second terminal. Look for your local model ID. If there are none yet, the command says what to do. This preset needs no provider login or client key. Anyone who can reach the gateway can use it.
 
 <details>
 <summary><strong>Use one upstream without a dashboard, or run Docker Compose</strong></summary>
@@ -208,6 +212,8 @@ Skip initialization and point the gateway directly at an OpenAI-compatible serve
 ```sh
 ./conduit --upstream http://127.0.0.1:11434/v1
 ```
+
+Without a configuration, `./conduit` alone does the same for Ollama at that address. Subscriptions and a dashboard start with `./conduit setup`.
 
 The [container image](https://github.com/kylebegeman/conduit/pkgs/container/conduit) supports Linux on amd64 and arm64. From the repository root, `docker compose up --build` runs the [gateway-only setup](https://github.com/kylebegeman/conduit/blob/main/docker-compose.yml). It publishes port 8317 on host loopback and expects to reach Ollama through `host.docker.internal`. Set `CONDUIT_UPSTREAM_URL` to a server the container can reach if needed.
 
@@ -344,7 +350,8 @@ Start with `./conduit doctor` and `./conduit status` for a configured gateway. F
 | Symptom | What to check |
 | --- | --- |
 | The dashboard opens but my tool cannot connect | Demo mode has no gateway. For a live setup, check `./conduit models` and point the tool at port 8317. |
-| The gateway works but there is no dashboard | Without a config, Conduit starts a simple gateway. An explicit `--upstream` or `CONDUIT_UPSTREAM_URL` skips automatic YAML loading. Use `serve --config /path/to/config.yaml` to select the file explicitly. |
+| macOS will not open `conduit` | [Allow the download](#get-conduit) once its checksum matches. |
+| The gateway works but there is no dashboard | Without a config, Conduit starts a simple gateway and says so in the terminal. Stop it and run `./conduit setup` to get a dashboard. An explicit `--upstream` or `CONDUIT_UPSTREAM_URL` skips automatic YAML loading. Use `serve --config /path/to/config.yaml` to select the file explicitly. |
 | 401 or 403 | Check the client key, allowed models and routes. A refusal with zero attempts happened locally. A 403 after an attempt can indicate missing provider access. |
 | 429 or 503 although there is allowance left | Run `./conduit explain MODEL` for account eligibility and cooldowns, then `./conduit preflight MODEL --client personal` for client limits. Respect `Retry-After`. Use `./conduit watch add MODEL` to track recovery. |
 | 502, a timeout or an interrupted stream | Check the conversation and any tool results before retrying. The provider may already have done the work. |
@@ -354,7 +361,7 @@ Start with `./conduit doctor` and `./conduit status` for a configured gateway. F
 
 ## Reference
 
-Run `./conduit help` for the command list. In the dashboard, **Cmd+K** or **Ctrl+K** opens an account, model, page or setting by name. Type **pause** or **use only** first to change routing from there.
+Run `./conduit help` for the command list. With `--json`, a command prints its errors as JSON too. In the dashboard, **Cmd+K** or **Ctrl+K** opens an account, model, page or setting by name. Type **pause** or **use only** first to change routing from there.
 
 | Task | Where to go |
 | --- | --- |

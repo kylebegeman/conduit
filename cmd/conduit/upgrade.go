@@ -30,8 +30,10 @@ func runReplacement(command string, args []string) {
 	fmt.Printf("Installed %s at %q\nSHA-256: %s\nBackup: %q\nBackup SHA-256: %s\n",
 		result.Version, req.Target, strings.ToLower(req.SHA256), result.Backup, result.BackupSHA256)
 	fmt.Println("Save the backup path and both digests for rollback. Only the binary changed.")
-	fmt.Println("Restart the foreground process or run 'conduit service restart' for a login service.")
-	fmt.Println("Check 'conduit status' and the gateway /healthz before resuming traffic. See docs/upgrades.md.")
+	// The program to use from here on is the one that was replaced, not the one running this.
+	tool := programWord(req.Target)
+	fmt.Printf("Restart the foreground process, or run %s service restart for a login service.\n", tool)
+	fmt.Printf("Check %s status and the gateway /healthz before resuming traffic. See docs/upgrades.md.\n", tool)
 }
 
 func parseReplacement(command string, args []string, stderr io.Writer) (upgrade.Request, error) {

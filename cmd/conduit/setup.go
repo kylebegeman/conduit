@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -34,27 +35,29 @@ func runSetup(args []string) {
 		initConfig("t3-code", config.DefaultStateDir(), false)
 		fmt.Printf("Created %s\n", path)
 	}
-	if fc, err := config.LoadFile(path); err == nil && fc.Listeners.Control.Addr == "" {
+	fc, err := config.LoadFile(path)
+	if err == nil && fc.Listeners.Control.Addr == "" {
 		fatalf("%s has no dashboard. Add listeners.control to it, or start it with conduit serve", path)
 	}
 
 	dashboard := defaultControlURL()
+	// Running accounts inside Conduit silences os.Stdout, and the dashboard answers after that.
+	out := os.Stdout
 	show := func() {
 		// Over SSH the browser is on another computer, which cannot reach this address.
 		if u, err := launchURL(dashboard); err == nil && !*noBrowser && os.Getenv("SSH_CONNECTION") == "" && openBrowser(u.String()) {
-			fmt.Printf("Opened the dashboard at %s. Connect your first account there.\n", bareOrigin(dashboard))
+			fmt.Fprintf(out, "Opened the dashboard at %s. Connect your first account there.\n", bareOrigin(dashboard))
 			return
 		}
-		fmt.Printf("Open the dashboard on this computer and connect your first account: %s\n", bareOrigin(dashboard))
+		fmt.Fprintf(out, "Open the dashboard on this computer and connect your first account: %s\n", bareOrigin(dashboard))
 	}
 	if answersJSON(dashboard + "/api/v1/health") {
 		fmt.Println("Conduit is already running.")
 		show()
 		return
 	}
-	fmt.Println("Starting Conduit. It runs for as long as this window is open.")
-	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
-		fmt.Println("To start it at login instead, press Ctrl+C later and run conduit service install.")
+	if err == nil {
+		writeStarting(out, fc)
 	}
 	go func() {
 		for range 100 {
@@ -65,5 +68,47 @@ func runSetup(args []string) {
 			time.Sleep(200 * time.Millisecond)
 		}
 	}()
-	runServe([]string{"--config", path})
+	serve([]string{"--config", path}, false)
+}
+
+// writeStarting is what a person wants to know when Conduit starts in their terminal. The log
+// that follows is for everyone else.
+func writeStarting(w io.Writer, fc *config.FileConfig) {
+	fmt.Fprintln(w, "Starting Conduit. It runs for as long as this window is open.")
+	dashboard := ""
+	for _, c := range fc.Listeners.Controls() {
+		if dashboard == "" && c.Addr != "" && c.DashboardEnabled() {
+			dashboard = origin(c.Addr, c.TLS != nil)
+			fmt.Fprintf(w, "Dashboard:          %s\n", dashboard)
+		}
+	}
+	fmt.Fprintf(w, "Address for tools:  %s/v1\n", origin(fc.Listeners.Local.Addr, false))
+	if fc.ConfigPath == "" {
+		// No config file: one server is behind it, named by a flag, the environment or a default.
+		server, more := "the server at "+bareOrigin(fc.Upstreams["default"].URL), "Subscriptions and a dashboard start"
+		if server == "the server at http://127.0.0.1:11434" {
+			server = "Ollama at http://127.0.0.1:11434"
+		}
+		if dashboard != "" {
+			more = "Subscriptions start"
+		}
+		fmt.Fprintf(w, "Requests go to %s.\n", server)
+		fmt.Fprintln(w, asTyped(more+" with conduit setup. Press Ctrl+C before you run it."))
+		return
+	}
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		return
+	}
+	install := "conduit service install"
+	if path, err := filepath.Abs(fc.ConfigPath); err == nil && path != config.DefaultConfigPath() {
+		install += " --config " + shellWord(path)
+	}
+	fmt.Fprintln(w, asTyped("To start it at login instead, press Ctrl+C later and run "+install+"."))
+}
+
+func origin(addr string, tls bool) string {
+	if tls {
+		return "https://" + dialAddress(addr)
+	}
+	return "http://" + dialAddress(addr)
 }

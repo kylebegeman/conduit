@@ -588,7 +588,7 @@ type healthReply struct {
 func runStatus(args []string) {
 	fs := flag.NewFlagSet("status", flag.ExitOnError)
 	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
-	asJSON := fs.Bool("json", false, "Print the health reply as JSON")
+	asJSON := jsonFlag(fs, "Print the health reply as JSON")
 	describe(fs, "conduit status [--json]", "Show what is left at each provider, who is first in line, and anything that needs you.")
 	_ = fs.Parse(args)
 
@@ -657,7 +657,7 @@ func writeStatus(w io.Writer, health healthReply, usage usageReply, holds []prox
 			fmt.Fprintln(w)
 		}
 		for _, line := range needs {
-			fmt.Fprintln(w, line)
+			fmt.Fprintln(w, asTyped(line))
 		}
 	}
 
@@ -694,7 +694,7 @@ func cooldownCause(reason string) string {
 func runBurn(args []string) {
 	fs := flag.NewFlagSet("burn", flag.ExitOnError)
 	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
-	asJSON := fs.Bool("json", false, "Print the usage reply as JSON")
+	asJSON := jsonFlag(fs, "Print the usage reply as JSON")
 	used := fs.Bool("used", false, "Show what is used instead of what is left")
 	describe(fs, "conduit burn [--used] [--json]",
 		"Show every account in burn order: the order Conduit uses them in. At each provider it uses the",
@@ -716,7 +716,7 @@ func runBurn(args []string) {
 
 func writeBurn(w io.Writer, usage usageReply, used, colour bool) {
 	if len(usage.Accounts) == 0 {
-		fmt.Fprintln(w, "No accounts yet. Connect one in the dashboard (conduit dashboard), or run conduit login claude.")
+		fmt.Fprintln(w, asTyped("No accounts yet. Connect one in the dashboard (conduit dashboard), or run conduit login claude."))
 		return
 	}
 	now := evaluatedAt(usage.EvaluatedAt)

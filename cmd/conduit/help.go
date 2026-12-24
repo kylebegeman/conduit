@@ -76,6 +76,8 @@ func printUsage(w io.Writer) {
 	}
 	fmt.Fprint(w, `
 Add --help to a command for its options, and --json to most of them for scripts.
+With --json, errors are JSON too.
+Without a command, Conduit starts: from config.yaml, or in front of Ollama when there is none.
 New here? conduit setup.
 `)
 }

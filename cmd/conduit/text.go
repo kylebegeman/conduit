@@ -214,6 +214,11 @@ func useColour(f *os.File) bool {
 	if runtime.GOOS == "windows" && os.Getenv("WT_SESSION") == "" {
 		return false
 	}
+	return terminal(f)
+}
+
+// terminal is true when a person is likely reading, and not a file, a pipe or a service log.
+func terminal(f *os.File) bool {
 	info, err := f.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
@@ -298,7 +303,7 @@ func (t *table) write(w io.Writer, colour bool) {
 		}
 		fmt.Fprintln(w, line.String())
 		for _, note := range r.notes {
-			for _, part := range wrap(note, lineWidth-indent) {
+			for _, part := range wrap(asTyped(note), lineWidth-indent) {
 				fmt.Fprintln(w, strings.Repeat(" ", indent)+part)
 			}
 		}

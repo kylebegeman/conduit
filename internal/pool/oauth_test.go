@@ -144,6 +144,9 @@ func TestOAuthWaitForAdoptionAndFileThenRecover(t *testing.T) {
 	if err != nil || status != "ok" || account != "codex.json" || !fresh || rt.PausedUntil != nil || len(ctrl.wakeCh) != 1 {
 		t.Fatalf("recovery %q, %q, %v, %v", status, account, fresh, err)
 	}
+	if ctrl.Snapshot().Accounts[0].DisplayName != "Work" {
+		t.Fatal("an account without a name did not get the one that was asked for")
+	}
 	if _, err := ctrl.SetDisplayName("codex.json", "Updated"); err != nil {
 		t.Fatal(err)
 	}
@@ -403,5 +406,33 @@ func TestManagementRequiresConsistentCredentialNames(t *testing.T) {
 		if err := m.Patch(t.Context(), CredentialPatch{Name: name}); err == nil {
 			t.Error("accepted invalid patch identity")
 		}
+	}
+}
+
+// Every provider gives back the account its page is signed in to, so a person who asks for a
+// second one often gets the first. Its name is theirs, and stays.
+func TestSigningInAgainKeepsTheSavedName(t *testing.T) {
+	m := oauthClient(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/oauth/auth-url":
+			return `{"url":"https://example.test/","state":"again"}`
+		case "/oauth/status":
+			return `{"status":"ok","auth_id":"runtime","saved":true,"adopted":true}`
+		}
+		return `{"files":[{"id":"runtime","name":"codex.json","provider":"codex","auth_index":"1","source":"file","adopted":true}]}`
+	})
+	dir := t.TempDir()
+	ctrl := NewController(m, DefaultPolicySettings(), dir, false, nil, nil)
+	ctrl.snapshot.Accounts = []AccountStatus{{Name: "codex.json", Provider: ProviderCodex}}
+	if _, err := ctrl.SetDisplayName("codex.json", "Work"); err != nil {
+		t.Fatal(err)
+	}
+	state := startOAuth(t, m, ProviderCodex, "Second")
+	if status, account, fresh, err := ctrl.LoginStatus(t.Context(), state); err != nil || status != "ok" || account != "codex.json" || !fresh {
+		t.Fatalf("sign-in = %q %q %v %v", status, account, fresh, err)
+	}
+	restored := NewController(m, DefaultPolicySettings(), dir, false, nil, nil)
+	if now, saved := ctrl.Snapshot().Accounts[0].DisplayName, restored.metadata.DisplayNames["codex.json"]; now != "Work" || saved != "Work" {
+		t.Fatalf("renamed to %q, saved as %q", now, saved)
 	}
 }

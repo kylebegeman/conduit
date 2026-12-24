@@ -337,7 +337,9 @@ func (c *Controller) LoginStatus(ctx context.Context, state string) (status, acc
 		return status, "", false, nil
 	}
 	c.mu.Lock()
-	if label != "" {
+	// The name asked for is for an account that has none. A new sign-in must not rename one
+	// that was already here.
+	if label != "" && c.metadata.DisplayNames[account] == "" {
 		if c.metadata.DisplayNames == nil {
 			c.metadata.DisplayNames = make(map[string]string)
 		}
