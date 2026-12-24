@@ -61,7 +61,7 @@ export function ResetStrip() {
             const names = items.length < 3 ? items.map((item) => accountShortName(item.cell.account)).join(", ") : plural(items.length, "account");
             return (
               // Near the end of the axis a label opens to the left, so it never leaves the page.
-              <li key={`${first.cell.account.id}:${first.at}`} style={{ left: `${left}%` }} data-flip={left > 100 - gap || undefined} data-back={items.every((item) => item.back) || undefined}>
+              <li key={`${first.cell.account.id}:${first.at}`} style={left > 100 - gap ? { right: `${100 - left}%` } : { left: `${left}%` }} data-flip={left > 100 - gap || undefined} data-back={items.every((item) => item.back) || undefined}>
                 <button type="button" onClick={() => one ? openAccount(first.cell.account.id) : setTab("resets")}>
                   <span className="cd-coming-dots">{[...new Set(items.map((item) => item.provider))].map((provider) => <ProviderDisc key={provider} provider={provider} size="dot" />)}</span>
                   <strong>{names}</strong>

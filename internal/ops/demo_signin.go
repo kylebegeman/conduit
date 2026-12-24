@@ -18,6 +18,8 @@ const (
 	demoRenewAfter = 10 * time.Minute
 	// demoSignInTakes is how long the pretend provider needs.
 	demoSignInTakes = 1200 * time.Millisecond
+	// demoFirstReading is how long a new account waits for its first usage reading.
+	demoFirstReading = 3 * time.Second
 	// demoFirstRequest is when the sample request follows the first connected account.
 	demoFirstRequest = 12 * time.Second
 	// maxDemoConnected keeps a demo that is left clicking from growing without end.

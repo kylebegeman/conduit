@@ -320,6 +320,8 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
 .cd-steer-list .cd-mini { width: 32px; height: 32px; }
 .cd-steer-list button:hover { background: var(--iris-ui-hover); }
 .cd-steer-list button[aria-pressed="true"] { background: var(--iris-ui-accent-weak); }
+.cd-steer-list button[aria-pressed="true"] small { color: var(--iris-ui-text); }
+.cd-steer-list button:disabled { opacity: 0.55; }
 .cd-steer-list span { display: grid; min-width: 0; }
 .cd-steer-list strong { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .cd-steer-list small { color: var(--iris-ui-text-2); font-size: 12.5px; }
@@ -341,7 +343,8 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
 .cd-coming li[data-back]::after { background: var(--cd-session); }
 .cd-coming li button { display: grid; justify-items: start; gap: 1px; margin-left: -7px; padding: 4px 7px; border: 0; border-radius: 9px; background: none; text-align: left; white-space: nowrap; }
 .cd-coming li button:hover { background: var(--iris-ui-hover); }
-.cd-coming li[data-flip] button { justify-items: end; margin: 0 -7px 0 0; text-align: right; transform: translateX(-100%); }
+.cd-coming li[data-flip]::after { right: 0; left: auto; }
+.cd-coming li[data-flip] button { justify-items: end; margin: 0 -7px 0 0; text-align: right; }
 .cd-coming strong { max-width: 150px; overflow: hidden; font-size: var(--iris-t-caption); font-weight: 600; text-overflow: ellipsis; }
 .cd-coming small { color: var(--iris-ui-text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
 .cd-coming small.cd-coming-lost { color: var(--iris-ui-text); }
@@ -422,7 +425,8 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
   .cd-facts span { font-size: 12.5px; font-weight: 500; line-height: 1.25; }
   .cd-facts small { display: none; }
   .cd-allowance-head > .cd-key, .cd-allowance-head > span:first-child { display: none; }
-  .cd-allowance-head .cd-controls { flex-wrap: nowrap; justify-content: space-between; }
+  .cd-allowance-head .cd-controls { justify-content: space-between; }
+  .cd-river-band h2 button { min-height: 44px; }
 
   /* Three or more providers: two gauges to a row, so the whole pool is on the first screen.
      Each opens its provider, with its accounts and its controls. */
@@ -475,7 +479,9 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
 }
 @media (forced-colors: active) {
   .cd-gauge, .cd-mini, .cd-plot i, .cd-strip i, .cd-coming li::after { forced-color-adjust: none; }
-  .cd-gauge-track, .cd-mini-track { stroke: GrayText; }
+  /* The empty part is an outline here, so it can never be taken for the full one. */
+  .cd-gauge-track { stroke: CanvasText; stroke-width: 1.5; }
+  .cd-mini path.cd-mini-track { stroke: CanvasText; stroke-width: 6; }
   .cd-strip, .cd-plot { outline: 1px solid GrayText; }
   .cd-mode[data-on], .cd-steer-list button[aria-pressed="true"], .cd-account[data-hot] { outline: 1px solid Highlight; }
 }

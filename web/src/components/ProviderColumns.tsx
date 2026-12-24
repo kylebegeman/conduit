@@ -127,7 +127,7 @@ export function PoolFigure({ pool, hot, showRemaining }: { pool: ProviderPool; h
   const value = shown(left, showRemaining);
   const plain = pool.cells.every((cell) => !cell.plan || cell.plan.kind === "weekly");
   const caption = hot ? accountShortName(hot.account)
-    : value === null ? "no reading yet" : `${showRemaining ? "left" : "used"}${plain ? " this week" : ""}`;
+    : value === null ? (pool.cells.some((cell) => cell.account.usageAt) ? "no fresh reading" : "no reading yet") : `${showRemaining ? "left" : "used"}${plain ? " this week" : ""}`;
   return (
     <p className="cd-figure" data-none={value === null || undefined}>
       <strong>{value === null ? "?" : <><AnimatedNumber value={value} format={(n) => String(Math.round(n))} /><small>%</small></>}</strong>

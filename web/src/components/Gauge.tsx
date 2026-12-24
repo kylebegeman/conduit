@@ -48,7 +48,8 @@ export function Gauge({ pool, hot, onHot, onOpen }: {
       <mask id={`${id}-fill`} maskUnits="userSpaceOnUse" x="0" y="0" width="240" height="240">
         <path className="cd-gauge-sweep" d={FULL} pathLength="100" stroke="#fff" style={{ strokeDasharray: `${entered ? end * 100 : 0} 200` }} />
       </mask>
-      <path className="cd-gauge-track" d={FULL} />
+      {/* Never read is not the same as empty, so it does not look it. */}
+      <path className={pool.cells.some((cell) => cell.weeklyLeft !== null) ? "cd-gauge-track" : "cd-gauge-empty"} d={FULL} />
       {end > 0 ? (
         <g mask={`url(#${id}-fill)`}>
           {pieces.map(({ cell, from, to }, index) => (

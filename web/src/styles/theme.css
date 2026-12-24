@@ -62,19 +62,20 @@
     color-mix(in oklab, var(--iris-ui-text) 14%, var(--cd-surface))
   );
   /* The weekly allowance: full strength for the account in use, quieter for those behind it,
-     and still at least 3:1 against the track. */
+     and still at least 3:1 against the track. The quiet tones are set again below by lightness
+     where the browser can, because a mix comes out too pale for some accents. */
   --cd-weekly: var(--iris-ui-accent);
-  --cd-weekly-quiet: color-mix(in oklab, var(--iris-ui-accent) 66%, var(--cd-surface));
+  --cd-weekly-quiet: light-dark(color-mix(in oklab, var(--iris-ui-accent) 84%, var(--cd-surface)), color-mix(in oklab, var(--iris-ui-accent) 66%, var(--cd-surface)));
   /* The 5-hour window. */
   --cd-session: var(--cd-ember);
-  --cd-session-quiet: color-mix(in oklab, var(--cd-ember) 72%, var(--cd-surface));
+  --cd-session-quiet: light-dark(color-mix(in oklab, var(--cd-ember) 88%, var(--cd-surface)), color-mix(in oklab, var(--cd-ember) 72%, var(--cd-surface)));
   /* Nearly gone. */
   --cd-critical: var(--iris-ui-danger);
   /* An account the reader has parked: its drawing goes neutral, so it reads as out of play
      without borrowing a warning color. */
-  --cd-parked: color-mix(in oklab, var(--iris-ui-text) 50%, var(--cd-surface));
+  --cd-parked: color-mix(in oklab, var(--iris-ui-text) 55%, var(--cd-surface));
   /* The allowance over time: what is in use ahead, what waits, and the ground beneath. */
-  --cd-river-use: color-mix(in oklab, var(--iris-ui-accent) 76%, var(--cd-surface));
+  --cd-river-use: light-dark(color-mix(in oklab, var(--iris-ui-accent) 90%, var(--cd-surface)), color-mix(in oklab, var(--iris-ui-accent) 76%, var(--cd-surface)));
   --cd-river-wait: light-dark(
     color-mix(in oklab, var(--iris-ui-accent) 27%, var(--cd-surface)),
     color-mix(in oklab, var(--iris-ui-accent) 33%, var(--cd-surface))
@@ -84,6 +85,15 @@
   --cd-outline: color-mix(in oklab, var(--iris-ui-text) 54%, var(--cd-surface));
   /* The chosen one of several: lighter than its trough in both themes, with an edge. */
   --cd-chosen: light-dark(var(--iris-ui-panel), color-mix(in oklab, var(--iris-ui-text) 17%, var(--iris-ui-panel-2)));
+}
+
+@supports (color: oklch(from red l c h)) {
+  :root,
+  .iris-theme {
+    --cd-weekly-quiet: light-dark(oklch(from var(--iris-ui-accent) 0.57 calc(c * 0.62) h), color-mix(in oklab, var(--iris-ui-accent) 66%, var(--cd-surface)));
+    --cd-session-quiet: light-dark(oklch(from var(--cd-ember) 0.585 calc(c * 0.62) h), color-mix(in oklab, var(--cd-ember) 72%, var(--cd-surface)));
+    --cd-river-use: light-dark(oklch(from var(--iris-ui-accent) min(calc(l + 0.1), 0.51) calc(c * 0.9) h), color-mix(in oklab, var(--iris-ui-accent) 76%, var(--cd-surface)));
+  }
 }
 
 :root[data-density="compact"] {

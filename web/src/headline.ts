@@ -137,6 +137,14 @@ function whyStopped(stopped: readonly ProviderPool[], now: number, readOnly?: bo
       action: { do: "sign-in", label: "Sign in again", provider: pool.provider, account: cells[0]!.account.id },
     };
   }
+  if (cells.every((cell) => !cell.account.usageAt)) {
+    // Just connected, or never answered. Neither is a fault of the reader's.
+    const waits = cells.map((cell) => Date.parse(cell.account.pausedUntil ?? "")).filter((at) => at > now).sort((a, b) => a - b)[0];
+    const failed = cells.find((cell) => cell.account.error)?.account.error;
+    return waits || failed
+      ? { tone: "warn", title: `${who} ${many ? "have" : "has"} not been read yet`, detail: waits ? `${pool.label} asked Conduit to wait. The next try is at ${formatWhen(waits, now)}.` : failed!, action: { do: "check", label: "Check usage" } }
+      : { tone: "unknown", title: `Reading what ${who} ${many ? "have" : "has"} left`, detail: "This takes a few seconds after a sign-in." };
+  }
   if (cells.some((cell) => isHeld(cell.account))) {
     const extra = cells.some((cell) => cell.account.usage?.extraUsageEnabled === true);
     return {

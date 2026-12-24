@@ -8,8 +8,10 @@ type Tool = "t3" | "claude" | "codex" | "other";
 
 /** How to point a tool at Conduit: one tool at a time, each with the exact lines to paste. */
 export function ToolSetup({ more = false }: { /** Also show the less common ways. */ more?: boolean }) {
-  const { data } = useConduitData();
-  const [tool, setTool] = useState<Tool>("t3");
+  const { data, pools } = useConduitData();
+  // Start with a tool that the connected accounts can answer. T3 Code reaches them through Codex.
+  const has = (provider: string) => pools.some((pool) => pool.provider === provider);
+  const [tool, setTool] = useState<Tool>(() => has("claude") && !has("codex") ? "claude" : "t3");
   const [chosen, setChosen] = useState("");
   const gateway = endpoint(data.gatewayAddr);
   const command = data.command ?? "conduit";

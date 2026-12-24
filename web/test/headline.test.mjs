@@ -101,3 +101,13 @@ test("the figures count weekly allowance about to be lost, and who is working", 
     ["160", "requests today", "5.31M tokens"],
   ]);
 });
+
+test("an account that was just connected is being read, not broken", () => {
+  const fresh = account("claude", "New", { state: "unknown", usage: null, usageAt: null });
+  const { say } = scene([fresh], { models: [{ id: "m", provider: "claude", eligibleCount: 0, creditCount: 0, accounts: [{ account: "New.json", eligible: false, reasonCode: "usage-read-failed" }] }] });
+  assert.equal(say().tone, "unknown");
+  assert.equal(say().title, "Reading what Claude has left");
+  const waits = scene([{ ...fresh, pausedUntil: new Date(hours(1)).toISOString() }], { models: [{ id: "m", provider: "claude", eligibleCount: 0, creditCount: 0, accounts: [{ account: "New.json", eligible: false, reasonCode: "x" }] }] }).say();
+  assert.equal(waits.title, "Claude has not been read yet");
+  assert.match(waits.detail, /asked Conduit to wait\. The next try is at /);
+});

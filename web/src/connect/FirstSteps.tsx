@@ -51,7 +51,7 @@ export function FirstRequest({ done }: { done?: () => void }) {
         <>
           <p role="status"><Spinner /><strong>Waiting for the first one</strong></p>
           <p className="cd-say">Ask your tool anything. The request shows up here with the account that answered it.</p>
-          {done ? <Button onClick={done}>Hide these steps</Button> : null}
+          {done ? <button type="button" className="cd-link" data-quiet="" onClick={done}>Hide these steps</button> : null}
         </>
       )}
     </div>

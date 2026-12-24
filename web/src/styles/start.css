@@ -49,7 +49,7 @@
 .cd-first-request { align-self: start; }
 .cd-first-request > p[role="status"] { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 15px; }
 .cd-first-request[data-seen] > p[role="status"] svg { color: var(--iris-ui-ok); }
-.cd-first-request > :is(.iris-btn, .cd-panel-do) { margin-top: 14px; }
+.cd-first-request > :is(.cd-link, .cd-panel-do) { margin-top: 14px; }
 .cd-broken { position: fixed; right: 20px; bottom: 20px; z-index: 50; width: min(440px, calc(100vw - 40px)); }
 
 @media (max-width: 1080px) {

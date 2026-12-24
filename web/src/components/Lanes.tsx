@@ -3,6 +3,7 @@ import { accountShortName, accountTitle, formatAbout, formatPercent, formatUntil
 import { placeOf } from "../line";
 import type { PoolCell, ProviderPool } from "../model";
 import { useConduit } from "../store";
+import { useMediaQuery } from "../iris/react";
 import { useEntered } from "./Gauge";
 import { ProviderDisc } from "./Identity";
 
@@ -22,11 +23,13 @@ export function Lanes() {
   first.setMinutes(60, 0, 0);
   for (let at = first.getTime(); at < now + SPAN; at += HOUR) ticks.push({ at, text: hourOf.format(at) });
   const x = (at: number) => Math.min(100, Math.max(0, ((at - now) / SPAN) * 100));
+  // Room for the word "Now" before the first hour is written.
+  const clear = useMediaQuery("(width < 860px)") ? 17 : 5;
   const many = list.reduce((sum, pool) => sum + pool.cells.length, 0) > 12;
   return (
     <div className="cd-lanes">
       <div className="cd-lane cd-lane-axis" aria-hidden="true">
-        <span /><div className="cd-lane-plot"><b style={{ left: 0 }}>Now</b>{ticks.filter((tick) => x(tick.at) > 5).map((tick) => <b key={tick.at} style={{ left: `${x(tick.at)}%` }}>{tick.text}</b>)}</div><span />
+        <span /><div className="cd-lane-plot"><b style={{ left: 0 }}>Now</b>{ticks.filter((tick) => x(tick.at) > clear).map((tick) => <b key={tick.at} style={{ left: `${x(tick.at)}%` }}>{tick.text}</b>)}</div><span />
       </div>
       {list.map((pool) => <ProviderLanes key={pool.provider} pool={pool} x={x} ticks={ticks.map((tick) => x(tick.at))} folds={many && !scope} />)}
     </div>

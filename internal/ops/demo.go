@@ -339,7 +339,12 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 		for _, c := range connected {
 			nth := taken[c.Provider]
 			taken[c.Provider]++
+			// The sample data is drawn for a moment that can lie before the sign-in, and a
+			// reading from the future counts as none.
 			read := c.At
+			if read.After(now) {
+				read = now
+			}
 			var next []pool.AccountInput
 			if scenario == "empty" {
 				seen := 0
@@ -362,6 +367,9 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 				}
 			}
 			next[0].UsageAt = &read
+			if at.Sub(c.At) < demoFirstReading {
+				next[0].Usage, next[0].UsageAt = nil, nil
+			}
 			inputs = append(inputs, next...)
 		}
 	}
@@ -397,7 +405,6 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 			Reason:         d.Reason,
 			Models:         in.Models,
 			Usage:          in.Usage,
-			UsageAt:        ptrStr(in.UsageAt.UTC().Format(time.RFC3339Nano)),
 			Stale:          stale,
 			Error:          in.Error,
 			LoginRejected:  in.LoginRejected,
@@ -407,6 +414,9 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 				ExcludedModels: d.ExcludedModels,
 				AppliedAt:      usageAtISO,
 			},
+		}
+		if in.UsageAt != nil {
+			acct.UsageAt = ptrStr(in.UsageAt.UTC().Format(time.RFC3339Nano))
 		}
 		if in.Usage != nil && in.Usage.BankedResets > 0 {
 			acct.ResetCredits = &pool.ResetCreditsInfo{

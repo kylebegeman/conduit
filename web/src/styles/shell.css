@@ -14,7 +14,7 @@ body {
 .cd-strong { font-weight: 600; color: var(--iris-ui-text); }
 .cd-subtle { color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); }
 .cd-nowrap { white-space: nowrap; }
-.cd-code { font-family: var(--iris-font-mono); font-size: var(--cd-t-code); }
+.cd-code { font-family: var(--iris-font-mono); font-size: var(--cd-t-code); overflow-wrap: anywhere; }
 .cd-sr {
   position: absolute;
   width: 1px;
@@ -190,9 +190,9 @@ body {
 /* One of several, chosen. Iris's trough and thumb, with an edge that can be seen. */
 .iris-seg-thumb, .iris-tab-thumb { background: var(--cd-chosen); box-shadow: 0 0 0 1px var(--iris-ui-border-strong); }
 .iris-seg button[aria-pressed="true"] { font-weight: 650; }
-.cd-page .iris-seg, .cd-panel .iris-seg, .iris-dialog .iris-seg { flex-wrap: wrap; }
 /* The palette's chosen row is what Enter will run. */
 .iris-command-option[aria-selected="true"] { background: var(--iris-ui-accent-weak); box-shadow: inset 0 0 0 1.5px var(--iris-ui-accent); }
+.iris-command-option[aria-selected="true"] small { color: var(--iris-ui-text); }
 
 /* ---------- Identity ---------- */
 
@@ -287,15 +287,22 @@ body {
   .cd-table [data-minor] { display: none; }
 }
 @container cd-table (max-width: 760px) {
-  /* Too narrow for columns: each row becomes a short stack that keeps its figures. */
-  .cd-accounts thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  /* Too narrow for columns: each row becomes a short stack that names its own figures. */
+  .cd-accounts thead { display: none; }
+  .cd-accounts td:is([data-col="week"], [data-col="five"])::before { content: attr(data-label); display: block; margin-bottom: 5px; color: var(--iris-ui-text-2); font-size: 12.5px; }
   .cd-accounts tbody { display: block; border-top: 1px solid var(--iris-ui-border-strong); }
   .cd-accounts tr { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 10px 20px; padding: 14px 0; border-bottom: 1px solid var(--iris-ui-border); }
-  .cd-accounts tbody td { width: auto; padding: 0; border: 0; }
-  .cd-accounts td[data-col="account"], .cd-accounts td[data-col="steer"] { grid-column: 1 / -1; }
-  .cd-accounts .cd-steer-buttons { justify-content: flex-start; }
+  .cd-accounts tbody td[data-col] { width: auto; padding: 0; border: 0; }
+  .cd-accounts tbody td[data-col="account"] { grid-column: 1 / -1; }
+  /* The row opens the account, and routing is there. */
+  .cd-accounts tbody td[data-col="steer"] { display: none; }
   .cd-accounts tr[data-group] { margin-top: -1px; border-top: 1px solid var(--iris-ui-border-strong); }
+  .cd-accounts .cd-read { gap: 6px 10px; }
+  .cd-accounts .cd-read > small { grid-column: 1 / -1; white-space: normal; }
 }
+
+/* Messages stay clear of whatever is fixed to the foot of the page. */
+body:has(.cd-savebar) .iris-toast-region { bottom: 96px; }
 
 /* ---------- States ---------- */
 
@@ -327,13 +334,25 @@ body {
   .cd-nav button { flex: 1; flex-direction: column; justify-content: center; gap: 3px; height: 48px; padding: 0 4px; border-radius: 12px; font-size: 11.5px; }
   .cd-nav button svg { display: block; }
   .cd-page { padding-top: 22px; padding-bottom: 104px; }
+  .iris-toast-region, body:has(.cd-savebar) .iris-toast-region { bottom: calc(76px + env(safe-area-inset-bottom)); }
   .cd-brand { margin-right: 0; }
   .cd-tool { width: 44px; height: 44px; }
   .cd-page .iris-seg button, .cd-panel .iris-seg button { min-height: 40px; }
-  .cd-page :is(.iris-btn, .iris-field, .iris-search-field) { min-height: 44px; }
+  .cd-page :is(.iris-btn, .iris-field, .iris-search-field, .iris-search-field input) { min-height: 44px; }
+  /* Small things keep their size and gain a finger's worth of room around them. */
+  .cd-link:not(.cd-cover) { padding-block: 12px; margin-block: -12px; }
+  .iris-switch { position: relative; }
+  .iris-switch::before { content: ""; position: absolute; inset: -12px -8px; }
+  .cd-scope { height: 44px; }
+  .cd-scope button { width: 40px; height: 40px; }
+  .cd-swatch-dot { width: 40px; height: 40px; }
 }
 @media (max-width: 520px) {
   .cd-controls, .cd-controls .iris-search-field { width: 100%; }
+  /* A row of choices too wide for the screen takes a second row, so the chosen one marks itself. */
+  .iris-seg:not(.cd-viewswitch) { display: flex; flex-wrap: wrap; max-width: 100%; border-radius: 23px; }
+  .iris-seg:not(.cd-viewswitch) .iris-seg-thumb { display: none; }
+  .iris-seg:not(.cd-viewswitch) button[aria-pressed="true"] { background: var(--cd-chosen); box-shadow: 0 0 0 1px var(--iris-ui-border-strong); }
 }
 @media (prefers-reduced-motion: reduce) {
   .cd-tool[aria-busy="true"] > svg { animation-duration: 3s; }

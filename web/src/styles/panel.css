@@ -52,9 +52,8 @@
 .cd-switch-line { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 2px 12px; }
 .cd-switch-line small { grid-column: 2; color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); }
 
-.cd-panel .iris-description-list, .cd-panel dl { display: grid; grid-template-columns: minmax(112px, auto) minmax(0, 1fr); gap: 9px 18px; margin: 0; }
-.cd-panel dt { color: var(--iris-ui-text-2); }
-.cd-panel dd { margin: 0; overflow-wrap: anywhere; }
+.cd-panel .iris-description-list, .cd-settings .iris-description-list { grid-template-columns: minmax(116px, auto) minmax(0, 1fr); gap: 9px 18px; }
+.cd-panel .iris-description-list :is(dt, dd), .cd-settings .iris-description-list :is(dt, dd) { padding: 0; border: 0; font-size: 13.5px; line-height: 1.45; }
 .cd-panel .iris-time-series { margin-top: 14px; }
 .cd-panel-foot { display: flex; flex-wrap: wrap; gap: 10px; padding-top: 20px; }
 .cd-panel details > summary { color: var(--iris-ui-text-2); cursor: pointer; font-weight: 600; }

@@ -92,7 +92,7 @@ function Matrix({ pool, models }: { pool: ProviderPool; models: readonly ModelRo
           <tr>
             <th scope="col" id={heading}><span className="cd-who"><ProviderDisc provider={pool.provider} size="sm" />{pool.label}</span></th>
             <th aria-hidden="true" className="cd-matrix-names">
-              <span>{cells.map((cell) => <button key={cell.account.id} type="button" tabIndex={-1} title={accountTitle(cell.account)} onClick={() => openAccount(cell.account.id)}>{named ? accountShortName(cell.account) : ""}</button>)}</span>
+              {named ? <span>{cells.map((cell) => <button key={cell.account.id} type="button" tabIndex={-1} title={accountTitle(cell.account)} onClick={() => openAccount(cell.account.id)}>{accountShortName(cell.account)}</button>)}</span> : <small>{plural(cells.length, "account")} in line, first on the left</small>}
             </th>
             <th scope="col"><span className="cd-sr">Now</span></th>
           </tr>

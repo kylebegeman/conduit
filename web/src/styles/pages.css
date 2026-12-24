@@ -93,10 +93,11 @@
 .cd-matrix tbody .cd-link { font-size: 13px; }
 .cd-matrix-names > span, .cd-matrix-cells > span { display: grid; grid-template-columns: repeat(var(--cd-cells), minmax(0, 1fr)); gap: 4px; max-width: calc(var(--cd-cells) * 150px); }
 .cd-matrix-names button { overflow: hidden; min-width: 0; padding: 4px 0; border: 0; border-radius: 5px; background: none; color: var(--iris-ui-text-2); font-size: 12.5px; font-weight: 600; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.cd-matrix-names small { color: var(--iris-ui-text-2); font-size: 12.5px; }
 .cd-matrix-names button:hover { color: var(--iris-ui-text); text-decoration: underline; text-underline-offset: 3px; }
 .cd-matrix-cells i { display: block; height: 20px; border-radius: 5px; transition: height var(--iris-t-fast) var(--iris-ease); }
 [data-can="first"] { background: var(--cd-weekly) !important; }
-[data-can="next"] { background: color-mix(in oklab, var(--cd-weekly) 42%, var(--cd-surface)) !important; }
+[data-can="next"] { background: var(--cd-weekly-quiet) !important; }
 [data-can="paid"] { background: var(--iris-ui-warn-dot) !important; }
 [data-can="no"] { background: var(--cd-track) !important; }
 .cd-matrix-cells > span[data-held] i { background: repeating-linear-gradient(135deg, var(--cd-parked) 0 1.5px, #0000 1.5px 6px) !important; }
@@ -162,6 +163,7 @@ li.cd-client { border-bottom: 1px solid var(--iris-ui-border); }
   .cd-matrix td:last-child { font-size: 13px; text-align: right; }
   .cd-matrix-names > span, .cd-matrix-cells > span { max-width: none; }
   .cd-matrix-cells i { height: 14px; }
+  .cd-matrix-names button { min-height: 44px; }
   .cd-client { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10px 0; }
   .cd-client-axis { padding: 0; }
   .cd-client-axis > span { display: none; }
@@ -177,7 +179,7 @@ li.cd-client { border-bottom: 1px solid var(--iris-ui-border); }
 }
 @container cd-table (max-width: 760px) {
   .cd-plain table, .cd-plain tbody { display: block; }
-  .cd-plain thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .cd-plain thead { display: none; }
   .cd-plain tbody tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; padding: 11px 0; border-bottom: 1px solid var(--iris-ui-border); }
   .cd-plain td { width: auto; height: auto; padding: 0; border: 0; font-size: 13.5px; }
   .cd-requests td[data-col="model"] { order: -1; flex: 1 0 60%; }

@@ -44,7 +44,7 @@ export default function TrafficTab() {
   const answered = insights.totalRequests - insights.refused - insights.aborted;
   const summary = !insights.totalRequests ? "No requests yet. Connect a tool, and its requests show up here."
     : `${insights.succeeded === insights.totalRequests ? `All of the last ${plural(insights.totalRequests, "request")} were answered`
-      : `${formatCount(insights.succeeded)} of the last ${plural(insights.totalRequests, "request")} were answered`}${insights.latencyP50Ms !== null && answered ? `, usually in ${formatLatency(insights.latencyP50Ms)}` : ""}.${insights.failovers ? ` ${insights.failovers === 1 ? "Once" : `${formatCount(insights.failovers)} times`}, another account took over.` : ""}`;
+      : `${formatCount(insights.succeeded)} of the last ${plural(insights.totalRequests, "request")} were answered`}${insights.latencyP50Ms !== null && answered ? `, usually in ${formatLatency(insights.latencyP50Ms)}` : ""}.${insights.failovers ? ` ${insights.failovers === 1 ? "Once" : insights.failovers === 2 ? "Twice" : `${formatCount(insights.failovers)} times`}, another account took over.` : ""}`;
 
   const columns: Column<RequestRecord>[] = [
     {

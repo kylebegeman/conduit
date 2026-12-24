@@ -71,6 +71,7 @@
 .cd-editor { display: grid; gap: 10px; padding-bottom: 22px; }
 .cd-editor textarea { width: 100%; font: 12.5px/1.6 var(--iris-font-mono); }
 .cd-editor > div:last-child { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
+.cd-hint .cd-say { color: var(--iris-ui-text); }
 .cd-hint { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 24px; margin-bottom: 30px; padding: 18px 20px; border-radius: 16px; background: var(--iris-ui-accent-weak); }
 
 .cd-alert-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding-bottom: 24px; }

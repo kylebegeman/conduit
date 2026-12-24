@@ -15,13 +15,20 @@ export interface ModelPlace {
   why: string;
 }
 
+/** The gateway notes a hold as a status code. Say what the code means. */
+function holdReason(reason: string): string {
+  const status = /HTTP (\d{3})/.exec(reason)?.[1];
+  if (status === "429") return "The provider asked for a break after too many requests.";
+  return status ? `The provider could not take a request (HTTP ${status}).` : full(reason);
+}
+
 const full = (text: string) => (text ? sentenceCase(text).replace(/\.?$/, ".") : "");
 
 export function modelPlace(model: ModelRow, hold: CooldownInfo | undefined, pool: ProviderPool | undefined, now: number): ModelPlace {
   if (hold) {
     return {
       tone: "warn", word: "Cooling down", text: `Cooling down until ${retryTime(hold.until)}`,
-      why: `${full(hold.reason)} Conduit holds the model for every account until then.`.trim(),
+      why: `${holdReason(hold.reason)} Conduit holds the model for every account until then.`.trim(),
     };
   }
   const name = (id: string | undefined) => {
