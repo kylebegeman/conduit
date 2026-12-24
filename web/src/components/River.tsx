@@ -1,11 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { shareAt, type Ahead, type Stretch } from "../ahead";
+import { shareAt, type Ahead, type StackPoint, type Stretch } from "../ahead";
 import { fetchLimitsHistory } from "../api";
-import { accountShortName, formatAbout, formatDuration, formatPercent, formatWhen } from "../format";
+import { byAccount, readingsFor } from "../capacity";
+import { accountShortName, formatPercent, formatWhen } from "../format";
 import { Icon } from "../iris/react";
 import { historyValue } from "../limits";
 import { placeOf } from "../line";
-import type { PoolCell } from "../model";
+import { answersAt, turnWords, weekWords } from "../outlook";
 import { useConduit } from "../store";
 import type { HistoryPoint, Provider } from "../types";
 import { ProviderDisc } from "./Identity";
@@ -14,8 +15,6 @@ const HOUR = 3_600_000, DAY = 24 * HOUR, WEEK = 7 * DAY;
 /** How far back the drawing looks. */
 const BACK = 48;
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
-
-type Point = [at: number, base: number, top: number];
 
 /** Readings of the last two days for every account, read when a river first needs them. */
 function usePast(): readonly HistoryPoint[] | null {
@@ -30,17 +29,21 @@ function usePast(): readonly HistoryPoint[] | null {
   return points;
 }
 
-/** What the provider had left over the last two days, summed over its accounts, where every one of them was read. */
-function pastOf(run: Ahead, points: readonly HistoryPoint[] | null, cells: readonly PoolCell[], now: number): [at: number, total: number][] {
+/** What the provider had left over the last two days, summed over the accounts in play, where every one of them was read. */
+function pastOf(run: Ahead, points: readonly HistoryPoint[] | null, now: number): [at: number, total: number][] {
   if (!points?.length) return [];
-  const lines = cells.map((cell) => points
-    .filter((point) => point.account === cell.account.name || point.account === cell.account.id)
+  const read = run.pool.cells.filter((cell) => cell.weeklyLeft !== null);
+  const inPlay = read.filter((cell) => !cell.parked), cells = inPlay.length ? inPlay : read;
+  const readings = byAccount(points);
+  const lines = cells.map(({ account, plan }) => readingsFor(readings, account)
     .flatMap((point): [number, number][] => {
-      const used = cell.plan ? historyValue(point, cell.plan)?.usedPercent : undefined;
+      const used = plan ? historyValue(point, plan)?.usedPercent : undefined;
       return typeof used === "number" ? [[point.at, 100 - used]] : [];
     }).sort((a, b) => a[0] - b[0]));
   const out: [number, number][] = [];
   const at = cells.map(() => 0);
+  // The stack is as high as all accounts that will take part, whoever is in play today.
+  const scale = run.accounts / Math.max(1, cells.length);
   for (let time = now - BACK * HOUR; time < now; time += HOUR / 2) {
     let total = 0;
     const known = lines.every((line, index) => {
@@ -50,9 +53,9 @@ function pastOf(run: Ahead, points: readonly HistoryPoint[] | null, cells: reado
       total += point[1];
       return true;
     });
-    if (known) out.push([time, total]);
+    if (known) out.push([time, total * scale]);
   }
-  if (out.length) out.push([now, run.stretches.reduce((sum, item) => sum + (item.fresh ? 0 : item.points[0]![2] - item.points[0]![1]), 0)]);
+  if (out.length) out.push([now, run.stretches.reduce((sum, item) => sum + (item.from <= now ? item.points[0]![2] - item.points[0]![1] : 0), 0)]);
   return out;
 }
 
@@ -104,21 +107,20 @@ export function River({ runs, note, verdicts }: { runs: readonly Ahead[]; note?:
 function Band({ run, past, width, today, narrow, x, days, alone, most }: {
   run: Ahead; most?: number; past: readonly HistoryPoint[] | null; width: number; today: number; narrow: boolean; x: (at: number) => number; days: readonly number[]; alone: boolean;
 }) {
-  const { now, scene, scope, setScope, openAccount, accountId } = useConduit();
+  const { data, now, scene, scope, setScope, openAccount, accountId, historyFailed, offline } = useConduit();
   const id = useId();
   const { pool, stretches, turns, gaps } = run;
   const [cursor, setCursor] = useState<number | null>(null);
-  const cells = useMemo(() => [...new Set(stretches.filter((item) => !item.fresh).map((item) => item.cell))], [stretches]);
-  const counted = pool.cells.filter((cell) => cell.weeklyLeft !== null && !cell.parked);
-  const before = useMemo(() => pastOf(run, past, counted.length ? counted : cells, now), [run, past, now, cells, counted]);
+  const before = useMemo(() => pastOf(run, past, now), [run, past, now]);
   const height = (alone ? 230 : narrow ? 84 : 104) + Math.min(narrow ? 24 : 56, Math.max(0, run.accounts - 3) * 5);
   const unit = height / Math.max(100, run.accounts * 100);
   const y = (points: number) => height - points * unit;
   const end = now + WEEK + DAY;
-  const path = (points: readonly Point[], low = 0, high = Infinity) => {
+  /** The outline of a stretch, or of its part from the floor up to `high` points of the account. */
+  const path = (points: readonly StackPoint[], high = Infinity) => {
     if (points.length < 2) return "";
-    const top = points.map(([at, base, up]) => `${x(at).toFixed(1)} ${y(Math.min(up, base + high)).toFixed(1)}`);
-    const foot = points.map(([at, base]) => `${x(at).toFixed(1)} ${y(base + low).toFixed(1)}`).reverse();
+    const top = points.map(([at, base, up, scale]) => `${x(at).toFixed(1)} ${y(Math.min(up, base + high * scale)).toFixed(1)}`);
+    const foot = points.map(([at, base]) => `${x(at).toFixed(1)} ${y(base).toFixed(1)}`).reverse();
     return `M${top.join("L")}L${foot.join("L")}Z`;
   };
   const ahead = stretches.filter((item) => item.from < end);
@@ -127,17 +129,22 @@ function Band({ run, past, width, today, narrow, x, days, alone, most }: {
     .map((item) => ({ item, d: path(cut(item.points, Math.max(item.from, turn.from), Math.min(item.to, turn.to, end))) })));
   // Only what is about to be lost. A week that has not begun is anyone's guess.
   const lost = ahead.filter((item) => !item.fresh && item.ends === "reset" && item.lost >= 3 && run.perHour !== null)
-    .map((item) => ({ item, d: path(cut(item.points, item.from, Math.min(item.to, end)), 0, item.lost) }));
-  const was = before.length > 1 ? path(before.filter(([at]) => x(at) >= -2).map(([at, total]): Point => [at, 0, total])) : "";
+    .map((item) => ({ item, d: path(cut(item.points, item.from, Math.min(item.to, end)), item.lost) }));
+  const was = before.length > 1 ? path(before.filter(([at]) => x(at) >= -2).map(([at, total]): StackPoint => [at, 0, total, 1])) : "";
   const left = pool.weeklyLeft;
   // The figure stands in what is left, as large as that allows, or above it when there is little.
-  const levelOver = (reach: number) => Math.min(height, ...before.filter(([at]) => x(at) >= today - reach).map(([, total]) => total * unit));
-  const sizes = narrow ? [44, 40, 36, 32] : [78, 72, 66, 60, 54, 48, 42, 36];
-  const fits = was ? sizes.find((size) => levelOver(size * 1.62 + 16) * 0.98 >= size) : undefined;
-  const inside = fits !== undefined;
-  const size = fits ?? (narrow ? 32 : 42);
-  const level = was ? levelOver(size * 1.62 + 16) : 0;
-  const base = inside ? height - level / 2 + size * 0.36 : was ? height - level - 10 : height / 2 + size * 0.36;
+  const heights = (size: number) => {
+    const from = today - size * 1.62 - 16;
+    const first = before.findIndex(([at]) => x(at) >= from);
+    return { whole: before.length > 1 && x(before[0]![0]) <= from, levels: first < 0 ? [] : before.slice(Math.max(0, first - 1)).map(([, total]) => total * unit) };
+  };
+  const inside = (narrow ? [44, 40, 36, 32, 28] : [78, 72, 66, 60, 54, 48, 42, 36, 32, 28]).find((size) => { const { whole, levels } = heights(size); return whole && Math.min(height, ...levels) * 0.98 >= size; });
+  const above = inside ? undefined : (narrow ? [32, 28] : [42, 36, 32, 28]).find((size) => Math.max(0, ...heights(size).levels) + 10 + size * 0.75 <= height);
+  const size = inside ?? above ?? (narrow ? 28 : 32);
+  const { levels } = heights(size);
+  const base = !levels.length ? height / 2 + size * 0.36
+    : inside ? height - Math.min(height, ...levels) / 2 + size * 0.36
+    : above ? height - Math.max(...levels) - 10 : height / 2 + size * 0.36;
   const under = turnLabels(run, { x, width, now });
   const labels = placeLabels(run, { x, y, width, height, now, narrow, named: under.map((item) => item.x) });
   const figure = (
@@ -147,7 +154,7 @@ function Band({ run, past, width, today, narrow, x, days, alone, most }: {
     </>
   );
   const at = cursor === null ? null : now + ((cursor - today) / (width - today)) * WEEK;
-  const say = river(run, now, most);
+  const say = weekWords(run, scene, { offline, stale: data.pool.health.stale, historyFailed }, most);
   const heading = `cd-river-${pool.provider}`;
   const under_ = (clientX: number, clientY: number, box: DOMRect) => {
     const time = now + ((clientX - box.left - today) / (width - today)) * WEEK;
@@ -164,7 +171,7 @@ function Band({ run, past, width, today, narrow, x, days, alone, most }: {
           </button>
         </h2>
         <p>{say.who}</p>
-        <p className="cd-river-verdict cd-tone" data-tone={say.tone}>{say.tone ? <Icon name="triangle-alert" size={14} /> : run.perHour === null ? null : <Icon name="check" size={14} />}{say.verdict}</p>
+        <p className="cd-river-verdict cd-tone" data-tone={say.tone === "ok" ? undefined : say.tone}>{say.tone ? <Icon name={say.tone === "ok" ? "check" : "triangle-alert"} size={14} /> : null}{say.verdict}</p>
       </header>
       <div
         className="cd-river-plot" style={{ height }}
@@ -198,7 +205,7 @@ function Band({ run, past, width, today, narrow, x, days, alone, most }: {
       <p className="cd-river-turns" aria-hidden="true">{under.map((item) => <span key={item.x} data-first={item.first || undefined} style={{ left: item.x }}>{item.text}</span>)}</p>
       <ul className="cd-sr">
         {pool.cells.map((cell) => <li key={cell.account.id}><button type="button" onClick={() => openAccount(cell.account.id)}>{accountShortName(cell.account)}: {placeOf(cell, pool, scene).text}. {formatPercent(cell.weeklyLeft)} left.</button></li>)}
-        {turns.filter((turn) => turn.from < now + WEEK).slice(1).map((turn) => <li key={turn.from}>{accountShortName(turn.cell.account)} takes over {formatWhen(turn.from, now)}.</li>)}
+        {turnWords(run, now).map((text) => <li key={text}>{text}</li>)}
       </ul>
     </section>
   );
@@ -206,42 +213,21 @@ function Band({ run, past, width, today, narrow, x, days, alone, most }: {
 
 /** The moment being pointed at: how much is left then, and who is in use. */
 function Reading({ run, at, left, flip }: { run: Ahead; at: number; left: number; flip: boolean }) {
-  const { now } = useConduit();
+  const { now, scene } = useConduit();
   let total = 0;
   for (const item of run.stretches) { const share = at >= item.from && at <= item.to ? shareAt(item, at) : null; if (share) total += share[1] - share[0]; }
-  const turn = run.turns.find((item) => at >= item.from && at < item.to);
   return (
     <span className="cd-river-read" data-flip={flip || undefined} style={{ left }} aria-hidden="true">
-      <b>{formatPercent(total / Math.max(1, run.accounts))} left</b> {formatWhen(at, now)}<br />{turn ? `${accountShortName(turn.cell.account)} in use` : "Nobody can take requests"}
+      <b>{formatPercent(total / Math.max(1, run.accounts))} left</b> {formatWhen(at, now)}<br />{answersAt(run, at, scene)}
     </span>
   );
 }
 
-/** The provider's week in words: who is in use, who follows, and whether it lasts. */
-export function river(run: Ahead, now: number, most?: number): { who: string; verdict: string; tone?: "warn" | "danger" } {
-  const { pool, turns, gaps, perHour } = run;
-  const [turn, then] = turns;
-  const [gap] = gaps;
-  const name = (cell: PoolCell) => accountShortName(cell.account);
-  const week = now + WEEK;
-  const who = !turn || turn.from > now ? "Nobody can take requests now."
-    : pool.cells.length === 1 ? `${name(turn.cell)} is the only account.`
-    : !then || then.from > week ? `${name(turn.cell)} goes first all week.`
-    : perHour === null ? `${name(turn.cell)} goes first, then ${name(then.cell)}.`
-    : `${name(turn.cell)} goes first. ${name(then.cell)} takes over ${turn.ends === "reset" ? formatWhen(then.from, now) : `around ${formatAbout(then.from, now)}`}.`;
-  if (gap && gap.from <= now) return { who, verdict: gap.to < now + 14 * DAY ? `Out until ${formatWhen(gap.to, now)}` : "Out", tone: "danger" };
-  if (perHour === null) return { who, verdict: "Learning its pace" };
-  if (gap && gap.from < week) {
-    return { who, verdict: `Runs out ${formatAbout(gap.from, now)}${gap.to < now + 14 * DAY ? `, for ${formatDuration(now + gap.to - gap.from, now)}` : ""}`, tone: gap.from - now < DAY ? "danger" : "warn" };
-  }
-  return { who, verdict: `Lasts the week${most !== undefined && Number.isFinite(most) && most > 1.05 ? `, up to ${(Math.floor(most * 10) / 10).toFixed(1)}× the pace` : ""}` };
-}
-
-function cut(points: readonly Point[], from: number, to: number): Point[] {
-  const out: Point[] = [];
-  const between = (a: Point, b: Point, at: number): Point => {
+function cut(points: readonly StackPoint[], from: number, to: number): StackPoint[] {
+  const out: StackPoint[] = [];
+  const between = (a: StackPoint, b: StackPoint, at: number): StackPoint => {
     const k = b[0] === a[0] ? 1 : (at - a[0]) / (b[0] - a[0]);
-    return [at, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+    return [at, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, a[3]];
   };
   points.forEach((point, index) => {
     const last = points[index - 1];
@@ -275,8 +261,8 @@ function placeLabels(run: Ahead, { x, y, width, height, now, narrow, named }: {
       const px = left + (w * i) / 8;
       const share = shareAt(item, atOf(px));
       if (!share) return null;
-      top = Math.max(top, y(Math.min(share[1], share[0] + high)));
-      foot = Math.min(foot, y(share[0] + low));
+      top = Math.max(top, y(Math.min(share[1], share[0] + high * share[2])));
+      foot = Math.min(foot, y(share[0] + low * share[2]));
     }
     return foot - top >= 17 ? (top + foot) / 2 - 9 : null;
   };
@@ -287,15 +273,17 @@ function placeLabels(run: Ahead, { x, y, width, height, now, narrow, named }: {
     const name = accountShortName(item.cell.account);
     const left = x(item.from) + 9;
     const lostHere = !item.fresh && item.ends === "reset" && item.lost >= 3 && run.perHour !== null ? item.lost : 0;
-    if (lostHere * ((height) / Math.max(100, run.accounts * 100)) >= 20 && !narrow) {
+    if (lostHere * item.points[0]![3] * (height / Math.max(100, run.accounts * 100)) >= 20 && !narrow) {
       const text = `${Math.round(lostHere)}% unused`;
       const w = widthOf(text) + 14;
       const top = x(item.to) - left >= w ? room(item, left, w, 0, lostHere) : null;
       if (top !== null && free(left, top, w)) out.push({ key: `${item.cell.account.id}:${item.from}:lost`, x: left, y: top, text, tag: true });
     }
     if (run.accounts === 1 && !item.fresh) continue;
-    const text = item.fresh ? `${run.accounts === 1 ? "Resets" : `${name} resets`}` : name;
-    const more = item.fresh ? formatWhen(item.from, now) : formatPercent(item.cell.weeklyLeft);
+    // One that a rule keeps out for now is back in the stack when the rule ends.
+    const joins = !item.fresh && item.from > now;
+    const text = item.fresh ? (run.accounts === 1 ? "Resets" : `${name} resets`) : joins ? `${name} is back` : name;
+    const more = item.fresh || joins ? formatWhen(item.from, now) : formatPercent(item.cell.weeklyLeft);
     // From here on the shape is in use, and darker. A label stands on one tone or the other.
     const used = item.usedFrom === null ? Infinity : x(item.usedFrom);
     for (const [words, extra] of [[text, more], [name, undefined]] as [string, string | undefined][]) {

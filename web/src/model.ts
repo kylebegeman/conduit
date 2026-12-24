@@ -7,7 +7,7 @@ import {
   providerLabel,
   retryDeadline,
 } from "./format.ts";
-import { currentLimit, hasFreshUsage, limitsFor, planLimit, sharedLimit, validPercent, type Limit } from "./limits.ts";
+import { currentLimit, hasFreshUsage, limitsFor, openLimit, planLimit, sharedLimit, validPercent, type Limit } from "./limits.ts";
 import type {
   AccountStatus, CooldownInfo, DashboardPayload, ModelAccountDecision, ModelAvailability, Provider, ProviderNames,
   RequestRecord, ThreadSummary, TrafficInsights,
@@ -15,6 +15,8 @@ import type {
 
 /** At or below this much left, an allowance reads as running low. */
 export const LOW_PERCENT = 15;
+/** An account steps behind the others once this little of its 5-hour window is left. */
+export const RESTING_PERCENT = 10;
 
 export type CellTone = "normal" | "low" | "empty" | "blocked" | "unknown";
 
@@ -48,7 +50,16 @@ export interface PoolCell {
   parked: boolean;
   /** The one account its provider is pinned to. */
   pinned: boolean;
-  /** Why no model can run on this account although it has allowance, in the gateway's own terms. */
+  /** Some model can run on it now, within its allowance. */
+  able: boolean;
+  /** Models can run on it, but only by spending paid credits. */
+  spends: boolean;
+  /** Its 5-hour window is nearly full, so the others go first until `restsUntil`. */
+  nearlyFull: boolean;
+  restsUntil: number | null;
+  /** Limits that are used up while the account goes on with other models. */
+  spent: readonly Limit[];
+  /** Why no model can run on it, in the gateway's own terms. */
   blockedBy?: ModelAccountDecision;
   tone: CellTone;
 }
@@ -108,17 +119,19 @@ export const isParked = (account: AccountStatus) => account.manual?.kind === "pa
 export const isHeld = (account: AccountStatus) =>
   account.state === "ready" && account.excludedModels.includes("*") && !isParked(account);
 
-/** Worth a sentence of explanation in a list: anything other than a plain, ready account. */
-export function isNotable(cell: PoolCell): boolean {
-  const account = cell.account;
-  return (
-    isBlocked(account) ||
-    account.state !== "ready" ||
-    account.excludedModels.length > 0 ||
-    Boolean(account.error) ||
-    (!cell.burning && cell.sessionLeft !== null && cell.sessionLeft <= 10)
-  );
+/**
+ * Whether paid credits would carry a Codex account once its allowance is used up: it has some,
+ * and a rule lets at least one model spend them.
+ */
+function canSpendCredits({ provider, usage, manual }: AccountStatus, models: readonly string[]): boolean {
+  const credits = usage?.credits;
+  if (provider !== "codex" || !credits || credits.overageLimitReached || !(models.length || manual?.allowCredits)) return false;
+  return credits.unlimited || (credits.hasCredits && (credits.balance === null || credits.balance > 0));
 }
+
+/** Whether a provider goes on by spending once its allowance is used up. */
+export const paysOn = (pool: ProviderPool, models: readonly string[] = []) =>
+  pool.cells.some((cell) => !cell.parked && canSpendCredits(cell.account, models));
 
 function cellTone(account: AccountStatus, weeklyLeft: number | null): CellTone {
   if (isBlocked(account)) return "blocked";
@@ -134,8 +147,26 @@ export interface Service {
   leader: string | null;
   /** True when the leader can only spend paid credits. */
   credit: boolean;
-  /** Accounts that can serve no model at all, with the reason. */
+  /** Accounts that can run something within their allowance, and those that can only by spending. */
+  able: ReadonlySet<string>;
+  spends: ReadonlySet<string>;
+  /** Accounts that can serve no model at all, with the reason that says most. */
   blocked: ReadonlyMap<string, ModelAccountDecision>;
+}
+
+/** The gateway lists every model it knows. A provider that is not in the list can run nothing. */
+const NOBODY: Service = { leader: null, credit: false, able: new Set(), spends: new Set(), blocked: new Map() };
+
+/**
+ * Of two reasons that keep the same account out, whether the first says more. That a plan lacks
+ * one model says nothing about the account, and a break it was asked to take matters less than
+ * an allowance that is used up. Between equals, the one that ends first lets it run again.
+ */
+function saysMore(a: ModelAccountDecision, b: ModelAccountDecision, now: number): boolean {
+  const weight = ({ reasonCode, state }: ModelAccountDecision) =>
+    reasonCode === "model-unsupported" ? 2 : reasonCode === "proxy-cooldown" && state !== undefined && state !== "ready" ? 1 : 0;
+  const ends = ({ resetsAt }: ModelAccountDecision) => resetsAt && resetsAt > now ? resetsAt : Infinity;
+  return weight(a) !== weight(b) ? weight(a) < weight(b) : ends(a) < ends(b);
 }
 
 /**
@@ -143,30 +174,33 @@ export interface Service {
  * of its reading, guards and model lists, which the gateway decides per model. A model with
  * its own limit can be served elsewhere, so the account serving most models leads.
  */
-export function serviceByProvider(models: readonly ModelAvailability[] = []): Map<Provider, Service> {
-  const tallies = new Map<Provider, { plan: Map<string, number>; credit: Map<string, number>; able: Set<string>; blocked: Map<string, ModelAccountDecision> }>();
+export function serviceByProvider(models: readonly ModelAvailability[] = [], now = Date.now()): Map<Provider, Service> {
+  const tallies = new Map<Provider, { plan: Map<string, number>; credit: Map<string, number>; able: Set<string>; spends: Set<string>; blocked: Map<string, ModelAccountDecision> }>();
   for (const model of models) {
     let tally = tallies.get(model.provider);
-    if (!tally) tallies.set(model.provider, (tally = { plan: new Map(), credit: new Map(), able: new Set(), blocked: new Map() }));
+    if (!tally) tallies.set(model.provider, (tally = { plan: new Map(), credit: new Map(), able: new Set(), spends: new Set(), blocked: new Map() }));
     if (model.primaryAccount) {
       const side = model.eligibleCount > 0 ? tally.plan : tally.credit;
       side.set(model.primaryAccount, (side.get(model.primaryAccount) ?? 0) + 1);
     }
     for (const decision of model.accounts ?? []) {
-      if (decision.eligible) tally.able.add(decision.account);
-      else if (!tally.blocked.has(decision.account)) tally.blocked.set(decision.account, decision);
+      if (decision.eligible) (decision.creditOnly ? tally.spends : tally.able).add(decision.account);
+      else {
+        const known = tally.blocked.get(decision.account);
+        if (!known || saysMore(decision, known, now)) tally.blocked.set(decision.account, decision);
+      }
     }
   }
   const out = new Map<Provider, Service>();
-  for (const [provider, { plan, credit, able, blocked }] of tallies) {
+  for (const [provider, { plan, credit, able, spends, blocked }] of tallies) {
     const side = plan.size ? plan : credit;
     let leader: string | null = null;
     for (const [account, count] of side) {
       const best = leader === null ? -1 : side.get(leader)!;
       if (count > best || (count === best && account < leader!)) leader = account;
     }
-    for (const account of able) blocked.delete(account);
-    out.set(provider, { leader, credit: !plan.size && credit.size > 0, blocked });
+    for (const account of [...able, ...spends]) blocked.delete(account);
+    out.set(provider, { leader, credit: !plan.size && credit.size > 0, able, spends, blocked });
   }
   return out;
 }
@@ -181,7 +215,7 @@ export function buildPools(
   accounts: readonly AccountStatus[], now = Date.now(), poolStale = false, names?: ProviderNames,
   availability?: readonly ModelAvailability[],
 ): ProviderPool[] {
-  const services = serviceByProvider(availability);
+  const services = availability ? serviceByProvider(availability, now) : null;
   const byProvider = new Map<Provider, AccountStatus[]>();
   for (let i = 0; i < accounts.length; i += 1) {
     const account = accounts[i]!;
@@ -201,7 +235,7 @@ export function buildPools(
     if (ordered.length > 1) {
       ordered.sort((a, b) => b.priority - a.priority || collator.compare(accountTitle(a), accountTitle(b)));
     }
-    const service = services.get(provider);
+    const service = services ? services.get(provider) ?? NOBODY : undefined;
     const lead = service?.leader ? ordered.findIndex((account) => account.name === service.leader || account.id === service.leader) : -1;
     // Someone ahead in rank can be on hold. Whoever takes the requests stands in front.
     if (lead > 0) ordered.unshift(...ordered.splice(lead, 1));
@@ -232,14 +266,17 @@ export function buildPools(
       const usage = account.usage;
       const limits = limitsFor(usage);
       const claude = provider === "claude";
-      const fresh = !claude || (!poolStale && hasFreshUsage(account, now));
+      const fullest = sharedLimit(limits, "session");
+      // Once its 5-hour window has reset, an account waits for a new reading. What was read of
+      // its week a few minutes ago still holds.
+      const lapsed = Boolean(fullest?.resetsAt && fullest.resetsAt <= now);
+      const fresh = !claude || (!poolStale && hasFreshUsage(lapsed ? { ...account, stale: false } : account, now));
       const readable = (limit: Limit | undefined) =>
         limit && fresh && (!claude || currentLimit(limit, now)) ? limit : undefined;
       const plan = readable(planLimit(usage, limits));
-      const reportedSession = sharedLimit(limits, "session");
-      const session = readable(reportedSession);
+      const session = readable(openLimit(limits.filter((limit) => limit.kind === "session")));
       // The Claude parser accepts a null five_hour only for an unstarted window.
-      const sessionIdle = claude && fresh && !reportedSession;
+      const sessionIdle = claude && fresh && !fullest;
       const fable = claude ? limits.find((limit) => limit.kind === "model" && limit.id.toLowerCase() === "fable") : undefined;
       const fableLeft = left(readable(fable)?.usedPercent);
       let nextLimit: Limit | undefined;
@@ -252,8 +289,12 @@ export function buildPools(
       const weeklyResetAt = plan?.resetsAt ?? null;
       const sessionResetAt = session?.resetsAt ?? null;
 
+      const able = service ? service.able.has(account.name) || service.able.has(account.id) : account.state === "ready" && usable && !account.stale && !account.error;
+      const spends = service ? service.spends.has(account.name) || service.spends.has(account.id) : account.state === "credits" && usable && !account.excludedModels.includes("*");
       const leads = service ? i === 0 && lead >= 0 : undefined;
-      const burning = burningCell === null && (leads === undefined ? account.state === "ready" && usable : leads && !service!.credit);
+      const burning = burningCell === null && (leads === undefined ? able : leads && !service!.credit);
+      const nearlyFull = !blocked && !lapsed && Boolean(fullest && readable(fullest) && fullest.usedPercent >= 100 - RESTING_PERCENT);
+      const full = plan && plan.usedPercent < 100 ? limits.filter((limit) => limit !== fable && limit.kind !== "session" && limit.usedPercent >= 100 && currentLimit(limit, now)) : [];
 
       const cell: PoolCell = {
         account,
@@ -273,12 +314,18 @@ export function buildPools(
         carrying: false,
         parked,
         pinned: account.manual?.kind === "pinned",
-        blockedBy: !burning && usable && account.state === "ready" ? service?.blocked.get(account.name) : undefined,
+        able,
+        spends,
+        nearlyFull,
+        restsUntil: nearlyFull ? fullest!.resetsAt : null,
+        // A family of models speaks for the models in it.
+        spent: full.some((limit) => limit.kind === "weekly") ? full.filter((limit) => limit.kind === "weekly") : full,
+        blockedBy: burning ? undefined : service?.blocked.get(account.name) ?? service?.blocked.get(account.id),
         tone: cellTone(account, weeklyLeft),
       };
       if (burning) {
         burningCell = cell;
-      } else if (creditCell === null && (leads === undefined ? account.state === "credits" && usable : leads && service!.credit)) {
+      } else if (creditCell === null && (leads === undefined ? spends : leads && service!.credit)) {
         creditCell = cell;
       }
       if (!parked) {

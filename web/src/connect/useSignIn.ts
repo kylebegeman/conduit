@@ -53,6 +53,13 @@ export function useSignIn(wanted: Provider | null) {
   });
   const [handing, setHanding] = useState(false);
   const [trouble, setTrouble] = useState("");
+  // Asked for another provider while the panel still shows how the last one went: begin anew.
+  // One that is waiting stays, because it can still arrive.
+  const [asked, setAsked] = useState(wanted);
+  if (asked !== wanted) {
+    setAsked(wanted);
+    if ((phase.name === "done" || phase.name === "failed") && wanted && phase.provider !== wanted) setPhase({ name: "choose" });
+  }
 
   const waiting = phase.name === "waiting" ? phase.attempt : null;
   useEffect(() => {

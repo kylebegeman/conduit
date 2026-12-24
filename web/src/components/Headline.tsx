@@ -13,7 +13,10 @@ export function Headline() {
   const run = async (action: HeadlineAction) => {
     switch (action.do) {
       case "check": return checkUsage();
-      case "automatic": setBusy(true); await route({ op: "clear" }); return setBusy(false);
+      case "automatic":
+        setBusy(true);
+        for (const provider of action.providers) await route({ op: "clear", provider });
+        return setBusy(false);
       case "sign-in": return openConnect(action.provider);
       case "settings": return openSettings(action.section);
       case "model": return openModel(action.model);

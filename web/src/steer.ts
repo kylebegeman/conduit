@@ -1,29 +1,36 @@
 // Steering: which routing rules an account can take, and for how long. The provider menu, the
 // account panel, the table and the palette all offer exactly these.
-import type { PoolCell, ProviderPool } from "./model";
-import { isBlocked } from "./model";
+import { isBlocked, type PoolCell, type ProviderPool } from "./model.ts";
 import type { OverrideRequest } from "./types";
 
 export type Lasts = "hour" | "four" | "reset" | "open";
 
-export function lastsOptions(cell?: PoolCell | null): { value: Lasts; label: string }[] {
+/** The gateway keeps no rule with an end for longer than this. */
+const MOST_MINUTES = 30 * 24 * 60;
+
+/** How long a rule can last, for every account it could be set on. */
+export function lastsOptions(cells: readonly PoolCell[], now: number): { value: Lasts; label: string }[] {
+  const until = cells.length > 0 && cells.every((cell) => minutesToReset(cell, now) !== null);
   return [
     { value: "hour", label: "1 hour" },
     { value: "four", label: "4 hours" },
-    ...(!cell || endsAtReset(cell) ? [{ value: "reset" as const, label: "Its weekly reset" }] : []),
+    ...(until ? [{ value: "reset" as const, label: cells.every((cell) => cell.plan?.kind === "weekly") ? "Its weekly reset" : "Its reset" }] : []),
     { value: "open", label: "No end" },
   ];
 }
 
-/** The gateway ends a rule at the weekly reset only where the provider reports one. */
-export const endsAtReset = (cell: PoolCell) =>
-  Boolean(cell.account.usage?.weekly?.resetsAt && cell.account.usage.weekly.resetsAt > Date.now() && cell.plan?.kind === "weekly");
+/** Minutes until an account's plan starts again, or null where nobody reports when that is. */
+function minutesToReset(cell: PoolCell, now: number): number | null {
+  const minutes = cell.weeklyResetAt && cell.weeklyResetAt > now ? Math.ceil((cell.weeklyResetAt - now) / 60_000) : null;
+  return minutes !== null && minutes <= MOST_MINUTES ? minutes : null;
+}
 
-export function lastsFor(lasts: Lasts, cell: PoolCell): Pick<OverrideRequest, "minutes" | "untilReset"> {
+export function lastsFor(lasts: Lasts, cell: PoolCell, now: number): Pick<OverrideRequest, "minutes" | "untilReset"> {
   switch (lasts) {
     case "hour": return { minutes: 60 };
     case "four": return { minutes: 240 };
-    case "reset": return endsAtReset(cell) ? { untilReset: true } : { minutes: 60 };
+    // The gateway knows the week of Claude and Codex by name. For any other plan the page says how long it is.
+    case "reset": return cell.plan?.source === "weekly" ? { untilReset: true } : { minutes: minutesToReset(cell, now) ?? 1 };
     case "open": return {};
   }
 }

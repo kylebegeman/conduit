@@ -42,9 +42,11 @@ function Choices({ pool, pinned, close }: { pool: ProviderPool; pinned: PoolCell
   const [lasts, setLasts] = useState<Lasts>("hour");
   const [credits, setCredits] = useState(Boolean(pinned?.account.manual?.allowCredits));
   const [busy, setBusy] = useState(false);
+  const choices = pool.cells.filter((cell) => !isBlocked(cell.account));
+  const options = lastsOptions(pinned ? [pinned] : choices.filter((cell) => !hasNothing(cell)), now);
   const pin = async (cell: PoolCell, next: { lasts?: Lasts; credits?: boolean } = {}) => {
     setBusy(true);
-    await route({ op: "pin", account: cell.account.id, allowCredits: hasCredits(cell) && (next.credits ?? credits), ...lastsFor(next.lasts ?? lasts, cell) });
+    await route({ op: "pin", account: cell.account.id, allowCredits: hasCredits(cell) && (next.credits ?? credits), ...lastsFor(next.lasts ?? lasts, cell, Date.now()) });
     setBusy(false);
   };
   return (
@@ -58,10 +60,11 @@ function Choices({ pool, pinned, close }: { pool: ProviderPool; pinned: PoolCell
           <span><strong>Automatic</strong><small>The account that resets soonest goes first</small></span>
           {!pinned ? <Icon name="check" size={16} /> : null}
         </button>
-        {pool.cells.filter((cell) => !isBlocked(cell.account)).map((cell) => (
+        {choices.map((cell) => (
           <button
             key={cell.account.id} type="button" aria-pressed={cell === pinned} disabled={busy || (cell !== pinned && hasNothing(cell))}
-            onClick={async () => { await pin(cell); close(); }}
+            // Pressing the one that is pinned already keeps the pin and its end as they are.
+            onClick={async () => { if (cell !== pinned) await pin(cell); close(); }}
           >
             <MiniDial cell={cell} />
             <span><strong>Only {accountShortName(cell.account)}</strong><small>{cell.weeklyLeft === null ? "No reading yet" : hasNothing(cell) ? `Used up${cell.weeklyResetAt ? `, resets ${formatUntil(cell.weeklyResetAt, now)}` : ""}` : `${formatPercent(cell.weeklyLeft)} left`}</small></span>
@@ -72,7 +75,7 @@ function Choices({ pool, pinned, close }: { pool: ProviderPool; pinned: PoolCell
       <div className="cd-steer-foot">
         <span className="cd-steer-label" aria-hidden="true">{pinned ? "Change when it ends" : "Use only one for"}</span>
         <SegmentedControl
-          label={pinned ? "Change when it ends" : "How long"} fit="content" value={pinned ? ("" as Lasts) : lasts} options={lastsOptions(pinned)}
+          label={pinned ? "Change when it ends" : "How long"} fit="content" value={pinned ? ("" as Lasts) : options.some((option) => option.value === lasts) ? lasts : "hour"} options={options}
           onChange={(next) => { setLasts(next); if (pinned) void pin(pinned, { lasts: next }); }}
         />
         {pool.provider === "codex" ? (

@@ -3,12 +3,13 @@ import { lastsUpTo, lookAhead } from "../ahead";
 import { bankedResetAdvice } from "../capacity";
 import { ProviderDisc } from "../components/Identity";
 import { Lanes } from "../components/Lanes";
-import { River, river } from "../components/River";
-import { accountTitle, formatAbout, formatPercent, formatUntil, formatWhen, plural, resetAdviceText } from "../format";
-import { likelyUnused, words } from "../headline";
+import { River } from "../components/River";
+import { accountTitle, formatPercent, formatUntil, formatWhen, plural, resetAdviceText } from "../format";
+import { likelyUnused } from "../headline";
 import { Button, Icon, Notice } from "../iris/react";
 import { planForecast } from "../line";
 import { WEEK_MS, type PoolCell } from "../model";
+import { forecastSummary, weekWords } from "../outlook";
 import { useConduit } from "../store";
 
 const MOST = 4;
@@ -16,12 +17,12 @@ const said = (pace: number) => `${Number(pace.toFixed(2))}×`;
 
 /** How long it lasts: the week played forward at a pace the reader can change. */
 export default function ForecastTab() {
-  const { pools: all, scope, forecasts, now, historyFailed, retryHistory, history, data, offline, openAccount, openConnect } = useConduit();
+  const { pools: all, scope, forecasts, rates, scene, now, historyFailed, retryHistory, history, data, offline, openAccount, openConnect } = useConduit();
   const [pace, setPace] = useState(1);
   const drawn = useDeferredValue(pace);
   const pools = useMemo(() => all.filter((pool) => !scope || pool.provider === scope), [all, scope]);
-  const runs = useMemo(() => pools.map((pool) => lookAhead(pool, forecasts, now, { pace: drawn })), [pools, forecasts, now, drawn]);
-  const most = useMemo(() => pools.map((pool) => ({ pool, most: lastsUpTo(pool, forecasts, now, MOST) })), [pools, forecasts, now]);
+  const runs = useMemo(() => pools.map((pool) => lookAhead(pool, rates, now, { pace: drawn })), [pools, rates, now, drawn]);
+  const most = useMemo(() => pools.map((pool) => ({ pool, most: lastsUpTo(pool, rates, now, MOST) })), [pools, rates, now]);
   const known = runs.some((run) => run.perHour !== null);
   const stale = offline || data.pool.health.stale;
 
@@ -33,12 +34,8 @@ export default function ForecastTab() {
       </>
     );
   }
-  const dry = runs.filter((run) => run.gaps[0] && run.gaps[0].from < now + WEEK_MS && run.perHour !== null).sort((a, b) => a.gaps[0]!.from - b.gaps[0]!.from);
-  const at = drawn === 1 ? "At the pace of the last few hours" : `At ${said(drawn)} that pace`;
-  const summary = !known ? "Conduit is still learning the pace. It needs about 20 minutes of readings."
-    : dry.length
-      ? `${at}, ${words(dry.slice(0, 3).map((run) => `${run.pool.label} runs out ${run.gaps[0]!.from <= now ? "now" : formatAbout(run.gaps[0]!.from, now)}`))}${dry.length > 3 ? `, and ${plural(dry.length - 3, "more provider")}` : ""}.`
-      : `${at}, ${pools.length === 1 ? `${pools[0]!.label} lasts` : "everything lasts"} the week.`;
+  const basis = { offline, stale: data.pool.health.stale, historyFailed };
+  const summary = forecastSummary(runs, scene, basis, drawn);
   const unused = likelyUnused(new Map(runs.map((run) => [run.pool.provider, run])), now, WEEK_MS, 5);
   const banked = pools.flatMap((pool) => pool.cells.flatMap((cell) => {
     const advice = bankedResetAdvice(stale ? { ...cell.account, stale: true } : cell.account, now, planForecast(cell, forecasts));
@@ -66,7 +63,7 @@ export default function ForecastTab() {
       <div className="cd-allowance" aria-busy={history === null && !historyFailed}>
         <ul className="cd-key" aria-label="What the colors mean">
           <li><i data-series="use" />In use</li><li><i data-series="wait" />Waiting in line</li><li><i data-series="lost" />Unused when it resets</li>
-          {gaps ? <li><i data-series="dry" />Nothing left</li> : null}
+          {gaps ? <li><i data-series="dry" />Nobody can take requests</li> : null}
         </ul>
         <River runs={runs} verdicts={new Map(most.map((item) => [item.pool.provider, drawn === 1 ? item.most : undefined]))} note={summary} />
       </div>
@@ -83,7 +80,7 @@ export default function ForecastTab() {
                 </li>
               ))}
             </ul>
-          ) : <p className="cd-say">{known ? "Nothing much. Every account is used before its week resets." : "Not known yet."}</p>}
+          ) : <p className="cd-say">{known ? "Nothing much. At this pace the accounts are used before they reset." : "Not known without a pace."}</p>}
         </section>
         {banked.length ? (
           <section className="cd-section" aria-labelledby="cd-banked">
@@ -108,7 +105,16 @@ export default function ForecastTab() {
       ) : null}
       <details className="cd-exact">
         <summary>Exact figures</summary>
-        <ul>{runs.map((run) => { const say = river(run, now); return <li key={run.pool.provider}><strong>{run.pool.label}</strong>: {formatPercent(run.pool.weeklyLeft)} left{run.perHour === null ? "" : `, ${(run.perHour / Math.max(1, run.accounts)).toFixed(2)} points an hour across ${plural(run.accounts, "account")}`}. {say.verdict}.</li>; })}</ul>
+        <ul>
+          {runs.map((run) => {
+            const counted = run.pool.cells.filter((cell) => !cell.parked && cell.weeklyLeft !== null).length || run.accounts;
+            return (
+              <li key={run.pool.provider}>
+                <strong>{run.pool.label}</strong>: {formatPercent(run.pool.weeklyLeft)} left{run.perHour === null || !counted ? "" : `, going down ${(run.perHour / counted).toFixed(2)} points an hour across ${plural(counted, "account")}`}. {weekWords(run, scene, basis).verdict}.
+              </li>
+            );
+          })}
+        </ul>
       </details>
     </>
   );

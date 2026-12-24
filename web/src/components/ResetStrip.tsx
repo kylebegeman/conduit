@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { accountShortName, formatRange, formatWhen, plural } from "../format";
 import { likelyUnused } from "../headline";
-import { gatherMarks, gatherMoments, isResting, type Moment } from "../line";
+import { gatherMarks, gatherMoments, restEnds, type Moment } from "../line";
 import type { PoolCell } from "../model";
 import { useConduit } from "../store";
 import type { Provider } from "../types";
@@ -35,7 +35,8 @@ export function ResetStrip() {
     for (const cell of pool.cells) {
       if (cell.tone === "blocked") continue;
       if (cell.weeklyResetAt && cell.weeklyResetAt > now && cell.weeklyResetAt < now + 7 * DAY) coming.push({ cell, at: cell.weeklyResetAt, provider: pool.provider, back: false });
-      if (isResting(cell) && cell.weeklyLeft && cell.sessionResetAt && cell.sessionResetAt > now) coming.push({ cell, at: cell.sessionResetAt, provider: pool.provider, back: true });
+      const rested = cell.weeklyLeft ? restEnds(cell, now) : null;
+      if (rested && rested < now + 7 * DAY) coming.push({ cell, at: rested, provider: pool.provider, back: true });
     }
   }
   if (!coming.length) return null;

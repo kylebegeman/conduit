@@ -5,17 +5,15 @@
 //   2. An account whose 5-hour window is nearly full steps behind the others until it resets.
 //   3. When the front account runs out, the next one takes over.
 // The order itself is the server's (internal/pool/burn.go). Nothing here re-ranks accounts.
-import type { AheadByProvider, Turn } from "./ahead.ts";
+import type { AheadByProvider } from "./ahead.ts";
 import type { Forecast } from "./capacity.ts";
-import { accountShortName, formatAbout, formatAgo, formatUntil, formatWhen, providerLabel } from "./format.ts";
-import { isBlocked, isHeld, type PoolCell, type ProviderPool } from "./model.ts";
+import { accountShortName, formatAbout, formatAgo, formatCount, formatUntil, formatWhen, providerLabel } from "./format.ts";
+import { holdOf, READING_MS, stopOf, whyFailed, type Hold } from "./hold.ts";
+import { RESTING_PERCENT, type PoolCell, type ProviderPool } from "./model.ts";
 import type { ProviderNames } from "./types";
 
-/** An account steps behind the others once this little of its 5-hour window is left. */
-export const RESTING_PERCENT = 10;
 /** An account counts as in use for this long after it answered a request. */
 const IN_USE_MS = 15 * 60_000;
-const HOUR = 3_600_000;
 
 export type Standing =
   | "first" | "next" | "ready" | "resting" | "waiting" | "credits" | "empty" | "held" | "paused" | "aside" | "out" | "unknown";
@@ -40,23 +38,35 @@ export interface Scene {
   forecasts?: readonly Forecast[];
   /** How each provider's line plays out from here. See ahead.ts. */
   ahead?: AheadByProvider;
+  /** When Conduit reads usage again by itself. */
+  nextCheckAt?: number | null;
+  /** The models that may spend Codex credits. "*" is every one of them. */
+  creditModels?: readonly string[];
 }
 
 /** The account that takes over from the first in line, or null when nobody would. */
 export function nextInLine(pool: ProviderPool, ahead?: AheadByProvider): PoolCell | null {
-  // By the time the first account steps back, one that rests now may be ready again.
-  const turn = ahead?.get(pool.provider)?.turns[1];
-  if (pool.burning && turn && turn.cell !== pool.burning) return turn.cell;
-  const able = pool.cells.filter((cell) => cell !== pool.burning && canTakeOver(cell));
+  const run = ahead?.get(pool.provider);
+  const [turn, then] = run?.turns ?? [];
+  if (run && pool.burning && turn?.cell === pool.burning) {
+    // By the time the first account steps back, one that rests now may be ready again.
+    if (then && then.cell !== turn.cell && then.from <= turn.to) return then.cell;
+    if (run.gaps.some((gap) => gap.from === turn.to)) return null;
+  }
+  const able = pool.cells.filter((cell) => cell !== pool.burning && cell.able && !cell.parked);
   return able.find((cell) => !isResting(cell)) ?? able[0] ?? null;
 }
 
-const canTakeOver = (cell: PoolCell) =>
-  cell.account.state === "ready" && !isBlocked(cell.account) && !cell.parked && !isHeld(cell.account) && !cell.blockedBy;
+/** True while an account waits for its 5-hour window behind the others, although it has allowance left. */
+export const isResting = (cell: PoolCell) => cell.nearlyFull || cell.account.state === "session-limited";
 
-/** True while an account waits for its 5-hour window, although it has allowance left. */
-export const isResting = (cell: PoolCell) =>
-  cell.account.state === "session-limited" || (cell.sessionLeft !== null && cell.sessionLeft <= RESTING_PERCENT);
+/** When a resting account goes ahead again, or null when it does not rest. The one in use never does. */
+export function restEnds(cell: PoolCell, now: number): number | null {
+  if (cell.burning) return null;
+  const hold = holdOf(cell, now);
+  if (hold) return hold.kind === "window" ? hold.until : null;
+  return cell.nearlyFull && cell.restsUntil && cell.restsUntil > now ? cell.restsUntil : null;
+}
 
 /** When the account last answered a request, or null when the traffic log no longer says. */
 export function servedAt(cell: PoolCell, scene: Scene): number | null {
@@ -69,7 +79,7 @@ export function placeOf(cell: PoolCell, pool: ProviderPool, scene: Scene): Place
   const { now } = scene;
   const provider = providerLabel(account.provider, scene.names);
   const ends = account.manual?.until ? ` until ${formatWhen(account.manual.until, now)}` : " until you change it";
-  const reset = cell.weeklyResetAt ? formatUntil(cell.weeklyResetAt, now) : null;
+  const reset = cell.weeklyResetAt && cell.weeklyResetAt > now ? formatUntil(cell.weeklyResetAt, now) : null;
   if (cell.burning) {
     const at = servedAt(cell, scene);
     const live = at !== null && now - at < IN_USE_MS;
@@ -79,62 +89,87 @@ export function placeOf(cell: PoolCell, pool: ProviderPool, scene: Scene): Place
       ? { standing: "first", word: "Pinned", text: `${word}, pinned`, tone: "accent", why: `${provider} uses only this account${ends}.${last}` }
       : { standing: "first", word, text: word, tone: "accent", why: `New ${provider} requests go to this account first.${last}` };
   }
-  if (isBlocked(account)) {
-    return { standing: "out", word: "Signed out", text: "Signed out", tone: "danger", why: `${provider} no longer accepts this sign-in. Sign in again to use the account.` };
+  if (cell.carrying) {
+    return { standing: "credits", word: "On credits", text: "On credits", tone: "warn", why: `Its allowance is used up${reset ? ` and resets ${reset}` : ""}. Models you allow are spending its paid credits.` };
   }
-  if (account.manual?.kind === "paused") {
-    return { standing: "paused", word: "Paused", text: "Paused", tone: "quiet", why: `You paused this account${ends}.` };
-  }
-  if (account.manual?.kind === "sidelined") {
-    return { standing: "aside", word: "Set aside", text: "Set aside", tone: "quiet", why: `Another ${provider} account is pinned${ends}.` };
-  }
-  if (cell.carrying || account.state === "credits") {
-    return {
-      standing: "credits", word: "On credits", text: "On credits", tone: "warn",
-      why: `Its allowance is used up${reset ? ` and resets ${reset}` : ""}. ${cell.carrying ? "Models you allow are spending its paid credits." : "Only models you allow can spend its paid credits."}`,
-    };
-  }
-  if (isHeld(account)) {
-    return { standing: "held", word: "Held back", text: "Held back", tone: "warn", why: heldReason(cell) };
-  }
-  if (account.state === "exhausted" || (cell.weeklyLeft !== null && cell.weeklyLeft <= 0)) {
-    return { standing: "empty", word: "Used up", text: reset ? `Used up, resets ${reset}` : "Used up", tone: "danger", why: `Nothing is left${reset ? ` until it resets ${reset}` : ""}.` };
-  }
-  if (account.state === "unknown") {
-    const pause = Date.parse(account.pausedUntil ?? "");
-    return {
-      standing: "unknown", word: "No reading", text: "No reading yet",
-      why: pause > now ? `${provider} asked Conduit to wait. The next usage check is at ${formatWhen(pause, now)}.` : "Conduit has no usage reading for this account yet.",
-    };
-  }
-  if (cell.blockedBy) {
-    const back = cell.blockedBy.resetsAt && cell.blockedBy.resetsAt > now ? `, back ${formatUntil(cell.blockedBy.resetsAt, now)}` : "";
-    switch (cell.blockedBy.reasonCode) {
-      case "proxy-cooldown":
-        return { standing: "waiting", word: "Cooling", text: `Cooling down${back}`, tone: "warn", why: `${provider} asked for a break after too many requests. The next account takes over until then.` };
-      case "usage-reading-stale": case "usage-read-failed":
-        return { standing: "waiting", word: "Old reading", text: "Waiting for a reading", tone: "warn", why: "Its last usage reading is too old to route on. Check usage to bring it back." };
-      default:
-        return { standing: "waiting", word: "Waiting", text: "Waiting for its model list", tone: "warn", why: "Conduit has not confirmed which models this account offers yet." };
-    }
-  }
+  const hold = holdOf(cell, now);
+  if (hold) return held(cell, pool, hold, scene);
   if (isResting(cell)) {
-    const back = cell.sessionResetAt ? `, back ${formatUntil(cell.sessionResetAt, now)}` : "";
-    const full = account.state === "session-limited" ? "is used up" : `is down to ${Math.round(cell.sessionLeft ?? 0)}%`;
-    return { standing: "resting", word: "Resting", text: `Resting${back}`, why: `Its 5-hour window ${full}, so the other ${provider} accounts go first until it resets.` };
+    const back = restEnds(cell, now);
+    return {
+      standing: "resting", word: "Resting", text: `Resting${back ? `, back ${formatUntil(back, now)}` : ""}`,
+      // Google reports a window for each family of models, and one that is nearly full is enough.
+      why: `${cell.sessionLeft !== null && cell.sessionLeft <= RESTING_PERCENT ? `Its 5-hour window is down to ${Math.round(cell.sessionLeft)}%` : "One of its 5-hour windows is nearly used up"}, so the other ${provider} accounts go first until it resets.`,
+    };
   }
   if (cell === nextInLine(pool, scene.ahead)) {
-    const change = pool.burning ? handover(pool, scene) : null;
+    const change = handover(pool, scene);
     const lead = pool.burning ? accountShortName(pool.burning.account) : "";
     const text = !change ? "Next in line" : `Next, ${handoverTime(change, now)}`;
     const why = !change ? "Takes over from the first account in line."
       : change.why === "reset" ? `Takes over when ${lead} resets and goes to the back of the line.`
       : change.why === "empty" ? `Takes over when ${lead} runs out, at the pace of the last few hours.`
-      : `Takes over when ${lead}'s 5-hour window is nearly used up, at the pace of the last few hours.`;
+      : change.why === "five" ? `Takes over when ${lead}'s 5-hour window is nearly used up, at the pace of the last few hours.`
+      : "Goes first from then on.";
     return { standing: "next", word: "Next", text, why };
   }
   // The reset is why it stands where it does: whoever resets soonest goes first.
-  return { standing: "ready", word: "Ready", text: reset ? `Resets ${reset}` : "Ready", why: `Ready, and further down the line.${reset ? ` Its week resets ${reset}.` : ""}` };
+  return { standing: "ready", word: "Ready", text: reset ? `Resets ${reset}` : "Ready", why: `Ready, and further down the line.${reset ? ` Its ${cell.plan?.kind === "monthly" ? "month" : "week"} resets ${reset}.` : ""}` };
+}
+
+/** The words for an account that cannot take requests now. */
+function held(cell: PoolCell, pool: ProviderPool, { kind, until }: Hold, { now, names, nextCheckAt }: Scene): Place {
+  const { account } = cell;
+  const provider = providerLabel(account.provider, names);
+  const back = until ? formatUntil(until, now) : null;
+  const ends = until ? ` until ${formatWhen(until, now)}` : " until you change it";
+  // Who answers in the meantime. With nobody there, the provider itself is out.
+  const meanwhile = pool.burning ? ` ${accountShortName(pool.burning.account)} takes the requests until then.`
+    : pool.onCredits ? "" : pool.cells.length > 1 ? ` No other ${provider} account can take over.` : ` ${provider} can take no requests until then.`;
+  const again = until ?? nextCheckAt;
+  switch (kind) {
+    case "signed-out":
+      return { standing: "out", word: "Signed out", text: "Signed out", tone: "danger", why: `${provider} no longer accepts this sign-in. Sign in again to use the account.` };
+    case "paused":
+      return { standing: "paused", word: "Paused", text: "Paused", tone: "quiet", why: `You paused this account${ends}.` };
+    case "aside":
+      return { standing: "aside", word: "Set aside", text: "Set aside", tone: "quiet", why: `Another ${provider} account is pinned${ends}.` };
+    case "held":
+      return { standing: "held", word: "Held back", text: "Held back", tone: "warn", why: heldReason(cell) };
+    case "credits":
+      return { standing: "credits", word: "On credits", text: "On credits", tone: "warn", why: `Its allowance is used up${back ? ` and resets ${back}` : ""}. Only models you allow can spend its paid credits.` };
+    case "empty": {
+      const { credits } = account.usage ?? {};
+      const kept = account.state !== "credits" ? "" : credits?.balance
+        ? ` Its ${formatCount(Math.round(credits.balance))} credits stay untouched, because no model may spend them.` : " Its paid credits stay untouched, because no model may spend them.";
+      return { standing: "empty", word: "Used up", text: back ? `Used up, resets ${back}` : "Used up", tone: "danger", why: `Nothing is left${back ? ` until it resets ${back}` : ""}.${kept}` };
+    }
+    case "window":
+      return {
+        standing: "resting", word: "Resting", text: `Resting${back ? `, back ${back}` : ""}`,
+        why: `${cell.nearlyFull ? "Its 5-hour window is used up" : "Its limits for now are used up"}${back ? ` and resets ${back}` : ""}.${meanwhile}`,
+      };
+    case "cooldown":
+      return { standing: "waiting", word: "Cooling", text: `Cooling down${back ? `, back ${back}` : ""}`, tone: "warn", why: `${provider} asked for a break after too many requests.${meanwhile}` };
+    case "failed":
+      return {
+        standing: "unknown", word: "Not read", text: again && again > now ? `Not read, next try ${formatUntil(again, now)}` : "Could not be read", tone: "warn",
+        why: `${whyFailed(account, provider)}${again && again > now ? ` The next try is at ${formatWhen(again, now)}.` : ""} It gets no requests before it has been read.`,
+      };
+    case "reading": {
+      const read = Date.parse(account.usageAt ?? "");
+      return {
+        standing: "waiting", word: "Old reading", text: "Waiting for a reading", tone: "warn",
+        why: now - read > READING_MS
+          ? `Its last reading is from ${formatAgo(read, now)}, and Conduit does not use one older than 30 minutes. Check usage to bring it back.`
+          : `One of its windows has reset since it was read. It gets requests again after the next usage check${again && again > now ? `, at ${formatWhen(again, now)}` : ""}.`,
+      };
+    }
+    case "unread":
+      return { standing: "unknown", word: "No reading", text: "No reading yet", why: "Conduit has not read this account's usage yet." };
+    case "models":
+      return { standing: "waiting", word: "Waiting", text: "Waiting for its model list", tone: "warn", why: "Conduit has not confirmed which models this account offers yet." };
+  }
 }
 
 function heldReason({ account }: PoolCell): string {
@@ -146,58 +181,50 @@ function heldReason({ account }: PoolCell): string {
     : "Conduit cannot confirm what this account may run, so it does not use it.";
 }
 
-/** Why a provider has nobody to send requests to, in the words its accounts use, most useful first. */
+/** Why a provider has nobody to send requests to, in a few words. */
 export function whyNobody(pool: ProviderPool, scene: Scene): Pick<Place, "text" | "tone"> {
-  if (pool.cells.some((cell) => cell.parked && cell.account.state === "ready")) return { text: "Stopped by your rule", tone: "warn" };
-  const places = pool.cells.map((cell) => placeOf(cell, pool, scene));
-  for (const standing of ["out", "unknown"] as const) {
-    if (places.every((place) => place.standing === standing)) return places[0]!;
+  const stop = stopOf(pool, scene.now, scene.nextCheckAt);
+  if (!stop) return { text: "" };
+  switch (stop.cause) {
+    case "rule": return { text: "Stopped by your rule", tone: "warn" };
+    case "empty": case "credits": case "window": case "cooldown":
+      return { text: stop.at ? `Out until ${formatWhen(stop.at, scene.now)}` : "Out of allowance", tone: "danger" };
+    default: return held(stop.cell, pool, stop.hold, scene);
   }
-  const waits = places.find((place) => place.standing === "waiting") ?? places.find((place) => place.standing === "held");
-  if (waits) return waits;
-  const back = backAt(pool, scene.now);
-  if (back) return { text: `Out until ${formatWhen(back.at, scene.now)}`, tone: "danger" };
-  // Only an account that was read and had nothing left is out of allowance.
-  return places.some((place) => place.standing === "empty") ? { text: "Out of allowance", tone: "danger" } : { text: "Waiting for a reading", tone: "warn" };
 }
 
 /** "Next: Work, Fri 4 AM", or that nobody takes over: the line in one phrase, where there is no room to list it. */
 export function nextWords(pool: ProviderPool, scene: Scene): string {
   if (!pool.burning) return "";
-  if (pool.burning.pinned && pool.cells.length > 1) return "The others are set aside";
+  if (pool.burning.pinned && pool.cells.some((cell) => cell.parked)) {
+    const until = pool.burning.account.manual?.until;
+    return `The others are set aside${until ? ` until ${formatWhen(until, scene.now)}` : ""}`;
+  }
   const next = nextInLine(pool, scene.ahead);
   if (!next) return "Nobody takes over";
   const change = handover(pool, scene);
   return `Next: ${accountShortName(next.account)}${change ? `, ${handoverTime(change, scene.now)}` : ""}`;
 }
 
-/** A reset is on the clock. Running out is an estimate, so it names only the hour. */
-const handoverTime = (change: { at: number; why: "reset" | "empty" | "five" }, now: number) =>
-  change.why === "reset" ? formatWhen(change.at, now) : formatAbout(change.at, now);
+/** Why the first account steps back: its week resets, it runs out, its 5-hour window is nearly full, or another one is back ahead of it. */
+export interface Handover { at: number; why: "reset" | "empty" | "five" | "order" }
+
+/** What the clock decides is said to the minute. What depends on use is an estimate, so it names only the hour. */
+const handoverTime = (change: Handover, now: number) =>
+  change.why === "reset" || change.why === "order" ? formatWhen(change.at, now) : formatAbout(change.at, now);
 
 /** The forecast for the allowance that the gauges draw. */
 export const planForecast = (cell: PoolCell, forecasts: readonly Forecast[] = []) =>
   forecasts.find((row) => row.account.id === cell.account.id && row.limit?.key === cell.plan?.key);
 
-/** When the first account steps back by itself: its week resets, it runs out, or its 5-hour window nearly does. */
-export function handover(pool: ProviderPool, scene: Scene): { at: number; why: "reset" | "empty" | "five" } | null {
-  const cell = pool.burning;
-  const next = nextInLine(pool, scene.ahead);
-  if (!cell || cell.pinned || !next) return null;
-  const ahead = scene.ahead?.get(pool.provider);
-  const turn: Turn | undefined = ahead?.perHour == null ? undefined : ahead.turns[0];
-  const week = turn && (turn.ends === "reset" || turn.ends === "empty") ? { at: turn.to, why: turn.ends } : null;
-  const five = isResting(next) ? null : restsAt(cell, scene);
-  if (five !== null && (!week || five < week.at)) return { at: five, why: "five" };
-  return week;
-}
-
-function restsAt(cell: PoolCell, { now, forecasts }: Scene): number | null {
-  const row = forecasts?.find((item) => item.account.id === cell.account.id && item.limit?.key === cell.session?.key && item.pace);
-  const readingAt = Date.parse(cell.account.usageAt ?? "");
-  if (!row?.pace?.perHour || !row.limit?.resetsAt || !Number.isFinite(readingAt)) return null;
-  const at = readingAt + (100 - RESTING_PERCENT - row.limit.usedPercent) * HOUR / row.pace.perHour;
-  return at > now && at < row.limit.resetsAt ? at : null;
+/** When the first account steps back by itself and another one takes over, or null when that cannot be said. */
+export function handover(pool: ProviderPool, scene: Scene): Handover | null {
+  const run = scene.ahead?.get(pool.provider);
+  const [turn, then] = run?.turns ?? [];
+  if (!run || !turn || !then || turn.cell !== pool.burning || then.cell === turn.cell || then.from > turn.to || turn.ends === "beyond") return null;
+  // Without a pace nobody can say whether it lasts until its reset. The end of a rest is certain.
+  if (run.perHour === null && turn.ends !== "order" && turn.ends !== "five") return null;
+  return { at: turn.to, why: turn.ends };
 }
 
 /** When the pool next gains room: the first weekly reset of an account that has used some of it. */
@@ -207,20 +234,6 @@ export function nextRoom(pool: ProviderPool, now: number): { cell: PoolCell; at:
     const at = cell.weeklyResetAt;
     if (!at || at <= now || cell.weeklyLeft === null || cell.weeklyLeft >= 100 || cell.parked) continue;
     if (!best || at < best.at) best = { cell, at };
-  }
-  return best;
-}
-
-/** When a provider with nobody left can take requests again, from whatever is really holding each account. */
-export function backAt(pool: ProviderPool, now: number): { cell: PoolCell; at: number } | null {
-  let best: { cell: PoolCell; at: number } | null = null;
-  for (const cell of pool.cells) {
-    if (isBlocked(cell.account) || cell.parked) continue;
-    const { state } = cell.account;
-    const at = state === "exhausted" || state === "credits" ? cell.weeklyResetAt
-      : state === "session-limited" ? cell.sessionResetAt
-      : cell.blockedBy?.resetsAt ?? null;
-    if (at && at > now && (!best || at < best.at)) best = { cell, at };
   }
   return best;
 }

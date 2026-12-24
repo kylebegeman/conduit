@@ -8,6 +8,9 @@ import { commaList, modelText } from "./drafts";
 import { useDraft, useUnsavedChanges } from "./useDraft";
 import type { PolicyPreview, PolicySettings } from "../types";
 
+/** A check takes a while itself, so an interval near the 30 minutes a reading counts leaves gaps. */
+const LONGEST = 25 * 60;
+
 /** The rules behind the burn order. Nothing here is saved until Save is pressed. */
 export function RoutingSettings() {
   const { data, scenario, notify, reload, overrides, route, now } = useConduit();
@@ -61,7 +64,8 @@ export function RoutingSettings() {
 
   const embedded = data.upstreams.some((up) => up.origin === "embedded");
   const seconds = draft.intervalSeconds;
-  const times = [30, 60, 120, 300, 600, 900, 1800];
+  // What is saved and what is being chosen stay in the list, wherever they came from.
+  const times = [...new Set([30, 60, 120, 180, 300, 600, 900, data.pool.settings.intervalSeconds, seconds])].sort((a, b) => a - b);
   const known = data.availability.filter((model) => model.provider === "codex").map((model) => model.id);
   const every = draft.codexCreditModels.includes("*");
   const mode = every ? "every" : draft.codexCreditModels.length || chosen ? "some" : "none";
@@ -109,9 +113,11 @@ export function RoutingSettings() {
         </SettingsSection>
 
         <SettingsSection title="Usage checks">
-          <SettingsRow title="Ask each provider what is left" description="More often is fresher. Less often is easier on the providers. Conduit does not route on a reading older than 30 minutes."
+          <SettingsRow title="Ask each provider what is left" description={seconds > LONGEST
+            ? <span className="cd-tone" data-tone="warn">This is too seldom. Conduit does not route on a reading older than 30 minutes, so requests would stop before each check.</span>
+            : "More often is fresher. Less often is easier on the providers. Conduit does not route on a reading older than 30 minutes."}
             control={<Select label="How often to check usage" className="cd-bare-select" value={String(seconds)} onChange={(value) => patch({ intervalSeconds: Number(value) })}
-              options={[...new Set([...times, seconds])].sort((x, y) => x - y).map((value) => ({ value: String(value), label: value < 60 || value % 60 ? `Every ${value} seconds` : value === 60 ? "Every minute" : `Every ${value / 60} minutes` }))} />} />
+              options={times.map((value) => ({ value: String(value), label: value < 60 || value % 60 ? `Every ${value} seconds` : value === 60 ? "Every minute" : `Every ${value / 60} minutes` }))} />} />
           <SettingsRow title="Point out allowance about to be lost" description="Lists it, and can notify you, when a window is about to reset with a good part unused."
             control={<Switch label="Point out allowance about to be lost" checked={draft.resetWindowAlerts} onCheckedChange={(resetWindowAlerts) => patch({ resetWindowAlerts })} />}>
             {draft.resetWindowAlerts ? (

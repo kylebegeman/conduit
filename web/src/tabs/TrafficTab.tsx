@@ -16,7 +16,7 @@ const hourOf = new Intl.DateTimeFormat(undefined, { hour: "numeric" });
 
 /** Who is using the pool today, and what became of each request. Prompts and answers are never kept. */
 export default function TrafficTab() {
-  const { data, scope, now, openSettings, openRequest } = useConduit();
+  const { data, pools, scope, now, setScope, openSettings, openRequest } = useConduit();
   const { traffic, failed } = useTraffic();
   const answeredBy = useAnsweredBy();
   const [view, setView] = useState<"requests" | "problems" | "threads">("requests");
@@ -42,7 +42,10 @@ export default function TrafficTab() {
     );
   }
   const answered = insights.totalRequests - insights.refused - insights.aborted;
-  const summary = !insights.totalRequests ? "No requests yet. Connect a tool, and its requests show up here."
+  // Narrowed to a provider that has had none, while the others have.
+  const elsewhere = !insights.totalRequests && Boolean(scope) && traffic.records.length > 0;
+  const summary = elsewhere ? `${pools.find((pool) => pool.provider === scope)?.label ?? "This provider"} has answered none of the last ${plural(traffic.records.length, "request")}.`
+    : !insights.totalRequests ? "No requests yet. Connect a tool, and its requests show up here."
     : `${insights.succeeded === insights.totalRequests ? `All of the last ${plural(insights.totalRequests, "request")} were answered`
       : `${formatCount(insights.succeeded)} of the last ${plural(insights.totalRequests, "request")} were answered`}${insights.latencyP50Ms !== null && answered ? `, usually in ${formatLatency(insights.latencyP50Ms)}` : ""}.${insights.failovers ? ` ${insights.failovers === 1 ? "Once" : insights.failovers === 2 ? "Twice" : `${formatCount(insights.failovers)} times`}, another account took over.` : ""}`;
 
@@ -88,7 +91,8 @@ export default function TrafficTab() {
     <>
       <header className="cd-pagehead">
         <div><h1>Traffic</h1><p>{summary}</p></div>
-        {insights.totalRequests ? null : <Button variant="primary" onClick={() => openSettings("connect")}>Connect a tool</Button>}
+        {insights.totalRequests ? null : elsewhere ? <Button variant="outline" onClick={() => setScope(null)}>Show every provider</Button>
+          : <Button variant="primary" onClick={() => openSettings("connect")}>Connect a tool</Button>}
       </header>
       <Clients records={scoped} />
       {scoped.length ? (

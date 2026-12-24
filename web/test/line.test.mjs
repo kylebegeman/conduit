@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { lookAhead } from "../src/ahead.ts";
-import { backAt, gatherMarks, gatherMoments, gaugePieces, handover, nextInLine, nextRoom, nextWords, placeOf, whyNobody } from "../src/line.ts";
+import { gatherMarks, gatherMoments, gaugePieces, handover, nextInLine, nextRoom, nextWords, placeOf, restEnds, whyNobody } from "../src/line.ts";
 import { formatRange } from "../src/format.ts";
+import { stopOf } from "../src/hold.ts";
 import { buildPools } from "../src/model.ts";
 import { movedWord } from "../src/words.ts";
 
@@ -155,24 +156,37 @@ test("an account is in use only while it has been answering", () => {
 
 test("the next account knows when it takes over, by reset, by use or by 5-hour window", () => {
   const pool = poolOf(account("Front", { week: 90, five: 50 }), account("Behind", { priority: 99, resets: 90 }));
-  const row = (limit, perHour) => ({ account: pool.burning.account, limit, state: "forecast", pace: { perHour, minutes: 60, readings: 5 }, usedAfter: null, exhaustsAt: null });
-  const { plan, session } = pool.burning;
-  const scene = (forecasts, of = pool) => ({ now, forecasts, ahead: new Map([[of.provider, lookAhead(of, forecasts, now)]]) });
+  const { session } = pool.burning;
+  const five = (perHour) => ({ account: pool.burning.account, limit: session, state: "forecast", pace: { perHour, minutes: 60, readings: 5 } });
+  const scene = (perHour, forecasts = [], of = pool) => {
+    const paces = new Map(perHour === undefined ? [] : [[of.provider, perHour]]);
+    return { now, forecasts, ahead: new Map([[of.provider, lookAhead(of, { paces, forecasts }, now)]]) };
+  };
   // 10 points at 1 an hour.
-  assert.deepEqual(handover(pool, scene([row(plan, 1)])), { at: hours(10), why: "empty" });
-  assert.match(placeOf(pool.cells[1], pool, scene([row(plan, 1)])).why, /when Front runs out/);
+  assert.deepEqual(handover(pool, scene(1)), { at: hours(10), why: "empty" });
+  assert.match(placeOf(pool.cells[1], pool, scene(1)).why, /when Front runs out/);
   // Slower than that, the week resets first and Front goes to the back of the line.
-  assert.equal(handover(pool, scene([row(plan, 0.01)])).why, "reset");
-  assert.match(placeOf(pool.cells[1], pool, scene([row(plan, 0.01)])).why, /when Front resets/);
+  assert.equal(handover(pool, scene(0.01)).why, "reset");
+  assert.match(placeOf(pool.cells[1], pool, scene(0.01)).why, /when Front resets/);
   // 40 points to the resting mark at 80 an hour, counted from the reading a minute ago.
-  const five = handover(pool, scene([row(plan, 1), row(session, 80)]));
-  assert.equal(five.why, "five");
-  assert.equal(five.at, now - 60_000 + 30 * 60_000);
+  const rests = handover(pool, scene(1, [five(80)]));
+  assert.equal(rests.why, "five");
+  assert.equal(rests.at, now - 60_000 + 30 * 60_000);
   // Without a pace the line is known, but not when it moves.
-  assert.equal(handover(pool, scene([])), null);
-  assert.equal(placeOf(pool.cells[1], pool, scene([])).text, "Next in line");
+  assert.equal(handover(pool, scene()), null);
+  assert.equal(placeOf(pool.cells[1], pool, scene()).text, "Next in line");
   const alone = poolOf(account("Alone"));
-  assert.equal(handover(alone, scene([], alone)), null);
+  assert.equal(handover(alone, scene(undefined, [], alone)), null);
+});
+
+test("a rest that ends sooner than the first account does decides who is next", () => {
+  // Tired steps back until its 5-hour window resets in an hour, and then goes ahead again.
+  const pool = poolOf(account("Steady", { resets: 60 }), account("Tired", { priority: 98, five: 95, resets: 20 }));
+  const ahead = new Map([[pool.provider, lookAhead(pool, { paces: new Map([["codex", 0.5]]), forecasts: [] }, now)]]);
+  assert.equal(nextInLine(pool, ahead).account.name, "Tired.json");
+  assert.deepEqual(handover(pool, { now, ahead }), { at: hours(1), why: "order" });
+  // Its place still says why it waits, and until when.
+  assert.equal(placeOf(pool.cells[1], pool, { now, ahead }).text, "Resting, back in 1h");
 });
 
 test("room and relief come from the limit that is really in the way", () => {
@@ -180,8 +194,12 @@ test("room and relief come from the limit that is really in the way", () => {
     account("Spent", { week: 100, state: "exhausted", priority: -100, five: 10 }),
     account("Tired", { week: 40, five: 100, state: "session-limited", priority: 40 }),
   );
-  assert.equal(backAt(pool, now).cell.account.name, "Tired.json");
-  assert.equal(backAt(pool, now).at, hours(1));
+  const [spent, tired] = ["Spent.json", "Tired.json"].map((name) => pool.cells.find((cell) => cell.account.name === name));
+  assert.equal(stopOf(pool, now).cell, tired);
+  assert.equal(stopOf(pool, now).at, hours(1));
+  assert.equal(restEnds(tired, now), hours(1));
+  // A used-up week is no rest, even while its 5-hour window resets sooner.
+  assert.equal(restEnds(spent, now), null);
   assert.equal(nextRoom(pool, now).at, hours(30));
   assert.equal(nextRoom(poolOf(account("Full", { week: 0 })), now), null);
 });

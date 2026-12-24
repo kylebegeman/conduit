@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bankedResetAdvice, capacityForecast } from "../src/capacity.ts";
+import { bankedResetAdvice, capacityForecast, gapFor, providerPaces } from "../src/capacity.ts";
 import { forecastResult, resetAdviceText } from "../src/format.ts";
 import { buildPools, upcomingResets } from "../src/model.ts";
 
@@ -113,7 +113,6 @@ test("short, interrupted, unrelated and mismatched histories never produce an es
       { account: "other.json" }, { provider: "claude" }, { at: now + minute },
     ].map((patch) => history.map((point, i) => i === 1 ? { ...point, ...patch } : point)),
     history.map((point, i) => i === 2 ? { ...point, weeklyUsed: 62 } : point),
-    history.map((point) => ({ ...point, at: point.at - 2 * minute })),
   ]) {
     const row = forecast(account, points);
     assert.equal(row.state, "insufficient-history");
@@ -123,6 +122,63 @@ test("short, interrupted, unrelated and mismatched histories never produce an es
   const flat = forecast(account, history.map((point) => ({ ...point, weeklyUsed: 60 })));
   assert.equal(flat.state, "flat");
   assert.equal(flat.usedAfter, null);
+});
+
+test("the reading on the page is the last point, whether or not the history has it yet", () => {
+  // Right after a check the history still ends one reading earlier.
+  const behind = history.map((point) => ({ ...point, at: point.at - 2 * minute }));
+  const row = forecast(account, behind);
+  assert.equal(row.state, "forecast");
+  assert.deepEqual([row.pace.readings, Math.round(row.pace.minutes)], [4, 22]);
+  assert.ok(Math.abs(row.pace.perHour - 4 * 60 / row.pace.minutes) < 1e-9);
+  // A gap that a missed check explains depends on how often the gateway reads.
+  const [early, , last] = history;
+  const sparse = [{ ...early, at: early.at - 20 * minute }, early, last];
+  assert.equal(forecast(account, sparse).state, "insufficient-history");
+  assert.equal(capacityForecast([account], sparse, now, workload, gapFor(600))[0].state, "forecast");
+  assert.equal(gapFor(120), 15 * minute);
+  assert.equal(gapFor(1500), 1500 * 2500);
+});
+
+/** One account's readings, ten minutes apart, up to the one on the page. */
+const readings = (name, used, resetsAt = reset, last = now - 1000) => used.map((weeklyUsed, i) => ({
+  account: name, provider: "codex", at: last - (used.length - 1 - i) * 10 * minute, weeklyUsed, weeklyResetsAt: resetsAt,
+}));
+const member = (name, usedPercent, patch = {}) => ({ ...account, id: name, name, usage: { provider: "codex", weekly: { usedPercent, resetsAt: reset } }, ...patch });
+const paceOf = (accounts, points, gap) => providerPaces(accounts, points, now, gap).get("codex");
+
+test("a provider's pace goes on when its accounts take turns", () => {
+  // First used 6 points in half an hour, then Second took over and used 6 in the next.
+  const first = member("first", 100), second = member("second", 16);
+  const points = [...readings("first", [94, 96, 98, 100, 100, 100, 100]), ...readings("second", [10, 10, 10, 10, 12, 14, 16])];
+  assert.ok(Math.abs(paceOf([first, second], points) - 12) < 1e-9);
+  // One account alone would have said six, or nothing at all.
+  assert.ok(Math.abs(paceOf([second], points) - 6) < 1e-9);
+  // An account that was signed out since has no reading left, but what it used still counts.
+  assert.ok(Math.abs(paceOf([{ ...first, usage: null, usageAt: null }, second], points) - 12) < 1e-9);
+});
+
+test("a new week is not negative use, and a gap is not idle time", () => {
+  const next = reset + 7 * 24 * hour;
+  const over = [...readings("one", [96, 98], reset, now - 1000 - 30 * minute), ...readings("one", [1, 3, 5], next)];
+  const fresh = member("one", 5, { usage: { provider: "codex", weekly: { usedPercent: 5, resetsAt: next } } });
+  // 2 before the reset, 1 across it and 4 after it, over forty minutes.
+  assert.ok(Math.abs(paceOf([fresh], over) - 7 / (40 / 60)) < 1e-9);
+  // A correction by a few seconds is still the same week.
+  const nudged = readings("one", [54, 56, 58, 60]).map((point, i) => ({ ...point, weeklyResetsAt: reset + i * 1000 }));
+  assert.ok(Math.abs(paceOf([member("one", 60, { usage: { provider: "codex", weekly: { usedPercent: 60, resetsAt: reset + 3000 } } })], nudged) - 12) < 1e-9);
+  // Two hours without a reading say nothing, so only the half hour after them counts.
+  const broken = [...readings("one", [10], reset, now - 3 * hour), ...readings("one", [54, 56, 58, 60])];
+  assert.ok(Math.abs(paceOf([member("one", 60)], broken) - 12) < 1e-9);
+  assert.equal(paceOf([member("one", 60)], readings("one", [58, 60])), undefined);
+});
+
+test("a limit for one model says nothing about a provider's pace", () => {
+  const scoped = [{ model: "alpha", usedPercent: 60, resetsAt: reset }];
+  const google = { ...account, provider: "antigravity", usage: { provider: "antigravity", scoped } };
+  const points = history.map((point) => ({ ...point, provider: "antigravity", weeklyUsed: undefined, scoped: [{ ...scoped[0], usedPercent: point.weeklyUsed }] }));
+  assert.equal(providerPaces([google], points, now).size, 0);
+  assert.equal(capacityForecast([google], points, now, workload)[0].state, "forecast");
 });
 
 test("stale, missing, signed-out and expired windows are never treated as fresh", () => {

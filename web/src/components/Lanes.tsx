@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { accountShortName, accountTitle, formatAbout, formatPercent, formatUntil, formatWhen, plural } from "../format";
 import { useMediaQuery } from "../iris/react";
-import { handover, nextInLine, nextWords, placeOf, RESTING_PERCENT } from "../line";
-import type { PoolCell, ProviderPool } from "../model";
+import { handover, nextInLine, nextWords, placeOf, type Handover } from "../line";
+import { RESTING_PERCENT, type PoolCell, type ProviderPool } from "../model";
 import { useConduit } from "../store";
 import { useEntered } from "./Gauge";
 import { ProviderDisc } from "./Identity";
@@ -53,6 +53,9 @@ function ProviderLanes({ pool, x, ticks, folds }: { pool: ProviderPool; x: (at: 
   );
 }
 
+/** What the clock decides is said to the minute, and what depends on use only to the hour. */
+const when = ({ at, why }: Handover, now: number) => why === "reset" || why === "order" ? formatWhen(at, now) : `around ${formatAbout(at, now)}`;
+
 /** How one window plays out: its outline as time and what is left, and the same in words. */
 function useWindow(cell: PoolCell, pool: ProviderPool): { points: [at: number, left: number][]; says: [string, string, ("warn" | "danger")?] } | null {
   const { now, scene, forecasts } = useConduit();
@@ -68,18 +71,19 @@ function useWindow(cell: PoolCell, pool: ProviderPool): { points: [at: number, l
     if (left <= 0) return { points: [], says: ["Used up", resets, "warn"] };
     const { standing, text } = placeOf(cell, pool, scene);
     if (standing === "resting") return { points: flat, says: ["Resting", resetsAt ? `back at ${formatWhen(resetsAt, now)}` : ""] };
-    if (cell === next && change && change.at < now + SPAN) {
-      return { points: flat, says: [change.why === "reset" ? `Takes over ${formatWhen(change.at, now)}` : `Takes over around ${formatAbout(change.at, now)}`, resets] };
-    }
+    if (cell === next && change && change.at < now + SPAN) return { points: flat, says: [`Takes over ${when(change, now)}`, resets] };
     return { points: flat, says: [standing === "next" || standing === "ready" ? "Waits its turn" : text, resets] };
   }
   const row = forecasts.find((item) => item.account.id === cell.account.id && item.limit?.key === cell.session?.key);
-  // Nearly used up, it steps behind the others, so it never gets to the end of its window.
-  if (change?.why === "five" && change.at < end && next) {
-    return { points: [[now, left], [change.at, RESTING_PERCENT], [end, RESTING_PERCENT]], says: [`Rests around ${formatAbout(change.at, now)}`, `then ${accountShortName(next.account)} takes over`] };
+  const perHour = row?.pace?.perHour ?? null;
+  // It steps back before its window is over, and what it has then stays there.
+  if (change && change.at < end && next && (perHour !== null || change.why === "order")) {
+    const kept = change.why === "five" ? RESTING_PERCENT : Math.max(0, left - ((perHour ?? 0) * (change.at - now)) / HOUR);
+    return { points: [[now, left], [change.at, kept], [end, kept]], says: [`${change.why === "five" ? "Rests" : "In use until"} ${when(change, now)}`, `then ${accountShortName(next.account)} takes over`] };
   }
-  if (row?.exhaustsAt) return { points: [[now, left], [row.exhaustsAt, 0]], says: [`Runs out around ${formatAbout(row.exhaustsAt, now)}`, resets, "warn"] };
-  const landing = row?.usedAtReset === null || row?.usedAtReset === undefined ? left : 100 - row.usedAtReset;
+  if (perHour === null || !row) return { points: flat, says: [`${formatPercent(left)} left`, "no pace to go by yet"] };
+  if (row.exhaustsAt) return { points: [[now, left], [row.exhaustsAt, 0]], says: [`Runs out around ${formatAbout(row.exhaustsAt, now)}`, resets, "warn"] };
+  const landing = row.usedAtReset === null ? left : 100 - row.usedAtReset;
   return {
     points: [[now, left], [end, landing]],
     says: landing < 1 ? ["Just lasts", resetsAt ? `until it resets ${formatUntil(resetsAt, now)}` : ""] : [`${formatPercent(landing)} left over`, resetsAt ? `when it resets ${formatUntil(resetsAt, now)}` : ""],

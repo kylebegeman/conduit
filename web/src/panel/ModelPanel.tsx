@@ -31,7 +31,11 @@ export default function ModelPanel({ id }: { id: string }) {
     try {
       await watchModel(data.csrfToken, model.id, !watched, scenario);
       await reload();
-      notify({ message: watched ? `No longer watching ${model.id}` : `You will be told when ${model.id} can run again`, tone: "ok", duration: 4000 });
+      notify({
+        message: watched ? `No longer watching ${model.id}`
+          : data.desktopNotices ? `You will be told when ${model.id} can run again` : `This page and Activity will say when ${model.id} can run again`,
+        tone: "ok", duration: 4000,
+      });
     } catch (cause) {
       notify({ message: "Could not change the watch", description: cause instanceof Error ? cause.message : undefined, tone: "danger" });
     } finally {

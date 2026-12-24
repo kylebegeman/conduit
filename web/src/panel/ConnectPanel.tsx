@@ -7,7 +7,9 @@ import { endpoint, loginCommand } from "../connection";
 import { RULES } from "../connect/providers";
 import { safeLink, useSignIn, type Attempt, type Phase } from "../connect/useSignIn";
 import { accountTitle, formatPercent, PROVIDER_ORDER, providerLabel } from "../format";
+import { whyFailed } from "../hold";
 import { Button, Field, Icon, Notice, Spinner } from "../iris/react";
+import { hasFreshUsage, periodOf } from "../limits";
 import { useConduit } from "../store";
 import type { Provider } from "../types";
 import { SidePanel } from "./SidePanel";
@@ -123,6 +125,7 @@ function Waiting({ attempt, name, finish, cancel, handing, trouble }: {
           <>
             <p className="cd-say">In a real sign-in you would be on {name}'s page now. Here you can pretend.</p>
             <div className="cd-panel-do cd-standing"><Button variant="primary" pending={handing} onClick={() => void finish("demo")}>Pretend to approve</Button><Button onClick={cancel}>Cancel</Button></div>
+            {trouble ? <p className="cd-say cd-standing" role="alert">{trouble}</p> : null}
           </>
         ) : attempt.callback === "device" ? (
           <>
@@ -179,12 +182,14 @@ function Failed({ phase, name, again, cancel }: { phase: Extract<Phase, { name: 
 }
 
 function Done({ phase, name, another, close }: { phase: Extract<Phase, { name: "done" }>; name: string; another: () => void; close: () => void }) {
-  const { data, pools, reload, changeArchive } = useConduit();
+  const { data, pools, now, reload, changeArchive } = useConduit();
   const isIt = (item: { id: string; name: string }) => item.name === phase.account || item.id === phase.account;
   const cell = pools.flatMap((pool) => pool.cells).find((item) => isIt(item.account));
   const archived = cell ? undefined : data.pool.archivedAccounts?.find(isIt);
   const [named, setNamed] = useState(phase.known);
-  const read = Boolean(cell?.account.usageAt) && cell?.weeklyLeft !== null;
+  const known = Boolean(cell?.account.usageAt) && cell?.weeklyLeft !== null;
+  // Some plans report no limit before their first request. That is an answer as well.
+  const read = known || Boolean(cell && hasFreshUsage(cell.account, now));
   // The first reading follows the sign-in by a few seconds. Look for it more often than the page does.
   useEffect(() => {
     if (read) return;
@@ -200,7 +205,7 @@ function Done({ phase, name, another, close }: { phase: Extract<Phase, { name: "
           <div>
             <strong>{cell || archived ? accountTitle(cell?.account ?? archived!) : name}</strong>
             <p className="cd-say" role="status">
-              {read ? `${formatPercent(cell!.weeklyLeft)} of its week is left.` : cell?.account.error ? cell.account.error
+              {known ? `${formatPercent(cell!.weeklyLeft)} of its ${periodOf(cell!.plan)} is left.` : read ? `It is ready. ${name} reports no limit for it yet.` : cell?.account.error ? whyFailed(cell.account, name)
                 : archived ? "It is archived, so no request uses it." : <><Spinner /> Reading its allowance</>}
             </p>
           </div>

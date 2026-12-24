@@ -82,8 +82,10 @@ export interface AccountStatus {
   manual?: ManualRule | null;
   /** The engine's hashed index for this login. Traffic names accounts by it. */
   authIndex?: string;
-  /** Usage checks are paused until then, because the provider asked Conduit to wait. */
+  /** After a usage check that failed, whatever the reason: Conduit tries again then. */
   pausedUntil?: string;
+  /** The usage check was answered with a request to wait. */
+  rateLimited?: boolean;
 }
 
 export type ArchivedAccount = Pick<AccountStatus, "id" | "name" | "displayName" | "provider" | "email"> & {
@@ -413,6 +415,8 @@ export interface DashboardPayload {
   served?: Record<string, string>;
   /** Models someone asked to be told about once they can run again. */
   watches?: ModelWatch[];
+  /** Whether Conduit also sends notifications to this computer's desktop. */
+  desktopNotices?: boolean;
   activity: ActivityEvent[];
   ui: UIOverrideBundle;
 }

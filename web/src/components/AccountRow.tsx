@@ -1,7 +1,8 @@
 import { accountShortName, accountTitle, formatPercent, formatUntil } from "../format";
 import { Icon } from "../iris/react";
-import { placeOf, RESTING_PERCENT } from "../line";
-import { LOW_PERCENT, type PoolCell, type ProviderPool } from "../model";
+import { familyOf } from "../limits";
+import { placeOf } from "../line";
+import { LOW_PERCENT, RESTING_PERCENT, type PoolCell, type ProviderPool } from "../model";
 import { useConduitData } from "../store";
 import { MiniDial } from "./Gauge";
 
@@ -25,11 +26,12 @@ export function useAccountSummary() {
     else if (cell.sessionIdle) parts.push("5-hour window idle");
     else if (cell.account.provider === "claude") parts.push("5-hour window unknown");
     if (cell.fable) parts.push(say("Fable limit", cell.fableLeft, cell.fable.resetsAt));
+    for (const limit of cell.spent) parts.push(`${familyOf(limit)} is used up${limit.resetsAt ? `, resets ${formatUntil(limit.resetsAt, scene.now)}` : ""}`);
     return `${parts.join(". ")}.`;
   };
 }
 
-/** An account's 5-hour window and model limit, in the few words that fit beside its name. */
+/** An account's 5-hour window and the limits of single models, in the few words that fit beside its name. */
 export function SmallLimits({ cell }: { cell: PoolCell }) {
   const { layout } = useConduitData();
   if (cell.tone === "blocked") return null;
@@ -40,6 +42,7 @@ export function SmallLimits({ cell }: { cell: PoolCell }) {
     <>
       {cell.sessionIdle ? <span>5h idle</span> : cell.session || cell.account.provider === "claude" ? <span>5h {figure(cell.sessionLeft)}</span> : null}
       {cell.fable ? <span>Fable {figure(cell.fableLeft)}</span> : null}
+      {cell.spent.map((limit) => <span key={limit.key}>{familyOf(limit)} {figure(0)}</span>)}
     </>
   );
 }

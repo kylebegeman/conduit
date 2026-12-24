@@ -1,6 +1,8 @@
 import type { CSSProperties, ReactNode } from "react";
 import { accountShortName, accountTitle, formatAbout, formatPercent, formatUntil, formatWhen } from "../format";
+import { likelyUnused } from "../headline";
 import { Icon } from "../iris/react";
+import { familyOf } from "../limits";
 import { placeOf } from "../line";
 import { LOW_PERCENT, type PoolCell, type ProviderPool } from "../model";
 import { useConduit } from "../store";
@@ -15,13 +17,14 @@ export interface AccountLine { cell: PoolCell; pool: ProviderPool; position: num
 export function AccountTable({ rows, one }: { rows: readonly AccountLine[]; one?: boolean }) {
   const { data, layout, scene, ahead, now, openAccount } = useConduit();
   const side = layout.showRemaining ? "left" : "used";
+  const unused = new Map(likelyUnused(ahead, now, Infinity, 5).map((item) => [item.cell.account.id, item.percent]));
   const outcome = ({ cell, pool }: AccountLine): [string, string?] => {
+    const lost = unused.get(cell.account.id);
+    if (lost) return [`${Math.round(lost)}% goes unused`, lost >= 20 ? "strong" : undefined];
     const run = ahead.get(pool.provider);
     const stretch = run?.stretches.find((item) => item.cell === cell && !item.fresh);
-    if (!stretch || run!.perHour === null) return [""];
-    if (stretch.ends === "empty") return stretch.from === stretch.to ? [""] : [`Runs out around ${formatAbout(stretch.to, now)}`];
-    if (stretch.ends !== "reset") return [""];
-    return stretch.lost >= 5 ? [`${Math.round(stretch.lost)}% goes unused`, stretch.lost >= 20 ? "strong" : undefined] : ["Used before it resets"];
+    if (!stretch || run!.perHour === null || stretch.ends === "beyond") return [""];
+    return [stretch.ends === "empty" ? `Runs out around ${formatAbout(stretch.to, now)}` : "Used before it resets"];
   };
   const columns: Column<AccountLine>[] = [
     {
@@ -60,8 +63,9 @@ export function AccountTable({ rows, one }: { rows: readonly AccountLine[]; one?
       id: "pace", label: "At this pace", minor: true,
       render: (row) => {
         const [text, strong] = outcome(row);
-        const { fable, fableLeft } = row.cell;
-        return <span className="cd-stack"><span className={strong ? "cd-strong" : undefined}>{text}</span>{fable && row.cell.tone !== "blocked" ? <span className="cd-subtle">Fable {fableLeft === null ? "unknown" : `${formatPercent(shown(fableLeft, layout.showRemaining))} ${side}`}</span> : null}</span>;
+        const { fable, fableLeft, spent } = row.cell;
+        return <span className="cd-stack"><span className={strong ? "cd-strong" : undefined}>{text}</span>{fable && row.cell.tone !== "blocked" ? <span className="cd-subtle">Fable {fableLeft === null ? "unknown" : `${formatPercent(shown(fableLeft, layout.showRemaining))} ${side}`}</span> : null}
+          {spent.map((limit) => <span key={limit.key} className="cd-subtle">{familyOf(limit)} used up{limit.resetsAt ? `, resets ${formatUntil(limit.resetsAt, now)}` : ""}</span>)}</span>;
       },
     },
     ...(data.readOnly ? [] : [{ id: "steer", label: "Routing", hidden: true, render: ({ cell, pool }: AccountLine) => <SteerButtons cell={cell} pool={pool} /> }]),

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { bankedResetAdvice } from "../capacity";
 import { accountShortName, formatCount, formatEnd, formatPercent, formatUntil, plural } from "../format";
 import { AnimatedNumber, useMediaQuery } from "../iris/react";
+import { familyOf, hasFreshUsage } from "../limits";
 import { nextRoom, nextWords, placeOf, planForecast, whyNobody, type Standing } from "../line";
 import type { PoolCell, ProviderPool } from "../model";
 import { useConduit } from "../store";
@@ -139,12 +140,15 @@ export function PoolFigure({ pool, hot, showRemaining }: { pool: ProviderPool; h
   const { now } = useConduit();
   const left = hot ? (hot.tone === "blocked" ? null : hot.weeklyLeft) : pool.weeklyLeft;
   const value = shown(left, showRemaining);
-  const plain = pool.cells.every((cell) => !cell.plan || cell.plan.kind === "weekly");
+  const plans = pool.cells.flatMap((cell) => cell.plan ?? []);
+  const plain = plans.every((plan) => plan.kind === "weekly");
+  // A plan with nothing but quotas for single models is drawn by the one nearest its end.
+  const [model, ...others] = plans.length && plans.every((plan) => plan.kind === "model") ? new Set(plans.map(familyOf)) : [];
   // An allowance that is not a plain week says when it ends, where all its accounts agree.
   const ends = [...new Set(pool.cells.flatMap((cell) => cell.weeklyResetAt && cell.weeklyResetAt > now ? [formatEnd(cell.weeklyResetAt, now)] : []))];
-  const span = plain ? " this week" : showRemaining && ends.length === 1 ? ` until ${ends[0]}` : "";
+  const span = model && !others.length ? ` for ${model}` : plain ? " this week" : showRemaining && ends.length === 1 ? ` until ${ends[0]}` : "";
   const caption = hot ? accountShortName(hot.account)
-    : value === null ? (pool.cells.some((cell) => cell.account.usageAt) ? "no fresh reading" : "no reading yet") : `${showRemaining ? "left" : "used"}${span}`;
+    : value === null ? (pool.cells.some((cell) => hasFreshUsage(cell.account, now)) ? "no limit reported" : pool.cells.some((cell) => cell.account.usageAt) ? "no fresh reading" : "no reading yet") : `${showRemaining ? "left" : "used"}${span}`;
   return (
     <p className="cd-figure" data-none={value === null || undefined}>
       <strong>{value === null ? "?" : <><AnimatedNumber value={value} format={(n) => String(Math.round(n))} /><small>%</small></>}</strong>

@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { lookAheadOnly } from "../ahead";
 import { fetchLimitsHistory, requestRecheck } from "../api";
 import { shown } from "../components/AccountRow";
 import { ArchivedActions } from "../components/ArchivedAccounts";
@@ -7,11 +6,12 @@ import { MiniDial } from "../components/Gauge";
 import { ProviderDisc } from "../components/Identity";
 import { NameForm } from "../components/NameForm";
 import { bankedResetAdvice } from "../capacity";
-import { accountShortName, accountTitle, formatAbout, formatAgo, formatCount, formatUntil, formatWhen, plural, providerLabel, resetAdviceText, shownPercent } from "../format";
+import { accountShortName, accountTitle, formatAgo, formatCount, formatUntil, formatWhen, plural, providerLabel, resetAdviceText, shownPercent } from "../format";
 import { Button, DescriptionList, Icon, Notice, SegmentedControl, Select, Switch, TimeSeriesChart, type TimeSeriesPoint } from "../iris/react";
 import { historyValue, limitsFor, planLimit, sharedLimit, type Limit } from "../limits";
 import { placeOf, planForecast, servedAt } from "../line";
-import { accountDetails, archiveRestriction, burnPosition, isBlocked, WEEK_MS, type PoolCell, type ProviderPool } from "../model";
+import { accountDetails, archiveRestriction, burnPosition, isBlocked, type PoolCell, type ProviderPool } from "../model";
+import { aloneWords } from "../outlook";
 import { hasCredits, lastsFor, lastsOptions, steerActions, type Lasts } from "../steer";
 import { useConduitData } from "../store";
 import type { ArchivedAccount, HistoryPoint, OverrideRequest } from "../types";
@@ -142,7 +142,7 @@ function Limits({ cell }: { cell: PoolCell }) {
 
 /** Steering for one account: the only one in use, or out of the line, for as long as the reader says. */
 function Steer({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
-  const { route, now, forecasts } = useConduitData();
+  const { route, now, rates } = useConduitData();
   const { account } = cell;
   const manual = account.manual ?? null;
   const [lasts, setLasts] = useState<Lasts>("hour");
@@ -154,21 +154,12 @@ function Steer({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
     setBusy("");
   };
   // What a pin would mean, worked out from the same rules the forecast uses.
-  const alone = useMemo(() => {
-    if (pool.cells.length < 2 || cell.pinned || cell.weeklyLeft === null) return "";
-    const run = lookAheadOnly(pool, cell, forecasts, now);
-    if (run.perHour === null) return "";
-    const [gap] = run.gaps;
-    const rest = gap && gap.from <= now ? `It has nothing left${gap.to < now + WEEK_MS ? ` until ${formatWhen(gap.to, now)}` : ""}.`
-      : gap ? `On its own it lasts until around ${formatAbout(gap.from, now)}, at the recent pace.`
-      : "On its own it lasts the week, at the recent pace.";
-    return rest;
-  }, [pool, cell, forecasts, now]);
+  const alone = useMemo(() => aloneWords(pool, cell, rates, now), [pool, cell, rates, now]);
   const actions = steerActions(cell, pool);
   if (!actions.length) return null;
   const ruled = manual?.kind === "pinned" || manual?.kind === "paused";
   const again = (next: Lasts) => void run("lasts", {
-    op: manual?.kind === "paused" ? "pause" : "pin", account: account.id, ...(manual?.kind === "pinned" ? { allowCredits: Boolean(manual.allowCredits) } : {}), ...lastsFor(next, cell),
+    op: manual?.kind === "paused" ? "pause" : "pin", account: account.id, ...(manual?.kind === "pinned" ? { allowCredits: Boolean(manual.allowCredits) } : {}), ...lastsFor(next, cell, now),
   });
   const spend = manual?.kind === "pinned" ? Boolean(manual.allowCredits) : credits;
   return (
@@ -181,7 +172,7 @@ function Steer({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
       ) : null}
       {manual?.kind === "sidelined" ? null : (
         <SegmentedControl
-          label={ruled ? "Change when it ends" : "How long"} fit="content" value={ruled ? ("" as Lasts) : lasts} options={lastsOptions(cell)}
+          label={ruled ? "Change when it ends" : "How long"} fit="content" value={ruled ? ("" as Lasts) : lasts} options={lastsOptions([cell], now)}
           onChange={(next) => ruled ? again(next) : setLasts(next)}
         />
       )}
@@ -204,11 +195,11 @@ function Steer({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
             case "automatic": return <Button key={action} variant={variant} pending={busy === action} onClick={() => void run(action, { op: "unpin", provider: pool.provider })}>Back to automatic</Button>;
             case "resume": return <Button key={action} variant={variant} pending={busy === action} onClick={() => void run(action, { op: "resume", account: account.id })}>Resume</Button>;
             case "pin": return (
-              <Button key={action} variant={variant} pending={busy === action} onClick={() => void run(action, { op: "pin", account: account.id, allowCredits: hasCredits(cell) && credits, ...lastsFor(lasts, cell) })}>
+              <Button key={action} variant={variant} pending={busy === action} onClick={() => void run(action, { op: "pin", account: account.id, allowCredits: hasCredits(cell) && credits, ...lastsFor(lasts, cell, now) })}>
                 <Icon name="pin" size={15} />Use only this account
               </Button>
             );
-            case "pause": return <Button key={action} variant={variant} pending={busy === action} onClick={() => void run(action, { op: "pause", account: account.id, ...lastsFor(lasts, cell) })}>Pause it</Button>;
+            case "pause": return <Button key={action} variant={variant} pending={busy === action} onClick={() => void run(action, { op: "pause", account: account.id, ...lastsFor(lasts, cell, now) })}>Pause it</Button>;
           }
         })}
       </div>

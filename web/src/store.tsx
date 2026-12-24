@@ -1,14 +1,16 @@
 // One shared state for the whole dashboard. Any component can call useConduit() to read the
 // latest payload, everything derived from it, and the actions that change something.
 import { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { lookAhead, type AheadByProvider } from "./ahead";
+import { lookAhead, type AheadByProvider, type Rates } from "./ahead";
 import * as api from "./api";
-import { capacityForecast, LOOKBACK_HOURS, type Forecast } from "./capacity";
-import { accountTitle, providerLabel, retryDeadline, retryTime } from "./format";
-import { buildFacts, buildHeadline, words, type Fact, type Headline } from "./headline";
+import { capacityForecast, gapFor, LOOKBACK_HOURS, providerPaces, type Forecast } from "./capacity";
+import { accountTitle, retryDeadline, retryTime } from "./format";
+import { buildFacts, buildHeadline, type Fact, type Headline } from "./headline";
+import { nextCheckOf } from "./hold";
 import { ToastRegion, useToast, type ToastOptions } from "./iris/react";
 import type { Scene } from "./line";
 import { activeCooldowns, buildPools, modelRows, type ModelRow, type ProviderPool } from "./model";
+import { checkResult, runsAgain } from "./notices";
 import { NOTHING_OPEN, placeUrl, readPlace, samePlace, type Place } from "./place";
 import { applyLayout, keepHere, normalizeLayout, withHere, type HereKey } from "./prefs";
 import type { CooldownInfo, DashboardPayload, HistoryPoint, LayoutConfig, Override, OverrideRequest, Provider } from "./types";
@@ -17,8 +19,6 @@ import type { CooldownInfo, DashboardPayload, HistoryPoint, LayoutConfig, Overri
 const POLL_MS = 15_000;
 /** How long "Check usage" follows a check before it leaves the rest to the next poll. */
 const CHECK_MS = 25_000;
-
-type SettingsState = "clean" | "dirty" | "saving";
 
 export interface ConduitData {
   data: DashboardPayload;
@@ -29,6 +29,8 @@ export interface ConduitData {
   facts: Fact[];
   /** How long each allowance lasts at the pace of the last few hours. */
   forecasts: readonly Forecast[];
+  /** The pace of everything, for playing the line forward. See ahead.ts. */
+  rates: Rates;
   /** How each provider's line plays out from here, at that pace. */
   ahead: AheadByProvider;
   /** Readings of the last few hours, or null until they have been read. */
@@ -55,7 +57,8 @@ export interface ConduitData {
   closePanel: () => void;
   openSettings: (section?: string) => void;
   closeSettings: () => void;
-  setSettingsState: (state: SettingsState) => void;
+  /** An editor in Settings says whether it holds something unsaved. Null once it does not. */
+  setEditor: (id: string, state: "dirty" | "saving" | null) => void;
   setPaletteOpen: (open: boolean) => void;
   reload: () => Promise<void>;
   checking: boolean;
@@ -166,15 +169,19 @@ export function ConduitProvider({
   // A failure stays until it has been read. Only good news leaves by itself.
   const notify = useCallback((options: ToastOptions) => { show(options.tone === "danger" ? { duration: null, ...options } : options); }, [show]);
 
-  const settingsState = useRef<SettingsState>("clean");
-  const setSettingsState = useCallback((state: SettingsState) => { settingsState.current = state; }, []);
+  // One page can hold several editors, and each keeps its own unsaved edit.
+  const editors = useRef(new Map<string, "dirty" | "saving">());
+  const setEditor = useCallback((id: string, state: "dirty" | "saving" | null) => {
+    if (state) editors.current.set(id, state);
+    else editors.current.delete(id);
+  }, []);
   const { place, current, go } = usePlace((from, to) => {
     if (!from.settings || to.settings === from.settings) return true;
-    if (settingsState.current === "saving") {
+    if ([...editors.current.values()].includes("saving")) {
       notify({ message: "Wait for the save to finish." });
       return false;
     }
-    return settingsState.current !== "dirty" || window.confirm("Discard your unsaved changes?");
+    return !editors.current.size || window.confirm("Discard your unsaved changes?");
   });
 
   const hasData = useRef(false);
@@ -281,21 +288,29 @@ export function ConduitProvider({
     () => data ? buildPools(data.pool.accounts, now, offline || data.pool.health.stale, names, data.availability) : [],
     [data, names, now, offline],
   );
-  const forecasts = useMemo(
-    () => capacityForecast(pools.flatMap((pool) => pool.cells.map((cell) => cell.account)), stale ? [] : history ?? [], now, { hours: 24, multiplier: 1 }),
-    [pools, history, now, stale],
-  );
-  const ahead = useMemo<AheadByProvider>(() => new Map(pools.map((pool) => [pool.provider, lookAhead(pool, forecasts, now)])), [pools, forecasts, now]);
-  const scene = useMemo<Scene>(() => ({ now, names, served: data?.served, forecasts, ahead }), [now, names, data?.served, forecasts, ahead]);
+  const rates = useMemo<Rates & { forecasts: readonly Forecast[] }>(() => {
+    const accounts = pools.flatMap((pool) => pool.cells.map((cell) => cell.account)), seen = stale ? [] : history ?? [];
+    const gap = gapFor(data?.pool.settings.intervalSeconds);
+    return {
+      forecasts: capacityForecast(accounts, seen, now, { hours: 24, multiplier: 1 }, gap),
+      paces: providerPaces(accounts, seen, now, gap),
+      nextCheckAt: data ? nextCheckOf(data.pool.health) : null,
+    };
+  }, [data, pools, history, now, stale]);
+  const { forecasts } = rates;
+  const ahead = useMemo<AheadByProvider>(() => new Map(pools.map((pool) => [pool.provider, lookAhead(pool, rates, now)])), [pools, rates, now]);
+  const scene = useMemo<Scene>(() => ({
+    now, names, served: data?.served, forecasts, ahead, nextCheckAt: rates.nextCheckAt, creditModels: data?.pool.settings.codexCreditModels,
+  }), [now, names, data, forecasts, ahead, rates]);
   const { scope } = place;
   // Narrowed to one provider, the page's first line and figures speak for that one. Trouble
   // anywhere else still leads, because the reader could not see it otherwise.
   const seen = useMemo(() => scope ? pools.filter((pool) => pool.provider === scope) : pools, [pools, scope]);
   const headline = useMemo<Headline>(() => {
     if (!data) return { tone: "unknown", title: "", detail: "" };
-    const all = buildHeadline(data, pools, { now, ahead, offline });
-    return seen.length && seen.length < pools.length && all.tone === "ok" ? buildHeadline(data, seen, { now, ahead, offline }) : all;
-  }, [data, pools, seen, now, ahead, offline]);
+    const all = buildHeadline(data, pools, { now, ahead, offline, historyFailed });
+    return seen.length && seen.length < pools.length && all.tone === "ok" ? buildHeadline(data, seen, { now, ahead, offline, historyFailed }) : all;
+  }, [data, pools, seen, now, ahead, offline, historyFailed]);
   const facts = useMemo(() => data ? buildFacts(data, seen.length ? seen : pools, ahead, now) : [], [data, pools, seen, ahead, now]);
 
   useEffect(() => {
@@ -306,9 +321,24 @@ export function ConduitProvider({
     }
   }, [scope, data, pools, go]);
 
+  // A watch ends by itself once its model can run, and the page is where it was asked for.
+  const watched = useRef<readonly string[] | null>(null);
+  const openModel = useCallback((modelId: string) => { go({ ...NOTHING_OPEN, modelId }, wasOpen(current.current) ? "replace" : "push"); }, [go, current]);
+  useEffect(() => {
+    if (!data) return;
+    const before = watched.current;
+    watched.current = (data.watches ?? []).map((watch) => watch.model);
+    for (const model of runsAgain(before ?? [], data, cooldowns)) {
+      notify({ message: `${model} can run again`, tone: "ok", duration: null, action: { label: "Show it", onAction: () => openModel(model) } });
+    }
+    // Only a new reading can end a watch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+
   const setScenario = useCallback((next: string | undefined) => {
     history_replaceScenario(current.current, next);
     setHistory(null);
+    watched.current = null;
     setScenarioState(next);
   }, [current]);
 
@@ -328,14 +358,14 @@ export function ConduitProvider({
         if (provider && area && area.getBoundingClientRect().top < 0) area.scrollIntoView({ block: "start" });
       },
       openAccount: (accountId: string) => open({ accountId }),
-      openModel: (modelId: string) => open({ modelId }),
+      openModel,
       openRequest: (requestId: string) => open({ requestId }),
       openConnect: (provider?: Provider) => open({ connect: provider ?? "new" }),
       closePanel: close,
       openSettings: (section = "general") => { if (go({ ...NOTHING_OPEN, settings: section }, current.current.settings ? "replace" : "push")) window.scrollTo(0, 0); },
       closeSettings: () => { if (go({ settings: null })) window.scrollTo(0, 0); },
     };
-  }, [go, current]);
+  }, [go, current, openModel]);
 
   const navValue = useMemo<ConduitNav>(() => ({
     ...place, paletteOpen,
@@ -360,8 +390,8 @@ export function ConduitProvider({
       await load();
     };
     return {
-      data, pools, models, cooldowns, headline, facts, forecasts, ahead, history, historyFailed, retryHistory, scene, layout, now, offline,
-      scenario, setScenario, ...nav, setSettingsState, setPaletteOpen, reload: load, checking,
+      data, pools, models, cooldowns, headline, facts, forecasts, rates, ahead, history, historyFailed, retryHistory, scene, layout, now, offline,
+      scenario, setScenario, ...nav, setEditor, setPaletteOpen, reload: load, checking,
       checkUsage: async () => {
         if (data.readOnly || offline) return load();
         setChecking(true);
@@ -481,8 +511,8 @@ export function ConduitProvider({
       },
     };
   }, [
-    data, pools, models, cooldowns, headline, facts, forecasts, ahead, history, historyFailed, retryHistory, scene, layout, shared, now, offline,
-    scenario, setScenario, nav, setSettingsState, setPaletteOpen, load, checking, notify,
+    data, pools, models, cooldowns, headline, facts, forecasts, rates, ahead, history, historyFailed, retryHistory, scene, layout, shared, now, offline,
+    scenario, setScenario, nav, setEditor, setPaletteOpen, load, checking, notify,
   ]);
 
   return (
@@ -503,24 +533,3 @@ const message = (cause: unknown) => cause instanceof Error ? cause.message : und
 const history_wasOpenedHere = () => Boolean(window.history.state?.opened);
 const history_replaceScenario = (place: Place, scenario: string | undefined) =>
   window.history.replaceState(window.history.state, "", placeUrl(place, { scenario }));
-
-/** What a finished check found, by name. "Checked" alone hides the account that failed. */
-function checkResult(data: DashboardPayload, before: string | undefined): ToastOptions {
-  const { accounts, health, providerNames } = data.pool;
-  if (!data.demo && health.lastCompletedAt === before) {
-    return { message: "The check is still running", description: "The page updates by itself when it is done." };
-  }
-  const waiting = accounts.filter((account) => Date.parse(account.pausedUntil ?? "") > Date.now());
-  const failed = accounts.filter((account) => account.error && !waiting.includes(account));
-  if (health.error || failed.length || waiting.length) {
-    const first = waiting[0];
-    return {
-      message: accounts.length === failed.length + waiting.length ? "No account could be read" : `${accounts.length - failed.length - waiting.length} of ${accounts.length} accounts read`,
-      description: first
-        ? `${providerLabel(first.provider, providerNames)} asked Conduit to wait. ${words(waiting.slice(0, 3).map(accountTitle))} can be read again at ${retryTime(first.pausedUntil!)}.`
-        : failed.length ? `Not read: ${words(failed.slice(0, 3).map(accountTitle))}.` : health.error,
-      tone: "warn", duration: 9000,
-    };
-  }
-  return { message: accounts.length === 1 ? "Your account was read" : `All ${accounts.length} accounts were read`, tone: "ok", duration: 3000 };
-}
