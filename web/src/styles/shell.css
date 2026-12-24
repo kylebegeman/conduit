@@ -217,7 +217,7 @@ body {
 /* ---------- Shared bits ---------- */
 
 .cd-who { display: flex; align-items: center; gap: 11px; min-width: 0; overflow-wrap: anywhere; }
-.cd-stack { display: grid; gap: 1px; min-width: 0; }
+.cd-stack { display: grid; gap: 1px; min-width: 0; text-wrap: balance; }
 .cd-rows { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--iris-ui-border-strong); }
 .cd-rows > li { border-bottom: 1px solid var(--iris-ui-border); }
 .cd-tone[data-tone="ok"] { color: var(--iris-ui-ok); }
