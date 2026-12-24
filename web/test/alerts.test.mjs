@@ -113,14 +113,25 @@ test("alert descriptions use display names and distinguish a zero from a missing
   assert.equal(alertDescription(data, { ...event, phase: "test" }), "A test of this webhook.");
 });
 
-test("suggested rules can be added as they are, and set the credit level from what is there", () => {
-  const data = (balance) => ({ pool: { accounts: [{ usage: { credits: { balance } } }, { usage: null }] } });
+test("suggested rules can be added as they are, and set the credit level from what one account has", () => {
+  const data = (...balances) => ({ pool: { accounts: [
+    ...balances.map((balance, i) => ({ name: `codex-${i + 1}.json`, displayName: `Codex · Sample ${i + 1}`, usage: { credits: { balance } } })),
+    { name: "claude.json", usage: null },
+  ] } });
+  const credits = (...balances) => suggestions(data(...balances)).find((item) => item.kind === "low_credits");
   for (const { why, ...item } of suggestions(data(2390))) {
     assert.ok(why);
     assert.deepEqual(alertErrors({ type: "rule", value: newRule("new", item) }, true), {}, item.name);
   }
-  assert.equal(suggestions(data(2390)).find((item) => item.kind === "low_credits").threshold, 500);
-  assert.equal(suggestions(data(0)).find((item) => item.kind === "low_credits"), undefined);
+  // The rule judges every account by itself, so forty of them do not add up to a level they are all below.
+  const many = credits(...Array(40).fill(1000));
+  assert.deepEqual([many.threshold, many.account], [200, ""]);
+  assert.equal(many.why, "Any Codex account, once it has 200 credits or fewer. The most one has now is 1,000.");
+  // Nor does it alert for accounts that never had any.
+  const one = credits(0, 2390, 0);
+  assert.deepEqual([one.threshold, one.account], [500, "codex-2.json"]);
+  assert.equal(one.why, "Codex · Sample 2, once it has 500 credits or fewer. Now it has 2,390.");
+  for (const none of [[], [0], [null], [0, null]]) assert.equal(credits(...none), undefined);
 });
 
 test("alert reads and writes preserve the scenario and test only a stored webhook ID", async (t) => {

@@ -4,6 +4,7 @@ import { createContext, startTransition, useCallback, useContext, useEffect, use
 import { lookAhead, type AheadByProvider, type Rates } from "./ahead";
 import * as api from "./api";
 import { capacityForecast, gapFor, LOOKBACK_HOURS, providerPaces, type Forecast } from "./capacity";
+import { skewOf } from "./clock";
 import { accountTitle, retryDeadline, retryTime } from "./format";
 import { buildFacts, buildHeadline, type Fact, type Headline } from "./headline";
 import { nextCheckOf } from "./hold";
@@ -159,6 +160,8 @@ export function ConduitProvider({
   const [error, setError] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const skew = useRef(0);
+  const clock = useCallback(() => Date.now() + skew.current, []);
   const [scenario, setScenarioState] = useState<string | undefined>(() => new URLSearchParams(location.search).get("scenario") ?? undefined);
   const [paletteOpen, setPaletteOpenState] = useState(false);
   const setPaletteOpen = useCallback((open: boolean) => { startTransition(() => setPaletteOpenState(open)); }, []);
@@ -206,6 +209,7 @@ export function ConduitProvider({
       lastApplied.current = request;
       const wasLoaded = hasData.current;
       hasData.current = true;
+      skew.current = skewOf(next.evaluatedAt, Date.now());
       const apply = () => {
         // A poll started before the layout write may still carry fresher routing,
         // client or usage data. Only preserve the layout field that was just saved.
@@ -217,7 +221,7 @@ export function ConduitProvider({
         latest.current = next;
         setOffline(false);
         setError(null);
-        setNow(Date.now());
+        setNow(clock());
       };
       if (wasLoaded) startTransition(apply);
       else apply();
@@ -225,18 +229,18 @@ export function ConduitProvider({
       if (request < lastApplied.current) return;
       setOffline(true);
       if (!hasData.current) setError(cause instanceof Error ? cause.message : "Conduit did not answer.");
-      setNow(Date.now());
+      setNow(clock());
     } finally {
       pending.current -= 1;
     }
-  }, [scenario]);
+  }, [scenario, clock]);
 
   useEffect(() => {
     void load();
     const poll = () => {
       if (document.hidden) return;
       // The clock moves by itself: a stalled read must not freeze the ages on the page.
-      setNow(Date.now());
+      setNow(clock());
       if (!pending.current) void load();
     };
     const timer = window.setInterval(poll, POLL_MS);
@@ -245,7 +249,7 @@ export function ConduitProvider({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", poll);
     };
-  }, [load]);
+  }, [load, clock]);
 
   const shared = useMemo(() => draftLayout ?? normalizeLayout(data?.ui.layout), [draftLayout, data?.ui.layout]);
   const [hereEdits, setHereEdits] = useState<Partial<Pick<LayoutConfig, HereKey>>>({});
@@ -260,9 +264,9 @@ export function ConduitProvider({
     if (!cooldowns.size) return;
     let first = Infinity;
     for (const hold of cooldowns.values()) first = Math.min(first, retryDeadline(hold.until));
-    const timer = window.setTimeout(() => setNow(Date.now()), Math.min(2_147_483_647, Math.max(1, first - Date.now())));
+    const timer = window.setTimeout(() => setNow(clock()), Math.min(2_147_483_647, Math.max(1, first - clock())));
     return () => window.clearTimeout(timer);
-  }, [cooldowns]);
+  }, [cooldowns, clock]);
 
   // One read of the last few hours per usage check. Every forecast on the page comes from it.
   const [history, setHistory] = useState<readonly HistoryPoint[] | null>(null);
@@ -381,7 +385,7 @@ export function ConduitProvider({
       try {
         await send({ op: "clear", provider });
         for (const rule of before) {
-          const minutes = rule.until ? Math.max(1, Math.ceil((Date.parse(rule.until) - Date.now()) / 60_000)) : undefined;
+          const minutes = rule.until ? Math.max(1, Math.ceil((Date.parse(rule.until) - clock()) / 60_000)) : undefined;
           await send({ op: rule.kind, account: rule.account, allowCredits: rule.allowCredits, minutes });
         }
         notify({ message: "Put back as it was", tone: "ok", duration: 2500 });
@@ -412,7 +416,7 @@ export function ConduitProvider({
             await new Promise((resolve) => window.setTimeout(resolve, 700));
             await load();
           } while (Date.now() < deadline && (latest.current?.pool.health.inFlight || latest.current?.pool.health.lastCompletedAt === before));
-          notify(checkResult(latest.current!, before));
+          notify(checkResult(latest.current!, before, clock()));
         } catch (cause) {
           notify({ message: "Could not check usage", description: message(cause), tone: "danger" });
         } finally {
@@ -481,7 +485,7 @@ export function ConduitProvider({
           const before = provider ? rules.filter((rule) => rule.provider === provider) : [];
           // A rule can leave a provider with nobody. That is worth more than a green tick.
           const next = latest.current!;
-          const pool = buildPools(next.pool.accounts, Date.now(), next.pool.health.stale, next.pool.providerNames, next.availability).find((item) => item.provider === provider);
+          const pool = buildPools(next.pool.accounts, clock(), next.pool.health.stale, next.pool.providerNames, next.availability).find((item) => item.provider === provider);
           const stopped = result.changed && request.op !== "clear" && request.op !== "unpin" && pool && !pool.burning && !pool.onCredits;
           notify({
             message: result.changed ? result.summary ?? "Routing updated" : "Routing is already automatic",
@@ -513,7 +517,7 @@ export function ConduitProvider({
     };
   }, [
     data, pools, models, cooldowns, headline, facts, forecasts, rates, ahead, history, historyFailed, retryHistory, scene, layout, shared, now, offline,
-    scenario, setScenario, nav, setEditor, setPaletteOpen, load, checking, notify,
+    scenario, setScenario, nav, setEditor, setPaletteOpen, load, checking, notify, clock,
   ]);
 
   return (

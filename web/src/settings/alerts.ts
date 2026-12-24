@@ -67,14 +67,24 @@ export function newRule(id: string, start: Partial<AlertRule> = {}, desktop = fa
 
 /** What most people want to be told, ready to add with one press. */
 export function suggestions(data: DashboardPayload): (Partial<AlertRule> & { kind: AlertKind; name: string; why: string })[] {
-  const credits = data.pool.accounts.reduce((sum, account) => sum + (account.usage?.credits?.balance ?? 0), 0);
-  // A fifth of what is there now, as a round number.
-  const low = credits > 0 ? Number((credits / 5).toPrecision(1)) : 0;
+  // The rule judges every account by itself, so its level is a fifth of the largest balance, as a round number.
+  const held = data.pool.accounts.flatMap((account) => {
+    const credits = account.usage?.credits;
+    return credits && !credits.unlimited && credits.balance !== null ? [{ account, balance: credits.balance }] : [];
+  }).sort((a, b) => b.balance - a.balance);
+  const most = held[0];
+  const low = most?.balance > 0 ? Number((most.balance / 5).toPrecision(1)) : 0;
+  // Accounts that are down there already would all alert at once. Then only the one with the most is watched.
+  const any = held.every(({ balance }) => balance > low);
   return [
     { kind: "pool_exhausted", name: "A provider has nobody left", why: "No account of a provider can take requests." },
     { kind: "account_unavailable", name: "An account needs me to sign in", why: "A provider no longer accepts a sign-in." },
     { kind: "weekly_usage", name: "A week is 90% used", threshold: 90, why: "Any account, once 90% of its week is used." },
-    ...(low >= 1 ? [{ kind: "low_credits" as const, name: "Codex credits run low", threshold: low, why: `The balance falls to ${formatCount(low)}. There are ${formatCount(Math.round(credits))} now.` }] : []),
+    ...(low >= 1 ? [{
+      kind: "low_credits" as const, name: "Codex credits run low", threshold: low, account: any ? "" : most.account.name,
+      why: `${any ? "Any Codex account" : accountLabel(data, most.account.name)}, once it has ${formatCount(low)} credits or fewer. ${
+        any ? "The most one has now is" : "Now it has"} ${formatCount(Math.round(most.balance))}.`,
+    }] : []),
   ];
 }
 

@@ -74,14 +74,15 @@ async function setUp(name) {
      * Opens the dashboard as a new visitor. A phone is narrow and dark, a desktop wide and light.
      * Animations are off unless `motion` is set. `readOnly` shows what a remote read-only
      * listener serves, and any write a page then attempts is a problem. `zone` is the visitor's
-     * time zone, by default this machine's.
+     * time zone, by default this machine's, and `behind` how many milliseconds their clock is slow.
      */
-    async open(query = "", { phone = false, width = phone ? 390 : 1366, dark = phone, motion = false, readOnly = false, zone } = {}) {
+    async open(query = "", { phone = false, width = phone ? 390 : 1366, dark = phone, motion = false, readOnly = false, zone, behind = 0 } = {}) {
       const context = await browser.newContext({
         viewport: { width, height: phone ? 844 : 900 }, colorScheme: dark ? "dark" : "light", reducedMotion: motion ? "no-preference" : "reduce", timezoneId: zone,
       });
       contexts.push(context);
       context.setDefaultTimeout(PATIENCE);
+      if (behind) await context.addInitScript((ms) => { const real = Date.now.bind(Date); Date.now = () => real() - ms; }, behind);
       context.on("weberror", (event) => problems.push(`Page error: ${event.error().message}`));
       context.on("console", (message) => { if (/Content Security Policy/i.test(message.text())) problems.push(message.text()); });
       await context.route("**/*", (route) => {
@@ -1066,6 +1067,15 @@ describe("dashboard", { concurrency: 4 }, () => {
       await fits(page);
     });
   }
+
+  check("a phone whose clock runs behind still trusts the readings it is given", async ({ open }) => {
+    const page = await open("", { phone: true, behind: 3 * 60_000 });
+    await expect(lasting(page)).toBeVisible();
+    await expect(page.getByRole("region", { name: "Claude" })).toContainText("57%");
+    await pageButton(page, "Forecast").click();
+    await expect(page.getByText("no fresh reading")).toHaveCount(0);
+    await expect(page.getByText(/^At the pace of the last few hours, /)).toBeVisible();
+  });
 
   check("old readings and a failed history are named for what they are, and can be read again", async ({ open, visit }) => {
     const page = await open("scenario=stale");

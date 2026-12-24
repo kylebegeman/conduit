@@ -4,7 +4,7 @@ Open **Settings > Alerts** on the primary local dashboard. Rules are off until y
 
 ## Get a low-credit warning
 
-The page suggests a few rules, and **Add** saves one as it stands. The one for credits starts at a fifth of what your Codex accounts hold now. To set your own:
+The page suggests a few rules, and **Add** saves one as it stands. The one for credits starts at a fifth of the largest balance any Codex account has now. If other accounts are already below that, it watches only the account with the most. To set your own:
 
 1. Choose **Add rule**. It already has a name, which you can change.
 2. Under **When**, select **Codex credits run low** and enter a balance, for example 10,000.

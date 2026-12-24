@@ -46,7 +46,7 @@ function Choices({ pool, pinned, close }: { pool: ProviderPool; pinned: PoolCell
   const options = lastsOptions(pinned ? [pinned] : choices.filter((cell) => !hasNothing(cell)), now);
   const pin = async (cell: PoolCell, next: { lasts?: Lasts; credits?: boolean } = {}) => {
     setBusy(true);
-    await route({ op: "pin", account: cell.account.id, allowCredits: hasCredits(cell) && (next.credits ?? credits), ...lastsFor(next.lasts ?? lasts, cell, Date.now()) });
+    await route({ op: "pin", account: cell.account.id, allowCredits: hasCredits(cell) && (next.credits ?? credits), ...lastsFor(next.lasts ?? lasts, cell, now) });
     setBusy(false);
   };
   return (

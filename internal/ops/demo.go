@@ -523,8 +523,9 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 		}
 	}
 
-	avail := pool.ComputeAvailability(accounts, now)
-	resetNotices := pool.ComputeResetWindows(accounts, settings, now)
+	// Judged at the reader's time, like the readings. To a moment before it, a reading is not one yet.
+	avail := pool.ComputeAvailability(accounts, at)
+	resetNotices := pool.ComputeResetWindows(accounts, settings, at)
 
 	th1 := telemetry.HashThreadKey("loom-thread-conduit-refactor")
 	th2 := telemetry.HashThreadKey("loom-thread-dashboard-tokens")

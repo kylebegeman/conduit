@@ -46,7 +46,7 @@ Each account keeps its own limits. Conduit checks which accounts can serve the m
 | Save an account for later | [Pause it until reset](#can-i-choose-which-account-runs-a-task) or choose one account for the next hour. |
 | Find out why a request failed | [See the attempts Conduit observed](#why-did-a-request-succeed-after-a-429), local refusals and when to retry. |
 | Keep a background job from crowding out your editor | [Give it its own key and budget](#can-a-build-job-use-my-pool-without-taking-over). Reserve space for interactive work. |
-| Stop checking the dashboard | [Get an alert](#alerts-and-webhooks) for low credits, a refill, a service problem or a recovery. |
+| Stop checking the dashboard | [Get an alert](#alerts-and-webhooks) for low credits, a reset, a service problem or a recovery. |
 | Connect another tool | [Launch a CLI](#connect-a-coding-tool), [configure T3 Code](#connect-t3-code) or [send a request from your app](#use-conduit-in-your-own-app). |
 
 If you only need provider sign-in and API translation, you can [run CLIProxyAPI on its own](https://help.router-for.me/). Conduit bundles a [pinned SDK with Claude updates](./experiments/cliproxy/README.md#temporary-claude-fork) in the same executable as the gateway and dashboard, so you don't need to install a separate proxy.
@@ -116,10 +116,10 @@ $env:CONDUIT_STATE_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 Open **[127.0.0.1:18318](http://127.0.0.1:18318/)** and check for the **Demo** label beside the name. This port and the temporary directory keep the demo separate from your usual dashboard and preferences. If the port is busy, choose an unused one and update the links and commands below.
 
 1. On **Pool**, look at Codex. **Pro Max** is in use because its week resets sooner, and **Pro #2** says when it takes over. Select **Timeline** to see the whole week played forward.
-2. In [Forecast](http://127.0.0.1:18318/?tab=resets), move **Pace** to **2×**. Every provider shows when it would run out if you worked twice as hard.
-3. In [Traffic](http://127.0.0.1:18318/?tab=traffic), choose **Problems** and open the request answered **after 1 failover**. The first account hit a rate limit. The second answered.
+2. In [Forecast](http://127.0.0.1:18318/?tab=resets), move **Pace** to **2×**. Every provider says whether it would still last the week if you worked twice as hard, and when it would run out.
+3. In [Traffic](http://127.0.0.1:18318/?tab=traffic), choose **Problems** and open the request answered **after Pro Max was rate limited**. It shows both attempts: the first account hit a limit, and the second answered.
 4. Open the [first visit](http://127.0.0.1:18318/?scenario=empty) and walk through a pretend sign-in. Nothing is sent to a provider.
-5. In [Settings → Alerts](http://127.0.0.1:18318/?settings=alerts), select **Add** beside the suggested rule **Codex credits run low**. Two sample accounts are already below its limit, so the alert fires immediately.
+5. In [Settings → Alerts](http://127.0.0.1:18318/?settings=alerts), select **Add** beside the suggested rule **A week is 90% used**. One sample account has used its whole week, so the alert fires immediately.
 
 <details>
 <summary><strong>Change the burn order from a second terminal on macOS or Linux</strong></summary>

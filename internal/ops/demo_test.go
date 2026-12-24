@@ -120,6 +120,18 @@ func TestDemoReadingsKeepUpWithTheClock(t *testing.T) {
 			}
 		}
 	}
+	// Who can run what stays as it was drawn as well, in every scenario.
+	for _, scenario := range []string{"healthy", "credits", "attention", "stale", "fleet"} {
+		was := buildDemoData(scenario, drawn, nil, drawn).Availability
+		for minute := range 11 {
+			for i, model := range buildDemoData(scenario, drawn, nil, drawn.Add(time.Duration(minute)*time.Minute)).Availability {
+				if model.State != was[i].State || model.EligibleCount != was[i].EligibleCount {
+					t.Errorf("%s: after %d minutes %s went from %s to %s", scenario, minute, model.ID, was[i].State, model.State)
+					break
+				}
+			}
+		}
+	}
 	later := drawn.Add(9 * time.Minute)
 	if d := buildDemoData("stale", drawn, nil, later); !d.Pool.Health.Stale || d.Pool.Health.LastSuccessAt != drawn.Add(-46*time.Minute).Format(time.RFC3339Nano) {
 		t.Errorf("the stale demo read itself again: %+v", d.Pool.Health)

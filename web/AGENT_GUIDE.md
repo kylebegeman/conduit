@@ -37,7 +37,8 @@ written as `#rrggbb`. `density` is `comfortable` or `compact`. `view` is the fir
 `dials`, `bars`, `cells`, `timeline` or `table`. `masthead` is `match` or `dark`, which keeps
 the drawings on a dark band in either theme. Any field may be left out, and a `POST` with
 some of the fields changes only those. Page ids the dashboard does not know are ignored, and
-pages missing from `tabs` are appended. A file that cannot be read is reported in Settings.
+pages missing from `tabs` are appended. A `layout.json` with a mistake in it is reported in
+Settings and never written over, so nothing can be saved there until it is corrected or deleted.
 
 `layout.json` is shared by every device. The theme button and the drawing switch on the page
 change only the device they are pressed on. That choice stands until the shared value it was
@@ -112,6 +113,7 @@ web/
     notices.ts            What a message says after an action
     format.ts             Names, percentages, times, token counts
     steer.ts, search.ts   Which routing changes are offered; how search finds things
+    clock.ts              How far this device's clock is off, so a new reading is never in its future
     focus.ts              Keeps the keyboard's place when the pressed button goes away
 
     components/           Shared pieces: Gauge, ProviderColumns, River, Table, SteerMenu, ...
