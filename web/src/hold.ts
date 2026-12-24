@@ -3,7 +3,7 @@
 // no two places can disagree about it. The rules are the gateway's (internal/pool/burn.go).
 import { sentence } from "./format.ts";
 import { isBlocked, isHeld, type PoolCell, type ProviderPool } from "./model.ts";
-import type { AccountStatus, PoolHealth } from "./types";
+import type { AccountStatus, PoolHealth, PoolSnapshot } from "./types";
 
 /** The gateway sends nothing to an account on a reading older than this. */
 export const READING_MS = 30 * 60_000;
@@ -86,6 +86,19 @@ export function ownHold(cell: PoolCell, now: number): Hold | null {
 export function nextCheckOf(health: Pick<PoolHealth, "nextScheduledAt">): number | null {
   const at = Date.parse(health.nextScheduledAt ?? "");
   return Number.isFinite(at) ? at : null;
+}
+
+/**
+ * Moves the end of every pause after a failed reading to the usage check that follows it. The gateway
+ * reads on its schedule, so an account it leaves alone until 4:10 is read at 4:12, with all the others.
+ */
+export function pauseUntilCheck({ accounts, health, settings }: Pick<PoolSnapshot, "accounts" | "health" | "settings">): void {
+  const next = nextCheckOf(health), every = settings.intervalSeconds * 1000;
+  if (next === null || !(every > 0)) return;
+  for (const account of accounts) {
+    const until = Date.parse(account.pausedUntil ?? "");
+    if (Number.isFinite(until)) account.pausedUntil = new Date(next + Math.max(0, Math.ceil((until - next) / every)) * every).toISOString();
+  }
 }
 
 /** When a hold is over. An account that has to be read again is back with the next check. */

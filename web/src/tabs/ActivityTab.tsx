@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { ScopeChip } from "../components/ScopeChip";
+import { asTyped } from "../connection";
 import { formatAgo, plural, providerLabel } from "../format";
 import { Button, Icon, SegmentedControl, type IconName } from "../iris/react";
 import { inferProviderFromModel, modelProviders } from "../model";
@@ -33,7 +35,7 @@ export default function ActivityTab() {
     <>
       <header className="cd-pagehead">
         <div>
-          <h1>Activity</h1>
+          <div className="cd-title"><h1>Activity</h1><ScopeChip /></div>
           <p>{!events.length ? "Handovers, sign-ins, rules and holds are listed here as they happen."
             : latest ? `${plural(problems.length, "problem")} since ${dayName.format(new Date(events.at(-1)!.at))}. The latest was ${formatAgo(latest.at, now)}.`
             : `No problems${scope ? ` at ${providerLabel(scope, data.pool.providerNames)}` : ""} since ${dayName.format(new Date(events.at(-1)!.at))}.`}</p>
@@ -58,7 +60,7 @@ export default function ActivityTab() {
                 <span className="cd-event-icon" aria-hidden="true"><Icon name={event.severity === "info" ? ICONS[event.category] ?? "circle-dot" : "triangle-alert"} size={15} /></span>
                 <div>
                   <p>{named ? <button type="button" className="cd-link" onClick={() => openModel(named)}>{named}</button> : null}<strong>{event.title.slice(named.length)}</strong>{event.severity !== "info" ? <span className="cd-sr"> ({event.severity === "error" ? "error" : "warning"})</span> : null}</p>
-                  {event.detail ? <p className="cd-subtle">{event.detail}</p> : null}
+                  {event.detail ? <p className="cd-subtle">{asTyped(event.detail, data.command)}</p> : null}
                 </div>
                 {named ? null : event.model ? <button type="button" className="cd-link cd-code" data-quiet="" onClick={() => openModel(event.model!)}>{event.model}</button> : event.client ? <span className="cd-subtle">{event.client}</span> : null}
               </li>

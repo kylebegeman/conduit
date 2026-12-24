@@ -2,6 +2,7 @@ import { useDeferredValue, type ComponentType, type ReactNode } from "react";
 import { Facts, Headline } from "../components/Headline";
 import { ResetStrip } from "../components/ResetStrip";
 import { RiverKey } from "../components/River";
+import { ScopeChip } from "../components/ScopeChip";
 import { Button, Icon, SegmentedControl, useMediaQuery } from "../iris/react";
 import { gatewayOnly, hasFiveHours } from "../model";
 import { VIEWS } from "../prefs";
@@ -33,7 +34,7 @@ const ICONS: Record<AllowanceView, ReactNode> = {
 
 /** The pool: how it is doing, what each provider has left, who is in line, and what comes next. */
 export function PoolTab() {
-  const { data, pools, layout, showHere, scope, setScope, openConnect, ahead } = useConduit();
+  const { data, pools, layout, showHere, scope, openConnect, ahead } = useConduit();
   const narrow = useMediaQuery("(width < 720px)");
   const view = useDeferredValue(layout.view);
   if (!data.pool.accounts.length && !data.pool.archivedAccounts?.length && !gatewayOnly(data)) return <StartPage />;
@@ -63,12 +64,9 @@ export function PoolTab() {
               </ul>
             )}
             <div className="cd-controls">
-              {scope ? (
-                <span className="cd-scope"><span>Only {pools.find((pool) => pool.provider === scope)?.label}</span>
-                  <button type="button" aria-label="Show every provider" onClick={() => setScope(null)}><Icon name="x" size={14} /></button></span>
-              ) : null}
+              <ScopeChip />
               <SegmentedControl
-                label="Allowance view" value={layout.view} fit="content" iconOnly={narrow} className="cd-viewswitch"
+                label="Allowance view" value={layout.view} fit="content" className="cd-viewswitch"
                 options={VIEWS.map((item) => ({ value: item.id, label: item.label, icon: ICONS[item.id] }))}
                 onChange={(next) => showHere({ view: next })}
               />

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -95,7 +96,7 @@ func TestTrafficTableDiagnostics(t *testing.T) {
 	contains(t, "traffic", out.String(),
 		"- failed 42 ms Unknown The provider returned an error (previous_response_not_found). Continued an earlier response. Conduit asked the client to send the full conversation again.",
 		"Codex · Pro Max success 90 ms Unknown Codex · Pro Max failed (invalid_encrypted_content), then Codex · Pro Max answered. Sending the full conversation again succeeded.",
-		"- refused 1 ms Unknown Conduit refused it. The client's rules do not allow it, or no account may run the model (HTTP 403). Nothing was sent to a provider.",
+		"- refused 1 ms Unknown The client's rules do not allow it (HTTP 403). Nothing was sent to a provider.",
 		"- aborted 0 ms ?/0 The tool stopped it before the answer was complete (interrupted).",
 		"Unknown failed 0 ms 0/? The provider refused the sign-in (HTTP 403).",
 		"Codex · Pro #2 success 2.6 s Unknown Codex · Pro Max was rate limited, then Codex · Pro #2 answered.",
@@ -122,7 +123,8 @@ func TestTrafficSaysWhichSideEndedARequest(t *testing.T) {
 		{"failed", "authentication", 401, "", "The provider refused the sign-in"},
 		{"failed", "rate-limit", 429, "", "The provider limited the rate, and no other account could take over"},
 		{"refused", "authentication", 401, "", "Conduit does not know the client key, or the request had none"},
-		{"refused", "policy", 404, "", "Conduit refused it. The client's rules do not allow it, or no account may run the model"},
+		{"refused", "policy", 404, "", "The client's rules do not allow it"},
+		{"refused", "policy", 101, "", "Conduit refused it, most likely because of the client's rules"},
 		{"refused", "policy", 429, "", "Only credits could have run it, and the client may not spend them"},
 		{"refused", "policy", 400, "", "Conduit could not make sense of the request"},
 		{"refused", "policy", 413, "", "The request was too large"},
@@ -168,11 +170,49 @@ func TestManualRulesSayWhatRemains(t *testing.T) {
 		{"clear", "codex", false, nil, []string{"Codex was already automatic."}},
 	} {
 		var out strings.Builder
-		writeOverrides(&out, tc.op, tc.target, overrideResult{Changed: tc.changed, Overrides: tc.rules}, usage)
+		writeOverrides(&out, tc.op, tc.target, overrideResult{Changed: tc.changed, Overrides: tc.rules}, usage, "")
 		contains(t, tc.op+" "+tc.target, out.String(), tc.wants...)
 		if len(tc.rules) == 0 && strings.Contains(out.String(), "In force") {
 			t.Errorf("%s listed rules that do not exist", tc.op)
 		}
+	}
+}
+
+func TestPinsAndPausesSayWhatTheyStop(t *testing.T) {
+	models := func(states ...string) []pool.ModelAvailability {
+		list := []pool.ModelAvailability{{ID: "claude-one", Provider: pool.ProviderClaude, State: "available"}}
+		for i, state := range states {
+			list = append(list, pool.ModelAvailability{ID: fmt.Sprintf("gpt-%d", i+1), Provider: pool.ProviderCodex, State: state})
+		}
+		return list
+	}
+	all := models("available", "restricted", "available", "available", "unavailable")
+	for _, tc := range []struct {
+		name  string
+		after []pool.ModelAvailability
+		want  string
+	}{
+		{"nothing", all, ""},
+		{"a model that could not run before", models("available", "available", "available", "available", "unknown"), ""},
+		{"one model", models("available", "restricted", "available", "unavailable", "unavailable"), "gpt-4 cannot run while this lasts."},
+		{"two models", models("available", "restricted", "unknown", "unavailable", "unavailable"), "gpt-3 and gpt-4 cannot run while this lasts."},
+		{"four models", append(models("unavailable", "unavailable", "unavailable", "unavailable"), pool.ModelAvailability{ID: "new", Provider: pool.ProviderCodex, State: "available"}), "4 models cannot run while this lasts."},
+		{"the provider", models("unavailable", "unavailable", "unavailable", "unavailable"), "Codex can take no requests while this lasts."},
+		{"a reading that failed", nil, ""},
+	} {
+		if got := whatStops(pool.ProviderCodex, "Codex", all, tc.after); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	spent, pro := codexAccount("Spent", -100, pool.StateExhausted, 0, 100), codexAccount("Pro", 100, pool.StateReady, 0, 0)
+	pause := []pool.Override{{Kind: pool.OverridePause, Account: "Pro.json", Provider: pool.ProviderCodex}}
+	var out strings.Builder
+	writeOverrides(&out, "pause", "Pro", overrideResult{Changed: true, Overrides: pause}, reply(pro, spent), "Codex can take no requests while this lasts.")
+	contains(t, "pause", out.String(), "Paused Codex · Pro. Codex can take no requests while this lasts. In force now:", "conduit resume Pro.json")
+	out.Reset()
+	writeOverrides(&out, "pin", "Spent", overrideResult{Changed: true}, reply(pro, spent), "Codex can take no requests while this lasts.")
+	if got := out.String(); got != "Codex now uses only Codex · Spent.\nIt cannot take requests yet: used up.\n" {
+		t.Errorf("a pin on an empty account says %q", got)
 	}
 }
 

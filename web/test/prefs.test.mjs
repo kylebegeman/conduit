@@ -62,6 +62,9 @@ test("a chosen accent that already means something is named, and none of the off
   assert.equal(accentClash("#c0392b"), "the red of a problem");
   assert.equal(accentClash("#b44417"), "the orange of the 5-hour window");
   assert.equal(accentClash("#f2d34c"), "the amber of a warning");
+  // Between amber and green there is nothing free.
+  assert.equal(accentClash("#a3b300"), "the amber of a warning");
+  assert.equal(accentClash("#8fae00"), "the green that means all is well");
   assert.equal(accentClash("#2e8b57"), "the green that means all is well");
   for (const free of ["#888888", "#0a6b5c", "cobalt", ""]) assert.equal(accentClash(free), null, free);
 });

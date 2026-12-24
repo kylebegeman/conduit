@@ -142,7 +142,7 @@ func (c *Client) ValidateModel(model string) (forwardedModel string, err *Refusa
 						HTTPStatus: http.StatusForbidden,
 						Reason:     "policy",
 						Type:       "model_forbidden",
-						Message:    fmt.Sprintf("Model is not permitted for client %q.", c.Name),
+						Message:    fmt.Sprintf("The client %q may not use this model.", c.Name),
 					}
 				}
 			}
@@ -153,7 +153,7 @@ func (c *Client) ValidateModel(model string) (forwardedModel string, err *Refusa
 					HTTPStatus: http.StatusForbidden,
 					Reason:     "policy",
 					Type:       "model_not_allowed",
-					Message:    fmt.Sprintf("Model is not in the allowlist for client %q.", c.Name),
+					Message:    fmt.Sprintf("The client %q may not use this model.", c.Name),
 				}
 			}
 		}
@@ -177,7 +177,7 @@ func (c *Client) ValidateModel(model string) (forwardedModel string, err *Refusa
 					HTTPStatus: http.StatusForbidden,
 					Reason:     "policy",
 					Type:       "model_forbidden",
-					Message:    fmt.Sprintf("Model is not permitted for client %q.", c.Name),
+					Message:    fmt.Sprintf("The client %q may not use this model.", c.Name),
 				}
 			}
 		}
@@ -195,7 +195,7 @@ func (c *Client) ValidateModel(model string) (forwardedModel string, err *Refusa
 				HTTPStatus: http.StatusForbidden,
 				Reason:     "policy",
 				Type:       "model_not_allowed",
-				Message:    fmt.Sprintf("Model is not in the allowlist for client %q.", c.Name),
+				Message:    fmt.Sprintf("The client %q may not use this model.", c.Name),
 			}
 		}
 	}

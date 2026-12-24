@@ -129,7 +129,9 @@ const COUNTED: Partial<Record<Standing, string>> = {
 function moreWords(hidden: readonly PoolCell[], pool: ProviderPool): string {
   const counts = new Map<string, number>();
   for (const cell of hidden) {
-    const word = COUNTED[placeOf(cell, pool, { now: Date.now() }).standing] ?? (isLow(cell) ? "low" : undefined);
+    const { standing } = placeOf(cell, pool, { now: Date.now() });
+    // Its rest ends within hours. That it is low does not, so that is what counts.
+    const word = isLow(cell) && standing === "resting" ? "low" : COUNTED[standing] ?? (isLow(cell) ? "low" : undefined);
     if (word) counts.set(word, (counts.get(word) ?? 0) + 1);
   }
   return [`${hidden.length} more in line`, ...[...counts].map(([word, count]) => `${count} ${word}`)].join(", ");

@@ -4,6 +4,7 @@ import { formatAgo, formatWhen, plural } from "../format";
 import { DescriptionList, StatusLabel } from "../iris/patterns";
 import { Icon, SegmentedControl, SettingsRow, SettingsSection } from "../iris/react";
 import { useConduit } from "../store";
+import { settingsLabel } from "./meta";
 
 const SCENARIOS = [
   { value: "healthy", label: "8 accounts" },
@@ -16,7 +17,7 @@ const SCENARIOS = [
 
 /** The version, whether it keeps running, the latest usage check and a private snapshot for offline replay. */
 export function AboutSettings() {
-  const { data, now, scenario, setScenario } = useConduit();
+  const { data, now, scenario, setScenario, openSettings } = useConduit();
   const health = data.pool.health;
   const due = Date.parse(health.nextScheduledAt ?? "");
   // A minute's grace: a check takes a moment, and so does the page's own reading of it.
@@ -47,7 +48,8 @@ export function AboutSettings() {
           title={health.enabled ? "Running" : "Off"}
           description={
             health.enabled
-              ? `Every ${data.pool.settings.intervalSeconds % 60 ? plural(data.pool.settings.intervalSeconds, "second") : data.pool.settings.intervalSeconds === 60 ? "minute" : plural(data.pool.settings.intervalSeconds / 60, "minute")}, each provider is asked what is left.`
+              ? <>Every {data.pool.settings.intervalSeconds % 60 ? plural(data.pool.settings.intervalSeconds, "second") : data.pool.settings.intervalSeconds === 60 ? "minute" : plural(data.pool.settings.intervalSeconds / 60, "minute")}, each provider is asked what is left. How often is set under{" "}
+                <button type="button" className="cd-link" onClick={() => openSettings("routing")}>{settingsLabel("routing")}</button>.</>
               : "There is no subscription pool, so there is nothing to check."
           }
           status={

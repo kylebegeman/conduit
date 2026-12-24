@@ -44,7 +44,7 @@ test("the words people use for pages and settings lead to them", () => {
     ...TAB_META.map((tab) => ({ ...tab, group: "Pages" })),
     ...SETTINGS_META.flatMap((section) => section.finds.map(([label, ...keywords]) => ({ id: `${section.id}/${label}`, group: "Settings", label, description: `In ${section.label}`, keywords }))),
   ];
-  const found = { sdk: "connect/Your own code", openai: "connect/Your own code", "allow credits": "routing/Codex credits", weekly: "accounts", "signed out": "accounts", help: "about/Guide", reboot: "about/Start at login", interval: "routing/How often to check usage" };
+  const found = { sdk: "connect/Your own code", openai: "connect/Your own code", "allow credits": "routing/Codex credits", weekly: "accounts", "signed out": "accounts", help: "about/Guide", reboot: "about/Start at login", interval: "routing/How often to check usage", "not answered": "traffic", refused: "traffic", problems: "traffic", "rate limited": "models", "5-hour": "accounts", restart: "about/Start at login", upgrade: "about/Version", keyboard: "about/Guide" };
   for (const [words, id] of Object.entries(found)) assert.equal(search(places, words)[0]?.id, id, words);
 });
 

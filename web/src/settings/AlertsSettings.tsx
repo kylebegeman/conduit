@@ -6,6 +6,7 @@ import { useConduit } from "../store";
 import type { AlertRule, AlertsPayload } from "../types";
 import { AlertEditor, type AlertSession } from "./AlertEditor";
 import { AlertEvents } from "./AlertEvents";
+import { settingsLabel } from "./meta";
 import { alertDescription, alertUpdate, newRule, suggestions, type AlertChange, type AlertEdit } from "./alerts";
 import { useUnsavedChanges } from "./useDraft";
 
@@ -18,7 +19,7 @@ export function AlertsSettings() {
 }
 
 function AlertsPanel() {
-  const { data, now, scenario, reload, notify } = useConduit();
+  const { data, now, scenario, reload, notify, openSettings } = useConduit();
   const [view, setView] = useState<View>("rules");
   const [alerts, setAlerts] = useState<AlertsPayload>();
   const [editor, setEditor] = useState<AlertSession>();
@@ -117,6 +118,7 @@ function AlertsPanel() {
 
   runLatest.current = run;
 
+  const lost = data.pool.settings;
   const ruleLimit = alerts.rules.length >= 64;
   const hookLimit = alerts.webhooks.length >= 12;
   // A rule can be put back as it was, so it goes at once. A webhook's secret cannot, so that asks first.
@@ -188,6 +190,10 @@ function AlertsPanel() {
               )}
             />
           ))}
+          {/* It comes from the usage checks, so it is set there. People look for it here. */}
+          <SettingsRow title="Notice before allowance is lost" description={`Set under ${settingsLabel("routing")}, with the usage checks it comes from.`}
+            status={<p>{!lost.resetWindowAlerts ? "Off" : `On, when a window resets within ${plural(lost.resetWindowMinutes, "minute")} and at least ${lost.resetMinRemainingPercent}% of it is left`}</p>}
+            control={<Button size="sm" variant="outline" aria-label="Open notice before allowance is lost" onClick={() => openSettings("routing")}>{readOnly ? "View" : "Change"}</Button>} />
         </SettingsSection>
       )}
       {view === "webhooks" && (

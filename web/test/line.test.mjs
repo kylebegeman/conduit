@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { lookAhead } from "../src/ahead.ts";
-import { gatherMarks, gatherMoments, gaugePieces, handover, nextInLine, nextRoom, nextWords, placeOf, restEnds, whyNobody } from "../src/line.ts";
+import { gatherMarks, gatherMoments, gaugePieces, handover, nextInLine, nextRoom, nextWords, placeOf, restEnds, standing, whyNobody } from "../src/line.ts";
 import { formatRange } from "../src/format.ts";
 import { stopOf } from "../src/hold.ts";
 import { buildPools } from "../src/model.ts";
@@ -38,6 +38,11 @@ test("every account says where it stands in line, in the server's order", () => 
   assert.equal(placeOf(pool.cells[3], pool, { now }).text, "Resting, back in 1h");
   assert.match(placeOf(pool.cells[3], pool, { now }).why, /down to 7%.*other Codex accounts go first/);
   assert.match(placeOf(pool.cells[4], pool, { now }).why, /5-hour window is used up/);
+});
+
+test("little left is said wherever an account stands, also while it rests", () => {
+  const pool = poolOf(account("First"), account("Tired", { priority: 97, five: 93, week: 92 }), account("Last", { priority: 96, week: 95 }));
+  assert.deepEqual(pool.cells.map((cell) => standing(cell, pool, { now }).text), ["First in line", "Low. Resting, back in 1h", "Low. Next in line"]);
 });
 
 test("a rule the reader set is told in their own terms and never as a problem", () => {

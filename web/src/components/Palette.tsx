@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { endpoint } from "../connection";
+import { ownHold } from "../hold";
 import { accountTitle, formatUntil, PROVIDER_ORDER, providerKeywords, providerLabel, withArticle } from "../format";
 import { CommandPalette, Icon, useMediaQuery, type IconName } from "../iris/react";
 import { placeOf } from "../line";
+import { aloneWords } from "../outlook";
 import { VIEWS } from "../prefs";
 import { search, type Entry } from "../search";
 import { SETTINGS_META } from "../settings/meta";
-import { steerActions } from "../steer";
+import { isLastOne, steerActions } from "../steer";
 import { useConduit } from "../store";
 import { TAB_META } from "../tabs/meta";
 import { modelPlace } from "../words";
@@ -21,7 +23,7 @@ const USE = ["use", "only", "pin", "switch", "force"], PAUSE = ["pause", "stop",
  */
 export default function Palette() {
   const conduit = useConduit();
-  const { data, pools, models, cooldowns, layout, overrides, scope, scene, now, paletteOpen, setPaletteOpen } = conduit;
+  const { data, pools, models, cooldowns, layout, overrides, rates, scope, scene, now, paletteOpen, setPaletteOpen } = conduit;
   const [query, setQuery] = useState("");
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
   const dark = layout.appearance === "dark" || (layout.appearance === "system" && systemDark);
@@ -33,6 +35,7 @@ export default function Palette() {
     const names = data.pool.providerNames;
     const write = !data.readOnly;
     const gateway = endpoint(data.gatewayAddr);
+    const embedded = data.upstreams.some((up) => up.origin === "embedded");
     return [
       ...TAB_META.map((tab): Command => ({ id: `page:${tab.id}`, group: "Pages", label: tab.label, description: tab.description, keywords: tab.keywords, icon: tab.icon, open: true, onSelect: () => setTab(tab.id) })),
       { id: "do:check", group: "Do", label: write ? "Check usage" : "Reload", description: write ? "Ask the providers what is left" : "Read the latest state", keywords: ["refresh", "update", "reload"], icon: "refresh-cw", open: true, onSelect: () => void checkUsage() },
@@ -58,8 +61,8 @@ export default function Palette() {
         const who = [...providerKeywords(pool.provider, names), cell.account.email ?? ""];
         return steerActions(cell, pool).map((action): Command => {
           switch (action) {
-            case "pin": return { id: `pin:${id}`, group: "Routing", label: `Use only ${title}`, description: `For 1 hour. Sets the other ${pool.label} accounts aside`, keywords: [...who, ...USE], verbs: USE, icon: "pin", onSelect: () => void route({ op: "pin", account: id, minutes: 60 }) };
-            case "pause": return { id: `pause:${id}`, group: "Routing", label: `Pause ${title}`, description: "For 1 hour. The others carry on", keywords: [...who, ...PAUSE], verbs: PAUSE, onSelect: () => void route({ op: "pause", account: id, minutes: 60 }) };
+            case "pin": return { id: `pin:${id}`, group: "Routing", label: `Use only ${title}`, description: !cell.burning && ownHold(cell, now) ? aloneWords(pool, cell, rates, now) : `For 1 hour. Sets the other ${pool.label} accounts aside`, keywords: [...who, ...USE], verbs: USE, icon: "pin", onSelect: () => void route({ op: "pin", account: id, minutes: 60 }) };
+            case "pause": return { id: `pause:${id}`, group: "Routing", label: `Pause ${title}`, description: isLastOne(cell, pool) ? `For 1 hour. ${pool.label} can take no requests until then` : "For 1 hour. The others carry on", keywords: [...who, ...PAUSE], verbs: PAUSE, onSelect: () => void route({ op: "pause", account: id, minutes: 60 }) };
             case "resume": return { id: `resume:${id}`, group: "Routing", label: `Resume ${title}`, keywords: [...who, ...BACK], verbs: BACK, onSelect: () => void route({ op: "resume", account: id }) };
             case "automatic": return { id: `auto:${id}`, group: "Routing", label: `Back to automatic for ${pool.label}`, description: cell.account.manual?.until ? `Otherwise it ends ${formatUntil(Date.parse(cell.account.manual.until), now)}` : undefined, keywords: [title, ...who, ...BACK], verbs: BACK, onSelect: () => void route({ op: "unpin", provider: pool.provider }) };
           }
@@ -73,10 +76,10 @@ export default function Palette() {
       ...data.clients.map((client): Command => ({ id: `client:${client.name}`, group: "Clients", label: client.name, description: "Its rules and daily limits", keywords: ["client", "budget", "key"], icon: "shield-check", onSelect: () => openSettings("clients") })),
       ...SETTINGS_META.flatMap((section): Command[] => [
         { id: `settings:${section.id}`, group: "Settings", label: section.label, description: section.description, keywords: ["settings", "preferences", "options"], icon: section.icon, open: true, onSelect: () => openSettings(section.id) },
-        ...section.finds.map(([label, ...words]): Command => ({ id: `settings:${section.id}:${label}`, group: "Settings", label, description: `In ${section.label}`, keywords: [...words, "settings"], icon: section.icon, onSelect: () => openSettings(label === "Theme tokens and CSS" ? "customize" : section.id) })),
+        ...section.finds.filter(([label]) => (label !== "Demo scenario" || data.demo) && (label !== "Dry run" || !embedded)).map(([label, ...words]): Command => ({ id: `settings:${section.id}:${label}`, group: "Settings", label, description: `In ${section.label}`, keywords: [...words, "settings"], icon: section.icon, onSelect: () => openSettings(label === "Theme tokens and CSS" ? "customize" : section.id) })),
       ]),
     ];
-  }, [paletteOpen, conduit, data, pools, models, cooldowns, layout, overrides, scope, scene, now, dark]);
+  }, [paletteOpen, conduit, data, pools, models, cooldowns, layout, overrides, rates, scope, scene, now, dark]);
 
   const items = useMemo(() => search(commands, query).map(({ icon, ...item }) => ({ ...item, icon: icon ? <Icon name={icon} size={16} /> : undefined })), [commands, query]);
   return (

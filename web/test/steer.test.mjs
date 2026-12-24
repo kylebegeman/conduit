@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildPools } from "../src/model.ts";
-import { lastsFor, lastsOptions, steerActions } from "../src/steer.ts";
+import { isLastOne, lastsFor, lastsOptions, steerActions } from "../src/steer.ts";
 
 const now = Date.parse("2026-12-24T16:00:00Z");
 const hours = (n) => now + n * 3_600_000;
@@ -38,4 +38,12 @@ test("an account is only offered what makes sense for it", () => {
   assert.deepEqual(offered(codex("A", { manual: { kind: "pinned" } }), behind), ["automatic"]);
   assert.deepEqual(offered(codex("A", { manual: { kind: "paused" } }), behind), ["resume"]);
   assert.deepEqual(offered(codex("A", { state: "signed-out", loginRejected: true }), behind), []);
+});
+
+test("pausing an account stops its provider when nobody else can take over", () => {
+  const last = (...accounts) => { const [pool] = buildPools(accounts, now); return isLastOne(pool.cells[0], pool); };
+  const spent = { state: "exhausted", priority: 50, usage: { provider: "codex", weekly: { usedPercent: 100, resetsAt: hours(30) } } };
+  assert.equal(last(codex("A")), true);
+  assert.equal(last(codex("A"), codex("B", { priority: 50 })), false);
+  assert.equal(last(codex("A"), codex("B", spent), codex("C", { priority: 40, manual: { kind: "paused" } })), true);
 });

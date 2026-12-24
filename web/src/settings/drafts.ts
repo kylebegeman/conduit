@@ -65,7 +65,7 @@ export function clientDiff(base: MutablePoliciesFile, draft: MutablePoliciesFile
     if (before !== after) changes.push({ setting, before, after });
   };
   add("Requests at once", limit(base.maxConcurrent), limit(draft.maxConcurrent));
-  add("Held for interactive clients", formatCount(base.interactiveReserved), formatCount(draft.interactiveReserved));
+  add("Kept free for interactive clients", formatCount(base.interactiveReserved), formatCount(draft.interactiveReserved));
   for (const [name, after] of Object.entries(draft.clients)) {
     const before = base.clients[name];
     if (!before) continue;

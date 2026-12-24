@@ -23,7 +23,7 @@ export const SETTINGS_META: SettingsMeta[] = [
   },
   {
     id: "providers", label: "Accounts", icon: "users", description: "Subscriptions, their names, and the archive",
-    finds: [["Add account", "connect", "sign in", "signed out", "login", "subscription"], ["Provider names", "rename", "label", "alias"], ["Archived accounts", "restore", "remove", "delete"]],
+    finds: [["Add account", "connect", "sign in", "signed out", "login", "subscription"], ["Provider names", "rename", "label", "alias", "email"], ["Archived accounts", "restore", "remove", "delete"]],
   },
   {
     id: "routing", label: "Routing and spending", icon: "arrow-down-up", description: "What Conduit may spend, and how often it checks",
@@ -42,11 +42,11 @@ export const SETTINGS_META: SettingsMeta[] = [
   },
   {
     id: "alerts", label: "Alerts", icon: "bell", description: "When to be told, and where",
-    finds: [["Alert rules", "notify", "notification", "desktop"], ["Webhooks", "slack", "destination", "signed"], ["Alert history", "deliveries"], ["Quiet hours", "do not disturb"]],
+    finds: [["Alert rules", "notify", "notification", "desktop"], ["Webhooks", "slack", "email", "destination", "signed"], ["Alert history", "deliveries"], ["Quiet hours", "do not disturb"]],
   },
   {
     id: "about", label: "System", icon: "info", description: "Version, whether it keeps running, and the latest usage check",
-    finds: [["Version", "about", "update", "release"], ["Guide", "help", "documentation", "docs", "readme", "manual"], ["Start at login", "service", "background", "keep running", "reboot"], ["Latest usage check", "health", "failures", "next check"], ["Pool snapshot", "download", "export", "replay"], ["Licenses", "notices", "open source"], ["Demo scenario", "sample data"]],
+    finds: [["Version", "about", "update", "upgrade", "release"], ["Guide", "help", "documentation", "docs", "readme", "manual", "keyboard", "shortcuts"], ["Start at login", "service", "background", "keep running", "reboot", "restart"], ["Latest usage check", "health", "failures", "next check"], ["Pool snapshot", "download", "export", "replay"], ["Licenses", "notices", "open source"], ["Demo scenario", "sample data"]],
   },
 ];
 

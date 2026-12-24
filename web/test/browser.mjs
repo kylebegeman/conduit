@@ -643,6 +643,25 @@ describe("dashboard", { concurrency: 4 }, () => {
     await expect(button(page, "Search")).toBeFocused();
   });
 
+  check("search says when a pause stops a provider, and Undo brings back every rule at once", async ({ open, visit, post, rules }) => {
+    const page = await open();
+    await button(page, "Search").click();
+    await searchBox(page).fill("pause xai");
+    await expect(page.getByRole("option", { name: /^Pause xAI/ })).toContainText("xAI can take no requests until then");
+    await searchBox(page).fill("pause studio");
+    await expect(page.getByRole("option", { name: /^Pause Claude · Studio/ })).toContainText("The others carry on");
+    await post("/api/v1/overrides", { op: "pin", account: "codex-pro.json" });
+    await post("/api/v1/overrides", { op: "pause", account: "claude-studio.json" });
+    const before = await rules();
+    assert.equal(before.length, 2);
+    await visit(page, "settings=routing");
+    await button(page, "Back to automatic for all").click();
+    await expect(button(page, "Back to automatic for all")).toHaveCount(0);
+    await button(notices(page), "Undo").click();
+    await expect(button(page, "Back to automatic for all")).toBeVisible();
+    assert.deepEqual((await rules()).sort(), before.sort());
+  });
+
   check("a provider's menu steers it, and Undo puts back exactly what was there", async ({ open, post, rules }) => {
     const page = await open("", { motion: true });
     const menu = steerButton(page, "Claude"), choices = dialog(page, "Which Claude accounts to use");
@@ -957,6 +976,30 @@ describe("dashboard", { concurrency: 4 }, () => {
     });
   }
 
+  check("a page narrowed to one provider says so, and a running request never widens Traffic", async ({ open, visit }) => {
+    const page = await open("provider=codex");
+    for (const name of ["Pool", "Forecast", "Models", "Traffic", "Activity"]) {
+      await pageButton(page, name).click();
+      await expect(page.getByText("Only Codex", { exact: true })).toBeVisible();
+    }
+    await button(page, "Show every provider").click();
+    await expect(page.getByText("Only Codex", { exact: true })).toHaveCount(0);
+    await rewrite(page, "/api/dashboard", (data) => {
+      for (const use of Object.values(data.ledger.clients)) Object.assign(use, { active: 1, reservedTokens: 54_096 });
+    });
+    for (const width of [1366, 1280, 1024, 768, 390, 320]) {
+      await page.setViewportSize({ width, height: 820 });
+      await visit(page, "tab=traffic");
+      await expect(page.getByText("1 running, 54.1K held").first()).toBeVisible();
+      await fits(page);
+      if (width === 1280 || width === 390) await capture(page, `traffic-running-${width}`);
+    }
+    // On a phone, what was not answered is further down than the first screen.
+    await visit(page);
+    await page.getByRole("button", { name: /not answered/ }).click();
+    await expect(heading(page, "Requests", 2)).toBeInViewport();
+  });
+
   check("long names fit every screen, and archived accounts are offered back when nothing else is left", async ({ open, visit }) => {
     const long = "Engineering".repeat(5), page = await open();
     await rewrite(page, "/api/dashboard", (data) => {
@@ -1102,13 +1145,13 @@ describe("dashboard", { concurrency: 4 }, () => {
       await expect(heading(page, "The next 5 hours", 2)).toBeVisible();
 
       await pace.fill("4");
-      await expect(page.getByText(/^At 4× the pace of the last few hours, .*Claude runs out .+ and .+\.$/)).toBeVisible();
+      await expect(page.getByRole("status").filter({ hasText: /^At 4× the pace of the last few hours, .*Claude runs out .+ and .+\.$/ })).toBeVisible();
       await expect(line("Claude").getByText(/^Runs out /)).toBeVisible();
       await fits(page);
       await capture(page, `forecast-fast-${screen}`);
       // From the keyboard, and with nothing used at all.
       await pace.press("Home");
-      await expect(page.getByText("With no requests at all, everything lasts the week.")).toBeVisible();
+      await expect(page.getByRole("status").filter({ hasText: "With no requests at all, everything lasts the week." })).toBeVisible();
       await expect(line("Claude").getByText(/^Lasts the week/)).toBeVisible();
       await line("Claude").getByRole("button", { name: /^Studio: In use\. 38% left/ }).press("Enter");
       await expect(dialog(page, "Claude · Studio")).toBeVisible();
@@ -1193,7 +1236,7 @@ describe("dashboard", { concurrency: 4 }, () => {
     await button(group(page, "Requests shown"), "Problems (5)").click();
     await page.getByRole("row").filter({ hasText: "Refused" }).getByRole("button").click();
     const refused = dialog(page, "claude-opus-5-5");
-    await expect(refused).toContainText("Conduit refused it. The client's rules do not allow it, or no account may run the model.");
+    await expect(refused).toContainText("The client's rules do not allow it.");
     await expect(refused).toContainText(/Sent to\s*Nobody/);
     await expect(refused).toContainText("It would still be refused.");
     await expect(refused.getByRole("list", { name: "Accounts tried" })).toHaveCount(0);

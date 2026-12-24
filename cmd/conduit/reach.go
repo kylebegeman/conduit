@@ -99,7 +99,7 @@ func answersJSON(target string) bool {
 // describe gives a command a --help that says what it is for.
 func describe(fs *flag.FlagSet, usage string, lines ...string) {
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: %s\n%s\n\n", usage, strings.Join(lines, "\n"))
+		fmt.Fprintf(fs.Output(), "Usage: %s\n%s\n\n", usage, asTyped(strings.Join(lines, "\n")))
 		fs.PrintDefaults()
 	}
 }

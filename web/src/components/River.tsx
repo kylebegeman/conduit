@@ -19,6 +19,9 @@ const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 /** How far a day's name stands from the line that begins it. */
 const INDENT = 7;
 
+/** Whether a provider's figure stands for several accounts at once. */
+const averaged = (runs: readonly Ahead[]) => runs.some((run) => run.pool.cells.filter((cell) => !cell.parked && cell.weeklyLeft !== null).length > 1);
+
 /** What the colors of the river mean. How a gap is bridged is only explained where there is one. */
 export function RiverKey({ runs, brief }: { runs: readonly Ahead[]; brief?: boolean }) {
   const { scene } = useConduit();
@@ -28,6 +31,7 @@ export function RiverKey({ runs, brief }: { runs: readonly Ahead[]; brief?: bool
       <li><i data-series="use" />In use</li><li><i data-series="wait" />Waiting in line</li><li><i data-series="lost" />Unused{brief ? "" : " when it resets"}</li>
       {gaps.includes(true) ? <li><i data-series="paid" />On paid credits</li> : null}
       {gaps.includes(false) ? <li><i data-series="dry" />Nobody can take requests</li> : null}
+      {brief && averaged(runs) ? <li>Percentages are averages</li> : null}
     </ul>
   );
 }
@@ -103,7 +107,7 @@ export function River({ runs, note, verdicts }: { runs: readonly Ahead[]; note?:
     <div className="cd-river" ref={frame} role="group" aria-label={note ?? "What is left over the coming week, at the recent pace"}>
       <div className="cd-river-axis" aria-hidden="true">
         {/* The shapes are what is left and burn down, whatever the page is set to, so the axis says so. */}
-        <b data-title="">Week left</b>
+        <b data-title="">{today > 160 && averaged(runs) ? "Week left, on average" : "Week left"}</b>
         <b data-now="" style={{ left: today }}>Now</b>
         {labelsThatFit(days, today + 44, width - INDENT).map((item) => <b key={item.left} style={{ left: item.left }}>{item.text}</b>)}
       </div>

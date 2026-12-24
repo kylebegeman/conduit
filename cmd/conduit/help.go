@@ -80,6 +80,9 @@ With --json, errors are JSON too.
 Without a command, Conduit starts: from config.yaml, or in front of Ollama when there is none.
 New here? conduit setup.
 `)
+	if name := programName(); name != "conduit" {
+		fmt.Fprintf(w, "\nYour shell does not find it by the name conduit. Type %s instead, as in %s setup.\n", name, name)
+	}
 }
 
 func unknownCommand(word string) string {

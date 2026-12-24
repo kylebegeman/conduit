@@ -50,7 +50,7 @@ env_key = "CONDUIT_API_KEY"`} />
               </details>
             ) : null}
           </>
-        ) : <p className="cd-say">T3 Code needs a client with a key, a model it may use, and access to the Responses route. Add one in config.yaml, then run <code className="cd-code">conduit reload</code>.</p>
+        ) : <p className="cd-say">T3 Code needs a client with a key, a model it may use, and access to the Responses route. Add one in config.yaml, then run <code className="cd-code">{run} reload</code>.</p>
       ) : tool === "claude" || tool === "codex" ? (
         <>
           <p className="cd-say">Run this in a terminal. It starts {tool === "claude" ? "Claude Code" : "Codex"} through Conduit for that session, and leaves your own settings alone.</p>

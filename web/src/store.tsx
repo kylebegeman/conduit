@@ -7,7 +7,7 @@ import { capacityForecast, gapFor, LOOKBACK_HOURS, providerPaces, type Forecast 
 import { skewOf } from "./clock";
 import { accountTitle, nameUnnamed, retryDeadline, retryTime } from "./format";
 import { buildFacts, buildHeadline, type Fact, type Headline } from "./headline";
-import { nextCheckOf } from "./hold";
+import { nextCheckOf, pauseUntilCheck } from "./hold";
 import { ToastRegion, useToast, type ToastOptions } from "./iris/react";
 import type { Scene } from "./line";
 import { activeCooldowns, buildPools, findAccount, modelRows, type ModelRow, type ProviderPool } from "./model";
@@ -212,6 +212,7 @@ export function ConduitProvider({
       const next = await api.fetchDashboard(scenario);
       if (request < lastApplied.current) return;
       nameUnnamed(next.pool);
+      pauseUntilCheck(next.pool);
       lastApplied.current = request;
       const wasLoaded = hasData.current;
       hasData.current = true;
@@ -405,8 +406,8 @@ export function ConduitProvider({
         await load();
       }
     };
-    /** Puts back the rules one provider had, whatever is in force now. */
-    const restore = async (provider: Provider, before: readonly Override[]) => {
+    /** Puts back the rules that one provider had, or all of them, whatever is in force now. */
+    const restore = async (provider: Provider | undefined, before: readonly Override[]) => {
       try {
         await send({ op: "clear", provider });
         await again(before);
@@ -498,10 +499,14 @@ export function ConduitProvider({
       overrides: data.overrides ?? [],
       rename: async (target, displayName) => {
         if (data.readOnly) throw new Error("This dashboard is read only.");
-        await api.rename(data.csrfToken, target, displayName, scenario);
-        await load();
+        const was = ("provider" in target ? names?.[target.provider] : findAccount(data, target.account)?.displayName) ?? "";
+        const name = async (value: string) => { await api.rename(data.csrfToken, target, value, scenario); await load(); };
+        await name(displayName);
         const subject = "provider" in target ? "Provider" : "Account";
-        notify({ message: displayName ? `${subject} renamed` : `${subject} name reset`, tone: "ok", duration: 2200 });
+        notify({
+          message: displayName ? `${subject} renamed` : `${subject} name reset`, tone: "ok", duration: 6000,
+          action: was === displayName ? undefined : { label: "Undo", onAction: () => name(was) },
+        });
       },
       changeArchive: async (account, action) => {
         if (data.readOnly) throw new Error("This dashboard is read only.");
@@ -527,10 +532,10 @@ export function ConduitProvider({
         try {
           const result = await send(request);
           await load();
-          const before = provider ? rules.filter((rule) => rule.provider === provider) : [];
+          const before = provider ? rules.filter((rule) => rule.provider === provider) : rules;
           notify({
             ...(result.changed ? routeResult(request, result.summary, data, latest.current!, clock()) : { message: "Routing is already automatic", tone: "ok" as const, duration: 8000 }),
-            action: result.changed && provider ? { label: "Undo", onAction: () => restore(provider, before) } : undefined,
+            action: result.changed ? { label: "Undo", onAction: () => restore(provider, before) } : undefined,
           });
           return true;
         } catch (cause) {

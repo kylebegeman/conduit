@@ -1,9 +1,10 @@
-import { useDeferredValue, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { lastsUpTo, lookAhead } from "../ahead";
 import { bankedResetAdvice } from "../capacity";
 import { ProviderDisc } from "../components/Identity";
 import { Lanes } from "../components/Lanes";
 import { River, RiverKey } from "../components/River";
+import { ScopeChip } from "../components/ScopeChip";
 import { accountTitle, formatPercent, formatUntil, formatWhen, plural, resetAdviceText } from "../format";
 import { likelyUnused } from "../headline";
 import { Button, Icon, Notice } from "../iris/react";
@@ -25,6 +26,16 @@ export default function ForecastTab() {
   const most = useMemo(() => pools.map((pool) => ({ pool, most: lastsUpTo(pool, rates, now, MOST) })), [pools, rates, now]);
   const known = runs.some((run) => run.perHour !== null);
   const stale = offline || data.pool.health.stale;
+  const basis = { offline, stale: data.pool.health.stale, historyFailed };
+  const summary = pools.length ? forecastSummary(runs, scene, basis, drawn) : "";
+  // Read out as the answer to a new pace. Every usage check moves the estimate as well, and nobody asked for that.
+  const [answer, setAnswer] = useState("");
+  const answered = useRef(drawn);
+  useEffect(() => {
+    if (answered.current === drawn) return;
+    answered.current = drawn;
+    setAnswer(summary);
+  }, [drawn, summary]);
 
   if (!pools.length) {
     return (
@@ -34,8 +45,6 @@ export default function ForecastTab() {
       </>
     );
   }
-  const basis = { offline, stale: data.pool.health.stale, historyFailed };
-  const summary = forecastSummary(runs, scene, basis, drawn);
   const unused = likelyUnused(new Map(runs.map((run) => [run.pool.provider, run])), now, WEEK_MS, 5);
   const banked = pools.flatMap((pool) => pool.cells.flatMap((cell) => {
     const advice = bankedResetAdvice(stale ? { ...cell.account, stale: true } : cell.account, now, planForecast(cell, forecasts));
@@ -51,7 +60,7 @@ export default function ForecastTab() {
   return (
     <>
       <header className="cd-pagehead">
-        <div><h1>Forecast</h1><p role="status">{summary}</p></div>
+        <div><div className="cd-title"><h1>Forecast</h1><ScopeChip /></div><p>{summary}</p><p className="cd-sr" role="status">{answer}</p></div>
         {known ? <Pace pace={pace} onPace={setPace} marks={most} /> : null}
       </header>
       {historyFailed ? (
@@ -106,7 +115,7 @@ export default function ForecastTab() {
             const counted = run.pool.cells.filter((cell) => !cell.parked && cell.weeklyLeft !== null).length || run.accounts;
             return (
               <li key={run.pool.provider}>
-                <strong>{run.pool.label}</strong>: {formatPercent(run.pool.weeklyLeft)} left{run.perHour === null || !counted ? "" : `, going down ${(run.perHour / counted).toFixed(2)} points an hour across ${plural(counted, "account")}`}. {weekWords(run, scene, basis).verdict}.
+                <strong>{run.pool.label}</strong>: {formatPercent(run.pool.weeklyLeft)} left{counted > 1 ? ` on average across ${plural(counted, "account")}` : ""}{run.perHour === null || !counted ? "" : `, going down ${(run.perHour / counted).toFixed(2)} points an hour`}. {weekWords(run, scene, basis).verdict}.
               </li>
             );
           })}

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { ProviderDisc } from "../components/Identity";
+import { ScopeChip } from "../components/ScopeChip";
 import { accountShortName, accountTitle, plural, providerKeywords } from "../format";
 import { Button, SearchField, SegmentedControl } from "../iris/react";
 import { gatewayOnly, type ModelRow, type PoolCell, type ProviderPool } from "../model";
@@ -39,7 +40,7 @@ export default function ModelsTab() {
   return (
     <>
       <header className="cd-pagehead">
-        <div><h1>Models</h1><p>{summary}</p></div>
+        <div><div className="cd-title"><h1>Models</h1><ScopeChip /></div><p>{summary}</p></div>
         {inScope.length ? (
           <div className="cd-controls">
             {held.length ? <SegmentedControl label="Models shown" fit="content" value={show} onChange={setShow} options={[{ value: "all", label: "All" }, { value: "stuck", label: `Cannot run (${held.length})` }]} /> : null}

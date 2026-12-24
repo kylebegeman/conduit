@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { checkConnection, fetchDashboard, fetchLimitsHistory, fetchTraffic, requestRefresh, RevisionConflict, saveClients, savePolicy } from "../src/api.ts";
-import { canConnectT3, endpoint, loginCommand, t3LaunchArgs } from "../src/connection.ts";
+import { asTyped, canConnectT3, endpoint, loginCommand, t3LaunchArgs } from "../src/connection.ts";
 import { clientDiff, draftConflict, editDraft, modelText, nextDay, usedUp } from "../src/settings/drafts.ts";
 
 const policy = {
@@ -49,7 +49,7 @@ test("client preview describes changed fields, including unlimited and disabled 
   });
   assert.equal(changes.find((row) => row.setting.endsWith("Paid credits")).after, "As in Routing and spending");
   assert.equal(changes.find((row) => row.setting.endsWith("Requests per day")).after, "Unlimited");
-  assert.equal(changes.find((row) => row.setting.startsWith("Held")).after, "0");
+  assert.equal(changes.find((row) => row.setting.startsWith("Kept free")).after, "0");
 });
 
 test("a daily limit at or below today's use stops the client until midnight UTC", () => {
@@ -108,6 +108,9 @@ test("a rejected or invalid connection check cannot report success", async (t) =
 
 test("login recipes use the configured control listener and a routable host", () => {
   assert.equal(loginCommand("codex", endpoint("127.0.0.1:8318")), "conduit login codex");
+  const said = "Sign in again from the dashboard, or run conduit login codex.";
+  assert.equal(asTyped(said), said);
+  assert.equal(asTyped(said, "/Users/me/New $1 folder/conduit"), 'Sign in again from the dashboard, or run "/Users/me/New $1 folder/conduit" login codex.');
   assert.equal(endpoint("0.0.0.0:8317"), "http://127.0.0.1:8317");
   assert.equal(endpoint(":8317"), "http://127.0.0.1:8317");
   assert.equal(endpoint("[::]:8317"), "http://[::1]:8317");

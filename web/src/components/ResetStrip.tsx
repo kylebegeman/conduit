@@ -50,7 +50,7 @@ export function ResetStrip() {
     const items = group.flatMap((moment) => moment.items);
     const lost = Math.max(...items.map((item) => item.back ? 0 : unused.get(item.cell.account.id) ?? 0));
     return {
-      who: items.length < 3 ? items.map((item) => accountShortName(item.cell.account)).join(", ") : plural(items.length, "account"),
+      who: items.length < 3 ? [...new Set(items.map((item) => accountShortName(item.cell.account)))].join(", ") : plural(items.length, "account"),
       when: formatRange(group[0]!.at, group.at(-1)!.at, now),
       lost: lost ? `${items.length === 1 ? "" : "up to "}${Math.round(lost)}% unused` : "",
       providers: [...new Set(items.map((item) => item.provider))],

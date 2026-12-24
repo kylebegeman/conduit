@@ -6,8 +6,8 @@ import { useDraft, useUnsavedChanges } from "./useDraft";
 
 const THEME_EXAMPLE = `/* The second name is the drawing area while it is kept dark. */
 :root, .iris-theme {
-  /* Any Iris token can be set here. */
-  --iris-accent: #0a6b5c;
+  /* Any Iris token can be set here. The first color is for the light theme. */
+  --iris-accent: light-dark(#0a6b5c, #7fd1c0);
   --iris-radius: 8px;
   --iris-font-body: "Satoshi", sans-serif;
 }`;

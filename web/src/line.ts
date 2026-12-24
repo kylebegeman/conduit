@@ -64,7 +64,7 @@ export const isLow = (cell: PoolCell) => cell.weeklyLeft !== null && cell.weekly
 export function standing(cell: PoolCell, pool: ProviderPool, scene: Scene): Pick<Place, "text" | "tone" | "why" | "standing"> {
   const place = placeOf(cell, pool, scene);
   const calm = !place.tone || place.tone === "accent";
-  return isLow(cell) && calm ? { ...place, text: place.standing === "resting" ? place.text : `Low. ${place.text}`, tone: "warn" } : place;
+  return isLow(cell) && calm ? { ...place, text: `Low. ${place.text}`, tone: "warn" } : place;
 }
 
 /** True while an account waits for its 5-hour window behind the others, although it has allowance left. */

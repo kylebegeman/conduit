@@ -448,15 +448,16 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
   .cd-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 8px 14px; }
   .cd-facts button { align-content: start; min-height: 44px; }
   .cd-facts span { font-size: 12.5px; font-weight: 500; line-height: 1.25; }
-  .cd-facts small:not([data-tone]) { display: none; }
-  .cd-facts small[data-tone] { overflow: visible; font-size: 12px; line-height: 1.25; white-space: normal; }
+  .cd-facts small { max-width: none; overflow: visible; font-size: 12px; line-height: 1.25; white-space: normal; }
   /* The switch comes first, and what the colors mean reads on into the drawings. */
   .cd-allowance-head > span:first-child { display: none; }
   .cd-allowance-head > .cd-key { order: 1; flex: 1 0 100%; gap: 4px 14px; font-size: 12px; }
   .cd-allowance-head > .cd-key li { gap: 6px; }
   .cd-allowance-head .cd-controls { justify-content: space-between; }
-  /* Five marks alone would have to be guessed, so the chosen one carries its name. */
-  .cd-viewswitch button[aria-pressed="true"] .iris-seg-label { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; clip-path: none; }
+  /* Five marks alone would have to be guessed, so each has its name beneath it. */
+  .cd-viewswitch { border-radius: 16px; }
+  .cd-viewswitch .iris-seg-thumb { border-radius: 12px; }
+  .cd-viewswitch button { flex-direction: column; gap: 2px; min-width: 44px; min-height: 46px; padding: 0 5px; font-size: 11.5px; }
   .cd-river-band h2 button { min-height: 44px; }
 
   /* Three or more providers: two gauges to a row, so the whole pool is on the first screen.
@@ -512,7 +513,7 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
 }
 @media (max-width: 374px) {
   /* The switch and the button beside it share a row on the smallest phones too. */
-  .cd-viewswitch button { padding-inline: 8px; }
+  .cd-viewswitch button { padding-inline: 2px; }
   .cd-add { width: 44px; padding: 0; }
   .cd-add span { display: none; }
 }

@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { labelsThatFit, NOW, useWidth, widthOf } from "../components/axis";
 import { ProviderDisc } from "../components/Identity";
+import { ScopeChip } from "../components/ScopeChip";
 import { Table, type Column } from "../components/Table";
 import { KEYLESS, accountShortName, clientName, formatAgo, formatCount, formatLatency, formatTokens, formatWhen, plural } from "../format";
 import { Button, Icon, Notice, SearchField, SegmentedControl, Skeleton } from "../iris/react";
@@ -17,12 +18,20 @@ const hourOf = new Intl.DateTimeFormat(undefined, { hour: "numeric" });
 
 /** Who is using the pool today, and what became of each request. Prompts and answers are never kept. */
 export default function TrafficTab() {
-  const { data, pools, scope, now, show, setShow, setScope, openSettings, openRequest } = useConduit();
+  const { data, pools, scope, now, show, setShow, openSettings, openRequest } = useConduit();
   const { traffic, failed } = useTraffic();
   const answeredBy = useAnsweredBy();
   const view = show === "problems" || show === "threads" ? show : "requests";
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(PAGE);
+  // Whoever comes for one of the lists gets to see it, also where a small screen has it further down.
+  const list = useRef<HTMLElement>(null);
+  const wanted = useRef(show !== null);
+  useLayoutEffect(() => {
+    if (!wanted.current || !list.current) return;
+    wanted.current = false;
+    if (list.current.getBoundingClientRect().top > window.innerHeight / 2) list.current.scrollIntoView({ block: "start" });
+  });
   const providers = useMemo(() => modelProviders(data.availability), [data.availability]);
   const scoped = useMemo(
     () => (traffic?.records ?? []).filter((record) => !scope || inferProviderFromModel(record.model, providers) === scope),
@@ -37,7 +46,7 @@ export default function TrafficTab() {
   if (!traffic || !insights) {
     return (
       <>
-        <header className="cd-pagehead"><div><h1>Traffic</h1></div></header>
+        <header className="cd-pagehead"><div><div className="cd-title"><h1>Traffic</h1><ScopeChip /></div></div></header>
         {failed ? <Notice tone="danger" role="alert" icon={<Icon name="triangle-alert" size={16} />}>Traffic could not be read. {failed}</Notice> : <Skeleton lines={6} height="1.2em" />}
       </>
     );
@@ -91,14 +100,13 @@ export default function TrafficTab() {
   return (
     <>
       <header className="cd-pagehead">
-        <div><h1>Traffic</h1><p>{summary}</p></div>
-        {insights.totalRequests ? null : elsewhere ? <Button variant="outline" onClick={() => setScope(null)}>Show every provider</Button>
-          : <Button variant="primary" onClick={() => openSettings("connect")}>Connect a tool</Button>}
+        <div><div className="cd-title"><h1>Traffic</h1><ScopeChip /></div><p>{summary}</p></div>
+        {insights.totalRequests || elsewhere ? null : <Button variant="primary" onClick={() => openSettings("connect")}>Connect a tool</Button>}
       </header>
       <p className="cd-sr" role="status">{needle && view !== "threads" ? `${plural(records.length, "request")} found` : ""}</p>
       <Clients records={scoped} />
       {scoped.length ? (
-        <section className="cd-section" aria-labelledby="cd-requests">
+        <section className="cd-section" aria-labelledby="cd-requests" ref={list}>
           <header>
             <h2 id="cd-requests">Requests</h2>
             <div className="cd-controls">
@@ -160,7 +168,10 @@ function Clients({ records }: { records: readonly RequestRecord[] }) {
           const mine = records.filter((record) => record.client === name && endOf(record) > now - span);
           return (
             <li key={name} className="cd-client">
-              {name === KEYLESS ? <span>{clientName(name)}</span> : <button type="button" className="cd-link" data-quiet="" onClick={() => openSettings("clients")}>{name}</button>}
+              <div className="cd-client-who">
+                {name === KEYLESS ? <span>{clientName(name)}</span> : <button type="button" className="cd-link" data-quiet="" onClick={() => openSettings("clients")}>{name}</button>}
+                {used[name]?.active ? <span className="cd-tone" data-tone="accent">{used[name].active} running{used[name].reservedTokens ? `, ${formatTokens(used[name].reservedTokens)} held` : ""}</span> : null}
+              </div>
               <div className="cd-client-plot">
                 {ticks.map((at) => <i key={at} style={{ left: `${x(at)}%` }} />)}
                 {mine.map((record) => (
@@ -194,7 +205,6 @@ function Day({ client, used }: { client?: ClientSummary; used?: ClientCounter })
     <div className="cd-client-day">
       <span><b className="cd-num">{formatCount(requests)}</b> {requests === 1 ? "request" : "requests"}{limits[0] ? ` ${limits[0].text}` : ""}</span>
       <span><b className="cd-num">{formatTokens(spent)}</b> tokens{limits[1] ? ` ${limits[1].text}` : ""}</span>
-      {used?.active ? <span className="cd-tone" data-tone="accent">{used.active} running{used.reservedTokens ? `, ${formatTokens(used.reservedTokens)} held` : ""}</span> : null}
       {limits[0] || limits[1] ? <i aria-hidden="true" data-full={most >= 0.9 || undefined}><b style={{ width: `${Math.min(100, most * 100)}%` }} /></i> : null}
     </div>
   );

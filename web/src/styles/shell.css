@@ -6,6 +6,12 @@ html {
   /* Focus moving up a long page must not stop underneath the header. */
   scroll-padding-top: calc(var(--cd-bar-h) + 12px);
 }
+/* Nor underneath what is fixed to the foot of the window: unsaved changes, and on a phone the pages. */
+html:has(.cd-savebar) { scroll-padding-bottom: 100px; }
+@media (max-width: 860px) {
+  html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
+  html:has(.cd-savebar) { scroll-padding-bottom: calc(200px + env(safe-area-inset-bottom)); }
+}
 body {
   background: var(--iris-ui-canvas);
   caret-color: var(--iris-ui-accent);
@@ -176,6 +182,7 @@ body {
   padding-bottom: 20px;
 }
 .cd-pagehead > div:first-child { min-width: min(100%, 320px); flex: 1; }
+.cd-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
 .cd-pagehead p { max-width: 68ch; margin-top: 7px; color: var(--iris-ui-text-2); font-size: var(--iris-t-copy); line-height: 1.5; text-wrap: pretty; }
 .cd-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .cd-controls .iris-search-field { width: 220px; }

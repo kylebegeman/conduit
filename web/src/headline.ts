@@ -402,7 +402,7 @@ export function buildFacts(data: DashboardPayload, pools: readonly ProviderPool[
     const weekly = together.every((cell) => cell.plan?.kind === "weekly");
     facts.push({
       id: "reset", value: formatShort(at, now), label: weekly ? "next weekly reset" : "next reset", tab: "resets",
-      caption: together.length > 2 ? plural(together.length, "account") : words(together.map(short)),
+      caption: together.length > 2 ? plural(together.length, "account") : words([...new Set(together.map(short))]),
     });
   }
   const waste = likelyUnused(ahead, now).find((item) => pools.some((pool) => pool.provider === item.cell.account.provider));

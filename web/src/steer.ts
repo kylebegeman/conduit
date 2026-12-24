@@ -52,5 +52,9 @@ export function steerActions(cell: PoolCell, pool: ProviderPool): SteerAction[] 
   return pool.cells.length > 1 ? [...pin, "pause"] : ["pause"];
 }
 
+/** True when pausing the account would leave its provider with nobody to send requests to. */
+export const isLastOne = (cell: PoolCell, pool: ProviderPool) =>
+  !pool.cells.some((other) => other !== cell && !other.parked && (other.able || other.spends));
+
 /** Only Codex accounts carry credits that Conduit guards. */
 export const hasCredits = (cell: PoolCell) => cell.account.provider === "codex";

@@ -15,6 +15,10 @@ export function endpoint(address: string, protocol = "http:") {
 /** How to run Conduit, quoted for a shell when its path has spaces. */
 export const runs = (command = "conduit") => /\s/.test(command) ? `"${command}"` : command;
 
+/** A sentence from the gateway, with the commands in it as they run on this computer. */
+export const asTyped = (text: string, command = "conduit") =>
+  command === "conduit" ? text : text.replace(/\brun conduit (?=[a-z])/g, () => `run ${runs(command)} `);
+
 export function loginCommand(provider: Provider, control: string, command = "conduit") {
   const target = control === "http://127.0.0.1:8318" ? "" : ` --control "${control}"`;
   return `${runs(command)} login ${provider}${target}`;

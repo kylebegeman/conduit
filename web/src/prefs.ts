@@ -38,7 +38,7 @@ export function accentClash(hex: string): string | null {
   // A gray has no hue to mix up.
   if (Math.hypot(a, d) < 0.04) return null;
   const hue = ((Math.atan2(d, a) * 180) / Math.PI + 360) % 360;
-  return hue < 30 || hue > 352 ? "the red of a problem" : hue < 60 ? "the orange of the 5-hour window" : hue < 115 ? "the amber of a warning" : hue > 125 && hue < 170 ? "the green that means all is well" : null;
+  return hue < 30 || hue > 352 ? "the red of a problem" : hue < 60 ? "the orange of the 5-hour window" : hue < 120 ? "the amber of a warning" : hue < 170 ? "the green that means all is well" : null;
 }
 
 export const DEFAULT_LAYOUT: LayoutConfig = {

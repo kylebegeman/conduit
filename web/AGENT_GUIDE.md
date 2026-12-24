@@ -49,7 +49,7 @@ keeps its own colors):
 
 ```css
 :root, .iris-theme {
-  --iris-accent: #0a6b5c;      /* accent color */
+  --iris-accent: light-dark(#0a6b5c, #7fd1c0); /* accent color, light and dark theme */
   --iris-radius-lg: 10px;
   --iris-font-body: "Satoshi", sans-serif;
   --cd-page-max: 1440px;       /* page width */

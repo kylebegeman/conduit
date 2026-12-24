@@ -363,7 +363,7 @@ func heldReason(a pool.AccountStatus, reading bool, now time.Time) string {
 	switch {
 	case !reading && a.RateLimited && a.PausedUntil != nil:
 		if at, err := time.Parse(time.RFC3339, *a.PausedUntil); err == nil && at.After(now) {
-			return "The provider is limiting usage checks. The next one is " + inTime(at, now) + "."
+			return "The provider is limiting usage checks. The next one is " + inTime(at, now) + " at the earliest."
 		}
 		return "The provider is limiting usage checks."
 	case !reading && a.Error != "":
@@ -593,7 +593,8 @@ func runStatus(args []string) {
 	fs := flag.NewFlagSet("status", flag.ExitOnError)
 	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
 	asJSON := jsonFlag(fs, "Print the health reply as JSON")
-	describe(fs, "conduit status [--json]", "Show what is left at each provider, who is first in line, and anything that needs you.")
+	describe(fs, "conduit status [--json]", "Show what is left at each provider, who is first in line, and anything that needs you.",
+		"What is left is the average of a provider's accounts. conduit burn shows each of them.")
 	_ = fs.Parse(args)
 
 	base := strings.TrimRight(*ctrl, "/")

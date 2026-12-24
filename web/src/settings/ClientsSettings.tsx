@@ -117,7 +117,7 @@ export function ClientsSettings() {
           <SettingsRow
             title="Kept free for interactive clients"
             description="How many of those background clients may never take."
-            control={number("Slots held for interactive clients", draft.interactiveReserved, (interactiveReserved) =>
+            control={number("Kept free for interactive clients", draft.interactiveReserved, (interactiveReserved) =>
               editor.change({ ...draft, interactiveReserved }),
             )}
           />

@@ -114,7 +114,7 @@ export function requestCause(record: RequestRecord): string {
   switch (record.reason) {
     case "policy": return record.httpStatus === 401 ? "The key was not accepted."
       : record.httpStatus === 429 ? "Only credits could have run it, and the client may not spend them."
-      : UNUSABLE[record.httpStatus] ?? "Conduit refused it. The client's rules do not allow it, or no account may run the model.";
+      : UNUSABLE[record.httpStatus] ?? (record.httpStatus === 403 || record.httpStatus === 404 ? "The client's rules do not allow it." : "Conduit refused it, most likely because of the client's rules.");
     case "concurrency": return "The client already had as many requests running as it may.";
     case "requests": return "The client had used its requests for the day.";
     case "tokens": return "The client had used its tokens for the day.";

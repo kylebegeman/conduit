@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { holdEnds, holdOf, nextCheckOf, ownHold, stopOf, whyFailed } from "../src/hold.ts";
+import { holdEnds, holdOf, nextCheckOf, ownHold, pauseUntilCheck, stopOf, whyFailed } from "../src/hold.ts";
 import { placeOf } from "../src/line.ts";
 import { buildPools } from "../src/model.ts";
 
@@ -99,6 +99,21 @@ test("an account that has to be read again is back with the next check", () => {
   const pool = poolOf([account("Old", { stale: true })], [["usage-reading-stale"]]);
   assert.equal(stopOf(pool, now, next).at, next);
   assert.match(placeOf(pool.cells[0], pool, { now, nextCheckAt: next }).why, /has reset since it was read\. It gets requests again after the next usage check, at /);
+});
+
+test("an account that has to be left alone for a while is read with the next check after that", () => {
+  const read = (pausedUntil, health = { nextScheduledAt: iso(0.05) }) => {
+    const pool = { accounts: [{ name: "Busy.json", pausedUntil }], health, settings: { intervalSeconds: 180 } };
+    pauseUntilCheck(pool);
+    return pool.accounts[0].pausedUntil;
+  };
+  // Checks come at 3, 6, 9 and 12 minutes from now.
+  assert.equal(read(iso(10 / 60)), iso(12 / 60));
+  assert.equal(read(iso(12 / 60)), iso(12 / 60));
+  assert.equal(read(iso(1 / 60)), iso(3 / 60));
+  assert.equal(read(undefined), undefined);
+  // Without a schedule the end of the pause is all that is known.
+  assert.equal(read(iso(10 / 60), {}), iso(10 / 60));
 });
 
 test("why a check failed is said for people, not for logs", () => {

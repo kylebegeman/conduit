@@ -13,7 +13,7 @@ import { historyValue, limitsFor, planLimit, sharedLimit, type Limit } from "../
 import { placeOf, planForecast, servedAt } from "../line";
 import { accountDetails, archiveRestriction, burnPosition, isBlocked, type PoolCell, type ProviderPool } from "../model";
 import { aloneWords } from "../outlook";
-import { hasCredits, lastsFor, lastsOptions, steerActions, type Lasts } from "../steer";
+import { hasCredits, isLastOne, lastsFor, lastsOptions, steerActions, type Lasts } from "../steer";
 import { useConduitData } from "../store";
 import type { ArchivedAccount, HistoryPoint, OverrideRequest } from "../types";
 import { SidePanel } from "./SidePanel";
@@ -177,7 +177,7 @@ function Steer({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
               : setCredits(next)}
           />
           <span aria-hidden="true">May spend credits on every model</span>
-          <small>Only while it is the only one in use, once its allowance is used up.</small>
+          <small>{manual?.kind === "pinned" ? "Once its allowance is used up." : "Counts only together with “Use only this account”, once its allowance is used up."}</small>
         </div>
       ) : null}
       <div className="cd-panel-do">
@@ -196,7 +196,8 @@ function Steer({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
         })}
       </div>
       {actions.includes("pin") && alone ? <p className="cd-say">{alone}</p> : null}
-      {actions.includes("pause") && pool.cells.length === 1 ? <p className="cd-say">It is the only {pool.label} account, so pausing it stops {pool.label} requests.</p> : null}
+      {actions.includes("pause") && isLastOne(cell, pool) && (pool.cells.length === 1 || cell.able || cell.spends)
+        ? <p className="cd-say">{pool.cells.length === 1 ? `It is the only ${pool.label} account` : `No other ${pool.label} account can take over`}, so pausing it stops {pool.label} requests.</p> : null}
     </section>
   );
 }

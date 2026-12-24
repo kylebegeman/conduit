@@ -3,7 +3,7 @@ import { CopyLine } from "../components/CopyLine";
 import { MiniDial } from "../components/Gauge";
 import { ProviderDisc } from "../components/Identity";
 import { NameForm } from "../components/NameForm";
-import { endpoint, loginCommand } from "../connection";
+import { endpoint, loginCommand, runs } from "../connection";
 import { RULES } from "../connect/providers";
 import { safeLink, useSignIn, type Attempt, type Phase } from "../connect/useSignIn";
 import { accountTitle, formatPercent, PROVIDER_ORDER, providerLabel } from "../format";
@@ -32,7 +32,7 @@ export default function ConnectPanel() {
   if (!data.demo && !data.pool.health.enabled) {
     return (
       <SidePanel title="Add account" resetKey="no-pool">
-        <p className="cd-say">This Conduit has no subscription pool. Its requests go straight to {data.upstreams.map((up) => up.name).join(", ") || "its servers"}. Run <code className="cd-code">conduit init</code> to set up a pool.</p>
+        <p className="cd-say">This Conduit has no subscription pool. Its requests go straight to {data.upstreams.map((up) => up.name).join(", ") || "its servers"}. Run <code className="cd-code">{runs(data.command)} init</code> to set up a pool.</p>
       </SidePanel>
     );
   }

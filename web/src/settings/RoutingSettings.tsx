@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { previewPolicy, RevisionConflict, savePolicy } from "../api";
+import { runs } from "../connection";
 import { accountState, accountTitle, formatWhen, plural } from "../format";
 import { Button, ChangeBar, Icon, SegmentedControl, Select, SettingsRow, SettingsSection, Switch } from "../iris/react";
 import { accountLabel, findAccount } from "../model";
@@ -109,13 +110,13 @@ export function RoutingSettings() {
                 description={`${rule.until ? `Ends ${formatWhen(rule.until, now)}` : "No end"}${rule.kind === "pin" && rule.allowCredits ? ". May spend credits on every model" : ""}`}
                 control={<Button size="sm" variant="outline" onClick={() => void route(rule.kind === "pin" ? { op: "unpin", provider: rule.provider } : { op: "resume", account: rule.account })}>{rule.kind === "pin" ? "Back to automatic" : "Resume"}</Button>} />
             );
-          }) : <SettingsRow title="Routing is automatic" description="Pin or pause an account from its panel, from the menu beside its provider, or with conduit pin." />}
+          }) : <SettingsRow title="Routing is automatic" description={`Open an account to use only that one, or to pause it. In a terminal, ${runs(data.command)} pin and ${runs(data.command)} pause do the same.`} />}
         </SettingsSection>
 
         <SettingsSection title="Usage checks">
           <SettingsRow title="Ask each provider what is left" description={seconds > LONGEST
             ? <span className="cd-tone" data-tone="warn">This is too seldom. Conduit does not route on a reading older than 30 minutes, so requests would stop before each check.</span>
-            : "More often is fresher. Less often is easier on the providers. Conduit does not route on a reading older than 30 minutes."}
+            : "More often is fresher, but a large pool then keeps a shorter history. Conduit does not route on a reading older than 30 minutes."}
             control={<Select label="How often to check usage" className="cd-bare-select" value={String(seconds)} onChange={(value) => patch({ intervalSeconds: Number(value) })}
               options={times.map((value) => ({ value: String(value), label: value < 60 || value % 60 ? `Every ${value} seconds` : value === 60 ? "Every minute" : `Every ${value / 60} minutes` }))} />} />
           <SettingsRow title="Notice before allowance is lost" description={`${data.desktopNotices === false

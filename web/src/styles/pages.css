@@ -115,7 +115,8 @@
 .cd-clients ul { margin: 0; padding: 0; border-top: 1px solid var(--iris-ui-border-strong); list-style: none; }
 .cd-client { display: grid; grid-template-columns: 150px minmax(0, 1fr) 300px; align-items: center; gap: 26px; min-height: 58px; }
 li.cd-client { border-bottom: 1px solid var(--iris-ui-border); }
-.cd-client > .cd-link { justify-self: start; }
+.cd-client-who { display: grid; justify-items: start; gap: 1px; min-width: 0; padding-block: 8px; }
+.cd-client-who .cd-tone { font-size: 12.5px; }
 .cd-client-axis { min-height: 30px; color: var(--iris-ui-text-2); font-size: 12.5px; }
 .cd-client-plot { position: relative; align-self: stretch; }
 .cd-client-axis .cd-client-plot { align-self: end; height: 24px; }
@@ -127,7 +128,7 @@ li.cd-client { border-bottom: 1px solid var(--iris-ui-border); }
 .cd-request:hover { background: var(--cd-weekly); }
 .cd-request[data-moved], .cd-request[data-tone="warn"] { background: var(--iris-ui-warn-dot); }
 .cd-request[data-tone="danger"] { background: var(--cd-critical); }
-.cd-client-day { display: grid; grid-template-columns: 1fr 1fr auto; gap: 5px 14px; color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); white-space: nowrap; }
+.cd-client-day { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 14px; color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); }
 .cd-client-day > span b { color: var(--iris-ui-text); font-size: 15px; font-weight: 650; }
 .cd-client-day > i { grid-column: 1 / -1; height: 5px; border-radius: 9px; background: var(--cd-track); }
 .cd-client-day > i b { display: block; height: 100%; border-radius: inherit; background: var(--cd-weekly); }
@@ -176,6 +177,7 @@ li.cd-client { border-bottom: 1px solid var(--iris-ui-border); }
   .cd-client-axis { padding: 0; }
   .cd-client-axis > span { display: none; }
   .cd-client-plot { height: 40px; }
+  .cd-client-who { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: 14px; padding: 0; }
   .cd-client-day { grid-template-columns: auto auto 1fr; }
   .cd-day { grid-template-columns: minmax(0, 1fr); }
   .cd-day h2 { position: static; padding: 14px 0 2px; }

@@ -587,8 +587,10 @@ func requestCause(r telemetry.RequestRecord) string {
 			return "It came while another answer was running, or without the whole conversation it belongs to"
 		case http.StatusRequestEntityTooLarge:
 			return "The request was too large"
+		case http.StatusForbidden, http.StatusNotFound:
+			return "The client's rules do not allow it"
 		}
-		return "Conduit refused it. The client's rules do not allow it, or no account may run the model"
+		return "Conduit refused it, most likely because of the client's rules"
 	case "concurrency":
 		return "The client already had as many requests running as it may"
 	case "requests":

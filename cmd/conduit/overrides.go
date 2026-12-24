@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -87,6 +88,12 @@ func runOverride(op string, args []string) {
 	}
 
 	origin := strings.TrimRight(*ctrl, "/")
+	// A pin or a pause can leave models with nobody to run them. Only the difference says so.
+	limits := (op == "pin" || op == "pause") && !*asJSON
+	var before []pool.ModelAvailability
+	if limits {
+		before = modelsNow(origin)
+	}
 	out, status, err := doControlMutation(http.MethodPost, origin, "/api/v1/overrides", body)
 	if err != nil {
 		fatalf("%v", err)
@@ -114,7 +121,50 @@ func runOverride(op string, args []string) {
 	}
 	var result overrideResult
 	_ = json.Unmarshal(out, &result)
-	writeOverrides(os.Stdout, op, target, result, usage)
+	stops := ""
+	if a, ok := findAccount(usage.Accounts, target); ok && limits {
+		stops = whatStops(a.Provider, usage.ProviderNames.Label(a.Provider), before, modelsNow(origin))
+	}
+	writeOverrides(os.Stdout, op, target, result, usage, stops)
+}
+
+// modelsNow is every model Conduit knows, with whether it can run, or nil when that cannot be read.
+func modelsNow(origin string) []pool.ModelAvailability {
+	var reply struct {
+		Models []pool.ModelAvailability `json:"models"`
+	}
+	if raw, err := controlGET(origin, "/api/v1/availability"); err != nil || json.Unmarshal(raw, &reply) != nil {
+		return nil
+	}
+	return reply.Models
+}
+
+// whatStops says what no account of a provider can run any more, in the dashboard's words
+// (routeResult in web/src/notices.ts). It is empty while everything that ran before still does.
+func whatStops(p pool.Provider, label string, before, after []pool.ModelAvailability) string {
+	if after == nil {
+		return ""
+	}
+	runs := func(models []pool.ModelAvailability) []string {
+		var ids []string
+		for _, m := range models {
+			if m.Provider == p && (m.State == "available" || m.State == "restricted") {
+				ids = append(ids, m.ID)
+			}
+		}
+		return ids
+	}
+	able := runs(after)
+	lost := slices.DeleteFunc(runs(before), func(id string) bool { return slices.Contains(able, id) })
+	switch {
+	case len(lost) == 0:
+		return ""
+	case len(able) == 0:
+		return label + " can take no requests while this lasts."
+	case len(lost) > 3:
+		return countOf(len(lost), "model") + " cannot run while this lasts."
+	}
+	return listWords(lost) + " cannot run while this lasts."
 }
 
 type overrideResult struct {
@@ -128,8 +178,9 @@ func findAccount(accounts []pool.AccountStatus, query string) (pool.AccountStatu
 }
 
 // writeOverrides says what the command did, then what is still in force, so an
-// answer of "nothing to remove" never hides a rule that remains.
-func writeOverrides(w io.Writer, op, target string, result overrideResult, usage usageReply) {
+// answer of "nothing to remove" never hides a rule that remains. stops is what the
+// command left with nobody to run it, from whatStops.
+func writeOverrides(w io.Writer, op, target string, result overrideResult, usage usageReply, stops string) {
 	now, titles := evaluatedAt(usage.EvaluatedAt), titlesOf(usage.Accounts)
 	title := func(id string) string {
 		if a, ok := findAccount(usage.Accounts, id); ok {
@@ -158,6 +209,7 @@ func writeOverrides(w io.Writer, op, target string, result overrideResult, usage
 			for _, v := range p.accounts {
 				if v.Name == a.Name && !v.onPlan && !v.onCredits {
 					fmt.Fprintf(w, "It cannot take requests yet: %s.\n", strings.ToLower(v.state))
+					stops = "" // nor can anything else at this provider
 				}
 			}
 		}
@@ -183,6 +235,9 @@ func writeOverrides(w io.Writer, op, target string, result overrideResult, usage
 		} else {
 			fmt.Fprintf(w, "%s was already automatic.\n", who)
 		}
+	}
+	if stops != "" {
+		fmt.Fprintln(w, stops)
 	}
 	if len(result.Overrides) == 0 {
 		return
