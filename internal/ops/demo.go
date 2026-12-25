@@ -444,12 +444,14 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 			acct.UsageAt = ptrStr(in.UsageAt.UTC().Format(time.RFC3339))
 		}
 		if in.Usage != nil && in.Usage.BankedResets > 0 {
-			acct.ResetCredits = &pool.ResetCreditsInfo{
-				CheckedAt:      usageAtISO,
-				AvailableCount: in.Usage.BankedResets,
-				NextCreditID:   fmt.Sprintf("rc-%d", i+1),
-				NextExpiresAt:  now.Add(11 * 24 * time.Hour).UTC().Format(time.RFC3339),
+			var resets []pool.BankedReset
+			for n := range in.Usage.BankedResets {
+				resets = append(resets, pool.BankedReset{
+					ID:        fmt.Sprintf("rc-%d-%d", i+1, n+1),
+					ExpiresAt: demoResetExpiry(in.Name, n, now).UTC().Format(time.RFC3339),
+				})
 			}
+			acct.ResetCredits = demoBalance(usageAtISO, resets)
 		}
 		accounts = append(accounts, acct)
 

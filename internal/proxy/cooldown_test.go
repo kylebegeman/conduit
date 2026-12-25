@@ -75,6 +75,22 @@ func TestCooldownAppliesOnlyToTheRequestedModelID(t *testing.T) {
 	}
 }
 
+func TestReleaseEndsOnlyTheHoldsOfAResetLimit(t *testing.T) {
+	dir := t.TempDir()
+	tracker := NewPersistentCooldownTracker(dir, nil)
+	for model, status := range map[string]int{"limited": 429, "other": 429, "overloaded": 503} {
+		tracker.Record(model, "600", time.Minute, holdReason(status))
+	}
+	tracker.Release([]string{"limited", "overloaded", "unknown"})
+	for _, tracker := range []*CooldownTracker{tracker, NewPersistentCooldownTracker(dir, nil)} {
+		for model, want := range map[string]bool{"limited": false, "other": true, "overloaded": true} {
+			if active, _, _, _ := tracker.Active(model); active != want {
+				t.Errorf("%s on hold = %v", model, active)
+			}
+		}
+	}
+}
+
 func TestGeminiTransientFailures(t *testing.T) {
 	for _, embedded := range []bool{true, false} {
 		for _, status := range []int{429, 503, 502} {

@@ -160,6 +160,21 @@ var (
 // The caller holds accountMu throughout the change. Follow the snapshot lookup
 // with an exact, current SDK identity check before touching a stored sign-in.
 func (c *Controller) storedAccount(ctx context.Context, query string) (AccountStatus, Credential, error) {
+	return c.checkedAccount(ctx, query, true)
+}
+
+// liveAccount is the same check for an account in use, wherever its sign-in is kept.
+func (c *Controller) liveAccount(ctx context.Context, query string) (AccountStatus, Credential, error) {
+	c.mu.Lock()
+	_, err := c.snapshot.FindActiveAccount(query)
+	c.mu.Unlock()
+	if err != nil {
+		return AccountStatus{}, Credential{}, err
+	}
+	return c.checkedAccount(ctx, query, false)
+}
+
+func (c *Controller) checkedAccount(ctx context.Context, query string, stored bool) (AccountStatus, Credential, error) {
 	c.mu.Lock()
 	a, err := c.snapshot.FindAccount(query)
 	marker, owned := c.metadata.Archives[a.Name]
@@ -175,7 +190,7 @@ func (c *Controller) storedAccount(ctx context.Context, query string) (AccountSt
 	if archived != owned {
 		return AccountStatus{}, Credential{}, ErrAccountChanged
 	}
-	if a.RuntimeOnly {
+	if stored && a.RuntimeOnly {
 		return AccountStatus{}, Credential{}, errors.New("only accounts with a saved sign-in can be archived or removed")
 	}
 	if c.mgmt == nil {
@@ -186,7 +201,7 @@ func (c *Controller) storedAccount(ctx context.Context, query string) (AccountSt
 		return AccountStatus{}, Credential{}, ErrAccountManagement
 	}
 	for _, cred := range creds {
-		if cred.Name != a.Name || cred.Provider != a.Provider || cred.Disabled != archived || cred.RuntimeOnly {
+		if cred.Name != a.Name || cred.Provider != a.Provider || cred.Disabled != archived || stored && cred.RuntimeOnly {
 			continue
 		}
 		if archived {

@@ -1,10 +1,14 @@
 package pool
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha1"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -13,8 +17,14 @@ import (
 // reading, because only a usage check asks again.
 const resetCreditInterval = 10 * time.Minute
 
-// ResetCredits reads metadata only. The proxy substitutes the same credential
-// and ChatGPT workspace used for quota collection. No redemption is performed.
+const codexConsumeURL = codexCreditsURL + "/consume"
+
+// ResetCredits reads the banked resets of an account and uses none. The proxy substitutes the
+// same credential and ChatGPT workspace used for quota collection.
+//
+// Only Codex has any that Conduit can use. Anthropic shows a Claude account's resets to its own
+// software alone and forbids others to pass for it. xAI has no public way to ask, and no request
+// ID that would make a second try safe. Those are used on the providers' own pages.
 func (m *ManagementClient) ResetCredits(ctx context.Context, cred Credential, now time.Time) (*ResetCreditsInfo, error) {
 	if cred.Provider != ProviderCodex || cred.AuthIndex == "" {
 		return nil, errors.New("reset credits require a Codex credential")
@@ -25,39 +35,56 @@ func (m *ManagementClient) ResetCredits(ctx context.Context, cred Credential, no
 	if err != nil {
 		return nil, err
 	}
+	resets, err := parseCodexResets(raw, now)
+	if err != nil {
+		return nil, err
+	}
+	info := &ResetCreditsInfo{CheckedAt: now.UTC().Format(time.RFC3339Nano), AvailableCount: len(resets), Resets: resets}
+	if first, _, ok := firstToExpire(info, now); ok {
+		info.NextCreditID, info.NextExpiresAt = first.ID, first.ExpiresAt
+	}
+	return info, nil
+}
+
+// parseCodexResets lists what can be used, the one that is lost first in front and those
+// without an end last.
+func parseCodexResets(raw []byte, now time.Time) ([]BankedReset, error) {
 	var body struct {
 		Credits []json.RawMessage `json:"credits"`
 	}
 	if json.Unmarshal(raw, &body) != nil || body.Credits == nil {
 		return nil, errors.New("malformed reset credits")
 	}
-	info := &ResetCreditsInfo{CheckedAt: now.UTC().Format(time.RFC3339Nano)}
-	seen := make(map[string]bool)
-	var next time.Time
+	var resets []BankedReset
+	ends := make(map[string]int64)
 	for _, entry := range body.Credits {
 		var c struct {
-			ID      string `json:"id"`
-			Status  string `json:"status"`
-			Type    string `json:"reset_type"`
-			Expires string `json:"expires_at"`
+			ID        string  `json:"id"`
+			Status    string  `json:"status"`
+			Type      string  `json:"reset_type"`
+			Expires   *string `json:"expires_at"` // null for one that does not expire
+			Supported *bool   `json:"is_supported_by_plan"`
 		}
 		if json.Unmarshal(entry, &c) != nil || c.Status != "available" || c.Type != "codex_rate_limits" ||
-			c.ID == "" || len(c.ID) > 256 || strings.TrimSpace(c.ID) != c.ID || seen[c.ID] {
+			c.Supported != nil && !*c.Supported || c.ID == "" || len(c.ID) > 256 || strings.TrimSpace(c.ID) != c.ID {
 			continue
 		}
-		expiry, ok := providerTime(c.Expires)
-		if !ok || !expiry.After(now) {
+		if _, seen := ends[c.ID]; seen {
 			continue
 		}
-		seen[c.ID] = true
-		info.AvailableCount++
-		if next.IsZero() || expiry.Before(next) {
-			next = expiry
-			info.NextCreditID = c.ID
-			info.NextExpiresAt = expiry.UTC().Format(time.RFC3339Nano)
+		r, end := BankedReset{ID: c.ID}, neverReset
+		if c.Expires != nil {
+			expiry, ok := providerTime(*c.Expires)
+			if !ok || !expiry.After(now) {
+				continue
+			}
+			r.ExpiresAt, end = expiry.UTC().Format(time.RFC3339Nano), expiry.UnixMilli()
 		}
+		ends[c.ID] = end
+		resets = append(resets, r)
 	}
-	return info, nil
+	slices.SortStableFunc(resets, func(a, b BankedReset) int { return cmp.Compare(ends[a.ID], ends[b.ID]) })
+	return resets, nil
 }
 
 func currentResetCredits(info *ResetCreditsInfo, now time.Time) bool {
@@ -69,7 +96,7 @@ func currentResetCredits(info *ResetCreditsInfo, now time.Time) bool {
 		return false
 	}
 	if info.NextExpiresAt == "" {
-		return info.AvailableCount == 0 || info.Error != ""
+		return info.AvailableCount == 0 || info.Error != "" || len(info.Resets) > 0
 	}
 	expiry, ok := providerTime(info.NextExpiresAt)
 	return ok && expiry.After(now)
@@ -112,4 +139,77 @@ func (m *ManagementClient) collectResetCredits(ctx context.Context, cred Credent
 	}
 	details.AvailableCount = min(details.AvailableCount, banked)
 	return details
+}
+
+// resetAnswer is what came of asking OpenAI to use a reset.
+type resetAnswer int
+
+const (
+	// resetUnknown: the reply got lost or makes no sense. Only the balance can tell.
+	resetUnknown resetAnswer = iota
+	resetUsed
+	resetNothing // Too little is used. OpenAI keeps the reset for later.
+	resetGone    // Used before, expired or withdrawn.
+	resetWait    // OpenAI wants some time first.
+	resetSignIn
+	resetRefused
+)
+
+// redeemReset uses one reset. That cannot be undone, so it is always named, and the request
+// has an ID that belongs to it for good: asking twice cannot use two.
+func (m *ManagementClient) redeemReset(ctx context.Context, cred Credential, r BankedReset) resetAnswer {
+	ctx, cancel := context.WithTimeout(ctx, mgmtTimeout)
+	defer cancel()
+	body, err := json.Marshal(map[string]string{"credit_id": r.ID, "redeem_request_id": resetRequestID(cred, r)})
+	if err != nil {
+		return resetRefused
+	}
+	headers := map[string]string{"Authorization": "Bearer $TOKEN$", "Content-Type": "application/json"}
+	if cred.ChatGPTAccountID != "" {
+		headers["Chatgpt-Account-Id"] = cred.ChatGPTAccountID
+	}
+	reply, err := m.send(ctx, cred, http.MethodPost, codexConsumeURL, headers, string(body))
+	switch {
+	case err != nil:
+		return resetUnknown
+	case reply.status == http.StatusTooManyRequests:
+		return resetWait
+	case reply.status == http.StatusUnauthorized, reply.status == http.StatusForbidden:
+		return resetSignIn
+	case reply.status >= 400 && reply.status < 500:
+		return resetRefused
+	case reply.status < 200 || reply.status > 299:
+		return resetUnknown
+	}
+	// Refusals arrive with a good status as well. Only the code counts.
+	var said struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(reply.body, &said) != nil {
+		return resetUnknown
+	}
+	switch said.Code {
+	case "reset", "already_redeemed": // OpenAI says the second about this very request ID.
+		return resetUsed
+	case "nothing_to_reset":
+		return resetNothing
+	case "no_credit":
+		return resetGone
+	}
+	return resetUnknown
+}
+
+// resetRequestID names the request to use a reset: a version 5 UUID of the account and the
+// reset, which stays the same across tries and restarts.
+func resetRequestID(cred Credential, r BankedReset) string {
+	sum := sha1.Sum([]byte(strings.Join([]string{"conduit banked reset", cmp.Or(cred.ChatGPTAccountID, cred.Name), r.ID}, "\x00")))
+	sum[6], sum[8] = sum[6]&0x0f|0x50, sum[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+}
+
+// ClearCooldown ends the holds that a used up allowance put on an account. Without it the SDK
+// goes on skipping the account until the date its limit would have reset.
+func (m *ManagementClient) ClearCooldown(ctx context.Context, cred Credential) error {
+	_, err := m.doJSON(ctx, http.MethodPost, "/routing/cooldown/reset", map[string]string{"auth_index": cred.AuthIndex})
+	return err
 }

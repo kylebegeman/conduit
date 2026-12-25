@@ -264,5 +264,6 @@ func overlayOverrides(accounts []pool.AccountStatus, overrides []pool.Override, 
 		accounts[i].ExcludedModels = d.ExcludedModels
 		accounts[i].Reason = d.Reason
 		accounts[i].Manual = d.Manual
+		accounts[i].ResetPlan = d.ResetPlan
 	}
 }

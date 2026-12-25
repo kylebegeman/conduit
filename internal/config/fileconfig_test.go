@@ -114,6 +114,16 @@ upstreams:
 	if !pc.ResetWindowAlerts() {
 		t.Fatal("omitted reset_window_alerts must default true")
 	}
+	if pc.UseBankedResets {
+		t.Fatal("omitted use_banked_resets must leave them to their owner")
+	}
+	for minutes, ok := range map[int]bool{0: true, 4: false, 5: true, 2880: true, 2881: false, -5: false} {
+		pc.BankedResetLeadMinutes = minutes
+		if err := fc.Validate(); (err == nil) != ok {
+			t.Fatalf("banked_reset_lead_minutes %d: %v", minutes, err)
+		}
+	}
+	pc.BankedResetLeadMinutes = 0
 	if pc.CreditModels == nil || len(*pc.CreditModels) != 0 {
 		t.Fatalf("explicit empty credit_models must be preserved, got %#v", pc.CreditModels)
 	}

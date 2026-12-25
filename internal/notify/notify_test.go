@@ -515,3 +515,34 @@ func TestCreditsOnlyThenNobodyThenBack(t *testing.T) {
 	step(pool.StateReady)
 	checkPrivacy(t, m, &f)
 }
+
+// Conduit used something up that cannot come back, so it says so, once.
+func TestAutomaticResetIsTold(t *testing.T) {
+	dir := t.TempDir()
+	var f fake
+	m := f.monitor(t, dir)
+	s := snapshot(start)
+	at := func(now time.Time, automatic bool) *pool.ResetUse {
+		return &pool.ResetUse{ID: private, At: now.Format(time.RFC3339), Automatic: automatic}
+	}
+	s.Accounts[0].LastReset = at(start.Add(-time.Minute), false)
+	m.poll(t.Context(), s, nil, start)
+	f.want(t) // The reader did that one.
+	s.Accounts[0].LastReset = at(start.Add(-2*time.Hour), true)
+	m.poll(t.Context(), s, nil, start)
+	f.want(t) // Old news.
+	told := usedReset(pool.ProviderCodex)
+	s.Accounts[0].LastReset = at(start.Add(-time.Minute), true)
+	m.poll(t.Context(), s, nil, start)
+	f.want(t, told)
+	m.poll(t.Context(), s, nil, start.Add(time.Minute))
+	m = f.monitor(t, dir)
+	m.poll(t.Context(), s, nil, start.Add(2*time.Minute))
+	f.want(t)
+	s.Accounts[0].LastReset = at(start.Add(3*time.Minute), true)
+	m.poll(t.Context(), s, nil, start.Add(3*time.Minute))
+	f.want(t, told)
+	if told != "Conduit used a banked reset. A Codex account is refilled." || strings.Contains(f.log.String(), private) {
+		t.Errorf("said %q, logged %q", told, f.log.String())
+	}
+}

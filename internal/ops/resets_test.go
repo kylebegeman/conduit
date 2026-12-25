@@ -1,0 +1,177 @@
+package ops
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kylebegeman/conduit/internal/pool"
+)
+
+var resetsNow = time.Date(2030, 4, 1, 12, 0, 0, 0, time.UTC)
+
+// resetCall talks to a demo as the CLI and the dashboard do.
+func resetCall(t *testing.T, s *Server, method, path string, body any) (int, map[string]any) {
+	t.Helper()
+	raw, _ := json.Marshal(body)
+	req := httptest.NewRequest(method, "http://127.0.0.1"+path, strings.NewReader(string(raw)))
+	req.Header.Set("X-Conduit-CSRF", s.csrfToken)
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("%s %s: %v in %s", method, path, err, rec.Body)
+	}
+	return rec.Code, out
+}
+
+func TestResetsEndpointInTheDemo(t *testing.T) {
+	now := resetsNow
+	s := NewServer(ServerOptions{Demo: true, NowFn: func() time.Time { return now }})
+	accounts := func(scenario string) map[string]pool.AccountStatus {
+		t.Helper()
+		code, out := resetCall(t, s, "GET", "/api/v1/resets?scenario="+scenario, nil)
+		if code != 200 || out["automatic"] == nil || out["leadMinutes"] == nil {
+			t.Fatalf("GET = %d %v", code, out)
+		}
+		raw, _ := json.Marshal(out["accounts"])
+		var list []pool.AccountStatus
+		if err := json.Unmarshal(raw, &list); err != nil {
+			t.Fatal(err)
+		}
+		byName := map[string]pool.AccountStatus{}
+		for _, a := range list {
+			byName[a.Name] = a
+		}
+		return byName
+	}
+	before := accounts("")
+	if a := before["codex-promax.json"]; a.ResetCredits.AvailableCount != 2 || len(a.ResetCredits.Resets) != 2 || a.ResetPlan != nil {
+		t.Fatalf("Pro Max = %+v", a.ResetCredits)
+	}
+	if _, none := before["xai-main.json"]; none {
+		t.Error("an account without resets is listed")
+	}
+
+	code, out := resetCall(t, s, "POST", "/api/v1/resets", map[string]any{"op": "use", "account": "Pro Max"})
+	if code != 200 || out["account"] != "codex-promax.json" || out["summary"] != "A banked reset refilled Codex · Pro Max" || !strings.HasPrefix(out["detail"].(string), "54% of the week came back. A new week begins ") {
+		t.Fatalf("use = %d %v", code, out)
+	}
+	after := accounts("")["codex-promax.json"]
+	if after.Usage.Weekly.UsedPercent != 0 || *after.Usage.Weekly.ResetsAt != now.Add(7*24*time.Hour).UnixMilli() || after.ResetCredits.AvailableCount != 1 || after.Usage.BankedResets != 1 || after.LastReset == nil || after.LastReset.Automatic {
+		t.Fatalf("after = %+v, last %+v", after.Usage.Weekly, after.LastReset)
+	}
+	if other := accounts("attention")["codex-promax.json"]; other.LastReset != nil {
+		t.Error("another scenario was changed too")
+	}
+	for name, tc := range map[string]struct {
+		body map[string]any
+		code int
+		says string
+	}{
+		"again":              {map[string]any{"op": "use", "account": "Pro Max"}, 409, "nothing to refill on Codex · Pro Max"},
+		"an unknown reset":   {map[string]any{"op": "use", "account": "Pro #2", "reset": "nope"}, 409, "no such reset"},
+		"an unknown account": {map[string]any{"op": "use", "account": "nobody"}, 404, "no account matches"},
+		"no account":         {map[string]any{"op": "use"}, 404, "account is required"},
+		"no operation":       {map[string]any{}, 400, "op must be"},
+		"no answer":          {map[string]any{"op": "automatic"}, 400, "on must be"},
+		"too late":           {map[string]any{"op": "automatic", "on": true, "leadMinutes": 1}, 400, "between 5 minutes and 48 hours"},
+		"too early":          {map[string]any{"op": "automatic", "on": true, "leadMinutes": 2881}, 400, "between 5 minutes and 48 hours"},
+	} {
+		if code, out := resetCall(t, s, "POST", "/api/v1/resets", tc.body); code != tc.code || !strings.Contains(out["error"].(string), tc.says) {
+			t.Errorf("%s = %d %v", name, code, out)
+		}
+	}
+
+	// Switched on, each account says when, and the order goes by it.
+	if code, out := resetCall(t, s, "POST", "/api/v1/resets", map[string]any{"op": "automatic", "on": true, "leadMinutes": 60}); code != 200 || out["automatic"] != true || out["leadMinutes"] != 60.0 {
+		t.Fatalf("automatic = %d %v", code, out)
+	}
+	planned := accounts("")["codex-pro.json"]
+	if planned.ResetPlan == nil || planned.ResetPlan.At != now.Add(37*time.Hour).Format(time.RFC3339) || !strings.HasPrefix(planned.Reason, "banked reset in 37h; ") {
+		t.Fatalf("Pro #2 = %+v, %s", planned.ResetPlan, planned.Reason)
+	}
+	// With the time left out it stays. A page that does not know the setting leaves it alone.
+	if code, out := resetCall(t, s, "POST", "/api/v1/resets", map[string]any{"op": "automatic", "on": true}); code != 200 || out["leadMinutes"] != 60.0 {
+		t.Fatalf("automatic again = %d %v", code, out)
+	}
+	_, dash := resetCall(t, s, "GET", "/api/dashboard", nil)
+	revision := dash["pool"].(map[string]any)["settingsRevision"]
+	if code, out := resetCall(t, s, "POST", "/api/policy", map[string]any{"revision": revision, "settings": map[string]any{"intervalSeconds": 60}}); code != 200 {
+		t.Fatalf("policy = %d %v", code, out)
+	}
+	if _, out := resetCall(t, s, "GET", "/api/v1/resets", nil); out["automatic"] != true || out["leadMinutes"] != 60.0 {
+		t.Errorf("an old page turned it off: %v %v", out["automatic"], out["leadMinutes"])
+	}
+	// An account that is used up is refilled without anybody asking.
+	if a := accounts("credits")["codex-pro.json"]; a.LastReset == nil || !a.LastReset.Automatic || a.Usage.Weekly.UsedPercent != 0 {
+		t.Errorf("used up = %+v, %+v", a.LastReset, a.Usage.Weekly)
+	}
+	_, dash = resetCall(t, s, "GET", "/api/dashboard?scenario=credits", nil)
+	newest := dash["activity"].([]any)[0].(map[string]any)
+	if newest["title"] != "A banked reset refilled Codex · Pro #2" || !strings.Contains(newest["detail"].(string), "because the account was used up") {
+		t.Errorf("activity = %v", newest)
+	}
+	resetCall(t, s, "POST", "/api/v1/resets", map[string]any{"op": "automatic", "on": false})
+	if a := accounts("")["codex-pro.json"]; a.ResetPlan != nil {
+		t.Errorf("switched off, it still plans %+v", a.ResetPlan)
+	}
+}
+
+func TestResetsNeedPermissionToChange(t *testing.T) {
+	s := NewServer(ServerOptions{Demo: true, NowFn: func() time.Time { return resetsNow }})
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/resets", strings.NewReader(`{"op":"use","account":"Pro Max"}`))
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || len(s.demoResets) != 0 {
+		t.Fatalf("without a token: %d", rec.Code)
+	}
+}
+
+func TestResetWords(t *testing.T) {
+	// Every refusal says what became of the reset or what to do. The page adds the full stop.
+	for _, code := range []string{pool.ResetNone, pool.ResetUnread, pool.ResetNothingUsed, pool.ResetTooEarly, pool.ResetRefused, pool.ResetWaiting, pool.ResetSignedOut, pool.ResetUnconfirmed, pool.ResetSettling, pool.ResetDryRun} {
+		if status, text := resetRefusal(&pool.ResetError{Code: code}, "Work"); status < 400 || text == "" || strings.HasSuffix(text, ".") || strings.Contains(text, "banked reset not used") {
+			t.Errorf("%s: %d %q", code, status, text)
+		}
+	}
+	if status, _ := resetRefusal(errors.New("boom"), "Work"); status != http.StatusBadGateway {
+		t.Errorf("an unknown error = %d", status)
+	}
+	for _, tc := range []struct {
+		automatic   bool
+		why, window string
+		want        string
+	}{
+		{false, "", "weekly", "63% of the week came back. A new week begins with the first request."},
+		{true, pool.ResetExpiring, "session", "63% of the 5-hour window came back. Conduit used it just before it expired."},
+		{true, pool.ResetUsedUp, "weekly", "63% of the week came back. A new week begins with the first request. Conduit used it at once, because the account was used up and waiting would have given back less."},
+	} {
+		ev := resetEvent(pool.ResetEvent{Kind: pool.ResetWasUsed, Why: tc.why, Use: pool.ResetUse{Automatic: tc.automatic, Window: tc.window, Refilled: 62.6}}, "Work")
+		if ev.Title != "A banked reset refilled Work" || ev.Detail != tc.want || ev.Severity != "info" {
+			t.Errorf("%+v, want %q", ev, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		event    pool.ResetEvent
+		severity string
+		says     string
+	}{
+		{pool.ResetEvent{Count: 1}, "warn", "Turn it on under Settings, Routing."},
+		{pool.ResetEvent{Count: 1, Automatic: true, Doubt: pool.DoubtNothingUsed}, "info", "nothing to refill"},
+		{pool.ResetEvent{Count: 1, Automatic: true, Doubt: pool.DoubtLasts}, "info", "moved that date back"},
+		{pool.ResetEvent{Count: 1, Automatic: true}, "warn", "could not use it in time"},
+	} {
+		tc.event.Kind = pool.ResetExpired
+		if ev := resetEvent(tc.event, "Work"); ev.Title != "A banked reset on Work expired" || ev.Severity != tc.severity || !strings.Contains(ev.Detail, tc.says) {
+			t.Errorf("%+v = %+v", tc.event, ev)
+		}
+	}
+	if ev := resetEvent(pool.ResetEvent{Kind: pool.ResetExpired, Count: 2}, "Work"); ev.Title != "2 banked resets on Work expired" {
+		t.Errorf("two = %q", ev.Title)
+	}
+}

@@ -53,6 +53,17 @@ type accountRuntimeState struct {
 	LastRecheckAt *time.Time
 	KnownModels   []string
 	Applied       *AppliedPolicy
+
+	// Banked resets, see reset_use.go. Only LastReset outlives a restart: after one, the
+	// provider's balance and a new reading say what became of the rest.
+	LastReset  *ResetUse
+	sent       *sentReset
+	refill     *refillWatch
+	reread     bool // The next check may not go by the last reading.
+	freed      bool // Its models may still be on hold for the limit that is gone.
+	held       bool // So may the account itself, inside the SDK.
+	resetTries int
+	resetAfter time.Time
 }
 
 // Controller is the single-owner scheduled pool collector and burn-order
@@ -104,6 +115,13 @@ type Controller struct {
 	leaders       map[Provider]string
 	poolChanged   func([]Change)
 	desktopAlerts bool
+	resetEvent    func(ResetEvent)
+	resetNews     []ResetEvent // Not told yet.
+	resetCh       chan struct{}
+	refilled      func([]string)
+	// resetSettle is how long a provider gets to update a balance after a lost reply, and
+	// wallCheck how often a wait looks at the clock.
+	resetSettle, wallCheck time.Duration
 }
 
 // NewController initializes a pool controller backed by stateDir. It logs an
@@ -128,6 +146,9 @@ func NewController(mgmt *ManagementClient, settings PolicySettings, stateDir str
 	if settings.ResetMinRemainingPercent < 1 {
 		settings.ResetMinRemainingPercent = 20
 	}
+	if settings.BankedResetLeadMinutes < 1 {
+		settings.BankedResetLeadMinutes = DefaultResetLeadMinutes
+	}
 
 	settings = clonePolicySettings(settings)
 	c := &Controller{
@@ -140,6 +161,9 @@ func NewController(mgmt *ManagementClient, settings PolicySettings, stateDir str
 		runtime:     make(map[string]*accountRuntimeState),
 		histSorted:  true,
 		wakeCh:      make(chan struct{}, 1),
+		resetCh:     make(chan struct{}, 1),
+		resetSettle: 2 * time.Second,
+		wallCheck:   20 * time.Second,
 	}
 	c.settingsRev = hashSettings(settings)
 	c.snapshot = PoolSnapshot{
@@ -236,38 +260,84 @@ func (c *Controller) Run(ctx context.Context) {
 	}
 	// Initial pass shortly after startup.
 	_ = c.RunPass(ctx, false)
+	next := c.scheduleCheck()
 
 	for {
-		c.mu.Lock()
-		interval := time.Duration(c.settings.IntervalSeconds) * time.Second
-		if interval < 30*time.Second {
-			interval = 30 * time.Second
+		// A reset reads its own account. The others keep their pace, because providers limit how
+		// often usage may be read.
+		if c.useDueResets(ctx) {
+			_ = c.runPass(ctx, passFocused)
 		}
-		nextAt := c.nowFn().Add(interval)
-		c.snapshot.Health.NextScheduledAt = nextAt.UTC().Format(time.RFC3339)
-		c.mu.Unlock()
-
+		now := c.nowFn().Round(0)
+		wake := next
 		// A manual rule that ends before the next check is lifted when it ends, not later.
-		wait := interval
-		if end := c.nextOverrideEnd(); !end.IsZero() {
-			if until := end.Sub(c.nowFn()) + time.Second; until < wait {
-				wait = max(until, time.Second)
-			}
+		if end := c.nextOverrideEnd(); !end.IsZero() && end.Add(time.Second).Before(wake) {
+			wake = end.Add(time.Second)
 		}
-		timer := time.NewTimer(wait)
+		at := c.nextResetCheck(now)
+		forReset := !at.IsZero() && at.Before(wake)
+		if forReset {
+			wake = at
+		}
+		why := c.pause(ctx, max(wake.Sub(now), time.Second))
+		if why == wakeToStop {
+			return
+		}
+		if why == wakeForReset || forReset && why == wakeInTime {
+			if c.lookForRefills(c.nowFn()) {
+				_ = c.runPass(ctx, passFocused)
+			}
+			continue
+		}
+		c.mu.Lock()
+		bypass := c.forceRefresh
+		c.forceRefresh = false
+		c.mu.Unlock()
+		_ = c.RunPass(ctx, bypass)
+		next = c.scheduleCheck()
+	}
+}
+
+// scheduleCheck says when usage is read again.
+func (c *Controller) scheduleCheck() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	next := c.nowFn().Round(0).Add(max(time.Duration(c.settings.IntervalSeconds)*time.Second, 30*time.Second))
+	c.snapshot.Health.NextScheduledAt = next.UTC().Format(time.RFC3339)
+	return next
+}
+
+// wakeReason is what ended a wait.
+type wakeReason int
+
+const (
+	wakeInTime   wakeReason = iota
+	wakeForCheck            // Somebody asked for one.
+	wakeForReset            // A banked reset was used, or may have been.
+	wakeToStop
+)
+
+// pause waits for a while, or until something calls. Timers stand still while a computer
+// sleeps, so it also goes by the clock on the wall: a banked reset expires by that one.
+func (c *Controller) pause(ctx context.Context, wait time.Duration) wakeReason {
+	over := c.nowFn().Round(0).Add(wait)
+	timer, clock := time.NewTimer(wait), time.NewTicker(c.wallCheck)
+	defer timer.Stop()
+	defer clock.Stop()
+	for {
 		select {
 		case <-ctx.Done():
-			timer.Stop()
-			return
+			return wakeToStop
 		case <-timer.C:
-			_ = c.RunPass(ctx, false)
+			return wakeInTime
 		case <-c.wakeCh:
-			timer.Stop()
-			c.mu.Lock()
-			bypass := c.forceRefresh
-			c.forceRefresh = false
-			c.mu.Unlock()
-			_ = c.RunPass(ctx, bypass)
+			return wakeForCheck
+		case <-c.resetCh:
+			return wakeForReset
+		case <-clock.C:
+			if !c.nowFn().Round(0).Before(over) {
+				return wakeInTime
+			}
 		}
 	}
 }
@@ -355,11 +425,35 @@ func (rt *accountRuntimeState) recordUsageFailure(err error, receipt time.Time) 
 	rt.PausedUntil = &until
 }
 
+// passKind says which readings a pass takes again.
+type passKind int
+
+const (
+	passUsual   passKind = iota // Those older than a minute.
+	passForced                  // All of them.
+	passFocused                 // Only those that something depends on right now.
+)
+
 // RunPass executes one complete usage collection, burn-order ranking, and
 // CLIProxyAPI reconciliation pass.
 func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
+	if bypassReuse {
+		return c.runPass(ctx, passForced)
+	}
+	return c.runPass(ctx, passUsual)
+}
+
+func (c *Controller) runPass(ctx context.Context, kind passKind) error {
 	if c.mgmt == nil {
 		return nil
+	}
+	defer c.tellResets()
+	reuse := ReuseSampleMaxAge
+	switch kind {
+	case passForced:
+		reuse = 0
+	case passFocused:
+		reuse = StaleUsageMaxAge
 	}
 	c.mu.Lock()
 	if c.inFlight {
@@ -437,12 +531,19 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		if rt.scope != scope {
 			// A saved reading cannot prove the current workspace or project.
 			rt.LastUsage, rt.LastUsageAt, rt.ResetCredits = nil, nil, nil
+			if rt.scope != (quotaScope{}) { // Not the first look since a restart.
+				rt.LastReset = nil
+			}
+			rt.sent, rt.refill = nil, nil
 			rt.scope = scope
 		}
 		lastUsage, lastUsageAt, previousCredits := rt.LastUsage, rt.LastUsageAt, rt.ResetCredits
+		if rt.sent != nil {
+			previousCredits = nil // Only a new balance says what became of the request.
+		}
 		paused := rt.PausedUntil != nil && rt.PausedUntil.After(now)
-		canReuse := !bypassReuse && !paused && !rt.LoginRejected && rt.LastError == "" &&
-			freshReading(lastUsageAt, now) && now.Sub(*lastUsageAt) < ReuseSampleMaxAge && !expiredUsage(lastUsage, now.UnixMilli())
+		canReuse := !paused && !rt.LoginRejected && !rt.reread && rt.LastError == "" &&
+			freshReading(lastUsageAt, now) && now.Sub(*lastUsageAt) < reuse && !expiredUsage(lastUsage, now.UnixMilli())
 		plans[i] = passFetchPlan{
 			scope:             scope,
 			paused:            paused,
@@ -623,8 +724,12 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				rt.PausedUntil = nil
 				usage = u
 				usageAt = &t
+				rt.reread = false
+				c.observeResetLocked(cred.Name, rt, u, res.resetCredits, now)
 				resetCredits[cred.Name] = res.resetCredits
-				rt.ResetCredits = res.resetCredits
+				if rt.sent == nil || res.resetCredits != nil && res.resetCredits.Error == "" {
+					rt.ResetCredits = res.resetCredits
+				}
 				if _, replaced := c.invalidated[cred.Name]; !replaced {
 					c.appendHistoryLocked(cred.Name, cred.Provider, u, now)
 				}
@@ -665,6 +770,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			Applied:       plan.previousPolicy,
 			Usage:         usage,
 			UsageAt:       usageAt,
+			ResetCredits:  resetCredits[cred.Name],
 			Error:         errText,
 			LoginRejected: loginRejected,
 		})
@@ -694,6 +800,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		rt := c.ensureRuntimeLocked(in.Name)
 		prevApplied := rt.Applied
 		pausedUntil := rt.PausedUntil
+		lastReset := rt.LastReset
 		c.mu.Unlock()
 
 		var applyErr string
@@ -780,6 +887,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			Applied:          applied,
 			ApplyError:       applyErr,
 			ResetCredits:     resetCredits[in.Name],
+			LastReset:        lastReset,
 		})
 	}
 
@@ -853,9 +961,14 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	leaders := Leaders(c.availabilityLocked(completedAt))
 	changes := changesBetween(before, statuses, c.leaders, leaders, ActiveOverrides(c.overrides, completedAt), completedAt)
 	c.leaders = leaders
-	changedCb := c.poolChanged
+	changedCb, refilledCb := c.poolChanged, c.refilled
+	refilled := c.refilledModelsLocked()
 	c.mu.Unlock()
 	c.accountMu.Unlock()
+	c.releaseHeld(ctx, activeCreds)
+	if refilledCb != nil && len(refilled) > 0 {
+		refilledCb(refilled)
+	}
 	if settingsChangedMidPass {
 		c.TriggerSync()
 	}
@@ -891,9 +1004,9 @@ func (c *Controller) Snapshot() PoolSnapshot {
 			a.Stale = a.Stale || !freshReading(&at, now) || expiredUsage(a.Usage, now.UnixMilli())
 		}
 		if a.Stale || a.Error != "" || a.Usage == nil {
-			a.ResetCredits = nil
+			a.ResetCredits, a.ResetPlan = nil, nil
 		} else if info := a.ResetCredits; info != nil && a.Usage.BankedResets > 0 && !currentResetCredits(info, now) {
-			a.ResetCredits = &ResetCreditsInfo{CheckedAt: info.CheckedAt, Error: "Reset credit metadata stale"}
+			a.ResetCredits, a.ResetPlan = &ResetCreditsInfo{CheckedAt: info.CheckedAt, Error: "Reset credit metadata stale"}, nil
 		}
 	}
 	if !c.snapshotAt.IsZero() {
@@ -1024,6 +1137,12 @@ func (c *Controller) UpdateSettings(candidate PolicySettings, expectedRevision s
 	}
 	if candidate.ResetMinRemainingPercent < 1 || candidate.ResetMinRemainingPercent > 100 {
 		return "", errors.New("resetMinRemainingPercent must be between 1 and 100")
+	}
+	if candidate.BankedResetLeadMinutes == 0 {
+		candidate.BankedResetLeadMinutes = DefaultResetLeadMinutes
+	}
+	if candidate.BankedResetLeadMinutes < DefaultResetLeadMinutes || candidate.BankedResetLeadMinutes > MaxResetLeadMinutes {
+		return "", fmt.Errorf("bankedResetLeadMinutes must be between %d and %d", DefaultResetLeadMinutes, MaxResetLeadMinutes)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1408,6 +1527,7 @@ func inputsOf(accounts []AccountStatus) []AccountInput {
 			Applied:       a.Applied,
 			Usage:         usage,
 			UsageAt:       usageAt,
+			ResetCredits:  a.ResetCredits,
 			Error:         a.Error,
 			LoginRejected: a.LoginRejected,
 		})
@@ -1553,6 +1673,7 @@ func (c *Controller) recomputeLocked(now time.Time) {
 			accounts[i].ExcludedModels = d.ExcludedModels
 			accounts[i].Reason = d.Reason
 			accounts[i].Manual = d.Manual
+			accounts[i].ResetPlan = d.ResetPlan
 		}
 	}
 	c.snapshot.Accounts = accounts

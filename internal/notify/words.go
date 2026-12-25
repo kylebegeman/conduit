@@ -77,6 +77,10 @@ func resetsSoon(p pool.Provider) string {
 	return Account(p) + " has allowance left that resets soon."
 }
 
+func usedReset(p pool.Provider) string {
+	return "Conduit used a banked reset. " + Account(p) + " is refilled."
+}
+
 func modelBack(p pool.Provider) string {
 	return one(p, "model") + " you are waiting for can run again."
 }

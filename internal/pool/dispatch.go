@@ -139,6 +139,6 @@ func (c *Controller) invalidateLocked(name string) {
 
 func clearReading(a *AccountStatus) {
 	a.Stale = true
-	a.Usage, a.UsageAt, a.Applied, a.ResetCredits = nil, nil, nil, nil
+	a.Usage, a.UsageAt, a.Applied, a.ResetCredits, a.ResetPlan = nil, nil, nil, nil, nil
 	a.Models = nil
 }

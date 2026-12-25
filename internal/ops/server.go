@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -99,6 +100,7 @@ type Server struct {
 	demoDisplayNames  map[string]string
 	demoProviderNames pool.ProviderNames
 	demoArchives      map[string]string
+	demoResets        []demoReset
 }
 
 func NewServer(opts ServerOptions) *Server {
@@ -163,6 +165,9 @@ func NewServer(opts ServerOptions) *Server {
 		s.pool.OnOverrideEnded(func(o pool.Override) {
 			s.telemetry.RecordActivity(overrideEnded(o, s.accountName(o.Account), s.providerNames()))
 		})
+		s.pool.OnResetEvent(func(e pool.ResetEvent) {
+			s.telemetry.RecordActivity(resetEvent(e, s.accountName(e.Account)))
+		})
 		s.pool.OnChanges(func(changes []pool.Change) {
 			names := s.providerNames()
 			for _, change := range changes {
@@ -208,6 +213,8 @@ func NewServer(opts ServerOptions) *Server {
 	mux.HandleFunc("POST /api/v1/recheck", s.requireMutation(s.handleV1Recheck))
 	mux.HandleFunc("GET /api/v1/overrides", s.handleOverridesGet)
 	mux.HandleFunc("POST /api/v1/overrides", s.requireMutation(s.handleOverridesPost))
+	mux.HandleFunc("GET /api/v1/resets", s.handleResetsGet)
+	mux.HandleFunc("POST /api/v1/resets", s.requireMutation(s.handleResetsPost))
 
 	// Dashboard control-room API
 	mux.HandleFunc("GET /api/dashboard", s.handleDashboard)
@@ -408,6 +415,20 @@ func (s *Server) demoFor(r *http.Request) DemoData {
 	}
 	data.Pool.Accounts = active
 	changed := settingsChanged || len(data.Pool.ArchivedAccounts) != 0
+	for _, done := range s.demoResets {
+		if done.scenario == scenario {
+			applyDemoReset(&data, done)
+			changed = true
+		}
+	}
+	// Like the live one, the demo uses a reset by itself when its time has come.
+	for _, d := range pool.Decide(demoAccountInputs(data.Pool.Accounts), data.Pool.Settings, now) {
+		if d.ResetPlan.Due(now) && !slices.ContainsFunc(s.demoOverrides, func(o pool.Override) bool { return o.Provider == d.Provider && !o.Expired(now) }) {
+			i := slices.IndexFunc(data.Pool.Accounts, func(a pool.AccountStatus) bool { return a.Name == d.Name })
+			applyDemoReset(&data, s.demoResetLocked(scenario, data.Pool.Accounts[i], d.ResetPlan.ID, d.ResetPlan.Why, now))
+			changed = true
+		}
+	}
 	if changed && len(active) > 0 {
 		decisions := pool.Decide(demoAccountInputs(data.Pool.Accounts), data.Pool.Settings, now)
 		byName := make(map[string]pool.Decision, len(decisions))
@@ -420,6 +441,7 @@ func (s *Server) demoFor(r *http.Request) DemoData {
 				data.Pool.Accounts[i].Priority = d.Priority
 				data.Pool.Accounts[i].ExcludedModels = d.ExcludedModels
 				data.Pool.Accounts[i].Reason = d.Reason
+				data.Pool.Accounts[i].ResetPlan = d.ResetPlan
 				if data.Pool.Accounts[i].Applied != nil {
 					data.Pool.Accounts[i].Applied.Priority = d.Priority
 					data.Pool.Accounts[i].Applied.ExcludedModels = d.ExcludedModels
@@ -460,6 +482,7 @@ func demoAccountInputs(accounts []pool.AccountStatus) []pool.AccountInput {
 			ModelsError:   a.ModelsError,
 			Usage:         usage,
 			UsageAt:       uAt,
+			ResetCredits:  a.ResetCredits,
 			Error:         a.Error,
 			LoginRejected: a.LoginRejected,
 		})
@@ -1192,6 +1215,9 @@ func (s *Server) handlePolicySave(w http.ResponseWriter, r *http.Request) {
 	}
 	body.Settings = pool.DefaultPolicySettings()
 	body.Settings.CodexCreditModels = []string{}
+	// A page from before the update does not know these, and must not turn them off.
+	saved := s.accountSnapshot(r).Settings
+	body.Settings.UseBankedResets, body.Settings.BankedResetLeadMinutes = saved.UseBankedResets, saved.BankedResetLeadMinutes
 	if err := readJSONBody(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
