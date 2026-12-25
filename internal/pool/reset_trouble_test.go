@@ -185,6 +185,18 @@ func TestMistakenUseElsewhere(t *testing.T) {
 		w.count(ends, 47*time.Minute, func(time.Duration) { w.check() })
 		w.asked("in the last minutes", "first")
 	})
+	t.Run("the same with two, and the account runs out", func(t *testing.T) {
+		w := newResetWorld(t, 80, 5*day, banked("first", 2*day), banked("second", 3*day))
+		w.check()
+		all := w.banked
+		w.later(3 * time.Minute)
+		w.banked = nil
+		w.check()
+		w.later(3 * time.Minute)
+		w.banked, w.used = all, 100 // They are still there after all, so nothing has to wait.
+		w.check()
+		w.asked("within the hour", "first")
+	})
 	t.Run("it is noticed late", func(t *testing.T) {
 		w := newResetWorld(t, 60, 5*day, banked("first", ends), banked("second", ends))
 		w.check()

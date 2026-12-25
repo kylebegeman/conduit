@@ -469,6 +469,17 @@ func TestOneNeedNeverTakesTwoResets(t *testing.T) {
 			t.Errorf("holds ended %d times", w.cooldowns)
 		}
 	})
+	t.Run("the usage shows it, and then the old figure again", func(t *testing.T) {
+		w := two(t)
+		resets := w.resets
+		w.check()
+		if week(w.account()) != 0 {
+			t.Fatal("it does not show")
+		}
+		w.used, w.resets = 100, resets
+		minutes(w, 10)
+		w.asked("on a figure from before", "first")
+	})
 	t.Run("a restart in between", func(t *testing.T) {
 		w, dir := two(t), t.TempDir()
 		w.start(dir)
