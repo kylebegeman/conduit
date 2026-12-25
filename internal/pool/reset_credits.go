@@ -40,10 +40,16 @@ func (m *ManagementClient) ResetCredits(ctx context.Context, cred Credential, no
 		return nil, err
 	}
 	info := &ResetCreditsInfo{CheckedAt: now.UTC().Format(time.RFC3339Nano), AvailableCount: len(resets), Resets: resets}
-	if first, _, ok := firstToExpire(info, now); ok {
-		info.NextCreditID, info.NextExpiresAt = first.ID, first.ExpiresAt
-	}
+	info.nameFirst()
 	return info, nil
+}
+
+// nameFirst repeats the reset that is lost first, for readers that know no list.
+func (info *ResetCreditsInfo) nameFirst() {
+	info.NextCreditID, info.NextExpiresAt = "", ""
+	if len(info.Resets) > 0 && info.Resets[0].ExpiresAt != "" {
+		info.NextCreditID, info.NextExpiresAt = info.Resets[0].ID, info.Resets[0].ExpiresAt
+	}
 }
 
 // parseCodexResets lists what can be used, the one that is lost first in front and those
@@ -114,31 +120,45 @@ func askedRecently(info *ResetCreditsInfo, now time.Time) bool {
 	return !asked.After(now) && now.Sub(asked) < resetCreditInterval
 }
 
-// A metadata failure must not invalidate a valid allowance reading, nor what was read a
-// moment ago. The caller drops previous when the count changed, so a deadline is never
-// attached to another count.
-func (m *ManagementClient) collectResetCredits(ctx context.Context, cred Credential, now time.Time, banked int, previous *ResetCreditsInfo) *ResetCreditsInfo {
-	info := &ResetCreditsInfo{CheckedAt: now.UTC().Format(time.RFC3339Nano)}
-	if banked == 0 {
-		return info
+// balance reads the resets that belong to a usage reading, or knows from it that there are none.
+func (m *ManagementClient) balance(ctx context.Context, cred Credential, now time.Time, u *Usage) (*ResetCreditsInfo, error) {
+	if !u.ResetCountUnknown && u.BankedResets == 0 {
+		return &ResetCreditsInfo{CheckedAt: now.UTC().Format(time.RFC3339Nano), whole: true}, nil
 	}
+	info, err := m.ResetCredits(ctx, cred, now)
+	if err == nil && !u.ResetCountUnknown {
+		info.whole = u.BankedResets <= len(info.Resets)
+		info.AvailableCount = min(info.AvailableCount, u.BankedResets)
+	}
+	return info, err
+}
+
+// collectResetCredits finds the balance for a usage check. A metadata failure must not
+// invalidate a valid allowance reading, nor what was read a moment ago. The caller drops
+// previous when the count changed, so a deadline is never attached to another count.
+func (m *ManagementClient) collectResetCredits(ctx context.Context, cred Credential, now time.Time, u *Usage, previous *ResetCreditsInfo) *ResetCreditsInfo {
 	trusted := currentResetCredits(previous, now)
-	if trusted && askedRecently(previous, now) {
+	if u.ResetCountUnknown {
+		// A reading that names no count is not one that says zero.
+		if trusted && previous.Error == "" {
+			u.BankedResets = previous.AvailableCount
+			return previous
+		}
+		return &ResetCreditsInfo{CheckedAt: now.UTC().Format(time.RFC3339Nano)}
+	}
+	if u.BankedResets > 0 && trusted && askedRecently(previous, now) {
 		return previous
 	}
-	details, err := m.ResetCredits(ctx, cred, now)
-	if err != nil {
-		if trusted && previous.Error == "" {
-			kept := *previous
-			kept.askedAt = now
-			return &kept
-		}
-		info.AvailableCount = banked
-		info.Error = "Reset credit metadata unavailable"
+	info, err := m.balance(ctx, cred, now, u)
+	if err == nil {
 		return info
 	}
-	details.AvailableCount = min(details.AvailableCount, banked)
-	return details
+	if trusted && previous.Error == "" {
+		kept := *previous
+		kept.askedAt = now
+		return &kept
+	}
+	return &ResetCreditsInfo{CheckedAt: now.UTC().Format(time.RFC3339Nano), AvailableCount: u.BankedResets, Error: "Reset credit metadata unavailable"}
 }
 
 // resetAnswer is what came of asking OpenAI to use a reset.
@@ -157,10 +177,10 @@ const (
 
 // redeemReset uses one reset. That cannot be undone, so it is always named, and the request
 // has an ID that belongs to it for good: asking twice cannot use two.
-func (m *ManagementClient) redeemReset(ctx context.Context, cred Credential, r BankedReset) resetAnswer {
+func (m *ManagementClient) redeemReset(ctx context.Context, cred Credential, id string) resetAnswer {
 	ctx, cancel := context.WithTimeout(ctx, mgmtTimeout)
 	defer cancel()
-	body, err := json.Marshal(map[string]string{"credit_id": r.ID, "redeem_request_id": resetRequestID(cred, r)})
+	body, err := json.Marshal(map[string]string{"credit_id": id, "redeem_request_id": resetRequestID(cred, id)})
 	if err != nil {
 		return resetRefused
 	}
@@ -201,8 +221,8 @@ func (m *ManagementClient) redeemReset(ctx context.Context, cred Credential, r B
 
 // resetRequestID names the request to use a reset: a version 5 UUID of the account and the
 // reset, which stays the same across tries and restarts.
-func resetRequestID(cred Credential, r BankedReset) string {
-	sum := sha1.Sum([]byte(strings.Join([]string{"conduit banked reset", cmp.Or(cred.ChatGPTAccountID, cred.Name), r.ID}, "\x00")))
+func resetRequestID(cred Credential, id string) string {
+	sum := sha1.Sum([]byte(strings.Join([]string{"conduit banked reset", cmp.Or(cred.ChatGPTAccountID, cred.Name), id}, "\x00")))
 	sum[6], sum[8] = sum[6]&0x0f|0x50, sum[8]&0x3f|0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }

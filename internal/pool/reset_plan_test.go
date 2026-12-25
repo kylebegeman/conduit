@@ -2,6 +2,7 @@ package pool
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 )
@@ -47,6 +48,7 @@ func TestResetPlan(t *testing.T) {
 		{"used up with weeks to go", 100, 3 * day, 20 * day, 5, 20*day - 5*time.Minute, ResetExpiring, ""},
 		{"used up, and it would expire a day into the next week", 100, 3 * day, 4 * day, 5, 0, ResetUsedUp, ""},
 		{"used up an hour before the week resets", 100, time.Hour, day, 5, day - 5*time.Minute, ResetExpiring, ""},
+		{"used up, and it expires right after the week resets", 100, 16 * time.Hour, 16*time.Hour + 10*time.Minute, 5, 0, ResetUsedUp, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := PlanReset(planUsage(tc.used, tc.resets), bankedInfo(tc.expires), automatic(tc.lead), quotaNow)
@@ -94,96 +96,167 @@ func TestResetPlanNeedsPermissionAndEvidence(t *testing.T) {
 }
 
 func TestResetPlanWindows(t *testing.T) {
-	// The 5-hour window decides only where nothing of the week is gone.
+	plan := func(u *Usage) *ResetPlan { return PlanReset(u, bankedInfo(time.Minute), automatic(5), quotaNow) }
+	// The 5-hour window is spent along with the week. What it lacks is not worth the week's date.
 	session := quotaNow.Add(2 * time.Hour).UnixMilli()
 	u := planUsage(0, 5*day)
 	u.Session = &UsageWindow{UsedPercent: 80, ResetsAt: &session}
-	if plan := PlanReset(u, bankedInfo(time.Minute), automatic(5), quotaNow); plan.Doubt != "" {
-		t.Errorf("only the 5-hour window is used: %+v", plan)
+	if got := plan(u); got.Doubt != DoubtNothingUsed {
+		t.Errorf("only the 5-hour window is used: %+v", got)
 	}
-	u.Weekly.UsedPercent = 10
-	if plan := PlanReset(u, bankedInfo(time.Minute), automatic(5), quotaNow); plan.Doubt != DoubtLasts {
-		t.Errorf("a full window in a week that lasts: %+v", plan)
+	u.Weekly = nil
+	if got := plan(u); got.Doubt != "" {
+		t.Errorf("an account with no other window: %+v", got)
 	}
 	// A month is judged as a month. Ten days in, a third of it has passed.
 	month := planUsage(40, 20*day)
 	month.Weekly.PeriodSeconds = int64((30 * day) / time.Second)
-	if plan := PlanReset(month, bankedInfo(time.Minute), automatic(5), quotaNow); plan.Doubt != "" {
-		t.Errorf("a month = %+v", plan)
+	if got := plan(month); got.Doubt != "" {
+		t.Errorf("a month = %+v", got)
 	}
 	month.Weekly.UsedPercent = 30
-	if plan := PlanReset(month, bankedInfo(time.Minute), automatic(5), quotaNow); plan.Doubt != DoubtLasts {
-		t.Errorf("a slow month = %+v", plan)
+	if got := plan(month); got.Doubt != DoubtLasts {
+		t.Errorf("a slow month = %+v", got)
+	}
+	if w, _ := judgedBy(month); w.kind != "monthly" {
+		t.Errorf("a month is called %s", w.kind)
 	}
 }
 
-// The rules above are shortcuts. This plays the weeks forward hour by hour instead, for an
-// account that is used as fast as it was this week, and checks that they pick the better one.
-func TestResetRulesAgreeWithPlayingItOut(t *testing.T) {
-	const week = 7 * 24.0
-	// served is how many weeks of allowance an account gives until a while from now, when it is
-	// spent at a pace and a reset is used after some hours, or never. Ending at several moments
-	// of the week evens out where each calendar happens to stand.
-	served := func(pace, spent, left, use float64) float64 {
-		const step = 0.25
-		total := 0.0
-		for end := 6 * week; end < 7*week; end += 12 {
-			have, next, done := 1-spent, left, false
-			for at := 0.0; at < end; at += step {
-				if !done && use >= 0 && at >= use {
-					have, done, next = 1, true, at+week
-				}
-				if at >= next {
-					have, next = 1, next+week
-				}
-				take := math.Min(have, pace*step)
-				have -= take
-				total += take
-			}
-		}
-		return total / 14
-	}
-	hours := func(h float64) time.Duration { return time.Duration(h * float64(time.Hour)) }
-	checked := 0
-	for took := 24.0; took < week; took += 24 { // How long the week's allowance lasted.
-		left := week - took
-		for expires := 12.0; expires <= 2*week; expires += 12 {
-			w := resetWindow{kind: "weekly", used: 100, resetsAt: quotaNow.Add(hours(left)), period: 7 * day}
-			got := worthNow(w, quotaNow, quotaNow.Add(hours(expires)))
-			now := served(1/took, 1, left, 0)
-			// Later means the next time it runs out, or the last moment if that comes first.
-			later := served(1/took, 1, left, math.Min(expires, left+took))
-			if diff := now - later; math.Abs(diff) < 0.04 {
-				continue // Too close for hours to tell apart.
-			} else if got != (diff > 0) && !(diff > 0 && left/week < minEarlyGain+0.05) {
-				t.Errorf("lasted %vh, expires in %vh: now gives %.2f weeks and later %.2f, chose now = %v", took, expires, now, later, got)
-			}
-			checked++
-		}
-	}
-	for used := 0.1; used < 1; used += 0.1 {
-		for passed := 0.1; passed < 1; passed += 0.1 {
-			if math.Abs(used-passed) < 0.05 {
-				continue
-			}
-			left := week * (1 - passed)
-			pace := used / (week * passed)
-			w := []resetWindow{{kind: "weekly", used: used * 100, resetsAt: quotaNow.Add(hours(left)), period: 7 * day}}
-			// At the pace so far a reset that is not worth it changes nothing. When things speed
-			// up from here, it costs.
-			for _, faster := range []float64{1, 3} {
-				gain := served(pace*faster, used, left, 0) - served(pace*faster, used, left, -1)
-				ok, _ := worthUsing(w, quotaNow)
-				if ok && gain < -0.03 || !ok && gain > 0.03 && faster == 1 {
-					t.Errorf("%.0f%% used, %.0f%% of the week over, pace ×%v: using it gives %.2f weeks, chose it = %v", used*100, passed*100, faster, gain, ok)
-				}
-				checked++
+// Kept for weeks means kept. Checks come every few minutes, and none may change its mind.
+func TestResetPlanDoesNotWaver(t *testing.T) {
+	for _, expires := range []time.Duration{7*day + 5*time.Minute, 8 * day, 20 * day} {
+		u := planUsage(100, 3*day)
+		u.Weekly.FullSince = quotaNow.UnixMilli()
+		for at := time.Duration(0); at < 2*day; at += 3 * time.Minute {
+			if plan := PlanReset(u, bankedInfo(expires), automatic(5), quotaNow.Add(at)); plan.Why != ResetExpiring || plan.Due(quotaNow.Add(at)) {
+				t.Fatalf("expires in %s: after %s it is %+v", expires, at, plan)
 			}
 		}
 	}
-	if checked < 150 {
-		t.Fatalf("only %d cases were compared", checked)
+}
+
+// How long the allowance lasted is what counts, not how long the account has sat idle since.
+func TestResetPlanKnowsSinceWhenItIsUsedUp(t *testing.T) {
+	u := planUsage(100, 36*time.Hour) // 5.5 days into its week, used up after 2.5.
+	u.Weekly.FullSince = quotaNow.Add(-3 * day).UnixMilli()
+	if plan := PlanReset(u, bankedInfo(4*day), automatic(5), quotaNow); plan.Why != ResetExpiring {
+		t.Errorf("it runs out again in time: %+v", plan)
 	}
+	u.Weekly.FullSince = quotaNow.UnixMilli()
+	if plan := PlanReset(u, bankedInfo(4*day), automatic(5), quotaNow); plan.Why != ResetUsedUp {
+		t.Errorf("it would not: %+v", plan)
+	}
+}
+
+func TestResetPlanWithALongLead(t *testing.T) {
+	plan := func(used float64, resets, expires time.Duration) *ResetPlan {
+		return PlanReset(planUsage(used, resets), bankedInfo(expires), automatic(48*60), quotaNow)
+	}
+	if got := plan(60, 5*day, 47*time.Hour); !got.Due(quotaNow) {
+		t.Errorf("a real gain is due: %+v", got)
+	}
+	// One percent right after a refill is no reason to spend the next one two days early.
+	got := plan(1, 7*day-time.Hour, 47*time.Hour)
+	if got.Due(quotaNow) || got.At != quotaNow.Add(47*time.Hour-resetFinal).Format(time.RFC3339) || got.Doubt != "" {
+		t.Errorf("next to nothing = %+v", got)
+	}
+	if got = plan(1, 7*day-time.Hour, 9*time.Minute); !got.Due(quotaNow) {
+		t.Errorf("next to nothing, in the last minutes = %+v", got)
+	}
+}
+
+// played is an account whose pace, week and resets are given. Its allowance is spent hour by
+// hour, and uses says whether a reset goes at a moment.
+type played struct {
+	pace    float64       // Weeks of allowance that are wanted in a week.
+	passed  time.Duration // How much of its week is over.
+	expires []time.Duration
+}
+
+// out returns how many weeks of allowance it gave until long after the last reset is gone.
+// Ending at each hour of a last week evens out where the calendars happen to stand.
+func (p played) out(uses func(at time.Duration, u *Usage, left []BankedReset) bool) float64 {
+	const step, until = time.Hour, 35 * day
+	total, given := 0.0, 0.0
+	have := math.Max(0, 1-p.pace*float64(p.passed)/float64(7*day))
+	next, full := 7*day-p.passed, time.Duration(float64(7*day)/p.pace)-p.passed
+	var left []BankedReset
+	for i, e := range p.expires {
+		left = append(left, BankedReset{ID: string(rune('a' + i)), ExpiresAt: quotaNow.Add(e).Format(time.RFC3339)})
+	}
+	for at := time.Duration(0); at < until; at += step {
+		if at >= next {
+			have, next = 1, next+7*day
+		}
+		for len(left) > 0 && at >= p.expires[len(p.expires)-len(left)] {
+			left = left[1:]
+		}
+		if len(left) > 0 {
+			u := planUsage((1-have)*100, next)
+			if have <= 0 {
+				u.Weekly.FullSince = quotaNow.Add(full).UnixMilli()
+			}
+			if uses(at, u, left) {
+				left, have, next = left[1:], 1, at+7*day
+			}
+		}
+		take := math.Min(have, p.pace*float64(step)/float64(7*day))
+		if have -= take; take > 0 && have <= 1e-9 {
+			have, full = 0, at+step
+		}
+		given += take
+		if at >= until-7*day {
+			total += given
+		}
+	}
+	return total / float64(7*day/step)
+}
+
+// The rule is a shortcut. Here it decides for accounts of every kind, as the gateway would, and
+// the weeks are played out. It must never do worse than leaving the resets alone, and has to
+// come close to what somebody who knew the future could get.
+func TestResetPlanPlayedOut(t *testing.T) {
+	worst, compared := 0.0, 0
+	for _, pace := range []float64{0.6, 0.95, 1.1, 1.5, 2, 3.5, 7} {
+		for _, passed := range []time.Duration{0, day, 3 * day, 6 * day} {
+			for _, expires := range [][]time.Duration{{12 * time.Hour}, {3 * day}, {6 * day}, {9 * day}, {13 * day}, {5 * day, 5 * day}, {10 * day, 10 * day, 10 * day}, {4 * day, 12 * day}} {
+				p := played{pace, passed, expires}
+				never := p.out(func(time.Duration, *Usage, []BankedReset) bool { return false })
+				var used []time.Duration
+				got := p.out(func(at time.Duration, u *Usage, left []BankedReset) bool {
+					// An hour is too coarse for the last five minutes, so the lead is two of them.
+					due := PlanReset(u, &ResetCreditsInfo{Resets: left}, automatic(120), quotaNow.Add(at)).Due(quotaNow.Add(at))
+					if due {
+						used = append(used, at)
+					}
+					return due
+				})
+				// Whoever knows the future tries every sixth hour, for one reset after the other.
+				best, chosen := never, []time.Duration{}
+				for range expires {
+					top, moment := best, time.Duration(-1)
+					for m := time.Duration(0); m < expires[len(expires)-1]; m += 6 * time.Hour {
+						if gives := p.out(func(at time.Duration, _ *Usage, _ []BankedReset) bool { return at == m || slices.Contains(chosen, at) }); gives > top+1e-9 {
+							top, moment = gives, m
+						}
+					}
+					if moment < 0 {
+						break
+					}
+					best, chosen = top, append(chosen, moment)
+				}
+				if got < never-0.03 {
+					t.Errorf("%+v: %.2f weeks, and %.2f without a reset. Used at %v", p, got, never, used)
+				}
+				if worst = math.Max(worst, best-got); best-got > 0.2 {
+					t.Errorf("%+v: %.2f weeks, and %.2f was possible at %v. Used at %v", p, got, best, chosen, used)
+				}
+				compared++
+			}
+		}
+	}
+	t.Logf("%d accounts, at most %.2f weeks short of the best", compared, worst)
 }
 
 // What a banked reset is about to refill is lost if it is not used first.
@@ -199,7 +272,7 @@ func TestBurnOrderUsesAnAccountBeforeItsBankedReset(t *testing.T) {
 		return names, byName
 	}
 	soon := account("soon", 10, 2*day, nil)
-	banked := account("banked", 10, 6*day, bankedInfo(day))
+	banked := account("banked", 40, 6*day, bankedInfo(day))
 	names, by := order(DefaultPolicySettings(), soon, banked)
 	if names[0] != "soon" || by["banked"].ResetPlan != nil {
 		t.Fatalf("automatic use is off: %v, %+v", names, by["banked"])
@@ -209,15 +282,19 @@ func TestBurnOrderUsesAnAccountBeforeItsBankedReset(t *testing.T) {
 		t.Fatalf("automatic use is on: %v, %+v", names, by["banked"])
 	}
 	// Weeks away, the account's own date still decides.
-	if names, by = order(automatic(5), soon, account("banked", 10, 6*day, bankedInfo(20*day))); names[0] != "soon" || by["banked"].Reason != "weekly resets in 6d" {
+	if names, by = order(automatic(5), soon, account("banked", 40, 6*day, bankedInfo(20*day))); names[0] != "soon" || by["banked"].Reason != "weekly resets in 6d" {
 		t.Errorf("a reset far off: %v, %+v", names, by["banked"])
+	}
+	// One that would be left to expire refills nothing, so nothing is lost by going later.
+	if names, by = order(automatic(5), soon, account("banked", 5, 4*day, bankedInfo(day))); names[0] != "soon" || by["banked"].ResetPlan.Doubt != DoubtLasts || by["banked"].Reason != "weekly resets in 4d" {
+		t.Errorf("a reset that will not be used: %v, %+v", names, by["banked"])
 	}
 }
 
 func TestLeaderChangeNamesTheBankedReset(t *testing.T) {
 	at := func(name string, resetsIn time.Duration, info *ResetCreditsInfo) AccountStatus {
 		read := quotaNow.Format(time.RFC3339)
-		return AccountStatus{ID: name, Name: name, DisplayName: name, Provider: ProviderCodex, Models: []string{"m"}, Usage: planUsage(10, resetsIn), UsageAt: &read, ResetCredits: info}
+		return AccountStatus{ID: name, Name: name, DisplayName: name, Provider: ProviderCodex, Models: []string{"m"}, Usage: planUsage(40, resetsIn), UsageAt: &read, ResetCredits: info}
 	}
 	decided := func(accounts ...AccountStatus) []AccountStatus {
 		for _, d := range Decide(inputsOf(accounts), automatic(5), quotaNow) {

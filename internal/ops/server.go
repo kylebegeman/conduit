@@ -1161,6 +1161,7 @@ func (s *Server) handleAnonymizedSnapshot(w http.ResponseWriter, r *http.Request
 			"applyError":       failure(a.ApplyError),
 			"usage":            a.Usage,
 			"usageAt":          a.UsageAt,
+			"resetCredits":     unnamedResets(a.ResetCredits, failure),
 			"stale":            a.Stale,
 			"loginRejected":    a.LoginRejected,
 			"error":            failure(a.Error),

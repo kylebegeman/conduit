@@ -80,6 +80,9 @@ func demoCrowdAccounts(provider pool.Provider, label string, models []string, ha
 		case pool.ProviderCodex:
 			usage.Plan = "pro"
 			usage.Session = &pool.UsageWindow{UsedPercent: sessionUsed, ResetsAt: &sessionAt}
+			if n%4 == 3 {
+				usage.BankedResets = 1
+			}
 		case pool.ProviderAntigravity:
 			usage.SupportedModels = models
 			usage.Weekly = nil
@@ -451,7 +454,7 @@ func buildDemoData(scenario string, now time.Time, connected []demoConnection, a
 					ExpiresAt: demoResetExpiry(in.Name, n, now).UTC().Format(time.RFC3339),
 				})
 			}
-			acct.ResetCredits = demoBalance(usageAtISO, resets)
+			acct.ResetCredits = balanceOf(usageAtISO, resets)
 		}
 		accounts = append(accounts, acct)
 

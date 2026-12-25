@@ -23,7 +23,8 @@ type resetRequest struct {
 	Op string `json:"op"`
 	// Account names the account whose reset to use: its id, its email or its display name.
 	Account string `json:"account"`
-	// Reset is the ID of the one to use. Without it, the first to expire is meant.
+	// Reset is the ID of the one to use. It has to be named, so that a repeated request cannot
+	// use another one.
 	Reset string `json:"reset"`
 	// On turns automatic use on or off, and LeadMinutes is how long before the end it acts.
 	// Without LeadMinutes the saved time stays.
@@ -35,7 +36,9 @@ func (s *Server) handleResetsGet(w http.ResponseWriter, r *http.Request) {
 	snap := s.accountSnapshot(r)
 	accounts := []pool.AccountStatus{}
 	for _, a := range snap.Accounts {
-		if a.LastReset != nil || a.ResetCredits != nil && (a.ResetCredits.AvailableCount > 0 || a.ResetCredits.Error != "") {
+		// An account that could not be read is listed too. Leaving it out would say it has none.
+		unread := a.Provider == pool.ProviderCodex && (a.ResetCredits == nil || a.ResetCredits.Error != "" || a.Usage == nil || a.Usage.ResetCountUnknown)
+		if unread || a.LastReset != nil || a.ResetCredits != nil && a.ResetCredits.AvailableCount > 0 {
 			accounts = append(accounts, a)
 		}
 	}
@@ -115,6 +118,8 @@ func resetRefusal(err error, title string) (int, string) {
 		return status, err.Error()
 	}
 	switch why.Code {
+	case pool.ResetUnnamed:
+		return http.StatusBadRequest, "name the reset to use. GET /api/v1/resets lists them by ID"
 	case pool.ResetNone:
 		return http.StatusConflict, title + " has no such reset. It was used, or it has expired"
 	case pool.ResetUnread:
@@ -140,10 +145,33 @@ func resetRefusal(err error, title string) (int, string) {
 // cameBack says what a reset did: "63% of the week came back."
 func cameBack(use pool.ResetUse) string {
 	refilled := int(math.Round(use.Refilled))
-	if use.Window == "session" {
+	switch use.Window {
+	case "session":
 		return fmt.Sprintf("%d%% of the 5-hour window came back.", refilled)
+	case "monthly":
+		return fmt.Sprintf("%d%% of the month came back. A new month begins with the first request.", refilled)
 	}
 	return fmt.Sprintf("%d%% of the week came back. A new week begins with the first request.", refilled)
+}
+
+// timeLeft is how long a reset still had when it was used: "just", "20 minutes", "2 days".
+func timeLeft(use pool.ResetUse) string {
+	at, err := time.Parse(time.RFC3339, use.At)
+	ends, bad := time.Parse(time.RFC3339, use.ExpiresAt)
+	left := ends.Sub(at)
+	if err != nil || bad != nil || left <= 15*time.Minute {
+		return "just"
+	}
+	n, unit := int(math.Round(left.Minutes())), "minute"
+	if left >= 36*time.Hour {
+		n, unit = int(math.Round(left.Hours()/24)), "day"
+	} else if left >= 90*time.Minute {
+		n, unit = int(math.Round(left.Hours())), "hour"
+	}
+	if n != 1 {
+		unit += "s"
+	}
+	return fmt.Sprintf("%d %s", n, unit)
 }
 
 // resetEvent words what became of a banked reset for the activity log.
@@ -153,10 +181,10 @@ func resetEvent(e pool.ResetEvent, title string) telemetry.ActivityEvent {
 		ev.Title, ev.Detail = "A banked reset refilled "+title, cameBack(e.Use)
 		switch {
 		case !e.Use.Automatic:
-		case e.Why == pool.ResetUsedUp:
+		case e.Use.Why == pool.ResetUsedUp:
 			ev.Detail += " Conduit used it at once, because the account was used up and waiting would have given back less."
 		default:
-			ev.Detail += " Conduit used it just before it expired."
+			ev.Detail += " Conduit used it " + timeLeft(e.Use) + " before it expired."
 		}
 		return ev
 	}
@@ -166,7 +194,7 @@ func resetEvent(e pool.ResetEvent, title string) telemetry.ActivityEvent {
 	}
 	switch {
 	case !e.Automatic:
-		ev.Severity, ev.Detail = "warn", "Conduit can use them before that happens. Turn it on under Settings, Routing."
+		ev.Severity, ev.Detail = "warn", "Conduit can use them before that happens. Turn it on under Settings, Routing and spending."
 	case e.Doubt == pool.DoubtNothingUsed:
 		ev.Detail = "Nothing had been used, so there was nothing to refill."
 	case e.Doubt == pool.DoubtLasts:
@@ -208,7 +236,10 @@ func (s *Server) setAutomaticResets(w http.ResponseWriter, r *http.Request, req 
 		return
 	}
 	summary := "Banked resets are left to you"
-	if settings.UseBankedResets {
+	switch {
+	case settings.UseBankedResets && settings.DryRun:
+		summary = "Conduit will use banked resets before they expire once the dry run is off"
+	case settings.UseBankedResets:
 		summary = "Conduit uses banked resets before they expire"
 	}
 	if s.telemetry != nil && !s.demo {
@@ -222,32 +253,36 @@ type demoReset struct {
 	scenario, account string
 	at                time.Time
 	use               pool.ResetUse
-	why               string
 }
 
 func (s *Server) useDemoReset(r *http.Request, a pool.AccountStatus, id string) (pool.ResetUse, error) {
-	info := a.ResetCredits
-	if info == nil || len(info.Resets) == 0 {
-		return pool.ResetUse{}, &pool.ResetError{Code: pool.ResetNone}
+	refuse := func(code string) (pool.ResetUse, error) { return pool.ResetUse{}, &pool.ResetError{Code: code} }
+	if id == "" {
+		return refuse(pool.ResetUnnamed)
 	}
-	i := 0
-	if id != "" {
-		if i = slices.IndexFunc(info.Resets, func(b pool.BankedReset) bool { return b.ID == id }); i < 0 {
-			return pool.ResetUse{}, &pool.ResetError{Code: pool.ResetNone}
-		}
+	if a.ResetCredits == nil || !slices.ContainsFunc(a.ResetCredits.Resets, func(b pool.BankedReset) bool { return b.ID == id }) {
+		return refuse(pool.ResetNone)
+	}
+	if s.demoFor(r).Pool.Settings.DryRun {
+		return refuse(pool.ResetDryRun)
 	}
 	if a.Usage == nil || a.Usage.Weekly == nil || a.Usage.Weekly.UsedPercent <= 0 {
-		return pool.ResetUse{}, &pool.ResetError{Code: pool.ResetNothingUsed}
+		return refuse(pool.ResetNothingUsed)
 	}
 	s.demoMu.Lock()
 	defer s.demoMu.Unlock()
-	return s.demoResetLocked(strings.TrimSpace(r.URL.Query().Get("scenario")), a, info.Resets[i].ID, "", s.nowFn()).use, nil
+	return s.demoResetLocked(strings.TrimSpace(r.URL.Query().Get("scenario")), a, id, "", s.nowFn()).use, nil
 }
 
 func (s *Server) demoResetLocked(scenario string, a pool.AccountStatus, id, why string, now time.Time) demoReset {
-	done := demoReset{scenario: scenario, account: a.Name, at: now, why: why, use: pool.ResetUse{
-		ID: id, At: now.UTC().Format(time.RFC3339), Automatic: why != "", Window: "weekly", Refilled: a.Usage.Weekly.UsedPercent,
+	done := demoReset{scenario: scenario, account: a.Name, at: now, use: pool.ResetUse{
+		ID: id, At: now.UTC().Format(time.RFC3339), Automatic: why != "", Why: why, Window: "weekly", Refilled: a.Usage.Weekly.UsedPercent,
 	}}
+	for _, b := range a.ResetCredits.Resets {
+		if b.ID == id {
+			done.use.ExpiresAt = b.ExpiresAt
+		}
+	}
 	s.demoResets = append(s.demoResets, done)
 	return done
 }
@@ -269,7 +304,7 @@ func applyDemoReset(data *DemoData, done demoReset) {
 		}
 		if info := a.ResetCredits; info != nil {
 			left := slices.DeleteFunc(slices.Clone(info.Resets), func(b pool.BankedReset) bool { return b.ID == done.use.ID })
-			a.ResetCredits = demoBalance(info.CheckedAt, left)
+			a.ResetCredits = balanceOf(info.CheckedAt, left)
 			u.BankedResets = a.ResetCredits.AvailableCount
 		}
 		use := done.use
@@ -281,13 +316,28 @@ func applyDemoReset(data *DemoData, done demoReset) {
 				last.SessionUsed = ptrF64(0)
 			}
 		}
-		ev := resetEvent(pool.ResetEvent{Kind: pool.ResetWasUsed, Account: a.Name, Use: use, Why: done.why}, cmp.Or(a.DisplayName, a.Name))
+		ev := resetEvent(pool.ResetEvent{Kind: pool.ResetWasUsed, Account: a.Name, Use: use}, cmp.Or(a.DisplayName, a.Name))
 		ev.ID, ev.At = "ev-reset-"+use.ID, use.At
 		data.Activity = append([]telemetry.ActivityEvent{ev}, data.Activity...)
 	}
 }
 
-func demoBalance(checkedAt string, resets []pool.BankedReset) *pool.ResetCreditsInfo {
+// unnamedResets is a balance for an export: when the resets end, which the burn order goes by,
+// and none of their IDs.
+func unnamedResets(info *pool.ResetCreditsInfo, failure func(string) string) *pool.ResetCreditsInfo {
+	if info == nil {
+		return nil
+	}
+	var resets []pool.BankedReset
+	for i, r := range info.Resets {
+		resets = append(resets, pool.BankedReset{ID: fmt.Sprintf("reset-%d", i+1), ExpiresAt: r.ExpiresAt})
+	}
+	safe := balanceOf(info.CheckedAt, resets)
+	safe.AvailableCount, safe.Error = info.AvailableCount, failure(info.Error)
+	return safe
+}
+
+func balanceOf(checkedAt string, resets []pool.BankedReset) *pool.ResetCreditsInfo {
 	info := &pool.ResetCreditsInfo{CheckedAt: checkedAt, AvailableCount: len(resets), Resets: resets}
 	if len(resets) > 0 {
 		info.NextCreditID, info.NextExpiresAt = resets[0].ID, resets[0].ExpiresAt
@@ -295,10 +345,14 @@ func demoBalance(checkedAt string, resets []pool.BankedReset) *pool.ResetCredits
 	return info
 }
 
-// demoResetExpiry is when the sample resets end. One ends before its account's week does.
+// demoResetExpiry is when the sample resets end. Two of them end before their account's week
+// does. On the first of these enough is left. The other, in the large pools, is worth using.
 func demoResetExpiry(account string, n int, now time.Time) time.Time {
-	if account == "codex-pro.json" {
+	switch account {
+	case "codex-pro.json":
 		return now.Add(38 * time.Hour)
+	case "codex-04.json":
+		return now.Add(30 * time.Hour)
 	}
 	return now.Add(time.Duration(11+9*n) * 24 * time.Hour)
 }

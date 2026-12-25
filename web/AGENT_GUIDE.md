@@ -164,8 +164,8 @@ Rules of the road:
   of the very reset the question was about, and never offer Undo.
 - When a banked reset pays off is the gateway's rule, in `internal/pool/reset_plan.go`. The
   forecast and the advice go by the copy in `banked.ts`. Change both together. An account with a
-  `resetPlan` stands in line by that time when it comes before its own reset, so never say that
-  it goes first because its week resets soonest.
+  `resetPlan` and no `doubt` stands in line by that time when it comes before its own reset, so
+  never say that it goes first because its week resets soonest.
 - Anything loaded later goes through `later()` (`later.ts`), so it is read ahead while the
   page is idle and still opens after Conduit has stopped.
 - Use `providerLabel(id, data.pool.providerNames)` for display and keep the original ID in

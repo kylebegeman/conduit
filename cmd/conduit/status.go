@@ -401,15 +401,13 @@ func plannedReset(plan *pool.ResetPlan) (time.Time, bool) {
 }
 
 // placeByReset explains the place of an account whose banked reset comes before its own date.
-// The burn order goes by the sooner of the two, and the table shows the other.
+// The burn order goes by the sooner of the two, and the table shows the other. One that would be
+// left to expire moves nobody.
 func placeByReset(a pool.AccountStatus, now time.Time) string {
 	at, ok := plannedReset(a.ResetPlan)
 	week := a.Usage.Weekly
-	if !ok || a.ResetPlan.Why != pool.ResetExpiring || week == nil || week.ResetsAt == nil || at.UnixMilli() >= *week.ResetsAt {
+	if !ok || a.ResetPlan.Why != pool.ResetExpiring || a.ResetPlan.Doubt != "" || week == nil || week.ResetsAt == nil || at.UnixMilli() >= *week.ResetsAt {
 		return ""
-	}
-	if a.ResetPlan.Doubt != "" {
-		return "Goes by the end of its banked reset, so that there is something to refill by then."
 	}
 	return "Goes by its banked reset, which Conduit uses " + inTime(at, now) + "."
 }

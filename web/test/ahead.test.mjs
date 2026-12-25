@@ -149,12 +149,12 @@ test("an account goes in the order of its banked reset, and its week starts over
 });
 
 test("a banked reset that would cost more than it gives is left alone, and the calendar decides again", () => {
-  // At its time 30% is used and 82% of the week has passed.
-  const { pool, rates } = line(1, account("Banked", { left: 90, resets: 50, resetPlan: plan(20, { doubt: "lasts" }) }), account("Soon", { left: 90, resets: 40, priority: 99 }));
+  // At its time 10% is used and 82% of the week has passed. It refills nothing, so it puts nobody in front.
+  const { pool, rates } = line(1, account("Soon", { left: 90, resets: 40 }), account("Banked", { left: 90, resets: 50, priority: 99, resetPlan: plan(20, { doubt: "lasts" }) }));
   const run = lookAhead(pool, rates, now, { days: 3 });
-  assert.deepEqual(turnsOf(run).slice(0, 2), [["Banked", 0, 20.1, "order"], ["Soon", 20.1, 40, "reset"]]);
-  assert.deepEqual(stretchesOf(run, "Banked")[0], [0, 50, "reset", undefined, 60]);
-  assert.deepEqual(fullAgain(pool.cells[0], run, now), { at: hours(50) });
+  assert.deepEqual(turnsOf(run).slice(0, 2), [["Soon", 0, 40, "reset"], ["Banked", 40, 50, "reset"]]);
+  assert.deepEqual(stretchesOf(run, "Banked")[0], [0, 50, "reset", undefined, 80]);
+  assert.deepEqual(fullAgain(pool.cells[1], run, now), { at: hours(50) });
 });
 
 test("an account that runs empty first is refilled at once, unless waiting gives back as much", () => {
@@ -163,8 +163,8 @@ test("an account that runs empty first is refilled at once, unless waiting gives
   assert.deepEqual(stretchesOf(early, "Only"), [[0, 10, "empty", undefined, 0], [10, 72, "beyond", "early", 0]]);
   // Nobody has to wait for it, and its turn goes on.
   assert.deepEqual([gapsOf(early), turnsOf(early)], [[], [["Only", 0, 72, "beyond"]]]);
-  // The week begins by itself at hour 60, and the reset would be lost before a new one is over.
-  assert.equal(stretchesOf(only({ left: 10, resets: 60, resetPlan: plan(170) }), "Only")[1][3], "early");
+  // The week begins by itself at hour 60, and the reset would be lost with little of the new one gone.
+  assert.equal(stretchesOf(only({ left: 10, resets: 60, resetPlan: plan(100) }), "Only")[1][3], "early");
   // It keeps for weeks, so the week's own reset comes first.
   assert.deepEqual(gapsOf(only({ left: 10, resets: 60, resetPlan: plan(300) }, 4)), [[10, 60, "Only", "reset"]]);
   // So does one that comes within hours.
@@ -183,9 +183,17 @@ test("a used up account whose reset is due runs from now on, whatever limit it h
 });
 
 test("from its time until it is lost, Conduit keeps looking whether a banked reset pays off", () => {
-  // Two days before the end 45% is used and 46% of the week has passed. Two hours later it is the other way around.
+  // Two days before the end 45% is used and 46% of the week has passed. Used faster than that, it gains
+  // on the week, and at hour 23 a reset gives back enough to go before the last minutes.
   const { pool, rates } = line(1.5, account("Only", { left: 70, resets: 100, resetPlan: plan(10, { lead: 2880 }) }));
-  assert.deepEqual(stretchesOf(lookAhead(pool, rates, now, { days: 1 }), "Only")[0].slice(0, 3), [0, 12, "banked"]);
+  assert.deepEqual(stretchesOf(lookAhead(pool, rates, now, { days: 1 }), "Only")[0].slice(0, 3), [0, 23, "banked"]);
+});
+
+test("a second banked reset is played as well, each in its time", () => {
+  const { pool, rates } = line(4, account("Only", { left: 4, resets: 150, resetPlan: plan(80), resetCredits: { resets: [{ id: "rc", expiresAt: new Date(hours(80) + 5 * MINUTE).toISOString() }, { id: "next", expiresAt: new Date(hours(90)).toISOString() }] } }));
+  // Empty after an hour and refilled at once, and the same again a day later, because both would be lost before the week is over.
+  const played = stretchesOf(lookAhead(pool, rates, now, { days: 3 }), "Only");
+  assert.deepEqual(played.map(([from, , ends, banked]) => [from, ends, banked]), [[0, "empty", undefined], [1, "empty", "early"], [26, "empty", "early"]]);
 });
 
 test("an account out of the line is refilled at the last moment, by what it has now", () => {

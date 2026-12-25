@@ -163,7 +163,8 @@ func (c *Controller) storedAccount(ctx context.Context, query string) (AccountSt
 	return c.checkedAccount(ctx, query, true)
 }
 
-// liveAccount is the same check for an account in use, wherever its sign-in is kept.
+// liveAccount is the same check for an account in use, wherever its sign-in is kept. Without
+// accountMu it only says how things stand, and has to be asked again before a change.
 func (c *Controller) liveAccount(ctx context.Context, query string) (AccountStatus, Credential, error) {
 	c.mu.Lock()
 	_, err := c.snapshot.FindActiveAccount(query)

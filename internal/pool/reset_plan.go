@@ -1,6 +1,10 @@
 package pool
 
-import "time"
+import (
+	"cmp"
+	"slices"
+	"time"
+)
 
 // Banked resets. OpenAI gives Codex accounts resets that their owner uses at a moment of their
 // choosing, until they expire. This file decides when Conduit uses one by itself. It is pure:
@@ -16,8 +20,13 @@ const (
 	// MaxResetLeadMinutes is two days, the time in which OpenAI takes a reset for any use at
 	// all. Before that, more than a fifth of an allowance has to be gone.
 	MaxResetLeadMinutes = 48 * 60
-	// minEarlyGain keeps a reset for later when using it now would give back next to nothing.
+	// resetFinal are the last minutes before a reset expires. Any gain is worth having then.
+	resetFinal = 10 * time.Minute
+	// minEarlyGain is the share of a week that using one before that has to give back.
 	minEarlyGain = 0.10
+	// minAdvantage is how much more of a week than waiting it has to give to be used at once. A
+	// busier day than the last ones could make up for less.
+	minAdvantage = 0.05
 )
 
 // BankedReset is one reset that an account can still use.
@@ -27,13 +36,22 @@ type BankedReset struct {
 	ExpiresAt string `json:"expiresAt,omitempty"`
 }
 
+// over reports whether a reset has expired.
+func (r BankedReset) over(now time.Time) bool {
+	at, ends := providerTime(r.ExpiresAt)
+	return ends && !at.After(now)
+}
+
+func (r BankedReset) same(other BankedReset) bool { return r.ID == other.ID }
+
 // ResetPlan is what Conduit does with the reset of an account that expires first.
 type ResetPlan struct {
 	ID        string `json:"id"`
 	ExpiresAt string `json:"expiresAt"`
 	// At is when Conduit uses it by itself, RFC 3339. It is now or earlier for one that is due.
 	At string `json:"at"`
-	// Why is ResetExpiring for the last moment, or ResetUsedUp when waiting would give back less.
+	// Why is ResetExpiring for one that is about to be lost, or ResetUsedUp when waiting would
+	// give back less.
 	Why string `json:"why"`
 	// Doubt is why it would be left to expire if nothing changed until then.
 	Doubt string `json:"doubt,omitempty"`
@@ -52,94 +70,108 @@ const (
 	DoubtLasts = "lasts"
 )
 
-// resetWindow is one allowance a reset refills.
+// resetWindow is the allowance that a reset is judged by.
 type resetWindow struct {
-	kind     string  // "weekly" or "session"
+	kind     string  // "weekly", "monthly" or "session"
 	used     float64 // percent
 	resetsAt time.Time
 	period   time.Duration
+	full     time.Time // Since when nothing is left.
 }
 
-// restoredWindows lists what a reset would refill, the longest first. A window that is still
-// full is neither refilled nor begun again, so it is left out.
-func restoredWindows(u *Usage) []resetWindow {
-	if u == nil {
-		return nil
+// judgedBy finds that allowance: the week, or the month on the smallest plan. The 5-hour window
+// counts only for an account that has no other. It is spent along with the week, and what it
+// lacks is never worth a week's date.
+func judgedBy(u *Usage) (resetWindow, bool) {
+	if u == nil || u.Weekly == nil && u.Session == nil {
+		return resetWindow{}, false
 	}
-	var out []resetWindow
-	add := func(kind string, w *UsageWindow, usual time.Duration) {
-		if w == nil || w.UsedPercent <= 0 {
-			return
-		}
-		r := resetWindow{kind: kind, used: w.UsedPercent, period: usual}
-		if w.PeriodSeconds > 0 { // A month, on the smallest plan.
-			r.period = time.Duration(w.PeriodSeconds) * time.Second
-		}
-		if w.ResetsAt != nil {
-			r.resetsAt = time.UnixMilli(*w.ResetsAt)
-		}
-		out = append(out, r)
+	w, from := resetWindow{kind: "weekly", period: 7 * 24 * time.Hour}, u.Weekly
+	if from == nil {
+		w, from = resetWindow{kind: "session", period: 5 * time.Hour}, u.Session
 	}
-	add("weekly", u.Weekly, 7*24*time.Hour)
-	add("session", u.Session, 5*time.Hour)
-	return out
+	if from.PeriodSeconds > 0 {
+		w.period = time.Duration(from.PeriodSeconds) * time.Second
+	}
+	if w.kind == "weekly" && w.period > 14*24*time.Hour {
+		w.kind = "monthly"
+	}
+	w.used = from.UsedPercent
+	if from.ResetsAt != nil {
+		w.resetsAt = time.UnixMilli(*from.ResetsAt)
+	}
+	if from.FullSince > 0 {
+		w.full = time.UnixMilli(from.FullSince)
+	}
+	return w, true
 }
 
-// worthUsing says whether using a reset now gives back more than it takes away, and the reason
-// if not.
-func worthUsing(windows []resetWindow, now time.Time) (bool, string) {
-	if len(windows) == 0 {
-		return false, DoubtNothingUsed
-	}
-	if w := windows[0]; w.used < FullPercent && !w.resetsAt.IsZero() {
-		// Spent faster than the week passes, it would run out before its own date. Slower, and
-		// the refill that is coming anyway is worth more than what is gone.
-		passed := 1 - float64(w.resetsAt.Sub(now))/float64(w.period)
-		if w.used/FullPercent <= passed {
-			return false, DoubtLasts
-		}
-	}
-	return true, ""
+// refillable reports whether a reset would refill anything at all.
+func refillable(u *Usage) bool {
+	return u != nil && (u.Weekly != nil && u.Weekly.UsedPercent > 0 || u.Session != nil && u.Session.UsedPercent > 0)
 }
 
-// worthNow says whether a used up window should be refilled at once instead of at the last
-// moment. It compares what each would give back, in weeks of allowance, if the account went on
-// being used as fast as this week.
-func worthNow(w resetWindow, now, last time.Time) bool {
-	if w.used < FullPercent || !w.resetsAt.After(now) {
+// gain is what using a reset now gives back, as a share of the allowance: what is used, less
+// the share of its time that has to be waited for again. Spent faster than its time passes, it
+// would run out before its own date. Slower, and the refill that comes anyway is worth more.
+func (w resetWindow) gain(now time.Time) float64 {
+	passed := 0.0
+	if !w.resetsAt.IsZero() {
+		passed = 1 - float64(w.resetsAt.Sub(now))/float64(w.period)
+	}
+	return w.used/FullPercent - min(max(passed, 0), 1)
+}
+
+// worthNow says whether a used up allowance is refilled at once. It adds up what all the resets
+// give back if one goes now, and if they wait for the week to begin by itself, for an account
+// that goes on being used as fast as this week. Each goes when the account has run out again, or
+// at its last moment if that comes first.
+func worthNow(w resetWindow, lasts []time.Time, now time.Time) bool {
+	if w.used < FullPercent || !w.resetsAt.After(now) || len(lasts) == 0 {
 		return false
 	}
-	if !w.resetsAt.Before(last) {
+	if !w.resetsAt.Before(lasts[0]) {
 		return true // The account would only sit idle until then.
 	}
-	week := w.period.Hours()
-	left := w.resetsAt.Sub(now).Hours()
-	took := week - left // How long this week's allowance lasted.
+	full := w.full
+	if full.IsZero() || full.After(now) {
+		full = now
+	}
+	took := full.Sub(w.resetsAt.Add(-w.period)) // How long this allowance lasted.
 	if took <= 0 {
 		return false
 	}
-	// The next week begins by itself before the last moment. Until then the account is used
-	// for this long, or runs out again first.
-	into := min(took, last.Sub(w.resetsAt).Hours())
-	// What a reset refills, less the part of the week that has to be waited for again.
-	gain, later := left/week, into/took-into/week
-	return gain >= minEarlyGain && gain > later
+	giveBack := func(full time.Time, lasts []time.Time) (weeks float64) {
+		for _, last := range lasts {
+			if used := min(took, last.Sub(full)); used > 0 {
+				weeks += float64(used)/float64(took) - float64(used)/float64(w.period)
+				full = full.Add(used)
+			}
+		}
+		return weeks
+	}
+	// What waiting gives stays the same from check to check, and what using one now gives only
+	// shrinks. So a reset that is kept once is kept, until the week begins again.
+	return w.gain(now)+giveBack(now, lasts[1:])-giveBack(w.resetsAt, lasts) >= minAdvantage
 }
 
-// firstToExpire is the reset that is lost first. One without an end cannot be lost.
-func firstToExpire(info *ResetCreditsInfo, now time.Time) (BankedReset, time.Time, bool) {
-	var first BankedReset
-	var soonest time.Time
+// expiring lists the resets that can be lost, the first in front.
+func expiring(info *ResetCreditsInfo, now time.Time) (resets []BankedReset, ends []time.Time) {
 	if info == nil || info.Error != "" {
-		return first, soonest, false
+		return nil, nil
 	}
 	for _, r := range info.Resets {
-		at, ok := providerTime(r.ExpiresAt)
-		if ok && at.After(now) && (soonest.IsZero() || at.Before(soonest)) {
-			first, soonest = r, at
+		if at, ok := providerTime(r.ExpiresAt); ok && at.After(now) {
+			resets, ends = append(resets, r), append(ends, at)
 		}
 	}
-	return first, soonest, !soonest.IsZero()
+	slices.SortStableFunc(resets, func(a, b BankedReset) int {
+		x, _ := providerTime(a.ExpiresAt)
+		y, _ := providerTime(b.ExpiresAt)
+		return cmp.Compare(x.UnixNano(), y.UnixNano())
+	})
+	slices.SortFunc(ends, time.Time.Compare)
+	return resets, ends
 }
 
 func resetLead(settings PolicySettings) time.Duration {
@@ -156,21 +188,38 @@ func PlanReset(u *Usage, info *ResetCreditsInfo, settings PolicySettings, now ti
 	if !settings.UseBankedResets || settings.DryRun || u == nil {
 		return nil
 	}
-	r, expires, ok := firstToExpire(info, now)
-	if !ok {
+	resets, ends := expiring(info, now)
+	if len(resets) == 0 {
 		return nil
 	}
-	last := expires.Add(-resetLead(settings))
-	at := last
-	if at.Before(now) {
-		at = now
+	lead := resetLead(settings)
+	lasts := make([]time.Time, len(ends))
+	for i, end := range ends {
+		lasts[i] = end.Add(-lead)
 	}
-	plan := &ResetPlan{ID: r.ID, ExpiresAt: r.ExpiresAt, Why: ResetExpiring, last: at}
-	windows := restoredWindows(u)
-	if len(windows) > 0 && last.After(now) && worthNow(windows[0], now, last) {
-		at, plan.Why = now, ResetUsedUp
-	} else if worth, doubt := worthUsing(windows, now); !worth {
-		plan.Doubt = doubt
+	plan := &ResetPlan{ID: resets[0].ID, ExpiresAt: resets[0].ExpiresAt, Why: ResetExpiring}
+	w, known := judgedBy(u)
+	gain := 0.0
+	switch {
+	case !known || w.used <= 0:
+		plan.Doubt = DoubtNothingUsed
+	default:
+		if gain = w.gain(now); gain <= 0 {
+			plan.Doubt = DoubtLasts
+		}
+	}
+	at := lasts[0]
+	if !at.After(now) {
+		// Its time has come. Hours before the end the account goes on being used, so only a real
+		// gain will do. What there is in the last minutes is all there will ever be.
+		at = now
+		if final := ends[0].Add(-min(lead, resetFinal)); gain < minEarlyGain && final.After(now) {
+			at = final
+		}
+	}
+	plan.last = at
+	if worthNow(w, lasts, now) {
+		at, plan.Why, plan.Doubt = now, ResetUsedUp, ""
 	}
 	plan.At = at.UTC().Format(time.RFC3339)
 	return plan
@@ -197,10 +246,11 @@ func (p *ResetPlan) Due(now time.Time) bool {
 }
 
 // lostAtMs is when what an account has left is gone: when its allowance resets, or before that
-// when Conduit uses a banked reset, which refills it whatever is left.
+// when Conduit uses a banked reset, which refills it whatever is left. A reset that would be
+// left to expire refills nothing, so it does not count.
 func lostAtMs(a AccountInput, plan *ResetPlan) (at int64, banked bool) {
 	at = primaryResetMs(a)
-	if plan == nil || plan.Why != ResetExpiring {
+	if plan == nil || plan.Why != ResetExpiring || plan.Doubt != "" {
 		return at, false
 	}
 	if used, err := time.Parse(time.RFC3339, plan.At); err == nil && used.UnixMilli() < at {

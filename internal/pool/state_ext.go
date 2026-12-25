@@ -61,7 +61,7 @@ type persistedAccountMemory struct {
 	LastRecheckAt string         `json:"lastRecheckAt,omitempty"`
 	KnownModels   []string       `json:"knownModels,omitempty"`
 	Applied       *AppliedPolicy `json:"applied,omitempty"`
-	LastReset     *ResetUse      `json:"lastReset,omitempty"`
+	Resets        *resetState    `json:"resets,omitempty"`
 }
 
 // ReplaySnapshot is the anonymized, fixed-time snapshot exported by
@@ -183,6 +183,7 @@ func Replay(snap ReplaySnapshot, candidate *PolicySettings, evalTime *time.Time)
 			Applied:       a.Applied,
 			Usage:         usage,
 			UsageAt:       uAt,
+			ResetCredits:  a.ResetCredits,
 			Error:         errText,
 			LoginRejected: a.LoginRejected,
 		})
@@ -329,7 +330,9 @@ func (c *Controller) loadDurableExtensionsLocked() error {
 		if entry.Applied != nil {
 			rt.Applied = entry.Applied
 		}
-		rt.LastReset = entry.LastReset
+		if entry.Resets != nil {
+			rt.resets = *entry.Resets
+		}
 		if entry.PausedUntil != "" {
 			if t, err := time.Parse(time.RFC3339, entry.PausedUntil); err == nil {
 				rt.PausedUntil = &t
@@ -391,7 +394,7 @@ func (c *Controller) persistRuntimeLocked() {
 			LastError:     rt.LastError,
 			KnownModels:   append([]string(nil), rt.KnownModels...),
 			Applied:       rt.Applied,
-			LastReset:     rt.LastReset,
+			Resets:        &rt.resets,
 		}
 		if rt.PausedUntil != nil {
 			entry.PausedUntil = rt.PausedUntil.UTC().Format(time.RFC3339Nano)

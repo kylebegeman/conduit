@@ -242,11 +242,12 @@ const bankedOn = (used, resets, expires, plan) => ({
 
 test("a banked reset that is about to be lost is said beside the headline, while nobody takes care of it", () => {
   const said = (accounts, settings, health) => { const { data, pools } = scene(accounts, { settings, health }); return lostSoon(data, pools, now)?.says ?? null; };
-  const soon = account("codex", "Pro", bankedOn(31, 96, [38])), later = account("codex", "Max", bankedOn(54, 18, [264, 480]));
+  const soon = account("codex", "Pro", bankedOn(47, 96, [38])), later = account("codex", "Max", bankedOn(54, 18, [264, 480]));
   assert.equal(said([later, soon]), "A banked reset on Pro expires in 38h.");
-  assert.equal(said([account("codex", "Max", bankedOn(54, 18, [5, 40])), soon]), "A banked reset on Max expires in 5h, and 2 more within two days.");
+  assert.equal(said([account("codex", "Max", bankedOn(95, 18, [5, 40])), soon]), "A banked reset on Max expires in 5h, and 2 more within two days.");
   assert.equal(said([later]), null);
-  // Nothing to refill, Conduit does it, or nobody can be sure: nothing to say.
+  // It would cost more than it gives, there is nothing to refill, Conduit does it, or nobody can be sure: nothing to say.
+  assert.equal(said([account("codex", "Pro", bankedOn(31, 96, [38]))]), null);
   assert.equal(said([account("codex", "Pro", bankedOn(0, 96, [38]))]), null);
   assert.equal(said([soon], { useBankedResets: true }), null);
   assert.equal(said([soon], { useBankedResets: true, dryRun: true }), "A banked reset on Pro expires in 38h.");

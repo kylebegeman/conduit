@@ -15,6 +15,8 @@ export interface UsageWindow {
   resetsAt: number | null;
   /** How long it lasts, where the provider says so. Codex has plans by the month. */
   periodSeconds?: number;
+  /** When Conduit first saw that nothing was left of it. */
+  fullSince?: number;
 }
 
 export interface SubscriptionWindow extends UsageWindow {
@@ -72,8 +74,11 @@ export interface ResetUse {
   at: string;
   automatic?: boolean;
   /** The allowance it was judged by, and how much of it came back, in percent. */
-  window?: "weekly" | "session";
+  window?: "weekly" | "monthly" | "session";
   refilled?: number;
+  /** Why Conduit used it by itself, as in ResetPlan, and when it would have expired. */
+  why?: "expiring" | "used-up";
+  expiresAt?: string;
 }
 
 export interface Usage {

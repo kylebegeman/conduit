@@ -152,7 +152,7 @@ export function RoutingSettings() {
               </p>
             ) : null}
           </SettingsRow>
-          {embedded ? null : <SettingsRow title="Dry run" description="Work out the order without applying it to the external pool."
+          {embedded && !data.pool.settings.dryRun ? null : <SettingsRow title="Dry run" description={embedded ? "While this is on, Conduit uses no banked reset. It changes nothing else here, so you can turn it off." : "Work out the order without applying it to the external pool, and use no banked reset."}
             control={<Switch label="Dry run" checked={draft.dryRun} onCheckedChange={(dryRun) => patch({ dryRun })} />} />}
         </SettingsSection>
       </fieldset>

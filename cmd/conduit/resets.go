@@ -198,12 +198,14 @@ func writeResetRule(w io.Writer, resets resetsReply, accounts []pool.AccountStat
 		return
 	}
 	if resets.DryRun {
-		fmt.Fprintln(w, "Dry run is on, so Conduit uses none of them by itself.")
+		fmt.Fprintln(w, "Dry run is on, so Conduit uses none of them.")
 		return
 	}
 	doubts := map[string]bool{}
 	for _, a := range accounts {
-		if a.ResetPlan != nil && a.ResetPlan.Doubt != "" {
+		if at, planned := plannedReset(a.ResetPlan); planned && refillsBefore(a, at) {
+			doubts[pool.DoubtLasts] = true // It can come to that.
+		} else if planned && a.ResetPlan.Doubt != "" {
 			doubts[a.ResetPlan.Doubt] = true
 		}
 	}
@@ -224,6 +226,16 @@ func say(w io.Writer, text string) {
 	}
 }
 
+// refillsBefore reports whether an account refills by itself before Conduit would use its reset.
+// Then nobody knows yet how much of the next week will be used by that time.
+func refillsBefore(a pool.AccountStatus, at time.Time) bool {
+	if a.Usage == nil {
+		return false
+	}
+	w := firstWindow(a.Usage.Weekly, a.Usage.Session)
+	return w != nil && w.ResetsAt != nil && *w.ResetsAt < at.UnixMilli()
+}
+
 // conduitDoes says when Conduit uses the next reset of an account, or why it would not.
 func conduitDoes(a pool.AccountStatus, now time.Time) string {
 	at, planned := plannedReset(a.ResetPlan)
@@ -233,6 +245,8 @@ func conduitDoes(a pool.AccountStatus, now time.Time) string {
 		return "Not decided yet"
 	case !planned:
 		return "Leaves it to you" // One that does not expire cannot be lost.
+	case refillsBefore(a, at):
+		return "Decides " + moment(at, now)
 	case a.ResetPlan.Doubt == pool.DoubtNothingUsed:
 		return "Leaves it: nothing is used"
 	case a.ResetPlan.Doubt == pool.DoubtLasts:
@@ -266,8 +280,11 @@ func lastReset(resets resetsReply, now time.Time) string {
 	if last.LastReset.Automatic {
 		by = "by Conduit itself"
 	}
-	if last.LastReset.Window == "session" {
+	switch last.LastReset.Window {
+	case "session":
 		window = "5-hour window"
+	case "monthly":
+		window = "month"
 	}
 	text := fmt.Sprintf("The last one was used %s on %s, %s.", ago(used, now), accountTitle(resets.Titles, last), by)
 	if back := int(math.Round(last.LastReset.Refilled)); back > 0 {
@@ -552,8 +569,8 @@ func autoResets(flags, rest []string) {
 		"Conduit uses the reset that expires first, 5 minutes before the end or as long before as you say.",
 		"It uses one sooner when an account is used up and waiting would give back less. It leaves one alone",
 		"when using it would cost more than it gives: a reset begins a new week, so while enough is left it",
-		"only moves the next refill back. An account whose reset is coming up goes first in the burn order,",
-		"so there is something to refill. A paused or set-aside one keeps its reset until the last moment.",
+		"only moves the next refill back. An account whose reset will be used goes first in the burn order,",
+		"because what it has left is refilled anyway. A paused one keeps its reset until the last moment.",
 		"",
 		"Conduit has to be running at that time and its computer awake. If it sleeps, choose a longer time.")
 	_ = fs.Parse(flags)

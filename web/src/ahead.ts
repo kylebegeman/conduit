@@ -4,11 +4,11 @@
 // week resets is full again and goes to the back. An account that cannot run now joins in when
 // what holds it is over, and one that Conduit refills with a banked reset begins a new week then.
 // The drawings, the headline and "Next, Fri 5 AM" all read this one run.
-import { paysAtOnce, paysOff, refillOf } from "./banked.ts";
+import { paysAtOnce, paysByItself, paysOff, refillOf } from "./banked.ts";
 import type { Forecast } from "./capacity.ts";
 import { holdEnds, holdOf, ownHold, type HoldKind } from "./hold.ts";
 import { RESTING_PERCENT, WEEK_MS, type PoolCell, type ProviderPool } from "./model.ts";
-import type { Provider } from "./types";
+import type { Provider, ResetPlan } from "./types";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -94,8 +94,10 @@ interface Runner {
   five: { near: number; full: number; until: number } | null;
   /** When its week last began again in this run. */
   renewedAt: number;
-  /** The reset that Conduit uses on it by itself: when, and until when it can. One is enough to plan by. */
-  banked: { at: number; until: number } | null;
+  /** The resets that Conduit uses on it by itself: when, and until when it can. The first to go is in front. */
+  banked: { at: number; until: number }[];
+  /** Since when nothing is left of it. */
+  emptySince: number;
   /** What still keeps it out after that. */
   outAnyway: number;
   stretch: Stretch | null;
@@ -122,10 +124,18 @@ function runnersOf(pool: ProviderPool, rates: Rates, now: number, pace: number):
       outUntil: out(ends),
       restsUntil: cell.nearlyFull ? cell.restsUntil ?? Infinity : 0,
       leads: cell.burning, five: cell.burning ? fiveOf(cell, rates.forecasts, now, pace) : null, renewedAt: -1, stretch: null,
-      banked: plan ? { at: Math.max(now, Date.parse(plan.at)), until: Date.parse(plan.expiresAt) } : null,
+      banked: plan ? plannedOf(cell, plan, now) : [], emptySince: cell.account.usage?.weekly?.fullSince || now,
       outAnyway: out(own && LIMITS.includes(own.kind) ? 0 : ends),
     }];
   });
+}
+
+/** When Conduit uses the resets of an account. It plans the first, and the others go as long before their ends. */
+function plannedOf(cell: PoolCell, plan: ResetPlan, now: number): Runner["banked"] {
+  const first = { at: Math.max(now, Date.parse(plan.at)), until: Date.parse(plan.expiresAt) };
+  const lead = plan.why === "expiring" ? Math.max(0, first.until - first.at) : 0;
+  const others = (cell.account.resetCredits?.resets ?? []).filter(({ id, expiresAt }) => id !== plan.id && expiresAt).map(({ expiresAt }) => Date.parse(expiresAt!));
+  return [first, ...others.map((until) => ({ at: Math.max(now, until - lead), until }))];
 }
 
 /** How the 5-hour window of the account in use fills up at its own pace. */
@@ -160,20 +170,22 @@ function play(runners: Runner[], perMs: number, now: number, until: number): Pic
     if (runner.stretch) Object.assign(runner.stretch, { to: at, ends, lost: ends === "reset" || ends === "banked" ? runner.left : 0 });
     runner.stretch = null;
   };
-  /** When what an account has left is gone: at its own reset, or at a banked one before that. */
-  const lostAt = (runner: Runner) => Math.min(runner.resetsAt, runner.banked?.at ?? Infinity);
+  const weekOf = ({ left, resetsAt, period, emptySince }: Runner) =>
+    ({ used: left > 1e-6 ? 100 - left : 100, resetsAt: resetsAt < Infinity ? resetsAt : null, period, fullSince: Math.min(emptySince, at) });
+  /** When what an account has left is gone: at its own reset, or before that at a banked one, if that will be used. */
+  const lostAt = (runner: Runner) => Math.min(runner.resetsAt, runner.banked[0] && paysOff(weekOf(runner), at) ? runner.banked[0].at : Infinity);
   /** The gateway's own order among accounts that can run. */
   const order = (a: Runner, b: Runner) =>
     Number(a.restsUntil > at) - Number(b.restsUntil > at) || lostAt(a) - lostAt(b) || a.index - b.index;
   /** Whether Conduit uses the banked reset of an account at this moment. It does so early only for one that is in line. */
-  const usesBanked = ({ banked, left, resetsAt, period, joined, outAnyway }: Runner): Stretch["banked"] => {
-    if (!banked || at >= banked.until) return undefined;
-    const week = { used: left > 1e-6 ? 100 - left : 100, resetsAt: resetsAt < Infinity ? resetsAt : null, period };
-    if (at >= banked.at) return paysOff(week, at) ? "planned" : undefined;
-    return joined && outAnyway <= at && paysAtOnce(week, at, banked.at) ? "early" : undefined;
+  const usesBanked = (runner: Runner): Stretch["banked"] => {
+    const [first] = runner.banked, week = weekOf(runner);
+    if (!first || at >= first.until) return undefined;
+    if (at >= first.at && paysByItself(week, at, first.until)) return "planned";
+    return runner.joined && runner.outAnyway <= at && paysAtOnce(week, at, runner.banked.map((reset) => reset.at)) ? "early" : undefined;
   };
   const refill = (runner: Runner) => {
-    Object.assign(runner, { left: 100, resetsAt: at + runner.period, renewedAt: at, banked: null, outUntil: runner.outAnyway, restsUntil: 0, five: null, leads: false });
+    Object.assign(runner, { left: 100, resetsAt: at + runner.period, renewedAt: at, banked: runner.banked.slice(1), outUntil: runner.outAnyway, restsUntil: 0, five: null, leads: false });
   };
   const rank = (a: Runner, b: Runner) => Number(b.leads) - Number(a.leads) || Number(canRun(b)) - Number(canRun(a)) || order(a, b);
   const stack = () => {
@@ -224,15 +236,14 @@ function play(runners: Runner[], perMs: number, now: number, until: number): Pic
       soon(runner.restsUntil);
       soon(runner.outUntil);
       if (!runner.joined) soon(runner.joinsAt);
-      if (runner.banked) {
-        soon(runner.banked.at);
-        soon(runner.banked.until);
-        // One that is used up can be worth refilling from a week before that on. See paysAtOnce.
-        soon(runner.banked.at - runner.period + MINUTE);
+      for (const reset of runner.banked) {
+        soon(reset.at);
+        soon(reset.until - 10 * MINUTE);
+        soon(reset.until);
       }
     }
-    // Its time has come, and it did not pay off. It may once more is used, so Conduit keeps looking.
-    if (next?.banked && next.banked.at <= at) soon(at + HOUR);
+    // Its time has come, and it gave too little. It may once more is used, so Conduit keeps looking.
+    if (next?.banked[0] && next.banked[0].at <= at) soon(at + HOUR);
     if (next?.five) {
       soon(next.five.near);
       soon(next.five.full);
@@ -262,10 +273,12 @@ function play(runners: Runner[], perMs: number, now: number, until: number): Pic
         front.leads = false;
       }
       const empty = runner.left <= 1e-6, resets = runner.resetsAt <= at;
+      if (empty) runner.emptySince = Math.min(runner.emptySince, at);
+      else runner.emptySince = Infinity;
       const banked = resets ? undefined : usesBanked(runner);
-      if (runner.banked && runner.banked.until <= at) {
+      if (runner.banked[0] && runner.banked[0].until <= at) {
         // Lost. Its own date decides its place again.
-        runner.banked = null;
+        runner.banked = runner.banked.filter((reset) => reset.until > at);
         runner.leads = false;
       }
       if (!empty && !resets && !banked) continue;

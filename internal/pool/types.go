@@ -61,6 +61,8 @@ type UsageWindow struct {
 	ResetsAt    *int64  `json:"resetsAt"` // epoch milliseconds, or nil
 	// PeriodSeconds is how long the window lasts, where the provider says so.
 	PeriodSeconds int64 `json:"periodSeconds,omitempty"`
+	// FullSince is when Conduit first saw that nothing was left of it, in epoch milliseconds.
+	FullSince int64 `json:"fullSince,omitempty"`
 }
 
 // ScopedLimit represents a per-model allowance bucket (e.g. Claude scoped models or Gemini quotas).
@@ -99,6 +101,9 @@ type ResetCreditsInfo struct {
 	Resets []BankedReset `json:"resets,omitempty"`
 	// askedAt is when a later question went unanswered, so that it is not asked at every check.
 	askedAt time.Time
+	// whole is true when the usage named a count that the list lives up to. Only then does a
+	// reset that is missing from it say anything.
+	whole bool
 }
 
 // Usage normalizes allowance readings across Claude, Codex, Antigravity, and xAI.

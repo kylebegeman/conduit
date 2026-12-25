@@ -454,7 +454,7 @@ Each provider with more than one account has a menu that names what is in force:
 One panel, 460px wide, for an account, a model, a request or a sign-in. It starts under the header and leaves the page usable. Escape and Back close it, and focus returns to what opened it. Its sections are parted by hairlines.
 
 ### Headline and figures
-A dot, a sentence, one line of detail, and one button when there is something to do. The worst news comes first. While Conduit may not use banked resets by itself, one that expires within two days ends the detail, as a link to its account. Each figure is a button to the page that explains it, and "likely to go unused" appears only when it applies.
+A dot, a sentence, one line of detail, and one button when there is something to do. The worst news comes first. While Conduit may not use banked resets by itself, one that is worth using and expires within two days ends the detail, as a link to its account. Each figure is a button to the page that explains it, and "likely to go unused" appears only when it applies.
 
 ### Header and navigation
 The mark and name, the pages, then search, the reading's age, the theme and Settings. The current page has a soft neutral fill. The age is also the button that checks usage. Search opens with Command K or Ctrl K, and the chosen result is the one Enter runs.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bankedFirst, bankedResetAdvice, canUseNow, countText, dueAtOnce, expiryText, isDue, lastResetText, leadLabel, paysAtOnce, paysOff, refillOf, resetAdviceText, resetEffect, resetPlanText, whyWait } from "../src/banked.ts";
+import { bankedFirst, bankedResetAdvice, canUseNow, countText, dueAtOnce, expiryText, isDue, lastResetText, leadLabel, paysAtOnce, paysByItself, paysOff, refillOf, resetAdviceText, resetEffect, resetPlanText, whyWait } from "../src/banked.ts";
 import { capacityForecast } from "../src/capacity.ts";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR, WEEK = 7 * DAY;
@@ -37,20 +37,33 @@ test("the rule is the gateway's: a reset has to give back more than it takes awa
   // A month is judged as a month. Ten days in, a third of it has passed.
   assert.deepEqual([40, 30].map((used) => paysOff(week(used, 20 * DAY, 30 * DAY), now)), [true, false]);
 
-  const atOnce = (used, resets, last) => paysAtOnce(week(used, resets), now, now + last);
+  const atOnce = (used, resets, ...lasts) => paysAtOnce(week(used, resets), now, lasts.map((last) => now + last));
   assert.equal(atOnce(100, 4 * DAY, 2 * DAY), true, "it would sit idle until the reset is lost");
   assert.equal(atOnce(100, 3 * DAY, 4 * DAY), true, "it would expire a day into the next week");
   assert.equal(atOnce(100, HOUR, DAY), false, "the week resets in an hour");
   assert.equal(atOnce(99, 4 * DAY, 2 * DAY), false, "not used up");
   // With weeks to go it gives back as much later. That is a tie, and no rounding may decide it.
   for (let resets = 17 * HOUR; resets < WEEK; resets += 7 * HOUR + 1) assert.equal(atOnce(100, resets, 20 * DAY), false, `${resets}`);
+  // One keeps for the next time the account runs out. For three there is no such time.
+  const early = (...lasts) => paysAtOnce({ ...week(100, 4.5 * DAY), fullSince: now }, now, lasts);
+  assert.deepEqual([early(now + 10 * DAY), early(now + 10 * DAY, now + 10 * DAY, now + 10 * DAY)], [false, true]);
+  // How long the week lasted is what counts, not how long the account has sat idle since.
+  const idle = (since) => paysAtOnce({ ...week(100, 1.5 * DAY), fullSince: now - since }, now, [now + 4 * DAY]);
+  assert.deepEqual([idle(0), idle(3 * DAY)], [true, false]);
 });
 
-test("a reset refills the week, or the 5-hour window while the week is untouched", () => {
+test("by itself Conduit wants a real gain, until the last minutes", () => {
+  const little = { used: 1, resetsAt: now + WEEK - HOUR, period: WEEK };
+  assert.deepEqual([paysByItself(little, now, now + 47 * HOUR), paysByItself(little, now, now + 9 * MINUTE)], [false, true]);
+  assert.equal(paysByItself({ used: 60, resetsAt: now + 5 * DAY, period: WEEK }, now, now + 47 * HOUR), true);
+});
+
+test("a reset is judged by the week, and by the 5-hour window only where there is no week", () => {
   const span = (usage) => refillOf(usage)?.span ?? null;
   const five = { usedPercent: 80, resetsAt: now + HOUR };
   assert.equal(span({ weekly: { usedPercent: 3, resetsAt: now + DAY }, session: five }), "week");
-  assert.equal(span({ weekly: { usedPercent: 0, resetsAt: null }, session: five }), "5-hour window");
+  assert.equal(span({ weekly: { usedPercent: 0, resetsAt: null }, session: five }), null);
+  assert.equal(span({ session: five }), "5-hour window");
   assert.equal(span({ weekly: { usedPercent: 3, resetsAt: now + DAY, periodSeconds: 30 * 86_400 } }), "month");
   assert.equal(span({ weekly: { usedPercent: 0, resetsAt: null }, session: { usedPercent: 0, resetsAt: null } }), null);
   assert.equal(span(null), null);
@@ -128,16 +141,20 @@ test("the question before using one gives the effect in numbers, and names the r
   // OpenAI takes it for the smallest use, and that is never nothing.
   assert.match(says({ used: 0.2, resets: 6.9 * DAY }).does, /^1% of the week/);
   assert.match(says({ used: 40, session: 96 }).does, /^40% of the week comes back, and the 5-hour window is full again\./);
-  assert.match(says({ used: 0, session: 80 }).does, /^80% of the 5-hour window comes back\. The 5-hour window then resets .+ instead of /);
+  const five = account({ session: 80 });
+  delete five.usage.weekly;
+  assert.match(resetEffect(bankedResetAdvice(five, now), now), /^80% of the 5-hour window comes back\. The 5-hour window then resets .+ instead of /);
   assert.match(says({ used: 60, resets: 20 * DAY, weekly: { periodSeconds: 30 * 86_400 } }).does, /^60% of the month comes back\. The month then resets Jul 4 instead of /);
 });
 
 test("without a balance that can be trusted nothing is advised and nothing can be used", () => {
   const credit = (patch) => { const acct = account({ expires: [12 * HOUR, 9 * DAY] }); return bankedResetAdvice({ ...acct, resetCredits: { ...acct.resetCredits, ...patch } }, now); };
-  for (const patch of [{ checkedAt: iso(now - 31 * MINUTE) }, { checkedAt: iso(now + 1) }, { error: "unknown" }, { availableCount: 1 }, { nextExpiresAt: "bad date" }, { nextExpiresAt: iso(now - 1) }]) {
+  for (const patch of [{ checkedAt: iso(now - 31 * MINUTE) }, { checkedAt: iso(now + 1) }, { error: "unknown" }, { availableCount: 0 }, { availableCount: 3 }, { nextExpiresAt: "bad date" }, { nextExpiresAt: iso(now - 1) }]) {
     const advice = credit(patch);
     assert.deepEqual([advice.action, advice.count, canUseNow(advice), expiryText(advice, now)], ["verify", null, false, "Not confirmed"]);
   }
+  // The list leaves out what this plan cannot use, and what is on it still counts.
+  assert.equal(credit({ availableCount: 1 }).count, 1);
   // The server asks at most every ten minutes, so an older answer than that is still the latest.
   assert.equal(credit({ checkedAt: iso(now - 29 * MINUTE) }).count, 2);
   assert.match(expiryText(credit({}), now), /^One expires /);
@@ -181,8 +198,9 @@ test("a plan says when Conduit uses it, or why it would leave it alone", () => {
 });
 
 test("the place in line goes by the banked reset only where it comes first", () => {
-  const at = (after, why = "expiring") => bankedFirst({ resetPlan: { at: iso(now + after), why } }, now + 2 * DAY);
+  const at = (after, why = "expiring", doubt) => bankedFirst({ resetPlan: { at: iso(now + after), why, doubt } }, now + 2 * DAY);
   assert.equal(at(DAY), now + DAY);
+  assert.equal(at(DAY, "expiring", "lasts"), null, "it would be left to expire, so nothing is lost by going later");
   assert.equal(at(3 * DAY), null);
   assert.equal(at(0, "used-up"), null);
   assert.equal(bankedFirst({}, now + DAY), null);
@@ -197,6 +215,7 @@ test("whoever would be refilled at once is known before it is turned on", () => 
   assert.equal(due({ used: 60, expires: [38 * HOUR] }, 2880), true);
   assert.equal(due({ used: 31, resets: 4 * DAY, expires: [38 * HOUR] }, 2880), false);
   assert.equal(due({ used: 100, resets: 4 * DAY, expires: [null] }), false);
+  assert.equal(due({ used: 45, resets: 4 * DAY, expires: [38 * HOUR] }, 2880), false, "next to nothing, with a day and a half to go");
   // A plan of the gateway's is due from its time on, unless something speaks against it.
   const plan = (after, doubt) => ({ id: "rc-1", at: iso(now + after), expiresAt: iso(now + DAY), why: "expiring", doubt });
   assert.deepEqual([plan(5000), plan(-HOUR), plan(HOUR), plan(-HOUR, "lasts"), undefined].map((item) => isDue(item, now)), [true, true, false, false, false]);
@@ -206,5 +225,6 @@ test("the last one that was used says what came back, and who used it", () => {
   const use = { id: "rc-0", at: iso(now - 2 * HOUR), window: "weekly", refilled: 63.4 };
   assert.equal(lastResetText(use, now), "Conduit last used one 2h ago. 63% of the week came back.");
   assert.equal(lastResetText({ ...use, automatic: true, window: "session" }, now), "Conduit last used one 2h ago, by itself. 63% of the 5-hour window came back.");
+  assert.equal(lastResetText({ ...use, window: "monthly" }, now), "Conduit last used one 2h ago. 63% of the month came back.");
   assert.deepEqual([5, 15, 60, 90, 360, 1440, 2880].map(leadLabel), ["5 minutes", "15 minutes", "1 hour", "90 minutes", "6 hours", "1 day", "2 days"]);
 });

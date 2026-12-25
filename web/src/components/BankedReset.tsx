@@ -27,7 +27,8 @@ export function BankedReset({ cell, advice }: { cell: PoolCell; advice: ResetAdv
   const [busy, setBusy] = useState(false);
   const id = useId();
   const link = useRef<HTMLButtonElement>(null), question = useRef<HTMLDivElement>(null);
-  const may = !data.readOnly && !offline && canUseNow(advice);
+  const { dryRun } = data.pool.settings;
+  const may = !data.readOnly && !offline && !dryRun && canUseNow(advice);
   const open = may && asked === reset?.id;
   const was = useRef(open);
   useEffect(() => {
@@ -60,7 +61,7 @@ export function BankedReset({ cell, advice }: { cell: PoolCell; advice: ResetAdv
           </div>
         </div>
       ) : (
-        <p>{says}{may ? <>{" "}<button ref={link} type="button" className="cd-link" aria-label={`Use one now on ${accountTitle(account)}`} onClick={() => setAsked(reset!.id)}>Use one now</button></> : null}</p>
+        <p>{says}{may ? <>{" "}<button ref={link} type="button" className="cd-link" aria-label={`Use one now on ${accountTitle(account)}`} onClick={() => setAsked(reset!.id)}>Use one now</button></> : dryRun && canUseNow(advice) ? " None is used during a dry run." : null}</p>
       )}
     </div>
   );

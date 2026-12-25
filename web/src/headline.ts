@@ -1,7 +1,7 @@
 // The page's answer in one sentence, and the figures beside it. Worst news first: each
 // problem names what is true, why, and the one thing that fixes it.
 import { fullAgain, type Ahead, type AheadByProvider, type Gap } from "./ahead.ts";
-import { bankedResetAdvice, LAST_DAYS } from "./banked.ts";
+import { bankedResetAdvice, LAST_DAYS, paysOff } from "./banked.ts";
 import { runs } from "./connection.ts";
 import { accountShortName, accountTitle, clientName, formatAbout, formatAgo, formatCount, formatDay, formatDuration, formatPercent, formatShort, formatTokens, formatUntil, formatWhen, plural, providerLabel, retryTime, withArticle } from "./format.ts";
 import { holdOf, nextCheckOf, READING_MS, stopOf, whyFailed, type Stop } from "./hold.ts";
@@ -383,13 +383,14 @@ function comesBack({ back, by, from, to }: Gap, now: number): string {
 }
 
 /**
- * A banked reset that is lost within two days while nobody has let Conduit use it, if there is
- * something it could refill. The one that is lost first speaks for the others.
+ * A banked reset that is lost within two days while nobody has let Conduit use it, if using it
+ * would pay off. The one that is lost first speaks for the others.
  */
 export function lostSoon({ pool }: DashboardPayload, pools: readonly ProviderPool[], now: number): { cell: PoolCell; says: string } | null {
   if (pool.settings.useBankedResets && !pool.settings.dryRun) return null;
   const lost = pools.flatMap(({ cells }) => cells).flatMap((cell) => {
-    if (!bankedResetAdvice(pool.health.stale ? { ...cell.account, stale: true } : cell.account, now)?.refill) return [];
+    const refill = bankedResetAdvice(pool.health.stale ? { ...cell.account, stale: true } : cell.account, now)?.refill;
+    if (!refill || !paysOff(refill, now)) return [];
     return (cell.account.resetCredits?.resets ?? []).map(({ expiresAt }) => ({ cell, at: Date.parse(expiresAt ?? "") })).filter(({ at }) => at - now <= LAST_DAYS);
   }).sort((a, b) => a.at - b.at);
   const [first] = lost;

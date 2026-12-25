@@ -52,9 +52,14 @@ func TestResetsSayWhatHappensWithEach(t *testing.T) {
 	spent.Usage.Weekly.ResetsAt = at(4 * day)
 	unread, fresh := bankedAccount("Unread", 60, 3*day), bankedAccount("Fresh", 0, 5*day)
 	unread.ResetCredits = &pool.ResetCreditsInfo{CheckedAt: *unread.UsageAt, AvailableCount: 1, Error: "Reset credit metadata unavailable"}
-	fresh.Usage.Session = nil
+	fresh.Usage.Session, fresh.Usage.Weekly.ResetsAt = nil, at(6*day)
+	fast := func() pool.AccountStatus {
+		a := bankedAccount("Fast", 95, 38*time.Hour)
+		a.Usage.Weekly.ResetsAt = at(4 * day)
+		return a
+	}
 	accounts := func() []pool.AccountStatus {
-		return []pool.AccountStatus{unread, bankedAccount("Endless", 95, 0), bankedAccount("Slow", 54, 11*day, 20*day), fresh, bankedAccount("Fast", 95, 38*time.Hour), spent, bankedAccount("None", 95)}
+		return []pool.AccountStatus{unread, bankedAccount("Endless", 95, 0), bankedAccount("Slow", 54, 11*day, 20*day), fresh, fast(), spent, bankedAccount("None", 95)}
 	}
 
 	off := resetsText(resetsOf(false, accounts()...), usageReply{})
@@ -70,25 +75,28 @@ func TestResetsSayWhatHappensWithEach(t *testing.T) {
 		"Fast 1 "+in(38*time.Hour)+" Uses it "+in(37*time.Hour),
 		"Spent 1 "+in(2*day)+" Uses it now: nothing is left",
 		"Fresh 1 "+in(5*day)+" Leaves it: nothing is used",
-		"Slow 2 "+in(11*day)+" Leaves it: enough is left",
+		"Slow 2 "+in(11*day)+" Decides "+in(11*day-time.Hour),
 		"Endless 1 Never Leaves it to you", "Unread ? Not confirmed Reads them again first",
 		"Conduit decides from 1 hour before each one expires, so this can still change. A reset begins a new week: while enough is left, it would only move the next refill back.")
 	if strings.Contains(on, "left to you.") || strings.Contains(on, "auto on") {
 		t.Errorf("on:\n%s", on)
 	}
 	assertWidth(t, "on", on)
+	// Its week begins again before that, so nobody knows yet, and the table says when it will be known.
+	contains(t, "another week by then", resetsText(resetsOf(true, bankedAccount("Later", 95, 38*time.Hour)), usageReply{}),
+		"Later 1 "+in(38*time.Hour)+" Decides "+in(37*time.Hour)+" Conduit decides from 1 hour before each one expires")
 
 	// Without a doubt there is nothing to explain, and in a dry run nothing happens.
-	if text := resetsText(resetsOf(true, bankedAccount("Fast", 95, 38*time.Hour)), usageReply{}); strings.Contains(text, "decides") {
+	if text := resetsText(resetsOf(true, fast()), usageReply{}); strings.Contains(text, "decides") {
 		t.Errorf("explained a doubt nobody has:\n%s", text)
 	}
-	dry := resetsOf(true, bankedAccount("Fast", 95, 38*time.Hour))
+	dry := resetsOf(true, fast())
 	dry.DryRun, dry.Accounts[0].ResetPlan = true, nil
-	if text := resetsText(dry, usageReply{}); !strings.Contains(text, "Dry run is on, so Conduit uses none of them by itself.") || strings.Contains(text, "CONDUIT DOES") {
+	if text := resetsText(dry, usageReply{}); !strings.Contains(text, "Dry run is on, so Conduit uses none of them.") || strings.Contains(text, "CONDUIT DOES") {
 		t.Errorf("dry run:\n%s", text)
 	}
 	// An external pool plans with its next check, not when the switch is turned.
-	late := resetsOf(true, bankedAccount("Fast", 95, 38*time.Hour))
+	late := resetsOf(true, fast())
 	late.Accounts[0].ResetPlan = nil
 	contains(t, "before the next check", resetsText(late, usageReply{}), "Not decided yet")
 }
@@ -179,7 +187,6 @@ func TestWhatAResetDoesToAnAccount(t *testing.T) {
 		{quiet, 0, []string{
 			"Codex · Quiet has 1 banked reset, which expires " + in(3*day) + " (quiet-1). This uses it.",
 			"50% of the 5-hour window comes back. The week is still full, so it goes on as it is.",
-			"That gives back less than waiting would: 50% of the 5-hour window is used and 85% of it has passed. At this pace the rest lasts until the 5-hour window resets by itself.",
 			"This cannot be undone.",
 		}},
 		{bankedAccount("Two", 95, 3*day, 0), 1, []string{
@@ -323,7 +330,7 @@ func TestBurnSaysWhenABankedResetIsUsed(t *testing.T) {
 		return burnText(reply(append(resetsOf(true, banked).Accounts, soon)...), false)
 	}
 	contains(t, "worth using", placed(80), "1 Banked Ready 72% 20% in 4d Goes by its banked reset, which Conduit uses in 37h. 2 Soon")
-	contains(t, "doubtful", placed(20), "1 Banked Ready 72% 80% in 4d Goes by the end of its banked reset, so that there is something to refill by then. 2 Soon")
+	contains(t, "left alone", placed(20), "1 Banked Ready 72% 80% in 4d 2 Soon")
 	far := resetsOf(true, bankedAccount("Far", 95, 11*day)).Accounts
 	if text := burnText(reply(far...), false); strings.Contains(text, "banked") {
 		t.Errorf("its own date comes first:\n%s", text)
