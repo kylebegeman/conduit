@@ -507,6 +507,22 @@ func TestOneNeedNeverTakesTwoResets(t *testing.T) {
 		minutes(w, 5)
 		w.asked("on the old reading", "first")
 	})
+	t.Run("a person uses one while Conduit reads for another", func(t *testing.T) {
+		w := two(t)
+		w.c.settings.BankedResetLeadMinutes = MaxResetLeadMinutes
+		w.used = 99 // What Conduit reads. The account runs out right after.
+		w.read()
+		w.onUsage = func() {
+			w.used, w.lag = 100, true
+			w.later(time.Second)
+			if _, _, err := w.c.UseReset(t.Context(), "one", "first"); err != nil {
+				t.Error(err)
+			}
+		}
+		w.c.useDueResets(t.Context())
+		minutes(w, 5)
+		w.asked("on top of the person's own", "first")
+	})
 }
 
 // What came of a request is only told when it is certain, and then once.
