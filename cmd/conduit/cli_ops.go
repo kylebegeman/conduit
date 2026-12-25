@@ -135,14 +135,22 @@ func doCLIRequest(req *http.Request, timeout time.Duration) ([]byte, int, error)
 	status := resp.StatusCode
 	if status < 200 || status >= 300 {
 		message := fmt.Sprintf("HTTP %d", status)
-		// Only control mutations return human-readable validation errors.
-		if req.Method != http.MethodGet && status >= 400 && status < 500 {
+		// Only control mutations return human-readable validation errors. One that uses a banked
+		// reset also says what became of it when the provider did not answer.
+		if req.Method != http.MethodGet && status >= 400 && (status < 500 || strings.HasSuffix(req.URL.Path, resetsPath)) {
 			var detail struct {
 				Error string `json:"error"`
 			}
-			raw, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
-			if err == nil && len(raw) <= 4096 && json.Unmarshal(raw, &detail) == nil &&
+			limit := 4096
+			if status == http.StatusPreconditionRequired {
+				limit = 64 << 10 // It names accounts, and there can be dozens.
+			}
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+			if err == nil && len(raw) <= limit && json.Unmarshal(raw, &detail) == nil &&
 				strings.TrimSpace(detail.Error) != "" && strings.IndexFunc(detail.Error, unicode.IsControl) < 0 {
+				if status == http.StatusPreconditionRequired {
+					return raw, status, nil // The caller needs those names, and prints none of the rest.
+				}
 				message = detail.Error
 			}
 		}
@@ -172,6 +180,11 @@ func doControlMutation(method, origin, path string, payload any) ([]byte, int, e
 	if err != nil {
 		return nil, 0, err
 	}
+	return sendControlMutation(method, origin+path, csrf, payload, 15*time.Second)
+}
+
+// sendControlMutation makes the change itself. After an error here it may have been made.
+func sendControlMutation(method, targetURL, csrf string, payload any, timeout time.Duration) ([]byte, int, error) {
 	var body io.Reader
 	if payload != nil {
 		b, err := json.Marshal(payload)
@@ -180,7 +193,7 @@ func doControlMutation(method, origin, path string, payload any) ([]byte, int, e
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, origin+path, body)
+	req, err := http.NewRequest(method, targetURL, body)
 	if err != nil {
 		return nil, 0, errors.New("invalid control URL")
 	}
@@ -188,7 +201,7 @@ func doControlMutation(method, origin, path string, payload any) ([]byte, int, e
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("X-Conduit-CSRF", csrf)
-	return doCLIRequest(req, 15*time.Second)
+	return doCLIRequest(req, timeout)
 }
 
 func extractAPIError(raw []byte) string {

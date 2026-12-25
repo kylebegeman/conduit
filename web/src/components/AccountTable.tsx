@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
+import { bankedFirst } from "../banked";
 import { accountShortName, accountTitle, formatAbout, formatDay, formatPercent, formatUntil, formatWhen } from "../format";
 import { likelyUnused } from "../headline";
 import { Icon } from "../iris/react";
@@ -24,15 +25,16 @@ export function AccountTable({ rows, one }: { rows: readonly AccountLine[]; one?
     const run = ahead.get(pool.provider);
     const stretch = run?.stretches.find((item) => item.cell === cell && !item.fresh);
     if (!stretch || run!.perHour === null || stretch.ends === "beyond") return [""];
-    return [stretch.ends === "empty" ? `Runs out around ${formatAbout(stretch.to, now)}` : "Used before it resets"];
+    const refilled = run!.stretches.some((item) => item.cell === cell && item.banked && item.from === stretch.to);
+    return [stretch.ends === "empty" ? `Runs out around ${formatAbout(stretch.to, now)}${refilled ? ", then refilled" : ""}` : `Used before it ${refilled ? "is refilled" : "resets"}`];
   };
   const columns: Column<AccountLine>[] = [
     {
       id: "account", label: "Account", sortBy: ({ cell }) => accountTitle(cell.account),
       render: ({ cell, pool, position }) => {
         const place = standing(cell, pool, scene);
-        // The reset has a column of its own here.
-        const text = place.standing !== "ready" ? place.text : isLow(cell) ? "Low" : "Ready";
+        // The week's own reset has a column here. A banked one that comes before it does not.
+        const text = place.standing !== "ready" || bankedFirst(cell.account, cell.weeklyResetAt) ? place.text : isLow(cell) ? "Low" : "Ready";
         return (
           <span className="cd-line-who">
             <span className="cd-num cd-subtle" aria-label={`Place ${position} in line`}>{position}</span>

@@ -419,7 +419,33 @@ func codexHeaders(cred Credential) map[string]string {
 	return headers
 }
 
+// providerReply is what a provider answered, whatever the status.
+type providerReply struct {
+	status int
+	retry  time.Duration
+	body   []byte
+}
+
 func (m *ManagementClient) apiCall(ctx context.Context, cred Credential, method, targetURL string, headers map[string]string, data string) ([]byte, error) {
+	reply, err := m.send(ctx, cred, method, targetURL, headers, data)
+	if err != nil {
+		return nil, err
+	}
+	if reply.status == 401 || (reply.status == 403 && cred.Provider != ProviderAntigravity) {
+		return nil, &LoginRejectedError{Provider: cred.Provider, Status: reply.status}
+	}
+	if reply.status == 429 || reply.retry > 0 {
+		return nil, &RateLimitedError{RetryAfter: reply.retry, Status: reply.status}
+	}
+	if reply.status != 200 {
+		return nil, fmt.Errorf("usage: upstream HTTP %d", reply.status)
+	}
+	return reply.body, nil
+}
+
+// send makes one call with an account's own sign-in and returns the provider's answer. An
+// error means that there was none, which does not prove that the provider did nothing.
+func (m *ManagementClient) send(ctx context.Context, cred Credential, method, targetURL string, headers map[string]string, data string) (providerReply, error) {
 	reqBody := map[string]any{
 		"auth_index": cred.AuthIndex,
 		"method":     method,
@@ -431,7 +457,7 @@ func (m *ManagementClient) apiCall(ctx context.Context, cred Credential, method,
 	}
 	raw, err := m.doJSON(ctx, http.MethodPost, "/requests/api-call", reqBody)
 	if err != nil {
-		return nil, err
+		return providerReply{}, err
 	}
 	var resp struct {
 		StatusCode int             `json:"status_code"`
@@ -439,31 +465,20 @@ func (m *ManagementClient) apiCall(ctx context.Context, cred Credential, method,
 		Body       json.RawMessage `json:"body"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, errors.New("usage: malformed api-call response")
+		return providerReply{}, errors.New("usage: malformed api-call response")
 	}
-	if resp.StatusCode == 401 || (resp.StatusCode == 403 && cred.Provider != ProviderAntigravity) {
-		return nil, &LoginRejectedError{Provider: cred.Provider, Status: resp.StatusCode}
-	}
-	if transientUsageStatus(resp.StatusCode) {
-		// Map decoding alone keeps the last repeated header. Retain the
-		// ordinary 429 backoff even when the supplied timing is ambiguous.
-		var delay time.Duration
-		if jsonscan.ValidDocument(raw) {
-			delay = extractRetryAfter(resp.Header)
-		}
-		if resp.StatusCode == 429 || delay > 0 {
-			return nil, &RateLimitedError{RetryAfter: delay, Status: resp.StatusCode}
-		}
-	}
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("usage: upstream HTTP %d", resp.StatusCode)
+	reply := providerReply{status: resp.StatusCode, body: resp.Body}
+	// Map decoding alone keeps the last repeated header. Retain the ordinary 429 backoff even
+	// when the supplied timing is ambiguous.
+	if transientUsageStatus(resp.StatusCode) && jsonscan.ValidDocument(raw) {
+		reply.retry = extractRetryAfter(resp.Header)
 	}
 	// CLIProxyAPI returns body either as a JSON-encoded string or a JSON object.
 	var asStr string
 	if err := json.Unmarshal(resp.Body, &asStr); err == nil {
-		return []byte(asStr), nil
+		reply.body = []byte(asStr)
 	}
-	return resp.Body, nil
+	return reply, nil
 }
 
 func transientUsageStatus(status int) bool {

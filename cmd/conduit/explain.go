@@ -99,6 +99,9 @@ func (v *accountView) whyModel(d pool.ModelAccountDecision, now time.Time) strin
 		return "By spending credits"
 	case d.Eligible && v.state == "Resting":
 		return "Near the end of its 5-hour window, so the others go first"
+	case d.Eligible && placeByReset(v.AccountStatus, now) != "":
+		at, _ := plannedReset(v.ResetPlan)
+		return "Banked reset by " + clock(at, now)
 	case d.Eligible && v.plan != nil && v.plan.ResetsAt != nil:
 		return strings.ToUpper(v.planWord[:1]) + v.planWord[1:] + " resets " + ahead(v.plan.ResetsAt, now)
 	case d.Eligible:

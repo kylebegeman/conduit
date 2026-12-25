@@ -703,6 +703,219 @@ describe("dashboard", { concurrency: 4 }, () => {
     await expect(steerButton(page, "Codex")).toHaveAccessibleName("Codex: Automatic. Change");
   });
 
+  // ── Banked resets ──────────────────────────────────────────────────────────
+
+  check("a banked reset is used after a second press only, and it is the one that was described", async ({ open, get }) => {
+    // With animations on, as most people have them.
+    const page = await open("tab=resets", { motion: true });
+    const banked = page.getByRole("region", { name: "Banked resets" }), item = banked.getByRole("listitem").filter({ hasText: "Codex · Pro #2" });
+    const ask = button(item, "Use one now on Codex · Pro #2"), question = group(item, "Use one now on Codex · Pro #2?");
+    const account = async () => (await get("/api/v1/resets")).accounts.find((one) => one.name === "codex-pro.json");
+    const [{ id }] = (await account()).resetCredits.resets, sent = [];
+    page.on("request", (request) => { if (request.method() === "POST") sent.push(request.postDataJSON()); });
+    // The one that is lost first comes first, and what is left on it lasts.
+    await expect(banked.getByRole("listitem")).toHaveText([/^1Cx?Codex · Pro #2One expires .+Not worth using for now\./, /^2.*Codex · Pro MaxOne expires .+Keep it for now\./]);
+
+    const press = async () => { await ask.focus(); await page.keyboard.press("Enter"); await expect(question).toBeFocused(); };
+    await press();
+    await expect(question).toHaveAccessibleDescription(/^31% of the week comes back\. The week then resets .+ instead of .+\. This cannot be undone\. ?What is left would last until .+ anyway, so this costs more than it gives\.$/);
+    // Either way out leads back to where it began, and nothing has happened.
+    await page.keyboard.press("Escape");
+    await expect(ask).toBeFocused();
+    await press();
+    await button(question, "Cancel").click();
+    await expect(question).toHaveCount(0);
+    await expect(ask).toBeFocused();
+    assert.deepEqual(sent, []);
+
+    await press();
+    await page.keyboard.press("Tab");
+    await expect(button(question, "Use it")).toBeFocused();
+    const using = await hold(page, "**/api/v1/resets*");
+    await page.keyboard.press("Enter");
+    await using.asked;
+    await expect(question.getByRole("button", { name: /Using it/ })).toHaveAttribute("aria-busy", "true");
+    await expect(button(question, "Cancel")).toBeDisabled();
+    using.release();
+    const said = notices(page).getByRole("article", { name: /^A banked reset refilled Codex · Pro #2/ });
+    await expect(said).toContainText("31% of the week came back, and a new week has begun.");
+    // There is no way back, so none is offered.
+    await expect(button(notices(page), "Undo")).toHaveCount(0);
+    assert.deepEqual(sent, [{ op: "use", account: "codex-pro.json", reset: id }]);
+    const { lastReset, usage } = await account();
+    assert.deepEqual([lastReset.id, lastReset.automatic ?? false, usage.weekly.usedPercent, usage.bankedResets ?? 0], [id, false, 0, 0]);
+    // It was the only one there. The keyboard stays in the list that it was in.
+    await expect(item).toHaveCount(0);
+    await expect.poll(() => banked.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  });
+
+  check("an account's panel uses one the same way, and says what the last one did", async ({ open, get, post, visit }) => {
+    const page = await open("account=codex-promax.json", { phone: true });
+    const panel = dialog(page, "Codex · Pro Max"), banked = panel.getByRole("region", { name: "Banked resets" });
+    const ask = button(banked, "Use one now on Codex · Pro Max"), question = group(banked, "Use one now on Codex · Pro Max?");
+    await expect(banked).toContainText(/^Banked resets2One expires /);
+    await ask.click();
+    await expect(question).toContainText(/^This is the one that expires .+\. 54% of the week comes back\./);
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await fits(page);
+    }
+    // Escape takes back the question and leaves the panel open.
+    await page.keyboard.press("Escape");
+    await expect(question).toHaveCount(0);
+    await expect(panel).toBeVisible();
+
+    // Someone else uses the reset that is being asked about. The question goes with it.
+    await ask.click();
+    await expect(question).toBeFocused();
+    const other = (await get("/api/v1/resets")).accounts.find((one) => one.name === "codex-promax.json").resetCredits.resets[0].id;
+    await post("/api/v1/resets", { op: "use", account: "codex-promax.json", reset: other });
+    await readAgain(page);
+    await expect(question).toHaveCount(0);
+    await expect(banked).toContainText(/^Banked resets1One expires .+Nothing is used yet, so there is nothing to refill\./);
+    await expect(banked).toContainText(/Conduit last used one just now\. 54% of the week came back\.$/);
+    await expect(ask).toHaveCount(0);
+    await expect.poll(() => banked.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    assert.equal((await get("/api/v1/resets")).accounts.find((one) => one.name === "codex-promax.json").resetCredits.availableCount, 1);
+    // An account without any has no such section.
+    await visit(page, "account=codex-credits.json");
+    await expect(dialog(page, "Codex · Reserve")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Banked resets" })).toHaveCount(0);
+  });
+
+  check("a reset that was not used says what became of it, and one that may have been is not called a failure", async ({ open }) => {
+    const page = await open("tab=resets");
+    const item = page.getByRole("region", { name: "Banked resets" }).getByRole("listitem").filter({ hasText: "Codex · Pro #2" });
+    const question = group(item, "Use one now on Codex · Pro #2?");
+    let status = 503, error = "OpenAI did not use the reset. It is still there. Try again in a minute";
+    await page.route("**/api/v1/resets*", (route) => route.fulfill({ status, json: { error } }));
+    await button(item, "Use one now on Codex · Pro #2").click();
+    await button(question, "Use it").click();
+    await expect(notices(page).getByRole("article", { name: /^Could not use the reset/ })).toContainText("It is still there. Try again in a minute.");
+    // The question stays, to try again or leave it.
+    await expect(button(question, "Use it")).toBeEnabled();
+    [status, error] = [502, "The answer from OpenAI got lost. Conduit is checking whether the reset was used. Look here again before you try another"];
+    await button(question, "Use it").click();
+    await expect(notices(page).getByRole("article", { name: /^The reset may have been used/ })).toContainText("Look here again before you try another.");
+  });
+
+  check("Conduit uses banked resets by itself once that is saved, and every page goes by it", async ({ open, get, post, visit }) => {
+    const page = await open("scenario=many");
+    const automatic = page.getByRole("switch", { name: "Use banked resets before they expire" }), before = page.getByRole("combobox", { name: "How long before a banked reset expires" });
+    const saved = async () => { const { automatic: on, leadMinutes } = await get("/api/v1/resets"); return [on, leadMinutes]; };
+    // Search leads to the switch.
+    await page.keyboard.press("Control+k");
+    await searchBox(page).fill("banked");
+    await expect(page.getByRole("option").first()).toHaveAccessibleName(/^Use banked resets before they expire/);
+    await searchBox(page).press("Enter");
+    await expect(heading(page, "Banked resets", 2)).toBeVisible();
+    await expect(automatic).not.toBeChecked();
+    await expect(before).toHaveCount(0);
+    await automatic.click();
+    await expect(before).toHaveValue("5");
+    await before.selectOption({ label: "1 day" });
+    // A day before it expires comes sooner than the week of the account in front.
+    await button(page, "Preview").click();
+    await expect(page.getByRole("listitem").filter({ hasText: "Codex · Stream" })).toHaveText("Codex · Stream moves up the line");
+    assert.deepEqual(await saved(), [false, 5]);
+    await capture(page, "banked-preview-desktop");
+    await button(page, "Save").click();
+    await expect(notices(page).getByText("The rules are saved").first()).toBeVisible();
+    assert.deepEqual(await saved(), [true, 1440]);
+
+    await pageButton(page, "Pool").click();
+    await expect(page.getByRole("list", { name: "Codex accounts in burn order" }).getByRole("button").first()).toHaveAccessibleName(/^Codex · Stream\. /);
+    await steerButton(page, "Codex").click();
+    await expect(dialog(page, "Which Codex accounts to use")).toContainText("The account that resets soonest goes first, by itself or with a banked reset");
+    await page.keyboard.press("Escape");
+    await accountRow(page, "Codex · Stream").click();
+    await expect(dialog(page, "Codex · Stream")).toContainText(/New Codex requests go to this account first, because its banked reset is due in [56]h\./);
+    await expect(dialog(page, "Codex · Stream").getByRole("region", { name: "Banked resets" })).toContainText(/Conduit uses it as soon as the week is used up, and by .+ [AP]M if that still gives something back\. Use one now$/);
+    // On this one enough is left. It keeps its place, and the panel says what would become of the reset.
+    await visit(page, "scenario=many&account=codex-pro.json");
+    await expect(dialog(page, "Codex · Pro #2").getByRole("region", { name: "Banked resets" })).toContainText(/Conduit decides .+\. For now it would leave it alone, because what is left lasts until the week resets by itself /);
+
+    // Where the week is used up, the reset would be used the moment this is saved. Nobody has to ask for that.
+    await post("/api/v1/resets", { op: "automatic", on: false, leadMinutes: 5 });
+    await visit(page, "settings=routing&scenario=credits");
+    await automatic.click();
+    await expect(page.getByText(/would be refilled at once\. That uses .+ and cannot be undone\.$/)).toContainText("Codex · Pro #2");
+    await capture(page, "banked-at-once-desktop");
+    await button(page, "Preview").click();
+    await expect(page.getByText("The order stays as it is.")).toBeVisible();
+    await expect(page.getByText(/would be refilled at once\./)).toHaveCount(1);
+    await button(page, "Discard").click();
+    await expect(automatic).not.toBeChecked();
+
+    // Someone chose a time in a terminal that is not in the list. It stays.
+    await post("/api/v1/resets", { op: "automatic", on: true, leadMinutes: 90 });
+    await visit(page, "settings=routing");
+    await expect(before).toHaveValue("90");
+    await expect(before.getByRole("option", { selected: true })).toHaveText("90 minutes");
+    await automatic.click();
+    await button(page, "Save").click();
+    await expect.poll(saved).toEqual([false, 90]);
+  });
+
+  check("a banked reset about to be lost shows on Pool, and one press lets Conduit take care of it", async ({ open, get, post, visit }) => {
+    const page = await open("scenario=many", { phone: true });
+    const note = page.getByRole("button", { name: /^A banked reset on Stream expires in (29|30)h\.$/ }), offer = button(page, "Turn it on");
+    await note.click();
+    const banked = page.getByRole("region", { name: "Banked resets" });
+    await expect(offer).toBeVisible();
+    await button(dialog(page, "Codex · Stream"), "Close").click();
+    // The forecast says it once for all of them, and names whoever would be refilled at once.
+    await visit(page, "tab=resets&scenario=credits");
+    await expect(banked).toContainText("Conduit can use them by itself before they expire. One it has used cannot be taken back. It would refill Pro #2 at once. Turn it on");
+    await visit(page, "tab=resets");
+    await expect(banked).not.toContainText("at once");
+    await expect(offer).toHaveCount(1);
+    await offer.click();
+    await expect(notices(page).getByRole("article", { name: /^Conduit uses banked resets before they expire/ })).toContainText("5 minutes before that, if it gives something back.");
+    await expect(offer).toHaveCount(0);
+    assert.equal((await get("/api/v1/resets")).automatic, true);
+    await expect(banked.getByRole("listitem").first()).toContainText(/Conduit decides /);
+    await fits(page);
+    await visit(page, "scenario=many");
+    await expect(page.getByText("left this week").first()).toBeVisible();
+    await expect(note).toHaveCount(0);
+
+    // It is one switch for every account, so the panel of another one names whoever it would refill as well.
+    await post("/api/v1/resets", { op: "automatic", on: false });
+    await visit(page, "scenario=credits&account=codex-promax.json");
+    await expect(dialog(page, "Codex · Pro Max").getByRole("region", { name: "Banked resets" })).toContainText("It would refill Pro #2 at once. Turn it on");
+    // Where the page is not sure, Conduit has the last word, and the first press changes nothing.
+    const unsure = (data) => { data.pool.accounts.find((one) => one.name === "codex-pro.json").resetCredits.error = "unavailable"; };
+    await rewrite(page, "/api/dashboard", unsure);
+    await visit(page, "scenario=credits&tab=resets");
+    await expect(banked).toContainText("One it has used cannot be taken back. Turn it on");
+    await offer.click();
+    await expect(banked).toContainText("It would refill Pro #2 at once. Turn it on");
+    assert.equal((await get("/api/v1/resets?scenario=credits")).automatic, false);
+    // The same in Settings: the first Save brings up the name.
+    await visit(page, "scenario=credits&settings=routing");
+    await page.getByRole("switch", { name: "Use banked resets before they expire" }).click();
+    const warning = page.getByText(/would be refilled at once\. That uses a banked reset and cannot be undone\.$/);
+    await expect(warning).toHaveCount(0);
+    await button(page, "Save").click();
+    await expect(warning).toContainText("Codex · Pro #2");
+    assert.equal((await get("/api/v1/resets?scenario=credits")).automatic, false);
+    await button(page, "Save").click();
+    await expect(notices(page).getByText("The rules are saved").first()).toBeVisible();
+    assert.equal((await get("/api/v1/resets?scenario=credits")).automatic, true);
+    await page.unroute("**/api/dashboard*");
+
+    // Where one was due at once, it is used by now.
+    await visit(page, "scenario=credits&account=codex-pro.json");
+    await expect(dialog(page, "Codex · Pro #2")).toContainText("Conduit last used one just now, by itself. 100% of the week came back.");
+
+    // During a dry run none is used, and none is offered.
+    await rewrite(page, "/api/dashboard", (data) => { data.pool.settings.dryRun = true; });
+    await visit(page, "tab=resets");
+    await expect(banked.getByRole("listitem").first()).toContainText("None is used during a dry run.");
+    await expect(banked.getByRole("button", { name: /^(Use one now|Turn it on)/ })).toHaveCount(0);
+  });
+
   check("undoing an archive brings back the pause the account had", async ({ open, get, post, rules }) => {
     await post("/api/v1/overrides", { op: "pause", account: "codex-pro.json", minutes: 240 });
     const ends = async () => Date.parse((await get("/api/v1/overrides")).overrides[0].until), before = await ends();
@@ -1421,6 +1634,9 @@ describe("dashboard", { concurrency: 4 }, () => {
       await page.keyboard.press("Escape");
       await page.keyboard.press("Escape");
 
+      await visit(page, "tab=resets");
+      await expect(heading(page, "Banked resets", 2)).toBeVisible();
+      await expect(page.getByRole("button", { name: /^(Use one now|Turn it on)/ })).toHaveCount(0);
       await visit(page, "settings=routing");
       await expect(page.getByText("This dashboard is read only.")).toBeVisible();
       await expect(page.getByRole("combobox", { name: "How often to check usage" })).toBeDisabled();
@@ -1468,7 +1684,7 @@ describe("dashboard", { concurrency: 4 }, () => {
       await pressEverything(page);
       await pressEverything(page);
     }
-    for (const path of ["/api/v1/refresh", "/api/v1/overrides", "/api/ui/config", "/api/alerts", "/api/policy", "/api/clients", "/api/accounts/connect"]) assert.ok(written.has(path), `${path} was not written. These were: ${[...written].join(", ")}`);
+    for (const path of ["/api/v1/refresh", "/api/v1/overrides", "/api/v1/resets", "/api/ui/config", "/api/alerts", "/api/policy", "/api/clients", "/api/accounts/connect"]) assert.ok(written.has(path), `${path} was not written. These were: ${[...written].join(", ")}`);
   });
 
   check("a policy violation, a page error and a request to another place each fail a test", async ({ open, problems }) => {

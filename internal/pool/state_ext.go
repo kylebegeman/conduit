@@ -50,6 +50,8 @@ type persistedRuntimeState struct {
 	Version int                               `json:"version"`
 	SavedAt string                            `json:"savedAt"`
 	Entries map[string]persistedAccountMemory `json:"entries"`
+	// Resets has the banked resets of each ChatGPT account, by its owner.
+	Resets map[string]*resetBank `json:"resets,omitempty"`
 }
 
 type persistedAccountMemory struct {
@@ -61,6 +63,7 @@ type persistedAccountMemory struct {
 	LastRecheckAt string         `json:"lastRecheckAt,omitempty"`
 	KnownModels   []string       `json:"knownModels,omitempty"`
 	Applied       *AppliedPolicy `json:"applied,omitempty"`
+	Owner         string         `json:"owner,omitempty"`
 }
 
 // ReplaySnapshot is the anonymized, fixed-time snapshot exported by
@@ -182,6 +185,7 @@ func Replay(snap ReplaySnapshot, candidate *PolicySettings, evalTime *time.Time)
 			Applied:       a.Applied,
 			Usage:         usage,
 			UsageAt:       uAt,
+			ResetCredits:  a.ResetCredits,
 			Error:         errText,
 			LoginRejected: a.LoginRejected,
 		})
@@ -265,6 +269,9 @@ func (c *Controller) loadDurableExtensionsLocked() error {
 	if saved.ResetMinRemainingPercent < 1 {
 		saved.ResetMinRemainingPercent = 20
 	}
+	if saved.BankedResetLeadMinutes < 1 {
+		saved.BankedResetLeadMinutes = DefaultResetLeadMinutes
+	}
 	c.settings = clonePolicySettings(saved)
 	c.settingsRev = hashSettings(c.settings)
 	c.snapshot.Settings = clonePolicySettings(c.settings)
@@ -309,6 +316,12 @@ func (c *Controller) loadDurableExtensionsLocked() error {
 		}
 	}
 
+	for owner, bank := range runtimeState.Resets {
+		if bank != nil {
+			c.banks[owner] = bank
+		}
+	}
+
 	// 3. Load applied policies & per-account backoff pauses so restarts never hammer
 	// rate-limited providers or lose last-applied state.
 	for name, entry := range runtimeState.Entries {
@@ -325,6 +338,7 @@ func (c *Controller) loadDurableExtensionsLocked() error {
 		if entry.Applied != nil {
 			rt.Applied = entry.Applied
 		}
+		rt.owner = entry.Owner
 		if entry.PausedUntil != "" {
 			if t, err := time.Parse(time.RFC3339, entry.PausedUntil); err == nil {
 				rt.PausedUntil = &t
@@ -354,6 +368,28 @@ func (c *Controller) persistSettingsLocked(settings PolicySettings) error {
 	return writePoolAtomic(filepath.Join(dir, "settings.json"), b)
 }
 
+// persistBankedSettingsLocked changes two settings in the saved file and leaves the others as
+// they are there, or out of it.
+func (c *Controller) persistBankedSettingsLocked(on bool, leadMinutes int) error {
+	if c.stateDir == "" {
+		return nil
+	}
+	dir, ok := c.ensureStateDirLocked()
+	if !ok {
+		return errors.New("settings directory unavailable")
+	}
+	saved := map[string]any{}
+	if err := readPoolFile(dir, "settings.json", &saved); err != nil {
+		return err
+	}
+	saved["useBankedResets"], saved["bankedResetLeadMinutes"] = on, leadMinutes
+	b, err := json.MarshalIndent(saved, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writePoolAtomic(filepath.Join(dir, "settings.json"), b)
+}
+
 var ErrSaveMetadata = errors.New("unable to save account settings")
 
 func (c *Controller) persistMetadataLocked() error {
@@ -368,15 +404,22 @@ func (c *Controller) persistMetadataLocked() error {
 	return nil
 }
 
-func (c *Controller) persistRuntimeLocked() {
+func (c *Controller) persistRuntimeLocked() { _ = c.saveRuntimeLocked() }
+
+// saveRuntimeLocked is the same for those who must know whether it worked.
+func (c *Controller) saveRuntimeLocked() error {
+	if c.stateDir == "" {
+		return nil
+	}
 	dir, ok := c.ensureStateDirLocked()
 	if !ok {
-		return
+		return errors.New("state directory unavailable")
 	}
 	out := persistedRuntimeState{
 		Version: 1,
 		SavedAt: c.nowFn().UTC().Format(time.RFC3339),
 		Entries: make(map[string]persistedAccountMemory, len(c.runtime)),
+		Resets:  c.banks,
 	}
 	for name, rt := range c.runtime {
 		entry := persistedAccountMemory{
@@ -386,6 +429,7 @@ func (c *Controller) persistRuntimeLocked() {
 			LastError:     rt.LastError,
 			KnownModels:   append([]string(nil), rt.KnownModels...),
 			Applied:       rt.Applied,
+			Owner:         rt.owner,
 		}
 		if rt.PausedUntil != nil {
 			entry.PausedUntil = rt.PausedUntil.UTC().Format(time.RFC3339Nano)
@@ -395,9 +439,11 @@ func (c *Controller) persistRuntimeLocked() {
 		}
 		out.Entries[name] = entry
 	}
-	if b, err := json.MarshalIndent(out, "", "  "); err == nil {
-		_ = writePoolAtomic(filepath.Join(dir, "pool-runtime.json"), b)
+	b, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return err
 	}
+	return writePoolAtomic(filepath.Join(dir, "pool-runtime.json"), b)
 }
 
 // OnWatchCompleted registers a callback fired when a model recovery watch completes.

@@ -256,7 +256,7 @@ func writeOverrides(w io.Writer, op, target string, result overrideResult, usage
 		}
 		ends := "when you undo it"
 		if until, err := time.Parse(time.RFC3339, o.Until); err == nil {
-			ends = fmt.Sprintf("%s, %s", inTime(until, now), clock(until, now))
+			ends = moment(until, now)
 		}
 		t.add(notes, cell{text: rule}, cell{text: clip(title(o.Account), 40)}, cell{text: ends}, cell{text: asTyped(undo)})
 	}

@@ -373,7 +373,7 @@ button.cd-mode[data-on]:hover { background: color-mix(in oklab, var(--iris-ui-ac
 .cd-moments .cd-coming-discs { grid-row: 1 / span 2; min-width: 46px; padding: 0; }
 .cd-moments :is(strong, small) { grid-column: 3; }
 .cd-moments strong { overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.cd-moments small { color: var(--iris-ui-text-2); font-size: 12.5px; white-space: nowrap; }
+.cd-moments small { overflow: hidden; color: var(--iris-ui-text-2); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
 .cd-moments-more { min-height: 44px; color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); }
 
 /* ---------- The river ---------- */

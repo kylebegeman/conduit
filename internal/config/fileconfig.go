@@ -174,6 +174,8 @@ type PoolControllerConfig struct {
 	ResetWindowAlertsEnabled        *bool     `yaml:"reset_window_alerts,omitempty" json:"resetWindowAlerts,omitempty"`
 	ResetWindowLeadMinutes          int       `yaml:"reset_window_lead_minutes,omitempty" json:"resetWindowLeadMinutes,omitempty"`
 	ResetWindowMinRemainingPercent  int       `yaml:"reset_window_min_remaining_percent,omitempty" json:"resetWindowMinRemainingPercent,omitempty"`
+	UseBankedResets                 bool      `yaml:"use_banked_resets,omitempty" json:"useBankedResets,omitempty"`
+	BankedResetLeadMinutes          int       `yaml:"banked_reset_lead_minutes,omitempty" json:"bankedResetLeadMinutes,omitempty"`
 }
 
 // RequireClaudeExtraUsageDisabled defaults to true (fail-closed) when omitted in YAML.
@@ -468,6 +470,9 @@ func (fc *FileConfig) Validate() error {
 		case "openai", "anthropic", "ollama", "cliproxyapi":
 		default:
 			return fmt.Errorf("upstream %q has unsupported kind %q", name, up.Kind)
+		}
+		if pc := up.PoolController; pc != nil && pc.BankedResetLeadMinutes != 0 && (pc.BankedResetLeadMinutes < 5 || pc.BankedResetLeadMinutes > 2880) {
+			return fmt.Errorf("upstream %q: banked_reset_lead_minutes must be between 5 and 2880", name)
 		}
 		if up.PoolController != nil && up.PoolController.Enabled {
 			if up.Kind != "cliproxyapi" {

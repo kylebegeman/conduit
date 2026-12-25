@@ -1,6 +1,7 @@
 // The page's answer in one sentence, and the figures beside it. Worst news first: each
 // problem names what is true, why, and the one thing that fixes it.
-import type { Ahead, AheadByProvider, Gap } from "./ahead.ts";
+import { fullAgain, type Ahead, type AheadByProvider, type Gap } from "./ahead.ts";
+import { bankedResetAdvice, LAST_DAYS, paysOff } from "./banked.ts";
 import { runs } from "./connection.ts";
 import { accountShortName, accountTitle, clientName, formatAbout, formatAgo, formatCount, formatDay, formatDuration, formatPercent, formatShort, formatTokens, formatUntil, formatWhen, plural, providerLabel, retryTime, withArticle } from "./format.ts";
 import { holdOf, nextCheckOf, READING_MS, stopOf, whyFailed, type Stop } from "./hold.ts";
@@ -63,14 +64,14 @@ export function buildHeadline(
   if (paying.length) {
     const [pool] = paying as [ProviderPool];
     const cell = pool.onCredits!;
-    const room = nextRoom(pool, now);
+    const room = nextRoom(pool, now, ahead);
     const models = data.pool.settings.codexCreditModels;
     const allowed = cell.account.manual?.allowCredits
       ? `${short(cell)} may spend them on every model, as you allowed.`
       : models.includes("*") ? "Every model may spend them." : `Only ${words(models)} may spend them.`;
     return {
       tone: "warn", title: `${words(paying.map(label))} ${paying.length === 1 ? "is" : "are"} running on credits`,
-      detail: `${allowed}${room ? ` The ${periodOf(room.cell.plan)} resets ${formatUntil(room.at, now)}, first on ${short(room.cell)}.` : ""}`,
+      detail: `${allowed}${!room ? "" : room.banked ? ` ${refilled(room, now)}` : ` The ${periodOf(room.cell.plan)} resets ${formatUntil(room.at, now)}, first on ${short(room.cell)}.`}`,
       action: { do: "settings", label: "Review spending", section: "routing" },
     };
   }
@@ -98,6 +99,7 @@ export function buildHeadline(
 
 const label = (pool: ProviderPool) => pool.label;
 const short = (cell: PoolCell) => accountShortName(cell.account);
+const refilled = ({ cell, at }: { cell: PoolCell; at: number }, now: number) => `A banked reset refills ${short(cell)} ${formatUntil(at, now)}.`;
 
 export function words(list: readonly string[]): string {
   return list.length <= 1 ? list[0] ?? "" : `${list.slice(0, -1).join(", ")} and ${list.at(-1)}`;
@@ -317,8 +319,8 @@ function whetherItLasts(data: DashboardPayload, pools: readonly ProviderPool[], 
   }
   const low = pools.find((pool) => pool.weeklyLeft !== null && pool.weeklyLeft <= LOW_PERCENT);
   if (low) {
-    const room = nextRoom(low, now);
-    return { tone: "warn", title: `${low.label} is running low`, detail: `${formatPercent(low.weeklyLeft)} is left${low.cells.length > 1 ? " across its accounts" : ""}.${room ? ` ${short(room.cell)} resets ${formatUntil(room.at, now)}.` : ""}` };
+    const room = nextRoom(low, now, ahead);
+    return { tone: "warn", title: `${low.label} is running low`, detail: `${formatPercent(low.weeklyLeft)} is left${low.cells.length > 1 ? " across its accounts" : ""}.${!room ? "" : room.banked ? ` ${refilled(room, now)}` : ` ${short(room.cell)} resets ${formatUntil(room.at, now)}.`}` };
   }
   const next = nextMove(runs, now);
   const known = runs.filter((run) => run.perHour !== null);
@@ -348,6 +350,7 @@ function nextMove(runs: readonly Ahead[], now: number): string {
   const from = short(move.turn.cell), to = short(move.then.cell), at = move.turn.to;
   switch (move.turn.ends) {
     case "reset": return `${to} takes over from ${from} when it resets, ${formatWhen(at, now)}.`;
+    case "banked": return `${to} takes over from ${from} when a banked reset refills it, ${formatWhen(at, now)}.`;
     case "empty": return `${from} is used up around ${formatAbout(at, now)}, and ${to} takes over.`;
     case "five": return `${from}'s 5-hour window is nearly full around ${formatAbout(at, now)}, and ${to} takes over.`;
     default: return `${to} goes first from ${formatWhen(at, now)}.`;
@@ -376,7 +379,23 @@ function goesOn(pool: ProviderPool, models: readonly string[], gap: Gap): string
 
 /** "Grok resets 18 hours later." */
 function comesBack({ back, by, from, to }: Gap, now: number): string {
-  return back ? `${short(back)} ${by === "reset" ? "resets" : "is back"} ${formatDuration(now + to - from, now)} later.` : "";
+  return back ? `${by === "banked" ? `A banked reset refills ${short(back)}` : `${short(back)} ${by === "reset" ? "resets" : "is back"}`} ${formatDuration(now + to - from, now)} later.` : "";
+}
+
+/**
+ * A banked reset that is lost within two days while nobody has let Conduit use it, if using it
+ * would pay off. The one that is lost first speaks for the others.
+ */
+export function lostSoon({ pool }: DashboardPayload, pools: readonly ProviderPool[], now: number): { cell: PoolCell; says: string } | null {
+  if (pool.settings.useBankedResets && !pool.settings.dryRun) return null;
+  const lost = pools.flatMap(({ cells }) => cells).flatMap((cell) => {
+    const refill = bankedResetAdvice(pool.health.stale ? { ...cell.account, stale: true } : cell.account, now)?.refill;
+    if (!refill || !paysOff(refill, now)) return [];
+    return (cell.account.resetCredits?.resets ?? []).map(({ expiresAt }) => ({ cell, at: Date.parse(expiresAt ?? "") })).filter(({ at }) => at - now <= LAST_DAYS);
+  }).sort((a, b) => a.at - b.at);
+  const [first] = lost;
+  if (!first) return null;
+  return { cell: first.cell, says: `A banked reset on ${short(first.cell)} expires ${formatUntil(first.at, now)}${lost.length > 1 ? `, and ${lost.length - 1} more within two days` : ""}.` };
 }
 
 /** One of the figures beside the headline. Each opens the page that explains it. */
@@ -394,14 +413,17 @@ export interface Fact {
 
 export function buildFacts(data: DashboardPayload, pools: readonly ProviderPool[], ahead: AheadByProvider, now: number): Fact[] {
   const facts: Fact[] = [];
-  const rooms = pools.map((pool) => nextRoom(pool, now)).filter((room) => room !== null).sort((a, b) => a.at - b.at);
+  const rooms = pools.map((pool) => nextRoom(pool, now, ahead)).filter((room) => room !== null).sort((a, b) => a.at - b.at);
   if (rooms[0]) {
-    const at = rooms[0].at;
+    const { at, banked } = rooms[0];
     // Accounts bought together reset together: name them all while there are only a few.
-    const together = pools.flatMap((pool) => pool.cells).filter((cell) => !cell.parked && cell.weeklyResetAt !== null && Math.abs(cell.weeklyResetAt - at) < 60_000);
+    const together = pools.flatMap((pool) => pool.cells).filter((cell) => {
+      const next = cell.parked ? null : fullAgain(cell, ahead.get(cell.account.provider), now);
+      return next && Boolean(next.banked) === banked && Math.abs(next.at - at) < 60_000;
+    });
     const weekly = together.every((cell) => cell.plan?.kind === "weekly");
     facts.push({
-      id: "reset", value: formatShort(at, now), label: weekly ? "next weekly reset" : "next reset", tab: "resets",
+      id: "reset", value: formatShort(at, now), label: banked ? "next banked reset" : weekly ? "next weekly reset" : "next reset", tab: "resets",
       caption: together.length > 2 ? plural(together.length, "account") : words([...new Set(together.map(short))]),
     });
   }
@@ -430,19 +452,19 @@ export function buildFacts(data: DashboardPayload, pools: readonly ProviderPool[
   return facts;
 }
 
-/** Allowance that will probably be lost at a reset within two days, most first. */
+/** Allowance that will probably be lost at a reset within two days, most first. A banked reset throws away what is left just the same. */
 export function likelyUnused(ahead: AheadByProvider, now: number, within = NEWS_MS, least = 20) {
-  const out: { cell: PoolCell; percent: number; at: number }[] = [];
+  const out: { cell: PoolCell; percent: number; at: number; banked: boolean }[] = [];
   for (const run of ahead.values()) {
     for (const { cell, ends, to, lost, fresh } of run.stretches) {
       // The allowance after a reset has not been touched, so it says nothing about today's. What a paused account has is lost at any pace.
-      if (!fresh && (run.perHour !== null || cell.parked) && ends === "reset" && to - now <= within && lost >= least) out.push({ cell, percent: lost, at: to });
+      if (!fresh && (run.perHour !== null || cell.parked) && (ends === "reset" || ends === "banked") && to - now <= within && lost >= least) out.push({ cell, percent: lost, at: to, banked: ends === "banked" });
     }
     for (const cell of run.pool.cells) {
-      const at = cell.weeklyResetAt;
-      if (!cell.parked || !at || at <= now || at - now > within || (cell.weeklyLeft ?? 0) < least) continue;
+      const next = cell.parked ? fullAgain(cell, run, now) : null;
+      if (!next || next.at - now > within || (cell.weeklyLeft ?? 0) < least) continue;
       // Unless its rule ends before that, and it takes part in the run again.
-      if (!run.stretches.some((item) => item.cell === cell && item.from < at)) out.push({ cell, percent: cell.weeklyLeft!, at });
+      if (!run.stretches.some((item) => item.cell === cell && item.from < next.at)) out.push({ cell, percent: cell.weeklyLeft!, at: next.at, banked: Boolean(next.banked) });
     }
   }
   return out.sort((a, b) => b.percent - a.percent);

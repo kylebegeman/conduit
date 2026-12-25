@@ -27,6 +27,7 @@
 .cd-settings .iris-settings-row-control { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
 .cd-settings .iris-settings-row-content { padding: 0 0 16px; }
 .cd-settings-free { padding: 18px 0 4px; }
+.cd-settings-note { padding-top: 11px; color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); }
 .cd-settings .iris-seg button { padding-inline: 12px; }
 .cd-settings .iris-btn.iris-sm { padding-inline: 16px; }
 .cd-input { width: 210px; }
@@ -60,6 +61,7 @@
 .cd-savebar { position: sticky; bottom: 16px; z-index: 5; margin-top: 4px; border: 1px solid var(--iris-ui-border); border-radius: 16px; background: var(--iris-ui-popover); box-shadow: var(--iris-ui-pop-shadow); }
 .cd-savebar .iris-change-bar { position: static; padding: 12px 14px 12px 18px; border: 0; background: none; box-shadow: none; }
 .cd-preview { max-height: 34dvh; overflow: auto; padding: 14px 18px; border-bottom: 1px solid var(--iris-ui-border); }
+.cd-preview p + p { margin-top: 5px; }
 .cd-preview ul { display: grid; gap: 5px; margin: 8px 0 0; padding: 0; list-style: none; color: var(--iris-ui-text-2); }
 .cd-preview strong { color: var(--iris-ui-text); font-weight: 600; }
 

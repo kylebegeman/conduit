@@ -44,6 +44,7 @@ Each account keeps its own limits. Conduit checks which accounts can serve the m
 | --- | --- |
 | Start a long coding session | [Check the forecast](#will-my-allowance-last-through-a-code-review) and see which account takes over, and when. |
 | Save an account for later | [Pause it until reset](#can-i-choose-which-account-runs-a-task) or choose one account for the next hour. |
+| Keep a banked Codex reset from expiring | [Use it in time](./docs/operations.md#banked-resets), by hand or automatically. |
 | Find out why a request failed | [See the attempts Conduit observed](#why-did-a-request-succeed-after-a-429), local refusals and when to retry. |
 | Keep a background job from crowding out your editor | [Give it its own key and budget](#can-a-build-job-use-my-pool-without-taking-over). Reserve space for interactive work. |
 | Stop checking the dashboard | [Get an alert](#alerts-and-webhooks) for low credits, a reset, a service problem or a recovery. |
@@ -291,9 +292,9 @@ Conduit also supports Responses over HTTP and WebSocket, Anthropic Messages and 
 
 Open **Forecast**. It plays the coming week forward by Conduit's own routing rules: which account is used up when, which one takes over, and what a reset would throw away. Move **Pace** to **2×** to see what runs out if you work twice as hard. The marks above the slider show how far each provider can go. The forecast needs at least 20 minutes of recent, continuous readings, and assumes the pace stays the same.
 
-If you have a banked reset, compare its expiry with the next weekly reset. Conduit can suggest when to use it. You decide whether to redeem it.
+A banked reset refills a Codex account when you choose, and is lost if it expires first. `./conduit resets` lists yours, and `./conduit resets use ACCOUNT` uses one. Conduit can also use them by itself, five minutes before they expire. That is off by default, because a used reset cannot be taken back. Switch on **Use them before they expire** under **Settings → Routing and spending → Banked resets**, or run `./conduit resets auto on`. Conduit leaves a reset alone when using it would only move the next refill back.
 
-[See a forecast](./docs/media/forecast-light.png) · [How estimates work](./docs/operations.md#read-quota-and-traffic-evidence)
+[See a forecast](./docs/media/forecast-light.png) · [How estimates work](./docs/operations.md#read-quota-and-traffic-evidence) · [When Conduit uses a reset](./docs/operations.md#banked-resets)
 
 ### Can I choose which account runs a task?
 

@@ -47,6 +47,11 @@
 .cd-standing { margin-top: 18px; }
 .cd-standing strong { display: block; font-size: 15px; }
 
+.cd-panel-resets { display: grid; gap: 10px; }
+.cd-panel-resets > p:has(> .cd-num) { display: flex; align-items: baseline; gap: 10px; }
+.cd-panel-resets > p > .cd-num { font-size: 24px; font-weight: 650; line-height: 1.05; letter-spacing: -0.03em; }
+.cd-panel-resets :is(.cd-banked, .cd-banked-offer) { margin: 0; padding: 0; font-size: 14px; line-height: 1.5; }
+
 .cd-steer-panel { display: grid; gap: 13px; }
 .cd-steer-panel .iris-seg { justify-self: start; }
 .cd-switch-line { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 2px 12px; }

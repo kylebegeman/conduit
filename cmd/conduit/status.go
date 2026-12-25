@@ -27,6 +27,7 @@ type usageReply struct {
 	EvaluatedAt   string               `json:"evaluatedAt"`
 	ProviderNames pool.ProviderNames   `json:"providerNames"`
 	Accounts      []pool.AccountStatus `json:"accounts"`
+	DryRun        bool                 `json:"dryRun"`
 }
 
 // readAccounts decodes a usage reply. With compat.switchboard_api on, that reply leaves
@@ -43,10 +44,14 @@ func readAccounts(base string, raw []byte) (usageReply, error) {
 	if err != nil {
 		return usageReply{}, err
 	}
-	if json.Unmarshal(raw, &full) != nil {
+	var status struct {
+		Settings pool.PolicySettings `json:"settings"`
+	}
+	if json.Unmarshal(raw, &full) != nil || json.Unmarshal(raw, &status) != nil {
 		return usageReply{}, fmt.Errorf("could not read the reply from %s", bareOrigin(base))
 	}
 	full.EvaluatedAt = usage.EvaluatedAt // /status is stamped with its last check, not with now
+	full.DryRun = status.Settings.DryRun
 	return full, nil
 }
 
@@ -316,7 +321,7 @@ func (v *accountView) classify(names pool.ProviderNames, titles map[string]strin
 		switch a.State {
 		case pool.StateExhausted:
 			v.state, v.tone = "Used up", bad
-			v.usedUp(note)
+			v.usedUp(note, now)
 			return tierWaiting
 		case pool.StateSessionLimited:
 			v.state, v.tone = "Resting", warn
@@ -337,7 +342,7 @@ func (v *accountView) classify(names pool.ProviderNames, titles map[string]strin
 			}
 			if a.ModelsError == "" && !a.ProxyUnavailable && a.ApplyError == "" && len(a.Models) > 0 {
 				v.state, v.tone = "Used up", bad
-				v.usedUp(note)
+				v.usedUp(note, now)
 				return tierWaiting
 			}
 		}
@@ -351,6 +356,9 @@ func (v *accountView) classify(names pool.ProviderNames, titles map[string]strin
 			if s.UsedPercent >= pool.FullPercent && s.ResetsAt != nil && !passed(s.ResetsAt, now) {
 				note("%s limit used up, back %s.", s.Model, ahead(s.ResetsAt, now))
 			}
+		}
+		if text := placeByReset(*a, now); text != "" {
+			note("%s", text)
 		}
 		return tierUsable
 	}
@@ -368,16 +376,72 @@ func firstWindow(windows ...*pool.UsageWindow) *pool.UsageWindow {
 	return nil
 }
 
-func (v *accountView) usedUp(note func(string, ...any)) {
+func (v *accountView) usedUp(note func(string, ...any), now time.Time) {
 	if v.plan != nil {
 		v.backAt = v.plan.ResetsAt
 	}
 	if text := creditText(v.Usage.Credits); text != "" {
 		note("%s left, but no model may spend them.", text)
 	}
-	if v.Usage.BankedResets > 0 {
-		note("%s ready to use.", countOf(v.Usage.BankedResets, "banked reset"))
+}
+
+// bankedNote is what a used up account could do with its banked resets, by Conduit's own rule.
+func (v *accountView) bankedNote(dryRun bool, now time.Time) string {
+	n, confirmed := resetCount(v.AccountStatus, now)
+	if v.state != "Used up" || n == 0 || !confirmed {
+		return ""
 	}
+	which, has := "one", countOf(n, "banked reset")
+	if n == 1 {
+		which = "it"
+	}
+	if dryRun {
+		return has + ", and none is used during a dry run."
+	}
+	plan, use := v.ResetPlan, "conduit resets use "+shellWord(v.ID)
+	switch {
+	case plan.Due(now):
+		return fmt.Sprintf("%s ready to use. Conduit uses %s now.", has, which)
+	case plan != nil && plan.Doubt == pool.DoubtSettling:
+		return has + ". One was used within the hour, or may have been, so Conduit waits with the next."
+	}
+	if _, unseen := unseenReset(v.AccountStatus, now); unseen {
+		return has + ". One was used a short while ago, and OpenAI does not show it yet."
+	}
+	// Where it is left to the owner, the advice goes by the same rule.
+	if v.plan == nil || v.plan.ResetsAt == nil || !canWait(v.AccountStatus, now) {
+		return fmt.Sprintf("%s ready to use. Use %s: %s", has, which, use)
+	}
+	word := "week"
+	if windowSpan(v.plan, 7*24*time.Hour) > 27*24*time.Hour {
+		word = "month"
+	}
+	itself := fmt.Sprintf("%s ready to use. The %s resets by itself %s, so ", has, word, ahead(v.plan.ResetsAt, now))
+	if plan != nil {
+		return itself + "Conduit keeps " + which + " for later."
+	}
+	return itself + "use " + which + " only if work cannot wait: " + use
+}
+
+// plannedReset is when Conduit uses the next banked reset of an account by itself.
+func plannedReset(plan *pool.ResetPlan) (time.Time, bool) {
+	if plan == nil {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339, plan.At)
+	return at, err == nil
+}
+
+// placeByReset explains the place of an account whose banked reset comes before its own date.
+// The burn order goes by the sooner of the two, and the table shows the other. One that would be
+// left to expire moves nobody.
+func placeByReset(a pool.AccountStatus, now time.Time) string {
+	at, ok := plannedReset(a.ResetPlan)
+	week := a.Usage.Weekly
+	if !ok || a.ResetPlan.Why != pool.ResetExpiring || a.ResetPlan.Doubt != "" || week == nil || week.ResetsAt == nil || at.UnixMilli() >= *week.ResetsAt {
+		return ""
+	}
+	return "Goes by its banked reset, which Conduit uses by " + clock(at, now) + "."
 }
 
 // heldReason names the safety rule that keeps an account out.
@@ -726,8 +790,8 @@ func runBurn(args []string) {
 	used := fs.Bool("used", false, "Show what is used instead of what is left")
 	describe(fs, "conduit burn [--used] [--json]",
 		"Show every account in burn order: the order Conduit uses them in. At each provider it uses the",
-		"account whose weekly allowance resets soonest first, so less is lost when a week ends. Accounts",
-		"without a number are not in line.")
+		"account whose weekly allowance resets soonest first, so less is lost when a week ends. A banked",
+		"reset that Conduit is to use sooner counts as that date. Accounts without a number are not in line.")
 	_ = fs.Parse(args)
 
 	base := strings.TrimRight(*ctrl, "/")
@@ -776,6 +840,9 @@ func writeBurn(w io.Writer, usage usageReply, used, colour bool) {
 			}
 			if v.planWord == "month" {
 				notes = append(slices.Clone(notes), "This plan is counted by the month, not the week.")
+			}
+			if text := v.bankedNote(usage.DryRun, now); text != "" {
+				notes = append(slices.Clone(notes), text)
 			}
 			t.add(notes, cell{text: placeText(v.place)}, cell{text: clip(v.short, 40)}, cell{text: v.state, tone: v.tone},
 				cell{text: five}, cell{text: amount(v.plan)}, cell{text: resets})

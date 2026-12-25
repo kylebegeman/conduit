@@ -13,6 +13,10 @@ export type AccountState =
 export interface UsageWindow {
   usedPercent: number;
   resetsAt: number | null;
+  /** How long it lasts, where the provider says so. Codex has plans by the month. */
+  periodSeconds?: number;
+  /** When Conduit first saw that nothing was left of it. */
+  fullSince?: number;
 }
 
 export interface SubscriptionWindow extends UsageWindow {
@@ -35,12 +39,46 @@ export interface CreditInfo {
   overageLimitReached: boolean;
 }
 
+/** One reset that an account can still use. */
+export interface BankedReset {
+  id: string;
+  /** Absent for one that does not expire. */
+  expiresAt?: string;
+}
+
 export interface ResetCreditsInfo {
   checkedAt: string;
   availableCount: number;
   nextCreditId?: string;
   nextExpiresAt?: string;
   error?: string;
+  /** One by one, the first to expire in front. */
+  resets?: BankedReset[];
+}
+
+/** What Conduit does by itself with the reset that expires first. Only there while it may. */
+export interface ResetPlan {
+  id: string;
+  expiresAt: string;
+  /** When it uses it at the latest. Now or earlier for one that is due. */
+  at: string;
+  /** "expiring" for the last moment, "used-up" when waiting would give back less. */
+  why: "expiring" | "used-up";
+  /** Why it would be left alone if nothing changed until then, or that another one may not show yet. */
+  doubt?: "nothing-used" | "lasts" | "settling";
+}
+
+/** The last banked reset that Conduit used on an account. */
+export interface ResetUse {
+  id: string;
+  at: string;
+  automatic?: boolean;
+  /** The allowance it was judged by, and how much of it came back, in percent. */
+  window?: "weekly" | "monthly" | "session";
+  refilled?: number;
+  /** Why Conduit used it by itself, as in ResetPlan, and when it would have expired. */
+  why?: "expiring" | "used-up";
+  expiresAt?: string;
 }
 
 export interface Usage {
@@ -80,6 +118,8 @@ export interface AccountStatus {
   loginRejected?: boolean;
   websockets?: boolean;
   resetCredits?: ResetCreditsInfo | null;
+  resetPlan?: ResetPlan | null;
+  lastReset?: ResetUse | null;
   /** Set when a manual routing rule bears on this account. */
   manual?: ManualRule | null;
   /** The engine's hashed index for this login. Traffic names accounts by it. */
@@ -138,6 +178,9 @@ export interface PolicySettings {
   resetWindowAlerts: boolean;
   resetWindowMinutes: number;
   resetMinRemainingPercent: number;
+  /** Lets Conduit use a banked reset by itself, this long before it expires: 5 minutes to 48 hours. */
+  useBankedResets: boolean;
+  bankedResetLeadMinutes: number;
 }
 
 export interface PoolHealth {
@@ -539,6 +582,7 @@ export interface PolicyPreview {
     priority: number;
     excludedModels: string[];
     reason: string;
+    resetPlan?: ResetPlan;
   }>;
   changes: Array<{
     account: string;

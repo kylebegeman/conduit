@@ -109,6 +109,7 @@ web/
     limits.ts             What a provider reports: the plan, 5-hour windows, limits per model
     line.ts               Where an account stands and why, who is next, the gauge's pieces
     capacity.ts           The pace of a provider and of each limit, from the last hours of readings
+    banked.ts             Banked resets: when using one pays off, what to advise, and the words for it
     ahead.ts              The week played forward by the routing rules
     outlook.ts            That week in words: does it last, and what happens when it does not
     hold.ts               Why an account or a whole provider cannot take requests, one cause each
@@ -120,7 +121,7 @@ web/
     clock.ts              How far this device's clock is off, so a new reading is never in its future
     focus.ts              Keeps the keyboard's place when the pressed button goes away
 
-    components/           Shared pieces: Gauge, ProviderColumns, River, Table, SteerMenu, ...
+    components/           Shared pieces: Gauge, ProviderColumns, River, Table, SteerMenu, BankedReset, ...
     views/                One file per drawing: Dials, Bars, Cells, Timeline, Table
     tabs/                 One file per page, listed in tabs/index.ts and tabs/meta.ts
     panel/                What opens beside the page: account, model, request, sign-in
@@ -140,9 +141,9 @@ Rules of the road:
   depend on the address, so it does not redraw when a panel opens.
 - The order of accounts is the server's. Never sort or rank them in the page.
 - One thing has one name everywhere: first in line, in use, next, resting, paused, set
-  aside, held back, used up, left, resets. `line.ts` is where those words come from. What
-  became of a request has the same words in the terminal: change `requestCause` in `words.ts`
-  together with the one in `cmd/conduit/cli_ops.go`.
+  aside, held back, used up, left, resets, banked reset. `line.ts` is where those words come
+  from. What became of a request has the same words in the terminal: change `requestCause` in
+  `words.ts` together with the one in `cmd/conduit/cli_ops.go`.
 - An account is "in use" only when it answered a request in the last 15 minutes.
 - Colors come from tokens. Never write a hex value in a component or a style sheet.
 - A missing reading is shown as unknown, never as zero: a dashed outline in `--cd-outline`
@@ -159,6 +160,12 @@ Rules of the road:
   shows only after a verb.
 - Routing changes go through `route()`, which offers Undo and warns when a rule leaves a
   provider with nobody.
+- A banked reset is used through `refill()`, and nothing takes that back. Ask first, send the ID
+  of the very reset the question was about, and never offer Undo.
+- When a banked reset pays off is the gateway's rule, in `internal/pool/reset_plan.go`. The
+  forecast and the advice go by the copy in `banked.ts`. Change both together. An account with a
+  `resetPlan` and no `doubt` stands in line by that time when it comes before its own reset, so
+  never say that it goes first because its week resets soonest.
 - Anything loaded later goes through `later()` (`later.ts`), so it is read ahead while the
   page is idle and still opens after Conduit has stopped.
 - Use `providerLabel(id, data.pool.providerNames)` for display and keep the original ID in

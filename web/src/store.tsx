@@ -3,10 +3,11 @@
 import { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { lookAhead, type AheadByProvider, type Rates } from "./ahead";
 import * as api from "./api";
+import { leadLabel } from "./banked";
 import { capacityForecast, gapFor, LOOKBACK_HOURS, providerPaces, type Forecast } from "./capacity";
 import { skewOf } from "./clock";
 import { accountTitle, nameUnnamed, retryDeadline, retryTime } from "./format";
-import { buildFacts, buildHeadline, words, type Fact, type Headline } from "./headline";
+import { buildFacts, buildHeadline, lostSoon as buildLostSoon, words, type Fact, type Headline } from "./headline";
 import { nextCheckOf, pauseUntilCheck } from "./hold";
 import { ToastRegion, useToast, type ToastOptions } from "./iris/react";
 import type { Scene } from "./line";
@@ -27,6 +28,8 @@ export interface ConduitData {
   models: readonly ModelRow[];
   cooldowns: ReadonlyMap<string, CooldownInfo>;
   headline: Headline;
+  /** A banked reset that is about to expire unused, said beside the headline. */
+  lostSoon: ReturnType<typeof buildLostSoon>;
   facts: Fact[];
   /** How long each allowance lasts at the pace of the last few hours. */
   forecasts: readonly Forecast[];
@@ -80,6 +83,11 @@ export interface ConduitData {
   overrides: Override[];
   /** Sets or removes a manual routing rule, then says what changed and offers to undo it. */
   route: (request: OverrideRequest) => Promise<boolean>;
+  /** Uses one banked reset of an account, by its ID, and says what came of it. Nothing can take that back, so there is no Undo. */
+  refill: (account: string, reset: string) => Promise<boolean>;
+  /** Lets Conduit use banked resets by itself from now on. Settings has the switch to stop it. */
+  /** Resolves to the accounts that somebody has to hear about first, because it would refill them at once. */
+  automateResets: (named: readonly string[]) => Promise<string[]>;
   rename: (target: api.NameTarget, displayName: string) => Promise<void>;
   changeArchive: (account: string, action: "archive" | "restore") => Promise<void>;
   notify: (options: ToastOptions) => void;
@@ -309,6 +317,7 @@ export function ConduitProvider({
       forecasts: capacityForecast(accounts, seen, now, { hours: 24, multiplier: 1 }, gap),
       paces: providerPaces(accounts, seen, now, gap),
       nextCheckAt: data ? nextCheckOf(data.pool.health) : null,
+      lead: data ? data.pool.settings.bankedResetLeadMinutes * 60_000 : undefined,
     };
   }, [data, pools, history, now, stale]);
   const { forecasts } = rates;
@@ -325,6 +334,7 @@ export function ConduitProvider({
     const all = buildHeadline(data, pools, { now, ahead, offline, historyFailed });
     return seen.length && seen.length < pools.length && all.tone === "ok" ? buildHeadline(data, seen, { now, ahead, offline, historyFailed }) : all;
   }, [data, pools, seen, now, ahead, offline, historyFailed]);
+  const lostSoon = useMemo(() => data && !offline ? buildLostSoon(data, seen.length ? seen : pools, now) : null, [data, pools, seen, now, offline]);
   const facts = useMemo(() => data ? buildFacts(data, seen.length ? seen : pools, ahead, now) : [], [data, pools, seen, ahead, now]);
 
   useEffect(() => {
@@ -436,7 +446,7 @@ export function ConduitProvider({
       } while (Date.now() < deadline && (latest.current?.pool.health.inFlight || latest.current?.pool.health.lastCompletedAt === before));
     };
     return {
-      data, pools, models, cooldowns, headline, facts, forecasts, rates, ahead, history, historyFailed, retryHistory, scene, layout, now, offline,
+      data, pools, models, cooldowns, headline, lostSoon, facts, forecasts, rates, ahead, history, historyFailed, retryHistory, scene, layout, now, offline,
       scenario, setScenario, ...nav, setEditor, setPaletteOpen, reload: load, checking,
       checkUsage: async () => {
         if (data.readOnly || offline) return load();
@@ -559,6 +569,35 @@ export function ConduitProvider({
           return false;
         }
       },
+      refill: async (account, reset) => {
+        if (data.readOnly) return false;
+        try {
+          const { summary, detail } = await api.redeemReset(data.csrfToken, account, reset, scenario);
+          await load();
+          notify({ message: summary, description: detail, tone: "ok", duration: 8000 });
+          return true;
+        } catch (cause) {
+          await load();
+          // An answer that got lost says nothing about the reset, and nobody should use a second one because of it.
+          notify({ message: cause instanceof api.Unanswered ? "The reset may have been used" : "Could not use the reset", description: message(cause), tone: "danger" });
+          return false;
+        }
+      },
+      automateResets: async (named) => {
+        if (data.readOnly) return [];
+        try {
+          const { summary, leadMinutes } = await api.automateResets(data.csrfToken, true, named, scenario);
+          await load();
+          notify({
+            message: summary, description: `${leadLabel(leadMinutes)} before that, if it gives something back.`, tone: "ok", duration: 8000,
+            action: { label: "Settings", onAction: () => nav.openSettings("routing") },
+          });
+        } catch (cause) {
+          if (cause instanceof api.NeedsYes) return cause.accounts;
+          notify({ message: "Could not turn it on", description: message(cause), tone: "danger" });
+        }
+        return [];
+      },
       notify,
       copy: async (text, what) => {
         try {
@@ -572,7 +611,7 @@ export function ConduitProvider({
       },
     };
   }, [
-    data, pools, models, cooldowns, headline, facts, forecasts, rates, ahead, history, historyFailed, retryHistory, scene, layout, shared, now, offline,
+    data, pools, models, cooldowns, headline, lostSoon, facts, forecasts, rates, ahead, history, historyFailed, retryHistory, scene, layout, shared, now, offline,
     scenario, setScenario, nav, setEditor, setPaletteOpen, load, checking, notify, show, dismiss, clock,
   ]);
 

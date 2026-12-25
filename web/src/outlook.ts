@@ -1,11 +1,11 @@
 // The forecast in words: what stands beside each provider's drawing, the page's first line, and
 // what a pin would mean. All of it comes from the same run as the drawing (ahead.ts), and where
 // there is no forecast it says what stands in the way.
-import { lookAheadOnly, type Ahead, type Gap, type Rates } from "./ahead.ts";
+import { lookAheadOnly, type Ahead, type Gap, type Rates, type Stretch } from "./ahead.ts";
 import { accountShortName, formatAbout, formatDuration, formatWhen, plural } from "./format.ts";
 import { onlyPerModel, troubleWords, words } from "./headline.ts";
 import { ownHold, stopOf, type Hold } from "./hold.ts";
-import { whyNobody, type Scene } from "./line.ts";
+import { byTheClock, whyNobody, type Scene } from "./line.ts";
 import { paysOn, WEEK_MS, type PoolCell, type ProviderPool } from "./model.ts";
 
 const DAY = 86_400_000;
@@ -34,6 +34,9 @@ export function weekWords(run: Ahead, scene: Scene, basis: Basis = {}, most = In
   const lead = pool.burning, week = now + WEEK_MS;
   const [turn, then] = turns, [gap] = gaps;
   if (!lead) {
+    // Usually a matter of seconds, but OpenAI has the last word, so nothing is promised.
+    const due = run.stretches.find((item) => item.banked && item.from <= now);
+    if (due) return { who: `Conduit is about to refill ${name(due.cell)} with a banked reset.`, verdict: "Out for now", tone: "warn" };
     if (pool.onCredits) {
       return { who: `${name(pool.onCredits)} goes on with its paid credits.`, verdict: gap?.back ? `On credits until ${formatWhen(gap.to, now)}` : "On credits", tone: "warn" };
     }
@@ -50,7 +53,7 @@ export function weekWords(run: Ahead, scene: Scene, basis: Basis = {}, most = In
     else if (turn.ends === "order") who = `${name(lead)} goes first until ${formatWhen(then.from, now)}, then ${name(then.cell)}.`;
     else if (perHour === null) who = `${name(lead)} goes first, then ${name(then.cell)}.`;
     // What the clock decides is said to the minute, and what depends on use only to the hour.
-    else who += ` ${name(then.cell)} takes over ${turn.ends === "reset" ? formatWhen(then.from, now) : `around ${formatAbout(then.from, now)}`}.`;
+    else who += ` ${name(then.cell)} takes over ${byTheClock(turn.ends) ? formatWhen(then.from, now) : `around ${formatAbout(then.from, now)}`}.`;
   }
 
   if (gap && gap.from > now && gap.from < week) {
@@ -65,14 +68,20 @@ export function weekWords(run: Ahead, scene: Scene, basis: Basis = {}, most = In
   return { who, verdict: `Lasts the week${spare}`, tone: "ok" };
 }
 
-/** Every change of hands in the coming week, for anyone who cannot see the drawing. */
-export function turnWords({ turns }: Ahead, now: number): string[] {
-  return turns.flatMap((turn, index) => {
-    if (turn.from <= now || turn.from >= now + WEEK_MS) return [];
-    const before = turns[index - 1];
-    return [`${name(turn.cell)} ${before && before.to === turn.from ? "takes over" : "is back"} ${formatWhen(turn.from, now)}.`];
-  });
+/** Every change of hands in the coming week, and every banked reset, for anyone who cannot see the drawing. */
+export function turnWords({ turns, stretches }: Ahead, now: number): string[] {
+  const soon = (at: number) => at > now && at < now + WEEK_MS;
+  return [
+    ...stretches.flatMap((item) => item.banked && soon(item.from) ? [{ at: item.from, says: `A banked reset refills ${name(item.cell)} ${refillTime(item, now)}.` }] : []),
+    ...turns.flatMap((turn, index) => {
+      const before = turns[index - 1];
+      return soon(turn.from) ? [{ at: turn.from, says: `${name(turn.cell)} ${before && before.to === turn.from ? "takes over" : "is back"} ${formatWhen(turn.from, now)}.` }] : [];
+    }),
+  ].sort((a, b) => a.at - b.at).map((item) => item.says);
 }
+
+/** When a banked reset refills an account. Before the time it is planned for, that depends on use, so it is an estimate. */
+export const refillTime = ({ from, banked }: Pick<Stretch, "from" | "banked">, now: number) => banked === "early" ? `around ${formatAbout(from, now)}` : formatWhen(from, now);
 
 /** Whether paid credits carry a provider while nobody has allowance: today's account that spends, or any that may later. */
 export const paidGap = ({ pool }: Ahead, gap: Gap, scene: Scene): boolean =>

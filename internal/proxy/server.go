@@ -947,7 +947,7 @@ func (s *Server) recordCooldown(model, upstream string, status int, now time.Tim
 	if delay < 0 {
 		delay = s.fc.Cooldowns.Default.Duration
 	}
-	seconds, until := s.cooldowns.record(model, now, delay, fmt.Sprintf("Upstream returned HTTP %d", status))
+	seconds, until := s.cooldowns.record(model, now, delay, holdReason(status))
 	if s.telemetry != nil {
 		title, detail := cooldownEvent(model, status, seconds)
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{

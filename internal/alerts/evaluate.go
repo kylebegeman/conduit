@@ -439,7 +439,7 @@ func resetExpiry(a *pool.AccountStatus, now time.Time, threshold float64) Observ
 	if count == 0 && (info == nil || info.AvailableCount == 0) {
 		return Observation{Known: true}
 	}
-	if count < 1 || info == nil || info.Error != "" || info.AvailableCount != count {
+	if info == nil || info.Error != "" || info.AvailableCount < 1 || info.AvailableCount > count {
 		return Observation{}
 	}
 	// Trusted for as long as a usage reading, as the controller does.
@@ -447,11 +447,20 @@ func resetExpiry(a *pool.AccountStatus, now time.Time, threshold float64) Observ
 	if err != nil || checked.After(now) || now.Sub(checked) > pool.StaleUsageMaxAge {
 		return Observation{}
 	}
+	// The list can leave some out, those that the plan cannot use for one. Nobody knows when they
+	// end, so then only an end that is near says something.
+	whole := info.AvailableCount == count
+	if info.NextExpiresAt == "" && len(info.Resets) > 0 {
+		return Observation{Known: whole} // None of them expires.
+	}
 	expires, err := time.Parse(time.RFC3339, info.NextExpiresAt)
 	if err != nil || !expires.After(now) {
 		return Observation{}
 	}
 	hours := expires.Sub(now).Hours()
+	if hours > threshold && !whole {
+		return Observation{}
+	}
 	return Observation{Known: true, Active: hours <= threshold, Value: &hours}
 }
 

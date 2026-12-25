@@ -59,6 +59,10 @@ const (
 type UsageWindow struct {
 	UsedPercent float64 `json:"usedPercent"`
 	ResetsAt    *int64  `json:"resetsAt"` // epoch milliseconds, or nil
+	// PeriodSeconds is how long the window lasts, where the provider says so.
+	PeriodSeconds int64 `json:"periodSeconds,omitempty"`
+	// FullSince is when Conduit first saw that nothing was left of it, in epoch milliseconds.
+	FullSince int64 `json:"fullSince,omitempty"`
 }
 
 // ScopedLimit represents a per-model allowance bucket (e.g. Claude scoped models or Gemini quotas).
@@ -86,15 +90,23 @@ type CreditInfo struct {
 	OverageLimitReached bool     `json:"overageLimitReached"`
 }
 
-// ResetCreditsInfo describes redeemable Codex banked resets.
+// ResetCreditsInfo describes the banked resets of a Codex account.
 type ResetCreditsInfo struct {
 	CheckedAt      string `json:"checkedAt"`
 	AvailableCount int    `json:"availableCount"`
 	NextCreditID   string `json:"nextCreditId,omitempty"`
 	NextExpiresAt  string `json:"nextExpiresAt,omitempty"`
 	Error          string `json:"error,omitempty"`
+	// Resets lists them one by one, the one that expires first in front.
+	Resets []BankedReset `json:"resets,omitempty"`
 	// askedAt is when a later question went unanswered, so that it is not asked at every check.
 	askedAt time.Time
+	// named is how many the list had, and whole is true when that is as many as the usage
+	// counts. Only then does a reset that is missing from it say anything. going has those that
+	// OpenAI is working on.
+	named int
+	whole bool
+	going []string
 }
 
 // Usage normalizes allowance readings across Claude, Codex, Antigravity, and xAI.
@@ -158,6 +170,8 @@ type AccountStatus struct {
 	Applied          *AppliedPolicy    `json:"applied,omitempty"`
 	ApplyError       string            `json:"applyError,omitempty"`
 	ResetCredits     *ResetCreditsInfo `json:"resetCredits,omitempty"`
+	ResetPlan        *ResetPlan        `json:"resetPlan,omitempty"`
+	LastReset        *ResetUse         `json:"lastReset,omitempty"`
 	// Manual is set when a manual routing rule bears on this account (see override.go).
 	Manual *ManualRule `json:"manual,omitempty"`
 }
@@ -184,6 +198,8 @@ type Decision struct {
 	Reason         string       `json:"reason"`
 	// Manual is set when a manual routing rule changed this decision.
 	Manual *ManualRule `json:"manual,omitempty"`
+	// ResetPlan is what Conduit does with the account's next banked reset.
+	ResetPlan *ResetPlan `json:"resetPlan,omitempty"`
 }
 
 // PolicySettings controls burn-order credit preservation, polling cadence, and reset alerts.
@@ -195,6 +211,9 @@ type PolicySettings struct {
 	ResetWindowAlerts               bool     `json:"resetWindowAlerts"`
 	ResetWindowMinutes              int      `json:"resetWindowMinutes"`
 	ResetMinRemainingPercent        int      `json:"resetMinRemainingPercent"`
+	// UseBankedResets lets Conduit use a banked reset by itself before it expires.
+	UseBankedResets        bool `json:"useBankedResets"`
+	BankedResetLeadMinutes int  `json:"bankedResetLeadMinutes"`
 }
 
 func DefaultPolicySettings() PolicySettings {
@@ -206,6 +225,7 @@ func DefaultPolicySettings() PolicySettings {
 		ResetWindowAlerts:               true,
 		ResetWindowMinutes:              120,
 		ResetMinRemainingPercent:        20,
+		BankedResetLeadMinutes:          DefaultResetLeadMinutes,
 	}
 }
 

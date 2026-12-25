@@ -33,6 +33,7 @@ type AccountInput struct {
 	Applied       *AppliedPolicy
 	Usage         *Usage
 	UsageAt       *time.Time
+	ResetCredits  *ResetCreditsInfo
 	Error         string
 	LoginRejected bool
 }
@@ -118,6 +119,7 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 	byProvider := make(map[Provider][]AccountInput)
 	var providers []Provider
 	byName := make(map[string]AccountInput, len(accounts))
+	plans := make(map[string]*ResetPlan)
 	for _, a := range accounts {
 		if a.Usage != nil && (a.UsageAt != nil && !freshReading(a.UsageAt, now) || expiredUsage(a.Usage, nowMs)) {
 			a.Usage = nil
@@ -126,6 +128,9 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 			}
 		}
 		byName[a.Name] = a
+		if plan := PlanReset(a.Usage, a.ResetCredits, settings, now); plan != nil {
+			plans[a.Name] = plan
+		}
 		if _, ok := byProvider[a.Provider]; !ok {
 			providers = append(providers, a.Provider)
 		}
@@ -146,7 +151,8 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 			return res
 		}
 
-		// 1. READY: spend weekly allowance expiring soonest first, keeping accounts
+		// 1. READY: spend weekly allowance expiring soonest first, by its own date or by a
+		// banked reset that will refill it before that, keeping accounts
 		// whose 5-hour window is >= 90% behind accounts with headroom to avoid
 		// mid-thread prompt-cache rewrites.
 		ready := filter(StateReady)
@@ -155,7 +161,8 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 			if ni != nj {
 				return ni < nj
 			}
-			ri, rj := primaryResetMs(ready[i]), primaryResetMs(ready[j])
+			ri, _ := lostAtMs(ready[i], plans[ready[i].Name])
+			rj, _ := lostAtMs(ready[j], plans[ready[j].Name])
 			if ri != rj {
 				return ri < rj
 			}
@@ -165,6 +172,9 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 			prefix := ""
 			if sw := sessionWindow(a); sw != nil && sw.UsedPercent >= SessionNearlyFull {
 				prefix = fmt.Sprintf("5-hour window %d%% used, %s; ", int(math.Floor(sw.UsedPercent)), formatResetDelta(sessionResetMs(a), nowMs))
+			}
+			if at, banked := lostAtMs(a, plans[a.Name]); banked {
+				prefix += "banked reset " + strings.TrimPrefix(formatResetDelta(at, nowMs), "resets ") + "; "
 			}
 			label := allowanceLabel(a.Usage)
 			reason := fmt.Sprintf("%s%s %s", prefix, label, formatResetDelta(primaryResetMs(a), nowMs))
@@ -303,6 +313,7 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 	for i := range out {
 		d := &out[i]
 		a := byName[d.Name]
+		d.ResetPlan = plans[d.Name]
 		if a.Provider == ProviderAntigravity && d.State != StateSignedOut {
 			applyAntigravityGuard(a, d, nowMs)
 		} else if a.Provider == ProviderClaude && d.State != StateSignedOut {

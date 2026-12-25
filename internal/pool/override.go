@@ -47,6 +47,9 @@ type ManualRule struct {
 	Until        string `json:"until,omitempty"`
 }
 
+// parked reports whether a rule keeps an account out of the line.
+func (r *ManualRule) parked() bool { return r != nil && r.Kind != "pinned" }
+
 // Expired reports whether the rule's end has passed.
 func (o Override) Expired(now time.Time) bool {
 	if strings.TrimSpace(o.Until) == "" {
@@ -146,13 +149,13 @@ func ApplyOverrides(decisions []Decision, overrides []Override, now time.Time) [
 				d.Reason = "pinned; " + d.Reason
 				continue
 			}
-			d.Manual = &ManualRule{Kind: "sidelined", By: pin.Account, Until: pin.Until}
+			d.Manual, d.ResetPlan = &ManualRule{Kind: "sidelined", By: pin.Account, Until: pin.Until}, d.ResetPlan.atItsTime()
 			d.ExcludedModels = []string{"*"}
 			d.Reason = fmt.Sprintf("set aside while %s is pinned; %s", strings.TrimSuffix(pin.Account, ".json"), d.Reason)
 			continue
 		}
 		if rule, ok := paused[d.Name]; ok {
-			d.Manual = &ManualRule{Kind: "paused", Until: rule.Until}
+			d.Manual, d.ResetPlan = &ManualRule{Kind: "paused", Until: rule.Until}, d.ResetPlan.atItsTime()
 			d.ExcludedModels = []string{"*"}
 			d.Reason = "paused by you; " + d.Reason
 		}
@@ -173,6 +176,7 @@ func DecisionsOf(accounts []AccountStatus) []Decision {
 			Priority:       a.Priority,
 			ExcludedModels: a.ExcludedModels,
 			Reason:         a.Reason,
+			ResetPlan:      a.ResetPlan,
 		})
 	}
 	return out

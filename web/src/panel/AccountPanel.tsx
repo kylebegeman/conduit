@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { fetchLimitsHistory } from "../api";
+import { countText, expiryText, lastResetText } from "../banked";
 import { shown } from "../components/AccountRow";
 import { ArchivedActions } from "../components/ArchivedAccounts";
+import { BankedReset, LetConduit, useBankedAdvice } from "../components/BankedReset";
 import { MiniDial } from "../components/Gauge";
 import { ProviderDisc } from "../components/Identity";
 import { NameForm } from "../components/NameForm";
-import { bankedResetAdvice } from "../capacity";
-import { accountShortName, accountTitle, formatAgo, formatCount, formatUntil, formatWhen, plural, providerLabel, resetAdviceText, shownPercent } from "../format";
+import { accountShortName, accountTitle, formatAgo, formatCount, formatUntil, formatWhen, plural, providerLabel, shownPercent } from "../format";
 import { whyFailed } from "../hold";
 import { Button, DescriptionList, Icon, Notice, SegmentedControl, Select, Switch, TimeSeriesChart, type TimeSeriesPoint } from "../iris/react";
 import { historyValue, limitsFor, planLimit, sharedLimit, type Limit } from "../limits";
-import { placeOf, planForecast, servedAt } from "../line";
+import { placeOf, servedAt } from "../line";
 import { accountDetails, archiveRestriction, burnPosition, isBlocked, type PoolCell, type ProviderPool } from "../model";
 import { aloneWords } from "../outlook";
 import { hasCredits, isLastOne, lastsFor, lastsOptions, steerActions, type Lasts } from "../steer";
@@ -72,6 +73,7 @@ function Detail({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
         </section>
       )}
       {!out && !data.readOnly ? <Steer cell={cell} pool={pool} /> : null}
+      <Banked cell={cell} />
       <History cell={cell} />
       <Facts cell={cell} pool={pool} />
       {data.readOnly ? null : (
@@ -202,6 +204,27 @@ function Steer({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
   );
 }
 
+/** The account's banked resets, and what the last one did. */
+function Banked({ cell }: { cell: PoolCell }) {
+  const { now } = useConduitData();
+  const advice = useBankedAdvice()(cell);
+  const { lastReset } = cell.account;
+  if (!advice && !lastReset) return null;
+  return (
+    <section className="cd-panel-resets" aria-labelledby="cd-banked-title">
+      <h3 id="cd-banked-title">Banked resets</h3>
+      {advice ? (
+        <>
+          <p><strong className="cd-num">{countText(advice, cell.account)}</strong><span className="cd-subtle">{expiryText(advice, now)}</span></p>
+          <BankedReset cell={cell} advice={advice} />
+          <LetConduit items={[{ advice }]} />
+        </>
+      ) : null}
+      {lastReset ? <p className="cd-subtle">{lastResetText(lastReset, now)}</p> : null}
+    </section>
+  );
+}
+
 function History({ cell }: { cell: PoolCell }) {
   const { account } = cell;
   const { layout, now, scenario } = useConduitData();
@@ -267,11 +290,10 @@ function History({ cell }: { cell: PoolCell }) {
 }
 
 function Facts({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
-  const { data, pools, now, offline, forecasts, scene } = useConduitData();
+  const { pools, now, scene } = useConduitData();
   const { account } = cell;
   const { usage } = account;
   const line = burnPosition(pools, account.id);
-  const banked = bankedResetAdvice(offline || data.pool.health.stale ? { ...account, stale: true } : account, now, planForecast(cell, forecasts));
   const served = servedAt(cell, scene);
   const credits = usage?.credits;
   const left = account.excludedModels.filter((model) => model !== "*");
@@ -283,9 +305,6 @@ function Facts({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
         <dt>Last read</dt><dd>{account.usageAt ? formatAgo(account.usageAt, now) : "Not yet"}{account.error && !isBlocked(account) ? `. ${whyFailed(account, pool.label)}` : ""}</dd>
         {credits && (credits.hasCredits || credits.balance) ? (
           <><dt>Credits</dt><dd>{credits.unlimited ? "Unlimited" : credits.balance !== null ? `${formatCount(Math.round(credits.balance))} left` : "Available"}{credits.overageLimitReached ? ". The spending limit is reached" : ""}</dd></>
-        ) : null}
-        {banked ? (
-          <><dt>Banked resets</dt><dd>{banked.count ?? "Not confirmed"}{banked.expiresAt ? `, one expires ${formatWhen(banked.expiresAt, now)}` : ""}. {resetAdviceText(banked, now)}</dd></>
         ) : null}
         {usage?.extraUsageEnabled === true || usage?.extraUsageEnabled === false ? <><dt>Paid extra usage</dt><dd>{usage.extraUsageEnabled ? "On" : "Off"}</dd></> : null}
         <dt>Models</dt><dd>{plural(account.models?.length ?? 0, "model")}{left.length ? `. Not serving ${left.join(", ")}` : ""}</dd>

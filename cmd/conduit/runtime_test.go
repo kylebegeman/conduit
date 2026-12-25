@@ -542,6 +542,15 @@ func TestUnreachableAndSwappedAddresses(t *testing.T) {
 	defer gateway.Close()
 	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "<html>") }))
 	defer page.Close()
+	// A Conduit from before the update answers what it does not know with its page.
+	older := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/health" {
+			io.WriteString(w, `{"service":"conduit"}`)
+			return
+		}
+		io.WriteString(w, "<!doctype html>")
+	}))
+	defer older.Close()
 	for _, tc := range []struct {
 		target string
 		args   []string
@@ -555,6 +564,8 @@ func TestUnreachableAndSwappedAddresses(t *testing.T) {
 		{gateway.URL, []string{"reload"}, []string{gateway.URL + " is the gateway address"}},
 		{page.URL, []string{"status"}, []string{"not as Conduit"}},
 		{page.URL, []string{"models"}, []string{"not with a list of models"}},
+		{older.URL, []string{"resets"}, []string{"the Conduit running at " + older.URL + " is older than this command", "conduit service restart"}},
+		{older.URL, []string{"resets", "auto", "on"}, []string{"the Conduit running at " + older.URL + " is older than this command", "conduit service restart"}},
 	} {
 		base := strings.Replace(tc.target, "://", "://fixture:fixture-private@", 1)
 		cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-test.run=^TestCommandProcess$", "--"}, tc.args...)...)

@@ -67,6 +67,8 @@ func main() {
 		runOverride(args[0], args[1:])
 	case "auto":
 		runOverride("clear", args[1:])
+	case "resets":
+		runResets(args[1:])
 	case "clients":
 		runClients(args[1:])
 	case "traffic":
@@ -330,6 +332,10 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 			if uc.PoolController.ResetWindowMinRemainingPercent > 0 {
 				ps.ResetMinRemainingPercent = uc.PoolController.ResetWindowMinRemainingPercent
 			}
+			ps.UseBankedResets = uc.PoolController.UseBankedResets
+			if uc.PoolController.BankedResetLeadMinutes > 0 {
+				ps.BankedResetLeadMinutes = uc.PoolController.BankedResetLeadMinutes
+			}
 			var mgmt *pool.ManagementClient
 			if uc.Embedded {
 				// Some SDK OAuth handlers print credential paths directly. Serve
@@ -363,6 +369,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 				active, _, _, _ := cdTracker.Active(model)
 				return active
 			})
+			poolCtrl.OnRefilled(cdTracker.Release)
 			if embedded != nil {
 				embedded.BindPool(poolCtrl)
 			}

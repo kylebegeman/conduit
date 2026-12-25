@@ -450,10 +450,28 @@ func TestSnapshotScrubsPIIInReasonLargeUICSSAndReadinessMissingProvider(t *testi
 		t.Fatalf("snapshot = %d", snapRec.Code)
 	}
 	snapBody := snapRec.Body.String()
-	for _, leak := range []string{"codex-promax", "promax@example.test", "Codex · Pro Max"} {
+	leaks := []string{"codex-promax", "promax@example.test", "Codex · Pro Max"}
+	var ends []string
+	for _, a := range srv.demoFor(httptest.NewRequest(http.MethodGet, "/", nil)).Pool.Accounts {
+		if a.ResetCredits != nil {
+			for _, r := range a.ResetCredits.Resets {
+				leaks, ends = append(leaks, r.ID), append(ends, r.ExpiresAt)
+			}
+		}
+	}
+	for _, leak := range leaks {
 		if strings.Contains(snapBody, leak) {
 			t.Fatalf("anonymized snapshot leaked %q:\n%s", leak, snapBody)
 		}
+	}
+	// The burn order goes by when the banked resets end, so a replay needs that much.
+	for _, end := range ends {
+		if !strings.Contains(snapBody, end) {
+			t.Fatalf("anonymized snapshot lacks the end of a banked reset: %s", end)
+		}
+	}
+	if len(ends) < 2 {
+		t.Fatal("the demo has no banked resets to look for")
 	}
 
 	// Non-demo dashboard with nil policies must encode empty objects (not null) for clientPolicy.clients & ledger.clients

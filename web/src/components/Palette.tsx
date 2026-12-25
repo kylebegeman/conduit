@@ -35,7 +35,7 @@ export default function Palette() {
     const names = data.pool.providerNames;
     const write = !data.readOnly;
     const gateway = endpoint(data.gatewayAddr);
-    const embedded = data.upstreams.some((up) => up.origin === "embedded");
+    const embedded = data.upstreams.some((up) => up.origin === "embedded"), codex = pools.some((pool) => pool.provider === "codex");
     return [
       ...TAB_META.map((tab): Command => ({ id: `page:${tab.id}`, group: "Pages", label: tab.label, description: tab.description, keywords: tab.keywords, icon: tab.icon, open: true, onSelect: () => setTab(tab.id) })),
       { id: "do:check", group: "Do", label: write ? "Check usage" : "Reload", description: write ? "Ask the providers what is left" : "Read the latest state", keywords: ["refresh", "update", "reload"], icon: "refresh-cw", open: true, onSelect: () => void checkUsage() },
@@ -76,7 +76,7 @@ export default function Palette() {
       ...data.clients.map((client): Command => ({ id: `client:${client.name}`, group: "Clients", label: client.name, description: "Its rules and daily limits", keywords: ["client", "budget", "key"], icon: "shield-check", onSelect: () => openSettings("clients") })),
       ...SETTINGS_META.flatMap((section): Command[] => [
         { id: `settings:${section.id}`, group: "Settings", label: section.label, description: section.description, keywords: ["settings", "preferences", "options"], icon: section.icon, open: true, onSelect: () => openSettings(section.id) },
-        ...section.finds.filter(([label]) => (label !== "Demo scenario" || data.demo) && (label !== "Dry run" || !embedded)).map(([label, ...words]): Command => ({ id: `settings:${section.id}:${label}`, group: "Settings", label, description: `In ${section.label}`, keywords: [...words, "settings"], icon: section.icon, onSelect: () => openSettings(label === "Theme tokens and CSS" ? "customize" : section.id) })),
+        ...section.finds.filter(([label]) => (label !== "Demo scenario" || data.demo) && (label !== "Dry run" || !embedded || data.pool.settings.dryRun) && (label !== "Use banked resets before they expire" || codex)).map(([label, ...words]): Command => ({ id: `settings:${section.id}:${label}`, group: "Settings", label, description: `In ${section.label}`, keywords: [...words, "settings"], icon: section.icon, onSelect: () => openSettings(label === "Theme tokens and CSS" ? "customize" : section.id) })),
       ]),
     ];
   }, [paletteOpen, conduit, data, pools, models, cooldowns, layout, overrides, rates, scope, scene, now, dark]);

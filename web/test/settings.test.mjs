@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkConnection, fetchDashboard, fetchLimitsHistory, fetchTraffic, requestRefresh, RevisionConflict, saveClients, savePolicy } from "../src/api.ts";
+import { automateResets, checkConnection, fetchDashboard, fetchLimitsHistory, fetchTraffic, NeedsYes, redeemReset, requestRefresh, RevisionConflict, saveClients, savePolicy, Unanswered } from "../src/api.ts";
 import { asTyped, canConnectT3, endpoint, loginCommand, t3LaunchArgs } from "../src/connection.ts";
 import { clientDiff, draftConflict, editDraft, modelText, nextDay, usedUp } from "../src/settings/drafts.ts";
 
@@ -71,8 +71,31 @@ test("both writes send the draft revision and surface HTTP conflicts", async (t)
     return Response.json({ error: "changed" }, { status: 409 });
   });
   await assert.rejects(saveClients("", policy, "original", "healthy"), RevisionConflict);
-  await assert.rejects(savePolicy("", { intervalSeconds: 100 }, "initial"), RevisionConflict);
+  await assert.rejects(savePolicy("", { intervalSeconds: 100 }, "initial", []), RevisionConflict);
   assert.deepEqual(calls, [["/api/clients?scenario=healthy", "original"], ["/api/policy", "initial"]]);
+});
+
+test("a banked reset is used by its ID, and an answer that got lost is told apart from a refusal", async (t) => {
+  const calls = [];
+  let answer = () => Response.json({ accepted: true, summary: "A banked reset refilled Work" });
+  t.mock.method(globalThis, "fetch", async (url, init) => { calls.push([url, init.headers["X-Conduit-CSRF"], JSON.parse(init.body)]); return answer(); });
+  await redeemReset("fixture", "work.json", "rc-1", "credits");
+  await automateResets("fixture", true, ["work.json"]);
+  assert.deepEqual(calls, [
+    ["/api/v1/resets?scenario=credits", "fixture", { op: "use", account: "work.json", reset: "rc-1" }],
+    ["/api/v1/resets", "fixture", { op: "automatic", on: true, named: ["work.json"] }],
+  ]);
+  // Whoever would be refilled at once has to be named first, whichever way it is switched on.
+  answer = () => Response.json({ error: "This uses a banked reset on Work now", atOnce: [{ account: "work.json", title: "Work" }] }, { status: 428 });
+  for (const ask of [automateResets("fixture", true, []), savePolicy("fixture", {}, "old", [])]) {
+    const cause = await ask.catch((error) => error);
+    assert.ok(cause instanceof NeedsYes);
+    assert.deepEqual([cause.accounts, cause.message], [["work.json"], "This uses a banked reset on Work now."]);
+  }
+  const failure = (reply) => { answer = reply; return redeemReset("fixture", "work.json", "rc-1").catch((error) => error); };
+  for (const status of [404, 409, 503]) assert.ok(!(await failure(() => Response.json({ error: "It is still there" }, { status })) instanceof Unanswered), `${status}`);
+  assert.ok(await failure(() => Response.json({ error: "The answer from OpenAI got lost" }, { status: 502 })) instanceof Unanswered);
+  assert.ok(await failure(() => { throw new TypeError("network"); }) instanceof Unanswered);
 });
 
 test("history uses one pooled request, with account-specific history still supported", async (t) => {
@@ -168,7 +191,7 @@ test("routing and client writes require a confirmed revision", async (t) => {
   t.mock.method(globalThis, "fetch", async () => new Response(reply));
   for (reply of ["", "null", "{}", '{"revision":""}', '{"revision":"new"}', '{"settings":{},"policies":{}}']) {
     await assert.rejects(saveClients("fixture", policy, "old"));
-    await assert.rejects(savePolicy("fixture", { intervalSeconds: 60 }, "old"));
+    await assert.rejects(savePolicy("fixture", { intervalSeconds: 60 }, "old", []));
   }
 });
 

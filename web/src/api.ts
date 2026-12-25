@@ -12,6 +12,7 @@ import type {
   PolicyPreview,
   PolicySettings,
   Provider,
+  ResetUse,
   TrafficPayload,
   UIOverrideBundle,
 } from "./types";
@@ -26,13 +27,23 @@ function scenarioQuery(scenario?: string): string {
 export class RevisionConflict extends Error {}
 /** Conduit understood the question and will not answer it, however often it is asked. */
 export class Refused extends Error {}
+/** Conduit gave no answer, or got none itself. What was asked for may have been done all the same. */
+export class Unanswered extends Error {}
+/** Saving this would use banked resets in the same second, on accounts that nobody has been told about. */
+export class NeedsYes extends Error {
+  readonly accounts: string[];
+  constructor(message: string, accounts: string[]) {
+    super(message);
+    this.accounts = accounts;
+  }
+}
 
 /** Every request to Conduit. The browsers' own words for getting no answer differ, and help nobody. */
 async function ask(path: string, init: RequestInit): Promise<Response> {
   try {
     return await fetch(path, init);
   } catch (cause) {
-    throw new Error("Conduit did not answer.", { cause });
+    throw new Unanswered("Conduit did not answer.", { cause });
   }
 }
 
@@ -44,7 +55,9 @@ async function parseJSON<T>(res: Response): Promise<T> {
         ? sentence(data.error)
         : `Conduit answered with HTTP ${res.status}.`;
     if (res.status === 409) throw new RevisionConflict(msg);
+    if (res.status === 428 && Array.isArray(data?.atOnce)) throw new NeedsYes(msg, data.atOnce.map(({ account }: { account: string }) => account));
     if (res.status === 400) throw new Refused(msg);
+    if (res.status === 502) throw new Unanswered(msg);
     throw new Error(msg);
   }
   if (!data || typeof data !== "object" || Array.isArray(data)) {
@@ -229,15 +242,26 @@ export function sendOverride(csrf: string, request: OverrideRequest, scenario?: 
   );
 }
 
+/** Uses one banked reset of an account, always by its ID. That cannot be undone. */
+export function redeemReset(csrf: string, account: string, reset: string, scenario?: string) {
+  return postMutation<{ accepted: boolean; account: string; use: ResetUse; summary: string; detail: string }>("/api/v1/resets", csrf, { op: "use", account, reset }, scenario);
+}
+
+/** Lets Conduit use banked resets by itself before they expire, or stops it. The saved time before that stays as it is. */
+export function automateResets(csrf: string, on: boolean, named: readonly string[], scenario?: string) {
+  return postMutation<{ accepted: boolean; summary: string; automatic: boolean; leadMinutes: number }>("/api/v1/resets", csrf, { op: "automatic", on, named }, scenario);
+}
+
 export function previewPolicy(csrf: string, settings: PolicySettings, scenario?: string) {
   return postMutation<PolicyPreview>("/api/policy/preview", csrf, { settings }, scenario);
 }
 
-export async function savePolicy(csrf: string, settings: PolicySettings, revision: string, scenario?: string) {
+/** `named` are the accounts the page has said would be refilled at once. */
+export async function savePolicy(csrf: string, settings: PolicySettings, revision: string, named: readonly string[], scenario?: string) {
   const saved = await postMutation<{ settings: PolicySettings; revision: string }>(
     "/api/policy",
     csrf,
-    { settings, revision },
+    { settings, revision, named },
     scenario,
   );
   if (typeof saved.revision !== "string" || !saved.revision.trim() || !saved.settings || typeof saved.settings !== "object" || Array.isArray(saved.settings)) {

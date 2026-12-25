@@ -195,6 +195,18 @@ func TestEvaluateResetMetadata(t *testing.T) {
 		checkObservations(t, Evaluate(Rule{Kind: "reset_available"}, evalSnapshot(a), nil, nil, evalNow),
 			Observation{"codex", "a", true, true, new(2.0)})
 	}
+	// The list can be shorter than the count. A near end counts all the same.
+	short := info
+	short.AvailableCount, short.NextExpiresAt = 1, evalNow.Add(time.Hour).Format(time.RFC3339Nano)
+	a.ResetCredits = &short
+	checkObservations(t, eval(), Observation{"codex", "a", true, true, new(1.0)})
+	// One that has no end cannot expire soon.
+	endless := info
+	endless.NextCreditID, endless.NextExpiresAt, endless.Resets = "", "", []pool.BankedReset{{ID: "a"}, {ID: "b"}}
+	a.ResetCredits = &endless
+	checkObservations(t, eval(), Observation{Provider: "codex", Account: "a", Known: true})
+	endless.AvailableCount = 1
+	checkObservations(t, eval(), unknown)
 	a.Usage.BankedResets, a.ResetCredits = 0, nil
 	checkObservations(t, eval(), Observation{Provider: "codex", Account: "a", Known: true})
 	checkObservations(t, Evaluate(Rule{Kind: "reset_available"}, evalSnapshot(a), nil, nil, evalNow),
