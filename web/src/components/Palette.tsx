@@ -76,7 +76,7 @@ export default function Palette() {
       ...data.clients.map((client): Command => ({ id: `client:${client.name}`, group: "Clients", label: client.name, description: "Its rules and daily limits", keywords: ["client", "budget", "key"], icon: "shield-check", onSelect: () => openSettings("clients") })),
       ...SETTINGS_META.flatMap((section): Command[] => [
         { id: `settings:${section.id}`, group: "Settings", label: section.label, description: section.description, keywords: ["settings", "preferences", "options"], icon: section.icon, open: true, onSelect: () => openSettings(section.id) },
-        ...section.finds.filter(([label]) => (label !== "Demo scenario" || data.demo) && (label !== "Dry run" || !embedded) && (label !== "Use banked resets before they expire" || codex)).map(([label, ...words]): Command => ({ id: `settings:${section.id}:${label}`, group: "Settings", label, description: `In ${section.label}`, keywords: [...words, "settings"], icon: section.icon, onSelect: () => openSettings(label === "Theme tokens and CSS" ? "customize" : section.id) })),
+        ...section.finds.filter(([label]) => (label !== "Demo scenario" || data.demo) && (label !== "Dry run" || !embedded || data.pool.settings.dryRun) && (label !== "Use banked resets before they expire" || codex)).map(([label, ...words]): Command => ({ id: `settings:${section.id}:${label}`, group: "Settings", label, description: `In ${section.label}`, keywords: [...words, "settings"], icon: section.icon, onSelect: () => openSettings(label === "Theme tokens and CSS" ? "customize" : section.id) })),
       ]),
     ];
   }, [paletteOpen, conduit, data, pools, models, cooldowns, layout, overrides, rates, scope, scene, now, dark]);

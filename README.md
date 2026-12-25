@@ -292,7 +292,7 @@ Conduit also supports Responses over HTTP and WebSocket, Anthropic Messages and 
 
 Open **Forecast**. It plays the coming week forward by Conduit's own routing rules: which account is used up when, which one takes over, and what a reset would throw away. Move **Pace** to **2×** to see what runs out if you work twice as hard. The marks above the slider show how far each provider can go. The forecast needs at least 20 minutes of recent, continuous readings, and assumes the pace stays the same.
 
-A banked reset refills a Codex account when you choose, and is lost if it expires first. `./conduit resets` lists yours, and `./conduit resets use ACCOUNT` uses one. Conduit can also use them by itself, five minutes before they expire. That is off by default, because a used reset cannot be taken back. Switch on **Use banked resets before they expire** under **Settings → Routing and spending**, or run `./conduit resets auto on`. Conduit leaves a reset alone when using it would only move the next refill back.
+A banked reset refills a Codex account when you choose, and is lost if it expires first. `./conduit resets` lists yours, and `./conduit resets use ACCOUNT` uses one. Conduit can also use them by itself, five minutes before they expire. That is off by default, because a used reset cannot be taken back. Switch on **Use them before they expire** under **Settings → Routing and spending → Banked resets**, or run `./conduit resets auto on`. Conduit leaves a reset alone when using it would only move the next refill back.
 
 [See a forecast](./docs/media/forecast-light.png) · [How estimates work](./docs/operations.md#read-quota-and-traffic-evidence) · [When Conduit uses a reset](./docs/operations.md#banked-resets)
 

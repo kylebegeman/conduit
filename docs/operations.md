@@ -237,7 +237,7 @@ Enable `compress_tool_images` on a client to shrink large inline PNGs in functio
 
 OpenAI gives Codex accounts [banked resets](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex). You use one when you choose, and it is lost if it expires first. It refills what is used of the week, and of the five-hour window if the account has one.
 
-**Automatic use is off by default, because a used reset cannot be taken back.** Switch on **Use banked resets before they expire** under **Settings > Routing and spending > Banked resets**, or run `conduit resets auto on`. Conduit then does this:
+**Automatic use is off by default, because a used reset cannot be taken back.** Switch on **Use them before they expire** under **Settings > Routing and spending > Banked resets**, or run `conduit resets auto on`. Conduit then does this:
 
 - It uses the reset that expires first, five minutes before it expires. Choose a longer time there or with `--before 12h`, up to 48 hours. A reset that does not expire is left to you.
 - With a longer time, it waits until the reset gives back at least a tenth of the week. In the last ten minutes, anything it gives back will do.
