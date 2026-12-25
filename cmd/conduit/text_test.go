@@ -73,6 +73,7 @@ func TestTextHelpers(t *testing.T) {
 func TestUnknownCommandSuggestsOneLine(t *testing.T) {
 	for word, want := range map[string]string{
 		"brun": "conduit burn", "statsu": "conduit status", "dashbord": "conduit dashboard", "STATUS": "conduit status", "acounts": "conduit accounts",
+		"reset": "conduit resets", "resest": "conduit resets", "restor": "conduit restore",
 	} {
 		if got := unknownCommand(word); !strings.Contains(got, "Did you mean "+want+"?") || strings.Contains(got, "\n") {
 			t.Errorf("%s: %s", word, got)
@@ -253,6 +254,7 @@ func TestOnlySuggestedCommandsChange(t *testing.T) {
 		"connect one (conduit dashboard), or run conduit login claude": "connect one (" + typed + " dashboard), or run " + typed + " login claude",
 		"Run `conduit init` first.":                                    "Run `" + typed + " init` first.",
 		"conduit key --client personal":                                typed + " key --client personal",
+		"Use one: conduit resets use <account>":                        "Use one: " + typed + " resets use <account>",
 	} {
 		if got := asTyped(text); got != want {
 			t.Errorf("got  %s\nwant %s", got, want)

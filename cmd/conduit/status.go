@@ -316,7 +316,7 @@ func (v *accountView) classify(names pool.ProviderNames, titles map[string]strin
 		switch a.State {
 		case pool.StateExhausted:
 			v.state, v.tone = "Used up", bad
-			v.usedUp(note)
+			v.usedUp(note, now)
 			return tierWaiting
 		case pool.StateSessionLimited:
 			v.state, v.tone = "Resting", warn
@@ -337,7 +337,7 @@ func (v *accountView) classify(names pool.ProviderNames, titles map[string]strin
 			}
 			if a.ModelsError == "" && !a.ProxyUnavailable && a.ApplyError == "" && len(a.Models) > 0 {
 				v.state, v.tone = "Used up", bad
-				v.usedUp(note)
+				v.usedUp(note, now)
 				return tierWaiting
 			}
 		}
@@ -351,6 +351,9 @@ func (v *accountView) classify(names pool.ProviderNames, titles map[string]strin
 			if s.UsedPercent >= pool.FullPercent && s.ResetsAt != nil && !passed(s.ResetsAt, now) {
 				note("%s limit used up, back %s.", s.Model, ahead(s.ResetsAt, now))
 			}
+		}
+		if text := placeByReset(*a, now); text != "" {
+			note("%s", text)
 		}
 		return tierUsable
 	}
@@ -368,16 +371,47 @@ func firstWindow(windows ...*pool.UsageWindow) *pool.UsageWindow {
 	return nil
 }
 
-func (v *accountView) usedUp(note func(string, ...any)) {
+func (v *accountView) usedUp(note func(string, ...any), now time.Time) {
 	if v.plan != nil {
 		v.backAt = v.plan.ResetsAt
 	}
 	if text := creditText(v.Usage.Credits); text != "" {
 		note("%s left, but no model may spend them.", text)
 	}
-	if v.Usage.BankedResets > 0 {
-		note("%s ready to use.", countOf(v.Usage.BankedResets, "banked reset"))
+	if n := v.Usage.BankedResets; n > 0 {
+		which := "one"
+		if n == 1 {
+			which = "it"
+		}
+		next := fmt.Sprintf("Use %s: conduit resets use %s", which, shellWord(v.ID))
+		if at, ok := plannedReset(v.ResetPlan); ok && v.ResetPlan.Doubt == "" {
+			next = fmt.Sprintf("Conduit uses %s %s.", which, inTime(at, now))
+		}
+		note("%s ready to use. %s", countOf(n, "banked reset"), next)
 	}
+}
+
+// plannedReset is when Conduit uses the next banked reset of an account by itself.
+func plannedReset(plan *pool.ResetPlan) (time.Time, bool) {
+	if plan == nil {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339, plan.At)
+	return at, err == nil
+}
+
+// placeByReset explains the place of an account whose banked reset comes before its own date.
+// The burn order goes by the sooner of the two, and the table shows the other.
+func placeByReset(a pool.AccountStatus, now time.Time) string {
+	at, ok := plannedReset(a.ResetPlan)
+	week := a.Usage.Weekly
+	if !ok || a.ResetPlan.Why != pool.ResetExpiring || week == nil || week.ResetsAt == nil || at.UnixMilli() >= *week.ResetsAt {
+		return ""
+	}
+	if a.ResetPlan.Doubt != "" {
+		return "Goes by the end of its banked reset, so that there is something to refill by then."
+	}
+	return "Goes by its banked reset, which Conduit uses " + inTime(at, now) + "."
 }
 
 // heldReason names the safety rule that keeps an account out.
@@ -726,8 +760,8 @@ func runBurn(args []string) {
 	used := fs.Bool("used", false, "Show what is used instead of what is left")
 	describe(fs, "conduit burn [--used] [--json]",
 		"Show every account in burn order: the order Conduit uses them in. At each provider it uses the",
-		"account whose weekly allowance resets soonest first, so less is lost when a week ends. Accounts",
-		"without a number are not in line.")
+		"account whose weekly allowance resets soonest first, so less is lost when a week ends. A banked",
+		"reset that Conduit is to use sooner counts as that date. Accounts without a number are not in line.")
 	_ = fs.Parse(args)
 
 	base := strings.TrimRight(*ctrl, "/")
