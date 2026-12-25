@@ -6,7 +6,7 @@ import { accountShortName, formatPercent, formatWhen } from "../format";
 import { Icon } from "../iris/react";
 import { historyValue } from "../limits";
 import { placeOf } from "../line";
-import { answersAt, paidGap, turnWords, weekWords } from "../outlook";
+import { answersAt, paidGap, refillTime, turnWords, weekWords } from "../outlook";
 import { useConduit } from "../store";
 import type { HistoryPoint, Provider } from "../types";
 import { labelsThatFit, widthOf } from "./axis";
@@ -140,7 +140,7 @@ function Band({ run, past, width, today, narrow, x, days, alone, most }: {
   const used = turns.filter((turn) => turn.from < end).flatMap((turn) => ahead.filter((item) => item.cell === turn.cell && item.from < turn.to && item.to > turn.from)
     .map((item) => ({ item, d: path(cut(item.points, Math.max(item.from, turn.from), Math.min(item.to, turn.to, end))) })));
   // Only what is about to be lost. A week that has not begun is anyone's guess.
-  const lost = ahead.filter((item) => !item.fresh && item.ends === "reset" && item.lost >= 3 && run.perHour !== null)
+  const lost = ahead.filter((item) => lostOf(run, item))
     .map((item) => ({ item, d: path(cut(item.points, item.from, Math.min(item.to, end)), item.lost) }));
   const was = before.length > 1 ? path(before.filter(([at]) => x(at) >= -2).map(([at, total]): StackPoint => [at, 0, total, 1])) : "";
   const left = pool.weeklyLeft;
@@ -257,6 +257,9 @@ function cut(points: readonly StackPoint[], from: number, to: number): StackPoin
   return out;
 }
 
+/** What a reset is about to throw away, by itself or a banked one, or 0 where that is too little to draw. */
+const lostOf = (run: Ahead, { fresh, ends, lost }: Stretch) => !fresh && (ends === "reset" || ends === "banked") && lost >= 3 && run.perHour !== null ? lost : 0;
+
 interface Label { key: string; x: number; y: number; text: string; more?: string; on?: boolean; tag?: boolean }
 
 /** Names go inside a shape only where the shape really has room for them. */
@@ -289,7 +292,7 @@ function placeLabels(run: Ahead, { x, y, width, height, now, narrow, named }: {
     if (item.from >= now + WEEK) continue;
     const name = accountShortName(item.cell.account);
     const left = x(item.from) + 9;
-    const lostHere = !item.fresh && item.ends === "reset" && item.lost >= 3 && run.perHour !== null ? item.lost : 0;
+    const lostHere = lostOf(run, item);
     if (lostHere * item.points[0]![3] * (height / Math.max(100, run.accounts * 100)) >= 20 && !narrow) {
       const text = `${Math.round(lostHere)}% unused`;
       const w = widthOf(text) + 14;
@@ -299,8 +302,8 @@ function placeLabels(run: Ahead, { x, y, width, height, now, narrow, named }: {
     if (run.accounts === 1 && !item.fresh) continue;
     // One that a rule keeps out for now is back in the stack when the rule ends.
     const joins = !item.fresh && item.from > now;
-    const text = item.fresh ? (run.accounts === 1 ? "Resets" : `${name} resets`) : joins ? `${name} is back` : name;
-    const more = item.fresh || joins ? formatWhen(item.from, now) : formatPercent(item.cell.weeklyLeft);
+    const text = item.banked ? (run.accounts === 1 ? "Refilled" : `${name} refilled`) : item.fresh ? (run.accounts === 1 ? "Resets" : `${name} resets`) : joins ? `${name} is back` : name;
+    const more = item.fresh || joins ? refillTime(item, now) : formatPercent(item.cell.weeklyLeft);
     // While it is in use the shape is darker. A label stands on one tone or the other, never across both.
     const dark = run.turns.filter((turn) => turn.cell === item.cell && turn.from < item.to && turn.to > item.from)
       .map((turn) => [x(Math.max(turn.from, item.from)), x(Math.min(turn.to, item.to))] as const);

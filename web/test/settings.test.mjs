@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkConnection, fetchDashboard, fetchLimitsHistory, fetchTraffic, requestRefresh, RevisionConflict, saveClients, savePolicy } from "../src/api.ts";
+import { automateResets, checkConnection, fetchDashboard, fetchLimitsHistory, fetchTraffic, redeemReset, requestRefresh, RevisionConflict, saveClients, savePolicy, Unanswered } from "../src/api.ts";
 import { asTyped, canConnectT3, endpoint, loginCommand, t3LaunchArgs } from "../src/connection.ts";
 import { clientDiff, draftConflict, editDraft, modelText, nextDay, usedUp } from "../src/settings/drafts.ts";
 
@@ -73,6 +73,22 @@ test("both writes send the draft revision and surface HTTP conflicts", async (t)
   await assert.rejects(saveClients("", policy, "original", "healthy"), RevisionConflict);
   await assert.rejects(savePolicy("", { intervalSeconds: 100 }, "initial"), RevisionConflict);
   assert.deepEqual(calls, [["/api/clients?scenario=healthy", "original"], ["/api/policy", "initial"]]);
+});
+
+test("a banked reset is used by its ID, and an answer that got lost is told apart from a refusal", async (t) => {
+  const calls = [];
+  let answer = () => Response.json({ accepted: true, summary: "A banked reset refilled Work" });
+  t.mock.method(globalThis, "fetch", async (url, init) => { calls.push([url, init.headers["X-Conduit-CSRF"], JSON.parse(init.body)]); return answer(); });
+  await redeemReset("fixture", "work.json", "rc-1", "credits");
+  await automateResets("fixture", true);
+  assert.deepEqual(calls, [
+    ["/api/v1/resets?scenario=credits", "fixture", { op: "use", account: "work.json", reset: "rc-1" }],
+    ["/api/v1/resets", "fixture", { op: "automatic", on: true }],
+  ]);
+  const failure = (reply) => { answer = reply; return redeemReset("fixture", "work.json", "rc-1").catch((error) => error); };
+  for (const status of [404, 409, 503]) assert.ok(!(await failure(() => Response.json({ error: "It is still there" }, { status })) instanceof Unanswered), `${status}`);
+  assert.ok(await failure(() => Response.json({ error: "The answer from OpenAI got lost" }, { status: 502 })) instanceof Unanswered);
+  assert.ok(await failure(() => { throw new TypeError("network"); }) instanceof Unanswered);
 });
 
 test("history uses one pooled request, with account-specific history still supported", async (t) => {

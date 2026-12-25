@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { lookAhead } from "../src/ahead.ts";
-import { buildFacts, buildHeadline, likelyUnused } from "../src/headline.ts";
+import { buildFacts, buildHeadline, likelyUnused, lostSoon } from "../src/headline.ts";
 import { buildPools } from "../src/model.ts";
 
 const now = Date.parse("2026-12-24T16:00:00Z");
@@ -230,4 +230,37 @@ test("an account that was just connected is being read, and one that failed says
   const waits = scene([{ ...fresh, error: "usage: upstream HTTP 429 (rate limited)", rateLimited: true, pausedUntil: new Date(hours(1)).toISOString() }], { models }).say();
   assert.equal(waits.title, "Claude could not be read");
   assert.match(waits.detail, /^Claude asked Conduit to wait before it reads the usage again\. The next try is at /);
+});
+
+/** Banked resets that expire after so many hours each, and what Conduit does with the first of them where it may. */
+const bankedOn = (used, resets, expires, plan) => ({
+  usageAt: new Date(now - 60_000).toISOString(),
+  usage: { provider: "codex", weekly: { usedPercent: used, resetsAt: hours(resets) }, session: { usedPercent: 0, resetsAt: null }, bankedResets: expires.length },
+  resetCredits: { checkedAt: new Date(now).toISOString(), availableCount: expires.length, nextCreditId: "rc-1", nextExpiresAt: new Date(hours(expires[0])).toISOString(), resets: expires.map((at, i) => ({ id: `rc-${i + 1}`, expiresAt: new Date(hours(at)).toISOString() })) },
+  ...(plan ? { resetPlan: { id: "rc-1", why: "expiring", at: new Date(hours(expires[0])).toISOString(), expiresAt: new Date(hours(expires[0]) + 300_000).toISOString() } } : {}),
+});
+
+test("a banked reset that is about to be lost is said beside the headline, while nobody takes care of it", () => {
+  const said = (accounts, settings, health) => { const { data, pools } = scene(accounts, { settings, health }); return lostSoon(data, pools, now)?.says ?? null; };
+  const soon = account("codex", "Pro", bankedOn(31, 96, [38])), later = account("codex", "Max", bankedOn(54, 18, [264, 480]));
+  assert.equal(said([later, soon]), "A banked reset on Pro expires in 38h.");
+  assert.equal(said([account("codex", "Max", bankedOn(54, 18, [5, 40])), soon]), "A banked reset on Max expires in 5h, and 2 more within two days.");
+  assert.equal(said([later]), null);
+  // Nothing to refill, Conduit does it, or nobody can be sure: nothing to say.
+  assert.equal(said([account("codex", "Pro", bankedOn(0, 96, [38]))]), null);
+  assert.equal(said([soon], { useBankedResets: true }), null);
+  assert.equal(said([soon], { useBankedResets: true, dryRun: true }), "A banked reset on Pro expires in 38h.");
+  assert.equal(said([soon], {}, { stale: true }), null);
+});
+
+test("what a banked reset throws away and gives back is counted as what it is", () => {
+  // At hour 20 the reset pays off, and most of the week is still there.
+  const { data, pools, ahead, say } = scene([account("codex", "Pro", bankedOn(30, 150, [20], true)), account("codex", "Max", { resets: 160, priority: 99 })], { paces: { codex: 0.5 } });
+  assert.deepEqual(likelyUnused(ahead, now).map((item) => [item.cell.account.name, Math.round(item.percent), item.at, item.banked]), [["Pro.json", 60, hours(20), true]]);
+  const [next] = buildFacts(data, pools, ahead, now);
+  assert.deepEqual([next.value, next.label, next.caption], ["20h", "next banked reset", "Pro"]);
+  assert.match(say().detail, /^Max takes over from Pro when a banked reset refills it, .+\.$/);
+  // An account the reader paused is refilled as well, and what it had is lost then.
+  const paused = scene([account("codex", "Max", { resets: 90 }), account("codex", "Pro", { ...bankedOn(40, 150, [20], true), priority: 99, manual: { kind: "paused" } })], { paces: { codex: 0.1 } });
+  assert.deepEqual(likelyUnused(paused.ahead, now).map((item) => [item.cell.account.name, item.percent, item.at, item.banked]), [["Pro.json", 60, hours(20), true]]);
 });

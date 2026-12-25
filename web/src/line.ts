@@ -1,11 +1,12 @@
 // How a provider's accounts stand in line, and what that means for the reader.
 // Conduit serves a provider from one account at a time and moves down the line by itself:
 //   1. Accounts with allowance come first, the one that resets soonest at the front, so
-//      nothing expires unused.
+//      nothing expires unused. A banked reset that Conduit is going to use counts as well.
 //   2. An account whose 5-hour window is nearly full steps behind the others until it resets.
 //   3. When the front account runs out, the next one takes over.
 // The order itself is the server's (internal/pool/burn.go). Nothing here re-ranks accounts.
-import type { AheadByProvider } from "./ahead.ts";
+import { fullAgain, type AheadByProvider } from "./ahead.ts";
+import { bankedFirst } from "./banked.ts";
 import type { Forecast } from "./capacity.ts";
 import { accountShortName, formatAbout, formatAgo, formatCount, formatUntil, formatWhen, providerLabel } from "./format.ts";
 import { holdOf, READING_MS, stopOf, whyFailed, type Hold } from "./hold.ts";
@@ -90,14 +91,17 @@ export function placeOf(cell: PoolCell, pool: ProviderPool, scene: Scene): Place
   const provider = providerLabel(account.provider, scene.names);
   const ends = account.manual?.until ? ` until ${formatWhen(account.manual.until, now)}` : " until you change it";
   const reset = cell.weeklyResetAt && cell.weeklyResetAt > now ? formatUntil(cell.weeklyResetAt, now) : null;
+  const banked = bankedFirst(account, cell.weeklyResetAt);
   if (cell.burning) {
     const at = servedAt(cell, scene);
     const live = at !== null && now - at < IN_USE_MS;
     const word = live ? "In use" : "First in line";
     const last = at === null ? "" : ` It last answered ${formatAgo(at, now)}.`;
+    // Somebody else resets sooner by the calendar, and would go first otherwise.
+    const overtakes = banked && pool.cells.some((other) => other !== cell && other.able && !other.parked && !isResting(other) && (other.weeklyResetAt ?? Infinity) < (cell.weeklyResetAt ?? Infinity));
     return cell.pinned
       ? { standing: "first", word: "Pinned", text: `${word}, pinned`, tone: "accent", why: `${provider} uses only this account${ends}.${last}` }
-      : { standing: "first", word, text: word, tone: "accent", why: `New ${provider} requests go to this account first.${last}` };
+      : { standing: "first", word, text: word, tone: "accent", why: `New ${provider} requests go to this account first${overtakes ? `, because its banked reset is due ${formatUntil(banked, now)}` : ""}.${last}` };
   }
   if (cell.carrying) {
     return { standing: "credits", word: "On credits", text: "On credits", tone: "warn", why: `Its allowance is used up${reset ? ` and resets ${reset}` : ""}. Models you allow are spending its paid credits.` };
@@ -118,12 +122,14 @@ export function placeOf(cell: PoolCell, pool: ProviderPool, scene: Scene): Place
     const text = !change ? "Next in line" : `Next, ${handoverTime(change, now)}`;
     const why = !change ? "Takes over from the first account in line."
       : change.why === "reset" ? `Takes over when ${lead} resets and goes to the back of the line.`
+      : change.why === "banked" ? `Takes over when a banked reset refills ${lead}, which then goes to the back of the line.`
       : change.why === "empty" ? `Takes over when ${lead} runs out, at the pace of the last few hours.`
       : change.why === "five" ? `Takes over when ${lead}'s 5-hour window is nearly used up, at the pace of the last few hours.`
       : "Goes first from then on.";
     return { standing: "next", word: "Next", text, why };
   }
-  // The reset is why it stands where it does: whoever resets soonest goes first.
+  // The reset is why it stands where it does: whoever resets soonest goes first, by its own date or a banked one.
+  if (banked) return { standing: "ready", word: "Ready", text: `Banked reset ${formatUntil(banked, now)}`, why: `Ready, and further down the line. Its banked reset is due ${formatUntil(banked, now)}${reset ? `, before its ${cell.plan?.kind === "monthly" ? "month" : "week"} resets by itself` : ""}.` };
   return { standing: "ready", word: "Ready", text: reset ? `Resets ${reset}` : "Ready", why: `Ready, and further down the line.${reset ? ` Its ${cell.plan?.kind === "monthly" ? "month" : "week"} resets ${reset}.` : ""}` };
 }
 
@@ -216,12 +222,12 @@ export function nextWords(pool: ProviderPool, scene: Scene): string {
   return `Next: ${accountShortName(next.account)}${change ? `, ${handoverTime(change, scene.now)}` : ""}`;
 }
 
-/** Why the first account steps back: its week resets, it runs out, its 5-hour window is nearly full, or another one is back ahead of it. */
-export interface Handover { at: number; why: "reset" | "empty" | "five" | "order" }
+/** Why the first account steps back: its week or a banked one resets it, it runs out, its 5-hour window is nearly full, or another one is back ahead of it. */
+export interface Handover { at: number; why: "reset" | "banked" | "empty" | "five" | "order" }
 
 /** What the clock decides is said to the minute. What depends on use is an estimate, so it names only the hour. */
-const handoverTime = (change: Handover, now: number) =>
-  change.why === "reset" || change.why === "order" ? formatWhen(change.at, now) : formatAbout(change.at, now);
+export const byTheClock = (why: Handover["why"] | "beyond") => why === "reset" || why === "banked" || why === "order";
+const handoverTime = (change: Handover, now: number) => byTheClock(change.why) ? formatWhen(change.at, now) : formatAbout(change.at, now);
 
 /** The forecast for the allowance that the gauges draw. */
 export const planForecast = (cell: PoolCell, forecasts: readonly Forecast[] = []) =>
@@ -237,13 +243,13 @@ export function handover(pool: ProviderPool, scene: Scene): Handover | null {
   return { at: turn.to, why: turn.ends };
 }
 
-/** When the pool next gains room: the first weekly reset of an account that has used some of it. */
-export function nextRoom(pool: ProviderPool, now: number): { cell: PoolCell; at: number } | null {
-  let best: { cell: PoolCell; at: number } | null = null;
+/** When the pool next gains room: the first reset, by itself or a banked one, of an account that has used some of its week. */
+export function nextRoom(pool: ProviderPool, now: number, ahead?: AheadByProvider): { cell: PoolCell; at: number; banked: boolean } | null {
+  let best: ReturnType<typeof nextRoom> = null;
   for (const cell of pool.cells) {
-    const at = cell.weeklyResetAt;
-    if (!at || at <= now || cell.weeklyLeft === null || cell.weeklyLeft >= 100 || cell.parked) continue;
-    if (!best || at < best.at) best = { cell, at };
+    const next = fullAgain(cell, ahead?.get(pool.provider), now);
+    if (!next || cell.weeklyLeft === null || cell.weeklyLeft >= 100 || cell.parked) continue;
+    if (!best || next.at < best.at) best = { cell, at: next.at, banked: Boolean(next.banked) };
   }
   return best;
 }
@@ -279,18 +285,18 @@ export function gaugePieces(pool: ProviderPool, showRemaining = true): GaugePiec
   return pieces;
 }
 
-/** Everything that happens within one minute. A reset and the end of a rest give back different things, so they stay apart. */
+/** Everything that happens within one minute. A reset, a banked one and the end of a rest are different things, so they stay apart. */
 export interface Moment<T> {
   at: number;
   back: boolean;
   items: T[];
 }
 
-export function gatherMoments<T extends { at: number; back: boolean }>(items: readonly T[]): Moment<T>[] {
+export function gatherMoments<T extends { at: number; back: boolean; banked?: unknown }>(items: readonly T[]): Moment<T>[] {
   const minute = (at: number) => Math.floor(at / 60_000);
   const out: Moment<T>[] = [];
   for (const item of [...items].sort((a, b) => a.at - b.at)) {
-    const same = out.find((moment) => moment.back === item.back && minute(moment.at) === minute(item.at));
+    const same = out.find((moment) => moment.back === item.back && moment.items[0]!.banked === item.banked && minute(moment.at) === minute(item.at));
     if (same) same.items.push(item);
     else out.push({ at: item.at, back: item.back, items: [item] });
   }

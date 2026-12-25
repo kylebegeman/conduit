@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bankedResetAdvice, capacityForecast, gapFor, providerPaces } from "../src/capacity.ts";
-import { forecastResult, resetAdviceText } from "../src/format.ts";
+import { capacityForecast, gapFor, providerPaces } from "../src/capacity.ts";
+import { forecastResult } from "../src/format.ts";
 import { buildPools, upcomingResets } from "../src/model.ts";
 
 const now = Date.UTC(2026, 5, 4, 10, 0, 9);
@@ -12,8 +12,7 @@ const reset = now + 8 * hour;
 const account = {
   id: "one", name: "one.json", provider: "codex", state: "ready", usageAt: iso(now - 1000),
   excludedModels: [], models: [], priority: 1, stale: false,
-  usage: { provider: "codex", weekly: { usedPercent: 60, resetsAt: reset }, bankedResets: 2 },
-  resetCredits: { checkedAt: iso(now), availableCount: 2, nextExpiresAt: iso(now + 12 * hour) },
+  usage: { provider: "codex", weekly: { usedPercent: 60, resetsAt: reset } },
 };
 const history = [0, 1, 2].map((i) => ({
   account: account.name, provider: account.provider,
@@ -236,36 +235,6 @@ test("a five-hour reading never borrows a weekly pace", () => {
   const [short, long] = capacityForecast([acct], history, now, workload);
   assert.equal(short.state, "insufficient-history");
   assert.equal(long.state, "forecast");
-});
-
-test("Codex advice uses actual weekly pace regardless of selected multiplier", () => {
-  const fast = forecast(account, history, { ...workload, multiplier: 4 });
-  const result = bankedResetAdvice(account, now, fast);
-  assert.equal(result.action, "consider");
-  assert.equal(result.at, forecast().exhaustsAt);
-  assert.notEqual(result.at, fast.exhaustsAt);
-  assert.match(resetAdviceText(result, now), /Check again then/);
-  assert.equal(bankedResetAdvice(account, now).action, "hold");
-  assert.equal(bankedResetAdvice({ ...account, provider: "claude" }, now), null);
-  assert.equal(bankedResetAdvice({ ...account, usage: { ...account.usage, bankedResets: 0 }, resetCredits: null }, now), null);
-});
-
-test("banked reset advice checks balance freshness, expiry, and natural refills", () => {
-  const credit = (patch) => bankedResetAdvice({ ...account, resetCredits: { ...account.resetCredits, ...patch } }, now, forecast());
-  for (const patch of [{ checkedAt: iso(now - 31 * minute) }, { checkedAt: iso(now + 1) }, { error: "unknown" },
-    { availableCount: 1 }, { nextExpiresAt: "bad date" }, { nextExpiresAt: iso(now - 1) }]) {
-    assert.equal(credit(patch).action, "verify");
-    assert.equal(credit(patch).count, null);
-  }
-  // The server asks at most every ten minutes, so an older answer than that is still the latest.
-  assert.equal(credit({ checkedAt: iso(now - 29 * minute) }).count, 2);
-  assert.equal(credit({ nextExpiresAt: iso(now + hour) }).action, "review-expiry");
-  assert.equal(credit({ nextExpiresAt: undefined }).expiresAt, null);
-  assert.equal(bankedResetAdvice({ ...account, stale: true }, now).action, "refresh");
-  const full = (at) => ({ ...account, usage: { ...account.usage, weekly: { usedPercent: 100, resetsAt: at } } });
-  assert.equal(bankedResetAdvice(full(now + hour), now).action, "save");
-  assert.equal(bankedResetAdvice(full(now + 2 * hour), now).action, "use");
-  assert.equal(bankedResetAdvice(full(now), now).action, "refresh");
 });
 
 test("shared Google families retain distinct reset identities and use the tightest summary", () => {
