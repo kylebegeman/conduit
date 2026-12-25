@@ -1,31 +1,34 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { lastsUpTo, lookAhead } from "../ahead";
-import { bankedResetAdvice } from "../capacity";
+import { countText, expiryText } from "../banked";
+import { BankedReset, LetConduit, useBankedAdvice } from "../components/BankedReset";
 import { ProviderDisc } from "../components/Identity";
 import { Lanes } from "../components/Lanes";
 import { River, RiverKey } from "../components/River";
 import { ScopeChip } from "../components/ScopeChip";
-import { accountTitle, formatPercent, formatUntil, formatWhen, plural, resetAdviceText } from "../format";
+import { accountTitle, formatPercent, formatUntil, formatWhen, plural } from "../format";
 import { likelyUnused } from "../headline";
 import { Button, Icon, Notice } from "../iris/react";
-import { planForecast } from "../line";
 import { WEEK_MS, type PoolCell } from "../model";
 import { forecastSummary, weekWords } from "../outlook";
 import { useConduit } from "../store";
 
 const MOST = 4;
+/** The banked resets that are shown at first. One more than this is not worth a fold. */
+const OPENING = 5;
 const said = (pace: number) => `${Number(pace.toFixed(2))}×`;
 
 /** How long it lasts: the week played forward at a pace the reader can change. */
 export default function ForecastTab() {
-  const { pools: all, scope, forecasts, rates, scene, now, historyFailed, retryHistory, history, data, offline, openAccount, openConnect } = useConduit();
+  const { pools: all, scope, rates, scene, now, historyFailed, retryHistory, history, data, offline, openAccount, openConnect } = useConduit();
+  const adviceFor = useBankedAdvice();
   const [pace, setPace] = useState(1);
+  const [everyBanked, setEveryBanked] = useState(false);
   const drawn = useDeferredValue(pace);
   const pools = useMemo(() => all.filter((pool) => !scope || pool.provider === scope), [all, scope]);
   const runs = useMemo(() => pools.map((pool) => lookAhead(pool, rates, now, { pace: drawn })), [pools, rates, now, drawn]);
   const most = useMemo(() => pools.map((pool) => ({ pool, most: lastsUpTo(pool, rates, now, MOST) })), [pools, rates, now]);
   const known = runs.some((run) => run.perHour !== null);
-  const stale = offline || data.pool.health.stale;
   const basis = { offline, stale: data.pool.health.stale, historyFailed };
   const summary = pools.length ? forecastSummary(runs, scene, basis, drawn) : "";
   // Read out as the answer to a new pace. Every usage check moves the estimate as well, and nobody asked for that.
@@ -46,12 +49,12 @@ export default function ForecastTab() {
     );
   }
   const unused = likelyUnused(new Map(runs.map((run) => [run.pool.provider, run])), now, WEEK_MS, 5);
+  // The one that is lost first comes first.
   const banked = pools.flatMap((pool) => pool.cells.flatMap((cell) => {
-    const advice = bankedResetAdvice(stale ? { ...cell.account, stale: true } : cell.account, now, planForecast(cell, forecasts));
+    const advice = adviceFor(cell);
     return advice ? [{ cell, advice }] : [];
-  }));
-  // Most accounts get the same advice, and then it is worth saying once.
-  const advice = [...new Set(banked.map((item) => resetAdviceText(item.advice, now)))];
+  })).sort((a, b) => (a.advice.expiresAt ?? Infinity) - (b.advice.expiresAt ?? Infinity) || 0);
+  const folds = banked.length > OPENING + 1;
   const five = pools.some((pool) => pool.cells.some((cell) => cell.session));
   const who = (cell: PoolCell) => (
     <span className="cd-who"><ProviderDisc provider={cell.account.provider} size="sm" />
@@ -80,7 +83,7 @@ export default function ForecastTab() {
               {unused.slice(0, 8).map((item) => (
                 <li key={item.cell.account.id}>
                   <strong className="cd-num">{Math.round(item.percent)}<small>%</small></strong>
-                  <span className="cd-stack">{who(item.cell)}<span className="cd-subtle">Resets {formatWhen(item.at, now)}, {formatUntil(item.at, now)}</span></span>
+                  <span className="cd-stack">{who(item.cell)}<span className="cd-subtle">{item.banked ? "Refilled" : "Resets"} {formatWhen(item.at, now)}, {formatUntil(item.at, now)}</span></span>
                   <i aria-hidden="true"><b style={{ width: `${item.percent}%` }} /></i>
                 </li>
               ))}
@@ -89,16 +92,22 @@ export default function ForecastTab() {
         </section>
         {banked.length ? (
           <section className="cd-section" aria-labelledby="cd-banked">
-            <header><div><h2 id="cd-banked">Banked resets</h2>{advice.length === 1 ? <p>{advice[0]}</p> : null}</div></header>
-            <ul className="cd-unused">
-              {banked.map(({ cell, advice: { count, expiresAt }, advice: own }) => (
+            <header><h2 id="cd-banked">Banked resets</h2></header>
+            <ul className="cd-unused cd-resets">
+              {(folds && !everyBanked ? banked.slice(0, OPENING) : banked).map(({ cell, advice }) => (
                 <li key={cell.account.id}>
-                  <strong className="cd-num">{count ?? cell.account.usage?.bankedResets ?? "?"}</strong>
-                  <span className="cd-stack">{who(cell)}<span className="cd-subtle">{count === null ? "Not confirmed" : expiresAt ? `One expires ${formatWhen(expiresAt, now)}` : "No expiry reported"}</span></span>
-                  {advice.length > 1 ? <p className="cd-subtle">{resetAdviceText(own, now)}</p> : null}
+                  <strong className="cd-num">{countText(advice, cell.account)}</strong>
+                  <span className="cd-stack">{who(cell)}<span className="cd-subtle">{expiryText(advice, now)}</span></span>
+                  <BankedReset cell={cell} advice={advice} />
                 </li>
               ))}
             </ul>
+            {folds ? (
+              <button type="button" className="cd-link cd-resets-more" data-quiet="" aria-expanded={everyBanked} onClick={() => setEveryBanked(!everyBanked)}>
+                {everyBanked ? `Show the first ${OPENING}` : `Show all ${plural(banked.length, "account")} with a banked reset`}
+              </button>
+            ) : null}
+            <LetConduit items={banked} />
           </section>
         ) : null}
       </div>

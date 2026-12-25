@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { lastsUpTo, lookAhead, lookAheadOnly, shareAt } from "../src/ahead.ts";
+import { fullAgain, lastsUpTo, lookAhead, lookAheadOnly, shareAt } from "../src/ahead.ts";
 import { buildPools } from "../src/model.ts";
 
 const MINUTE = 60_000;
@@ -126,4 +126,71 @@ test("using one account only leaves the others out of the week", () => {
   assert.equal(inHours(run.gaps[0].from), 16);
   // Working it out changes nothing about the real pool.
   assert.equal(pool.cells[0].parked, false);
+});
+
+/** What Conduit is going to do with a banked reset: use it `at` that many hours from now, `lead` minutes before it expires. */
+const plan = (at, { why = "expiring", lead = 5, ...rest } = {}) => ({ id: "rc", why, at: new Date(hours(at)).toISOString(), expiresAt: new Date(hours(at) + lead * MINUTE).toISOString(), ...rest });
+const stretchesOf = (run, who) => run.stretches.filter((item) => name(item.cell) === who).map((item) => [inHours(item.from), inHours(item.to), item.ends, item.banked, Math.round(item.lost)]);
+
+test("an account goes in the order of its banked reset, and its week starts over when that comes", () => {
+  // Soon resets first by itself. The banked reset comes before that, so what it is about to refill is used first.
+  const { pool, rates } = line(2, account("Banked", { left: 60, resets: 100, resetPlan: plan(20) }), account("Soon", { left: 60, resets: 40, priority: 99 }));
+  const run = lookAhead(pool, rates, now, { days: 7 });
+  assert.deepEqual(turnsOf(run).slice(0, 2), [["Banked", 0, 20, "banked"], ["Soon", 20, 40, "reset"]]);
+  // The 20 points that are still there go with it.
+  const [before, after] = stretchesOf(run, "Banked");
+  assert.deepEqual(before, [0, 20, "banked", undefined, 20]);
+  assert.deepEqual([after[0], after[3]], [20, "planned"]);
+  assert.deepEqual(fullAgain(pool.cells[0], run, now), { at: hours(20), banked: "planned" });
+  // The same two without the plan: the calendar decides.
+  const plain = line(2, account("Banked", { left: 60, resets: 100, priority: 99 }), account("Soon", { left: 60, resets: 40 }));
+  assert.equal(turnsOf(lookAhead(plain.pool, plain.rates, now))[0][0], "Soon");
+  assert.deepEqual(fullAgain(plain.pool.cells[1], lookAhead(plain.pool, plain.rates, now), now), { at: hours(100) });
+});
+
+test("a banked reset that would cost more than it gives is left alone, and the calendar decides again", () => {
+  // At its time 30% is used and 82% of the week has passed.
+  const { pool, rates } = line(1, account("Banked", { left: 90, resets: 50, resetPlan: plan(20, { doubt: "lasts" }) }), account("Soon", { left: 90, resets: 40, priority: 99 }));
+  const run = lookAhead(pool, rates, now, { days: 3 });
+  assert.deepEqual(turnsOf(run).slice(0, 2), [["Banked", 0, 20.1, "order"], ["Soon", 20.1, 40, "reset"]]);
+  assert.deepEqual(stretchesOf(run, "Banked")[0], [0, 50, "reset", undefined, 60]);
+  assert.deepEqual(fullAgain(pool.cells[0], run, now), { at: hours(50) });
+});
+
+test("an account that runs empty first is refilled at once, unless waiting gives back as much", () => {
+  const only = (options, days = 7) => { const { pool, rates } = line(1, account("Only", options)); return lookAhead(pool, rates, now, { days }); };
+  const early = only({ left: 10, resets: 60, resetPlan: plan(50) }, 3);
+  assert.deepEqual(stretchesOf(early, "Only"), [[0, 10, "empty", undefined, 0], [10, 72, "beyond", "early", 0]]);
+  // Nobody has to wait for it, and its turn goes on.
+  assert.deepEqual([gapsOf(early), turnsOf(early)], [[], [["Only", 0, 72, "beyond"]]]);
+  // The week begins by itself at hour 60, and the reset would be lost before a new one is over.
+  assert.equal(stretchesOf(only({ left: 10, resets: 60, resetPlan: plan(170) }), "Only")[1][3], "early");
+  // It keeps for weeks, so the week's own reset comes first.
+  assert.deepEqual(gapsOf(only({ left: 10, resets: 60, resetPlan: plan(300) }, 4)), [[10, 60, "Only", "reset"]]);
+  // So does one that comes within hours.
+  assert.deepEqual(gapsOf(only({ left: 10, resets: 20, resetPlan: plan(100) }, 1)), [[10, 20, "Only", "reset"]]);
+});
+
+test("a used up account whose reset is due runs from now on, whatever limit it had hit", () => {
+  const due = line(1, account("Gone", { left: 0, resets: 60, five: 0, resetPlan: plan(0, { why: "used-up", lead: 2000 }) }));
+  assert.equal(due.pool.burning, null);
+  const run = lookAhead(due.pool, due.rates, now, { days: 2 });
+  assert.deepEqual([turnsOf(run), gapsOf(run)], [[["Gone", 0, 48, "beyond"]], []]);
+  assert.equal(run.stretches[0].banked, "planned");
+  // Its 5-hour window is used up for two more hours. A reset in one hour refills that as well.
+  const window = line(1, account("Only", { left: 30, resets: 100, five: 0, state: "session-limited", resetPlan: plan(1) }));
+  assert.deepEqual(gapsOf(lookAhead(window.pool, window.rates, now, { days: 1 })), [[0, 1, "Only", "banked"]]);
+});
+
+test("from its time until it is lost, Conduit keeps looking whether a banked reset pays off", () => {
+  // Two days before the end 45% is used and 46% of the week has passed. Two hours later it is the other way around.
+  const { pool, rates } = line(1.5, account("Only", { left: 70, resets: 100, resetPlan: plan(10, { lead: 2880 }) }));
+  assert.deepEqual(stretchesOf(lookAhead(pool, rates, now, { days: 1 }), "Only")[0].slice(0, 3), [0, 12, "banked"]);
+});
+
+test("an account out of the line is refilled at the last moment, by what it has now", () => {
+  const paused = (options) => { const { pool, rates } = line(1, account("Front", { left: 80, resets: 90 }), account("Paused", { priority: 99, manual: { kind: "paused" }, ...options })); return fullAgain(pool.cells[1], lookAhead(pool, rates, now), now); };
+  assert.deepEqual(paused({ left: 20, resets: 100, resetPlan: plan(30) }), { at: hours(30), banked: "planned" });
+  assert.deepEqual(paused({ left: 0, resets: 100, resetPlan: plan(30) }), { at: hours(30), banked: "planned" });
+  assert.deepEqual(paused({ left: 90, resets: 100, resetPlan: plan(30) }), { at: hours(100) });
 });

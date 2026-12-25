@@ -35,7 +35,18 @@
 .cd-unused i { display: block; height: 14px; border-radius: 4px; background: var(--cd-track); }
 .cd-unused i b { display: block; height: 100%; border-radius: inherit; background: repeating-linear-gradient(135deg, var(--cd-river-use) 0 2px, #0000 2px 6px); }
 .cd-unused .cd-who { gap: 8px; }
-.cd-unused li > p { line-height: 1.45; }
+/* How many resets are banked, whose they are, and what becomes of the first of them. The question that
+   comes before using it opens in the same place, so the name beside it stays where it was. */
+.cd-resets:not(:last-child) { margin-bottom: 14px; }
+.cd-resets li { align-items: start; }
+.cd-resets li > strong { padding-top: 5px; }
+.cd-banked { min-width: 0; padding-top: 1px; color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); line-height: 1.45; text-wrap: pretty; }
+.cd-banked:focus, .cd-banked-ask:focus { outline: none; }
+.cd-banked-ask { display: grid; gap: 6px; }
+.cd-banked-ask > .cd-tone { font-weight: 400; }
+.cd-banked-ask > div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 5px; }
+.cd-resets-more { color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); }
+.cd-banked-offer { max-width: 68ch; margin-top: 16px; color: var(--iris-ui-text-2); font-size: var(--iris-t-caption); line-height: 1.45; text-wrap: pretty; }
 .cd-exact { padding-top: 24px; color: var(--iris-ui-text-2); }
 .cd-exact summary { font-weight: 600; cursor: pointer; }
 .cd-exact ul { display: grid; gap: 6px; margin: 12px 0 0; padding: 0; list-style: none; }
@@ -75,7 +86,7 @@
   .cd-pace { width: 100%; }
   .cd-unused li { grid-template-columns: 58px minmax(0, 1fr); }
   .cd-unused li > i { grid-column: 1 / -1; }
-  .cd-unused li > p { grid-column: 2; }
+  .cd-unused li > .cd-banked { grid-column: 2; }
 }
 @media (prefers-reduced-motion: reduce) {
   .cd-lane-shape { transition: none; }

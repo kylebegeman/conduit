@@ -100,6 +100,8 @@ test("moments keep their own time, and a reset is never merged with a return", (
   const at = (minutes, back = false) => ({ at: now + minutes * 60_000, back });
   const moments = gatherMoments([at(60), at(60.5), at(62), at(60, true)]);
   assert.deepEqual(moments.map((moment) => [(moment.at - now) / 60_000, moment.back, moment.items.length]), [[60, false, 2], [60, true, 1], [62, false, 1]]);
+  // Nor is a banked reset with one that comes by itself.
+  assert.equal(gatherMoments([at(60), { ...at(60), banked: "planned" }]).length, 2);
 });
 
 test("a time that several things share is a range unless it is the same", () => {
@@ -213,4 +215,40 @@ test("room and relief come from the limit that is really in the way", () => {
 test("resets that would collide share one mark, placed at the first of them", () => {
   const marks = gatherMarks([{ left: 40, item: "c" }, { left: 10, item: "a" }, { left: 14, item: "b" }], 8);
   assert.deepEqual(marks, [{ left: 10, items: ["a", "b"] }, { left: 40, items: ["c"] }]);
+});
+
+/** What Conduit does with a banked reset by itself, so many hours from now. */
+const banked = (at, rest = {}) => ({ resetPlan: { id: "rc", why: "expiring", at: new Date(hours(at)).toISOString(), expiresAt: new Date(hours(at) + 300_000).toISOString(), ...rest } });
+const played = (pool, perHour) => ({ now, ahead: new Map([[pool.provider, lookAhead(pool, { paces: new Map([["codex", perHour]]) }, now)]]) });
+
+test("an account that goes first because of its banked reset says so, and only then", () => {
+  const why = (...accounts) => { const pool = poolOf(...accounts); return placeOf(pool.cells[0], pool, { now }).why; };
+  const front = account("Front", { resets: 90, ...banked(10) });
+  assert.equal(why(front, account("Behind", { priority: 99, resets: 30 })), "New Codex requests go to this account first, because its banked reset is due in 10h.");
+  // It resets soonest anyway, or whoever does cannot go first: there is nothing to explain.
+  const plain = "New Codex requests go to this account first.";
+  assert.equal(why(front, account("Behind", { priority: 99, resets: 120 })), plain);
+  assert.equal(why(front, account("Tired", { priority: 99, resets: 30, five: 95 })), plain);
+  assert.equal(why(account("Front", { resets: 90 }), account("Behind", { priority: 99, resets: 30 })), plain);
+});
+
+test("further down the line an account names the reset that gives it its place", () => {
+  const pool = poolOf(account("Front", { resets: 5 }), account("Middle", { priority: 99, resets: 20 }), account("Third", { priority: 98, resets: 90, ...banked(40) }), account("Last", { priority: 97, resets: 60 }));
+  const [, , third, last] = pool.cells.map((cell) => placeOf(cell, pool, { now }));
+  assert.equal(third.text, "Banked reset in 40h");
+  assert.equal(third.why, "Ready, and further down the line. Its banked reset is due in 40h, before its week resets by itself.");
+  assert.equal(last.text, "Resets in 3d");
+});
+
+test("who is next, and when there is more, go by a banked reset that comes first", () => {
+  // Half is used after 78 of 168 hours, so the reset pays off when it comes in 10 hours.
+  const pool = poolOf(account("Front", { resets: 140, ...banked(10) }), account("Behind", { priority: 99, resets: 60, week: 10 }));
+  const scene = played(pool, 1);
+  assert.deepEqual(handover(pool, scene), { at: hours(10), why: "banked" });
+  assert.match(placeOf(pool.cells[1], pool, scene).text, /^Next, .+:\d\d/, "a planned time is on the clock");
+  assert.equal(placeOf(pool.cells[1], pool, scene).why, "Takes over when a banked reset refills Front, which then goes to the back of the line.");
+  assert.deepEqual(nextRoom(pool, now, scene.ahead), { cell: pool.cells[0], at: hours(10), banked: true });
+  // Left alone, it changes nothing about when there is more.
+  const lasts = poolOf(account("Front", { resets: 40, week: 10, ...banked(10) }), account("Behind", { priority: 99, resets: 60, week: 10 }));
+  assert.equal(nextRoom(lasts, now, played(lasts, 0.1).ahead).at, hours(40));
 });

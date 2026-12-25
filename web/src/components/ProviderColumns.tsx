@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from "react";
-import { bankedResetAdvice } from "../capacity";
 import { accountShortName, formatCount, formatEnd, formatPercent, formatUntil, plural } from "../format";
 import { AnimatedNumber, useMediaQuery } from "../iris/react";
 import { familyOf, hasFreshUsage } from "../limits";
-import { isLow, nextRoom, nextWords, placeOf, planForecast, standing, whyNobody, type Standing } from "../line";
+import { isLow, nextRoom, nextWords, placeOf, standing, whyNobody, type Standing } from "../line";
 import type { PoolCell, ProviderPool } from "../model";
 import { useConduit } from "../store";
 import { AccountRow, shown } from "./AccountRow";
 import { AccountTable } from "./AccountTable";
+import { useBankedAdvice } from "./BankedReset";
 import { ProviderDisc } from "./Identity";
 import { SteerMenu } from "./SteerMenu";
 
@@ -44,7 +44,8 @@ function ProviderColumn({ pool, draw, drawRow, alone, shape }: {
   pool: ProviderPool; alone: boolean; shape: "list" | "tile" | "table";
   draw: (drawing: Drawing) => ReactNode; drawRow?: (cell: PoolCell, pool: ProviderPool) => ReactNode;
 }) {
-  const { scope, setScope, accountId, scene, openConnect, data, layout, forecasts, offline } = useConduit();
+  const { scope, setScope, accountId, scene, openConnect, data, layout } = useConduit();
+  const adviceFor = useBankedAdvice();
   const [pointed, setPointed] = useState<PoolCell | null>(null);
   const [open, setOpen] = useState(false);
   // The account whose panel is open stays picked out in the drawing.
@@ -52,11 +53,10 @@ function ProviderColumn({ pool, draw, drawRow, alone, shape }: {
   const folds = !scope && pool.cells.length > OPENING + 1;
   const visible = folds && !open ? pool.cells.slice(0, OPENING) : pool.cells;
   const hidden = pool.cells.slice(visible.length);
-  const room = nextRoom(pool, scene.now);
+  const room = nextRoom(pool, scene.now, scene.ahead);
   const credits = pool.cells.reduce((sum, cell) => sum + (cell.account.usage?.credits?.balance ?? 0), 0);
   const banked = pool.cells.reduce((sum, cell) => sum + (cell.account.usage?.bankedResets ?? 0), 0);
-  const old = offline || data.pool.health.stale;
-  const sure = pool.cells.every((cell) => bankedResetAdvice(old ? { ...cell.account, stale: true } : cell.account, scene.now, planForecast(cell, forecasts))?.count !== null);
+  const sure = pool.cells.every((cell) => adviceFor(cell)?.count !== null);
   const lead = pool.burning ?? pool.onCredits;
   const heading = `cd-provider-${pool.provider}`;
   return (

@@ -2,9 +2,11 @@
 // can be played forward: the first account burns down at the provider's recent pace, the next
 // one takes over when it runs out or its 5-hour window is nearly full, and an account whose
 // week resets is full again and goes to the back. An account that cannot run now joins in when
-// what holds it is over. The drawings, the headline and "Next, Fri 5 AM" all read this one run.
+// what holds it is over, and one that Conduit refills with a banked reset begins a new week then.
+// The drawings, the headline and "Next, Fri 5 AM" all read this one run.
+import { paysAtOnce, paysOff, refillOf } from "./banked.ts";
 import type { Forecast } from "./capacity.ts";
-import { holdEnds, holdOf, ownHold } from "./hold.ts";
+import { holdEnds, holdOf, ownHold, type HoldKind } from "./hold.ts";
 import { RESTING_PERCENT, WEEK_MS, type PoolCell, type ProviderPool } from "./model.ts";
 import type { Provider } from "./types";
 
@@ -34,7 +36,9 @@ export interface Stretch {
   points: StackPoint[];
   /** It begins with a reset, rather than with today. */
   fresh: boolean;
-  ends: "reset" | "empty" | "beyond";
+  /** That was a banked one: at the time Conduit plans it for, or early, once the account was used up. */
+  banked?: "planned" | "early";
+  ends: "reset" | "banked" | "empty" | "beyond";
   /** What is still there when it resets, and so is lost. */
   lost: number;
 }
@@ -44,8 +48,8 @@ export interface Turn {
   cell: PoolCell;
   from: number;
   to: number;
-  /** Why it steps back: its week reset, it ran out, its 5-hour window filled up, or another account came back ahead of it. */
-  ends: "reset" | "empty" | "five" | "order" | "beyond";
+  /** Why it steps back: its week or a banked one reset it, it ran out, its 5-hour window filled up, or another account came back ahead of it. */
+  ends: "reset" | "banked" | "empty" | "five" | "order" | "beyond";
 }
 
 /** A time when nobody can take requests. */
@@ -54,8 +58,8 @@ export interface Gap {
   to: number;
   /** Who ends it, or null when it outlasts the run. */
   back: PoolCell | null;
-  /** What brings that account back: a new week, or the end of what held it. */
-  by: "reset" | "hold" | null;
+  /** What brings that account back: a new week, a banked reset, or the end of what held it. */
+  by: "reset" | "banked" | "hold" | null;
 }
 
 export interface Ahead {
@@ -90,8 +94,15 @@ interface Runner {
   five: { near: number; full: number; until: number } | null;
   /** When its week last began again in this run. */
   renewedAt: number;
+  /** The reset that Conduit uses on it by itself: when, and until when it can. One is enough to plan by. */
+  banked: { at: number; until: number } | null;
+  /** What still keeps it out after that. */
+  outAnyway: number;
   stretch: Stretch | null;
 }
+
+/** What a banked reset puts an end to, because it refills every limit of the account. */
+const LIMITS: readonly HoldKind[] = ["empty", "credits", "window", "cooldown"];
 
 /** Everyone who takes part: the accounts the pooled figure counts, and those a rule gives back later. */
 function runnersOf(pool: ProviderPool, rates: Rates, now: number, pace: number): Runner[] {
@@ -102,13 +113,17 @@ function runnersOf(pool: ProviderPool, rates: Rates, now: number, pace: number):
     if (cell.parked && anyInPlay && ruleEnds === Infinity) return [];
     const own = cell.burning ? null : ownHold(cell, now);
     const ends = own ? holdEnds(own, rates.nextCheckAt, now) ?? Infinity : 0;
+    const out = (until: number) => anyInPlay ? until : Math.max(until, ruleEnds);
+    const plan = cell.account.resetPlan;
     return [{
       cell, index, left: cell.weeklyLeft, resetsAt: cell.weeklyResetAt && cell.weeklyResetAt > now ? cell.weeklyResetAt : Infinity,
-      period: cell.plan?.kind === "monthly" ? MONTH : WEEK_MS,
+      period: cell.plan?.kind === "monthly" ? MONTH : (plan && cell.plan?.periodSeconds ? cell.plan.periodSeconds * 1000 : WEEK_MS),
       joined: !cell.parked || !anyInPlay, joinsAt: ruleEnds,
-      outUntil: anyInPlay ? ends : Math.max(ends, ruleEnds),
+      outUntil: out(ends),
       restsUntil: cell.nearlyFull ? cell.restsUntil ?? Infinity : 0,
       leads: cell.burning, five: cell.burning ? fiveOf(cell, rates.forecasts, now, pace) : null, renewedAt: -1, stretch: null,
+      banked: plan ? { at: Math.max(now, Date.parse(plan.at)), until: Date.parse(plan.expiresAt) } : null,
+      outAnyway: out(own && LIMITS.includes(own.kind) ? 0 : ends),
     }];
   });
 }
@@ -137,17 +152,29 @@ function play(runners: Runner[], perMs: number, now: number, until: number): Pic
   const stretches: Stretch[] = [], turns: Turn[] = [], gaps: Gap[] = [];
   let at = now;
   const canRun = (runner: Runner) => runner.joined && runner.outUntil <= at && runner.left > 0;
-  const begin = (runner: Runner, fresh: boolean) => {
-    runner.stretch = { cell: runner.cell, from: at, to: until, points: [], fresh, ends: "beyond", lost: 0 };
+  const begin = (runner: Runner, fresh: boolean, banked?: Stretch["banked"]) => {
+    runner.stretch = { cell: runner.cell, from: at, to: until, points: [], fresh, banked, ends: "beyond", lost: 0 };
     stretches.push(runner.stretch);
   };
   const end = (runner: Runner, ends: Stretch["ends"]) => {
-    if (runner.stretch) Object.assign(runner.stretch, { to: at, ends, lost: ends === "reset" ? runner.left : 0 });
+    if (runner.stretch) Object.assign(runner.stretch, { to: at, ends, lost: ends === "reset" || ends === "banked" ? runner.left : 0 });
     runner.stretch = null;
   };
+  /** When what an account has left is gone: at its own reset, or at a banked one before that. */
+  const lostAt = (runner: Runner) => Math.min(runner.resetsAt, runner.banked?.at ?? Infinity);
   /** The gateway's own order among accounts that can run. */
   const order = (a: Runner, b: Runner) =>
-    Number(a.restsUntil > at) - Number(b.restsUntil > at) || a.resetsAt - b.resetsAt || a.index - b.index;
+    Number(a.restsUntil > at) - Number(b.restsUntil > at) || lostAt(a) - lostAt(b) || a.index - b.index;
+  /** Whether Conduit uses the banked reset of an account at this moment. It does so early only for one that is in line. */
+  const usesBanked = ({ banked, left, resetsAt, period, joined, outAnyway }: Runner): Stretch["banked"] => {
+    if (!banked || at >= banked.until) return undefined;
+    const week = { used: left > 1e-6 ? 100 - left : 100, resetsAt: resetsAt < Infinity ? resetsAt : null, period };
+    if (at >= banked.at) return paysOff(week, at) ? "planned" : undefined;
+    return joined && outAnyway <= at && paysAtOnce(week, at, banked.at) ? "early" : undefined;
+  };
+  const refill = (runner: Runner) => {
+    Object.assign(runner, { left: 100, resetsAt: at + runner.period, renewedAt: at, banked: null, outUntil: runner.outAnyway, restsUntil: 0, five: null, leads: false });
+  };
   const rank = (a: Runner, b: Runner) => Number(b.leads) - Number(a.leads) || Number(canRun(b)) - Number(canRun(a)) || order(a, b);
   const stack = () => {
     // The figure on the page is the average over the accounts in play, so while a rule keeps
@@ -161,7 +188,11 @@ function play(runners: Runner[], perMs: number, now: number, until: number): Pic
     }
   };
 
-  for (const runner of runners) if (runner.joined && runner.left > 0) begin(runner, false);
+  for (const runner of runners) {
+    const banked = usesBanked(runner);
+    if (banked) refill(runner);
+    if (runner.joined && runner.left > 0) begin(runner, Boolean(banked), banked);
+  }
   runners.sort(rank);
   stack();
   let front: Runner | null = null;
@@ -176,7 +207,7 @@ function play(runners: Runner[], perMs: number, now: number, until: number): Pic
         front.five = null;
       }
       if (next) {
-        if (gap && !gap.back) Object.assign(gap, { to: at, back: next.cell, by: next.renewedAt === at ? "reset" : "hold" });
+        if (gap && !gap.back) Object.assign(gap, { to: at, back: next.cell, by: next.renewedAt !== at ? "hold" : next.stretch?.banked ? "banked" : "reset" });
         turns.push({ cell: next.cell, from: at, to: until, ends: "beyond" });
       }
       front = next;
@@ -193,7 +224,15 @@ function play(runners: Runner[], perMs: number, now: number, until: number): Pic
       soon(runner.restsUntil);
       soon(runner.outUntil);
       if (!runner.joined) soon(runner.joinsAt);
+      if (runner.banked) {
+        soon(runner.banked.at);
+        soon(runner.banked.until);
+        // One that is used up can be worth refilling from a week before that on. See paysAtOnce.
+        soon(runner.banked.at - runner.period + MINUTE);
+      }
     }
+    // Its time has come, and it did not pay off. It may once more is used, so Conduit keeps looking.
+    if (next?.banked && next.banked.at <= at) soon(at + HOUR);
     if (next?.five) {
       soon(next.five.near);
       soon(next.five.full);
@@ -223,12 +262,21 @@ function play(runners: Runner[], perMs: number, now: number, until: number): Pic
         front.leads = false;
       }
       const empty = runner.left <= 1e-6, resets = runner.resetsAt <= at;
-      if (!empty && !resets) continue;
-      if (runner === front) turns.at(-1)!.ends = resets ? "reset" : "empty";
+      const banked = resets ? undefined : usesBanked(runner);
+      if (runner.banked && runner.banked.until <= at) {
+        // Lost. Its own date decides its place again.
+        runner.banked = null;
+        runner.leads = false;
+      }
+      if (!empty && !resets && !banked) continue;
+      if (runner === front) turns.at(-1)!.ends = resets ? "reset" : empty ? "empty" : "banked";
       if (empty && !resets) runner.left = 0;
-      end(runner, resets && !empty ? "reset" : "empty");
+      end(runner, empty ? "empty" : resets ? "reset" : "banked");
       runner.leads = false;
-      if (resets) {
+      if (banked) {
+        refill(runner);
+        if (runner.joined) begin(runner, true, banked);
+      } else if (resets) {
         runner.left = 100;
         runner.resetsAt += runner.period;
         runner.renewedAt = at;
@@ -239,6 +287,20 @@ function play(runners: Runner[], perMs: number, now: number, until: number): Pic
     stack();
   }
   return { accounts: runners.length, stretches: stretches.filter((item) => item.to > item.from), turns: turns.filter((turn) => turn.to > turn.from), gaps: gaps.filter((gap) => gap.to > gap.from) };
+}
+
+/** When an account is next full again: at its own reset, or before that by a banked one, as far as the run says. */
+export function fullAgain(cell: PoolCell, run: Ahead | undefined, now: number): { at: number; banked?: Stretch["banked"] } | null {
+  const own = cell.weeklyResetAt && cell.weeklyResetAt > now ? cell.weeklyResetAt : Infinity;
+  const refilled = run?.stretches.find((item) => item.cell === cell && item.banked);
+  if (refilled && refilled.from < own) return { at: refilled.from, banked: refilled.banked };
+  const { resetPlan: plan, usage } = cell.account;
+  // Nobody uses an account that is out of the line, so what it has now decides.
+  if (plan && cell.parked && cell.weeklyLeft !== null && cell.weeklyLeft < 100) {
+    const at = Math.max(now, Date.parse(plan.at)), week = refillOf(usage);
+    if (at < own && week && paysOff(week, at)) return { at, banked: "planned" };
+  }
+  return own < Infinity ? { at: own } : null;
 }
 
 /** The same week with only one account in use, to say what a pin would do before it is set. */
