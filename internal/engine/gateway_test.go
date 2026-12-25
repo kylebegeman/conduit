@@ -25,6 +25,7 @@ import (
 	"github.com/kylebegeman/conduit/internal/proxy"
 	"github.com/kylebegeman/conduit/internal/router"
 	"github.com/kylebegeman/conduit/internal/telemetry"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	sdk "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 )
 
@@ -310,6 +311,41 @@ func TestEmbeddedGateway(t *testing.T) {
 		}
 		if models, err := e.Management.Models(t.Context(), "free.json"); err != nil || len(models) == 0 {
 			t.Fatal("clearing restore exclusions did not republish the catalog")
+		}
+	})
+	// A used up account stays on hold inside the SDK until the date its limit would have reset.
+	// A banked reset ends that limit early, so the hold has to go with it.
+	t.Run("a banked reset lifts the hold", func(t *testing.T) {
+		account := func() pool.Credential {
+			t.Helper()
+			accounts, err := e.Management.Credentials(t.Context())
+			i := slices.IndexFunc(accounts, func(c pool.Credential) bool { return c.Name == "free.json" })
+			if err != nil || i < 0 {
+				t.Fatalf("no account to hold: %v", err)
+			}
+			return accounts[i]
+		}
+		until := time.Now().UTC().Add(90 * time.Hour)
+		limit := auth.QuotaState{Exceeded: true, Reason: "quota", NextRecoverAt: until}
+		if _, ok, err := e.FixtureManager().Modify(auth.WithSkipPersist(t.Context()), "free.json", 0, func(a *auth.Auth) error {
+			a.Status, a.Unavailable, a.NextRetryAfter, a.Quota = auth.StatusError, true, until, limit
+			a.ModelStates = map[string]*auth.ModelState{catalog[0]: {Status: auth.StatusError, Unavailable: true, NextRetryAfter: until, Quota: limit}}
+			return nil
+		}); !ok || err != nil {
+			t.Fatalf("could not hold the account: %v", err)
+		}
+		held := account()
+		if len(held.Cooldowns) == 0 || !held.ProxyUnavailable {
+			t.Fatalf("the limit left no hold: %+v", held)
+		}
+		if err := e.Management.ClearCooldown(t.Context(), held); err != nil {
+			t.Fatal(err)
+		}
+		if still := account(); len(still.Cooldowns) != 0 || still.ProxyUnavailable {
+			t.Errorf("still on hold: %+v", still)
+		}
+		if err := e.Management.ClearCooldown(t.Context(), pool.Credential{AuthIndex: "nobody"}); err == nil {
+			t.Error("lifted the hold of an account that does not exist")
 		}
 	})
 	if err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
