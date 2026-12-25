@@ -501,10 +501,11 @@ func (c *Controller) usedLocked(name string, b *resetBank, use ResetUse, now tim
 // reading is out of date, and whatever held its sign-ins for the old limit no longer should.
 func (c *Controller) refilledLocked(b *resetBank, use ResetUse, now time.Time) {
 	b.Known = slices.DeleteFunc(slices.Clone(b.Known), func(r BankedReset) bool { return r.ID == use.ID })
-	if n := b.note(use.ID); n != nil {
-		n.Open, n.Named = false, false
+	if n := b.note(use.ID); n != nil && !n.Named {
+		n.Open = false
 	} else {
-		b.Notes = append(b.Notes, resetNote{ResetUse: use, Since: now})
+		// Also for one that was listed again since its note: then this is another event.
+		b.Notes = append(slices.DeleteFunc(b.Notes, func(n resetNote) bool { return n.ID == use.ID }), resetNote{ResetUse: use, Since: now})
 	}
 	b.since, b.Read = now, nil
 	b.tried, b.tries, b.after = "", 0, time.Time{}
@@ -555,6 +556,12 @@ func (c *Controller) takeBalanceLocked(name string, b *resetBank, u *Usage, info
 	for i := range b.Notes {
 		n := &b.Notes[i]
 		n.Named = n.Named || !n.Open && names(n.ID)
+	}
+	if listed && !info.whole && !u.ResetCountUnknown {
+		// The count is read a moment before the list. If it is higher, somebody may have used one
+		// just then. Nobody knows which, so this note has no name, and it stops nothing that hurries.
+		b.Notes = slices.DeleteFunc(b.Notes, func(n resetNote) bool { return n.ID == "" })
+		b.Notes = append(b.Notes, resetNote{Since: now, Named: true})
 	}
 	b.Notes = slices.DeleteFunc(b.Notes, func(n resetNote) bool {
 		// A request without an answer is kept until a list can tell, or the reset is over.

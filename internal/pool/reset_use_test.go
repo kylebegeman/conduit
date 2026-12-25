@@ -32,19 +32,20 @@ type resetWorld struct {
 	resets time.Time
 	banked []BankedReset
 
-	answer    string   // Instead of using the reset.
-	status    int      // Of the request to use one, when it is not 200.
-	lost      bool     // The reset is used and the reply is not heard.
-	blind     bool     // The balance cannot be read.
-	dark      int      // The status of the usage, when it cannot be read.
-	lag       bool     // The usage goes on showing the old figure.
-	shown     []string // Resets that the list goes on naming after their use.
-	uncounted bool     // The usage names no count.
-	empty     bool     // The list is empty for a moment, whatever the count says.
-	held      bool     // The SDK does not end its holds.
-	apart     bool     // Every sign-in is an account of its own, and a reset always works.
-	otherDark int      // The status of the other account's usage, when it cannot be read.
-	archived  map[string]bool
+	answer     string   // Instead of using the reset.
+	status     int      // Of the request to use one, when it is not 200.
+	lost       bool     // The reset is used and the reply is not heard.
+	blind      bool     // The balance cannot be read.
+	dark       int      // The status of the usage, when it cannot be read.
+	lag        bool     // The usage goes on showing the old figure.
+	shown      []string // Resets that the list goes on naming after their use.
+	uncounted  bool     // The usage names no count.
+	miscounted int      // It counts so many more than there are.
+	empty      bool     // The list is empty for a moment, whatever the count says.
+	held       bool     // The SDK does not end its holds.
+	apart      bool     // Every sign-in is an account of its own, and a reset always works.
+	otherDark  int      // The status of the other account's usage, when it cannot be read.
+	archived   map[string]bool
 
 	onRedeem, onUsage, onOther func()
 
@@ -162,7 +163,7 @@ func (w *resetWorld) RoundTrip(r *http.Request) (*http.Response, error) {
 		return upstream(200, `{"five_hour":null,"seven_day":{"utilization":12,"resets_at":"2031-01-01T00:00:00Z"},"extra_usage":{"is_enabled":false}}`)
 	case "GET " + codexUsageURL:
 		w.reads++
-		count := fmt.Sprintf(`,"rate_limit_reset_credits":{"available_count":%d}`, len(w.banked)+len(w.shown))
+		count := fmt.Sprintf(`,"rate_limit_reset_credits":{"available_count":%d}`, len(w.banked)+len(w.shown)+w.miscounted)
 		if w.uncounted {
 			count = ""
 		}

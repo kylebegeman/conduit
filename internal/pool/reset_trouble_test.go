@@ -174,6 +174,41 @@ func TestUseElsewhereWhileNobodyLooks(t *testing.T) {
 	})
 }
 
+// The owner uses another one in the very second in which Conduit reads the account.
+func TestUseElsewhereInTheSameSecond(t *testing.T) {
+	for name, known := range map[string]bool{"both are known": true, "neither was ever listed": false} {
+		w := newResetWorld(t, 100, 6*day, banked("first", 30*time.Hour), banked("second", 40*time.Hour))
+		w.lag, w.empty = true, !known
+		during := func() { w.elsewhere("second") }
+		if known {
+			w.read()
+			w.onUsage = during
+		} else {
+			w.read()
+			w.later(3 * time.Minute)
+			w.empty, w.onUsage = false, during
+			w.read()
+		}
+		w.c.useDueResets(t.Context())
+		if w.asked(name); len(w.banked) != 1 {
+			t.Fatalf("%s: nothing happened in between", name)
+		}
+		for range 10 {
+			w.later(3 * time.Minute)
+			w.check()
+		}
+		w.asked(name + ", half an hour later")
+	}
+	// Whatever OpenAI counts, it costs nobody a reset that is about to end.
+	w := newResetWorld(t, 80, 5*day, banked("first", 20*time.Minute))
+	w.miscounted = 1
+	for range 18 {
+		w.check()
+		w.later(time.Minute)
+	}
+	w.asked("with one more counted than listed", "first")
+}
+
 // A mistake about the balance holds back nothing in the last minutes.
 func TestMistakenUseElsewhere(t *testing.T) {
 	ends := 2 * time.Hour
@@ -678,6 +713,27 @@ func TestHourAfterAUseIsKept(t *testing.T) {
 		w.later(time.Hour)
 		w.check()
 		w.asked("after the hour", "first")
+	})
+	t.Run("after a mistake about the same one", func(t *testing.T) {
+		w := newResetWorld(t, 60, 6*day, banked("first", 30*time.Hour), banked("second", 40*time.Hour))
+		w.check()
+		all := w.banked
+		w.later(3 * time.Minute)
+		w.banked = nil
+		w.check() // Both are taken for used.
+		w.banked = all
+		for range 18 {
+			w.later(3 * time.Minute)
+			w.check()
+		}
+		w.lag, w.used = true, 100
+		w.elsewhere("second")
+		w.later(8 * time.Minute) // More than an hour after the mistake.
+		w.check()
+		w.asked("right after the owner's own")
+		w.later(30 * time.Minute)
+		w.check()
+		w.asked("half an hour after the owner's own")
 	})
 	t.Run("another one by hand never arrives", func(t *testing.T) {
 		w, _ := noticed(t)
