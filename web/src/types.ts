@@ -60,12 +60,12 @@ export interface ResetCreditsInfo {
 export interface ResetPlan {
   id: string;
   expiresAt: string;
-  /** When it uses it. Now or earlier for one that is due. */
+  /** When it uses it at the latest. Now or earlier for one that is due. */
   at: string;
   /** "expiring" for the last moment, "used-up" when waiting would give back less. */
   why: "expiring" | "used-up";
-  /** Why it would be left to expire if nothing changed until then. */
-  doubt?: "nothing-used" | "lasts";
+  /** Why it would be left alone if nothing changed until then, or that another one may not show yet. */
+  doubt?: "nothing-used" | "lasts" | "settling";
 }
 
 /** The last banked reset that Conduit used on an account. */

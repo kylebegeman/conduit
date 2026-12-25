@@ -153,7 +153,7 @@ func TestAccountCommands(t *testing.T) {
 	if out := run(false, "resets", "use", "Pro Max"); !strings.Contains(out, "54% of the week comes back") || !strings.Contains(out, exact) {
 		t.Fatalf("no numbers, or no command: %s", out)
 	}
-	if out := run(true, strings.Fields(exact)[1:]...); !strings.Contains(out, "A banked reset refilled Codex · Pro Max. 54% of the week came back.") {
+	if out := run(true, strings.Fields(exact)[1:]...); !strings.Contains(out, "A banked reset refilled Codex · Pro Max. 54% of the week came back, and a new week has begun.") {
 		t.Fatalf("not used: %s", out)
 	}
 	if out := run(false, strings.Fields(exact)[1:]...); !strings.Contains(out, `has no banked reset "rc-4-1". It has rc-4-2`) {

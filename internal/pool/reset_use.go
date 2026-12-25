@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -9,9 +10,9 @@ import (
 )
 
 // Using a banked reset, by hand or by itself. It cannot be undone, and OpenAI's figures can lag
-// behind what was done a moment ago. So every use reads the account first, names the reset it
-// means, and is written down before the request goes out. Until a reading shows what a reset
-// did, no other follows it.
+// behind what was done a moment ago. So a use is written down before its request goes out, the
+// request for one reset is always the same one, and after any use, or what may have been one,
+// no other reset goes out by itself for an hour.
 
 // ResetUse is a banked reset that was used on an account, or was asked for.
 type ResetUse struct {
@@ -32,20 +33,21 @@ func (use ResetUse) at() time.Time {
 	return at
 }
 
-// shows reports whether a reading has less used than there was before the reset.
-func (use ResetUse) shows(u *Usage) bool {
-	w := u.Weekly
+// Shows reports whether a reading was taken after the reset did its work: less is used than
+// before it, or the week has begun again since.
+func (use ResetUse) Shows(u *Usage) bool {
+	from := u.Weekly
 	if use.Window == "session" {
-		w = u.Session
+		from = u.Session
 	}
-	return w == nil || w.UsedPercent < use.Refilled
+	w, known := allowance(use.Window, from)
+	return !known || w.used < use.Refilled || w.resetsAt.Add(-w.period).After(use.at().Add(-time.Minute))
 }
 
-// resetState is what Conduit knows about the banked resets of an account beyond one reading. It
-// is saved, because a restart must neither forget an end nor use a second one for the same need.
-type resetState struct {
-	// Owner tells an account from another one that signs in under the same name later.
-	Owner string `json:"owner,omitempty"`
+// resetBank is what Conduit knows about the banked resets of one ChatGPT account beyond one
+// reading. Two sign-ins of that account share it. It is saved, because a restart must neither
+// forget an end nor use a second reset for the same need.
+type resetBank struct {
 	// Known is the balance as far as it could be read, without what was used since. A failed
 	// read leaves it alone: names and dates do not change.
 	Known []BankedReset `json:"known,omitempty"`
@@ -53,16 +55,114 @@ type resetState struct {
 	Last *ResetUse `json:"last,omitempty"`
 	// Asked is a request that has no clear answer yet.
 	Asked *ResetUse `json:"asked,omitempty"`
-	// Unseen is a use, by anybody, that no reading shows yet.
-	Unseen *ResetUse `json:"unseen,omitempty"`
+	// Spent is the last one that was used, by anybody, or that may have been. Others wait.
+	Spent *ResetUse `json:"spent,omitempty"`
+	// Read is the last reading of the allowance since then. In the last minutes of a reset it
+	// has to do when there is no other.
+	Read   *Usage    `json:"read,omitempty"`
+	ReadAt time.Time `json:"readAt,omitzero"`
 
-	doubt string    // What spoke against using one when that was last decided.
+	busy  bool      // A request is on its way.
 	since time.Time // A reading that began before this is out of date.
-	freed bool      // The gateway may still hold its models for the limit that is gone.
-	held  bool      // The SDK may still hold the account for it.
+	doubt string    // What spoke against using one when that was last decided.
 	tried string    // The reset that the last tries were about, how many they were, and when
 	tries int       // the next one may be.
 	after time.Time
+}
+
+// waits reports whether a reset is held back because another one was used, or may have been.
+// An hour is plenty for OpenAI's figures, and no account needs two in that time. hurry is for
+// one that a person asks for or that is lost in minutes.
+func (b *resetBank) waits(id string, hurry bool, now time.Time) bool {
+	wait := unseenWait
+	if hurry {
+		wait = unseenSoon
+	}
+	return b.Spent != nil && b.Spent.ID != id && b.quiet(now) < wait
+}
+
+// quiet is how long ago the last reset was used, or may have been.
+func (b *resetBank) quiet(now time.Time) time.Duration {
+	if b.Spent == nil {
+		return unseenWait
+	}
+	return now.Sub(b.Spent.at())
+}
+
+// settles is the same with a reading at hand. That one is certainly out of date while it does
+// not show what Conduit used within the hour.
+func (b *resetBank) settles(id string, hurry bool, u *Usage, now time.Time) bool {
+	return b.waits(id, hurry, now) || b.Last != nil && now.Sub(b.Last.at()) < unseenWait && !b.Last.Shows(u)
+}
+
+// remember keeps the part of a reading that a banked reset is judged by, unless something has
+// happened to the account since it began.
+func (b *resetBank) remember(u *Usage, at time.Time) {
+	if !b.busy && at.After(b.since) {
+		b.Read, b.ReadAt = &Usage{Provider: u.Provider, Weekly: u.Weekly, Session: u.Session}, at
+	}
+}
+
+// remembered is that reading while its week goes on. What is used of a week only grows, so a
+// reset gives back at least what it says.
+func (b *resetBank) remembered(now time.Time) *Usage {
+	if w, known := judgedBy(b.Read); !known || !w.resetsAt.After(now) {
+		return nil
+	}
+	return b.Read
+}
+
+// resetOwner tells ChatGPT accounts apart. A sign-in that names neither its address nor its
+// workspace stands for itself.
+func resetOwner(cred Credential) string {
+	if cred.Email == "" && cred.ChatGPTAccountID == "" {
+		return cred.Name
+	}
+	return archiveIdentity(cred)
+}
+
+// bankLocked finds the banked resets of a sign-in, and starts afresh for an account that was
+// never seen, also when it takes over the file of another one.
+func (c *Controller) bankLocked(rt *accountRuntimeState, cred Credential, now time.Time) *resetBank {
+	rt.owner = resetOwner(cred)
+	if c.banks[rt.owner] == nil {
+		c.banks[rt.owner] = &resetBank{}
+	}
+	return c.bankOfLocked(rt, now)
+}
+
+// bankOfLocked is the same for an account that was read before, and nil for any other.
+func (c *Controller) bankOfLocked(rt *accountRuntimeState, now time.Time) *resetBank {
+	if rt == nil || c.banks[rt.owner] == nil {
+		return nil
+	}
+	b := c.banks[rt.owner]
+	// A clock that was set back must not leave anything waiting for a time that is far off.
+	if b.since.After(now) {
+		b.since = now
+	}
+	if b.after.Sub(now) > resetRetryMax {
+		b.after = now
+	}
+	if b.Spent != nil && b.Spent.at().After(now) {
+		spent := *b.Spent
+		spent.At = now.UTC().Format(time.RFC3339)
+		b.Spent = &spent
+	}
+	return b
+}
+
+// dropBanksLocked forgets accounts that are gone, once their last use can no longer matter.
+func (c *Controller) dropBanksLocked(creds []Credential, now time.Time) {
+	owners := make(map[string]bool, len(creds))
+	for _, cred := range creds {
+		owners[resetOwner(cred)] = true
+	}
+	for owner, b := range c.banks {
+		if !owners[owner] && !b.busy && (b.Spent == nil || now.Sub(b.Spent.at()) >= unseenWait) {
+			delete(c.banks, owner)
+		}
+	}
 }
 
 // ResetEventKind says what became of a banked reset.
@@ -78,10 +178,11 @@ type ResetEvent struct {
 	Kind    ResetEventKind
 	Account string // The name of its file.
 	Use     ResetUse
-	// For those that expired: how many, whether Conduit was to use them, and what spoke
-	// against that.
+	// For those that expired: how many, whether Conduit was to use them, whether a dry run
+	// kept it from that, and what else spoke against it.
 	Count     int
 	Automatic bool
+	DryRun    bool
 	Doubt     string
 }
 
@@ -98,7 +199,8 @@ const (
 	ResetWaiting     = "wait" // OpenAI wants some time first.
 	ResetSignedOut   = "sign-in"
 	ResetUnconfirmed = "unconfirmed" // It may have been used. The balance will say.
-	ResetSettling    = "settling"    // One was used a moment ago, and it does not show yet.
+	ResetSettling    = "settling"    // One was used a moment ago, or may have been.
+	ResetUnsaved     = "unsaved"     // It could not be written down first.
 	ResetNotDue      = "not-due"
 	ResetDryRun      = "dry-run"
 )
@@ -113,11 +215,14 @@ const (
 	// resetWorkers is how many accounts can use a reset at once. Resets that were given to
 	// everybody on one day also expire at the same moment.
 	resetWorkers = 6
-	// unseenWait is how long to look for the effect of a reset before another may be used.
+	// unseenWait is how long others wait after a reset that was used, or may have been.
 	unseenWait = time.Hour
-	// unseenSoon is how long to look for it often, and to hold back a person as well.
+	// unseenSoon is how long a person waits, and one that is lost in minutes. Until then
+	// Conduit looks for the effect twice a minute.
 	unseenSoon  = 5 * time.Minute
 	unseenCheck = 30 * time.Second
+	// lookPause keeps those looks apart, whatever asks for them.
+	lookPause = 5 * time.Second
 )
 
 // UseReset uses the named banked reset of an account now.
@@ -138,67 +243,47 @@ func (c *Controller) useReset(ctx context.Context, query, id string, automatic b
 		return fail(notUsed(ResetNone))
 	}
 	// Reading can take a while, and nobody has to wait for that.
-	began := c.nowFn()
-	u, info, err := c.readForReset(ctx, a.Name, cred, automatic)
+	read, err := c.readForReset(ctx, a.Name, cred)
 	if err != nil {
 		return fail(err)
 	}
-
-	defer c.tellResets() // Whoever listens may take a while, so not under the lock.
-	// From here on nobody may archive or replace the account.
-	c.accountMu.Lock()
-	defer c.accountMu.Unlock()
-	a, current, err := c.liveAccount(ctx, a.Name)
-	if err != nil {
-		return fail(err)
-	}
-	if current.AuthIndex != cred.AuthIndex || archiveIdentity(current) != archiveIdentity(cred) {
-		return fail(ErrAccountChanged)
-	}
-	if ctx.Err() != nil {
-		return fail(ctx.Err())
-	}
-	c.mu.Lock()
-	rt, now := c.ensureRuntimeLocked(a.Name), c.nowFn()
-	rt.resets.belongsTo(cred)
-	use, err := ResetUse{}, notUsed(ResetSettling)
-	if !began.Before(rt.resets.since) { // Otherwise the reading is older than something that happened since.
-		c.takeBalanceLocked(a.Name, rt, u, info, now)
-		use, err = c.reserveLocked(rt, a, u, id, automatic, now)
-	}
-	c.persistRuntimeLocked()
-	c.mu.Unlock()
+	defer c.tellResets()
+	b, try, err := c.reserve(ctx, a.Name, cred, id, automatic, read)
 	if err != nil {
 		return fail(err)
 	}
 
 	// The request is seen through, whoever stops waiting for it.
 	ctx = context.WithoutCancel(ctx)
-	answer := c.mgmt.redeemReset(ctx, cred, use.ID)
-	settled := false
+	answer := c.mgmt.redeemReset(ctx, cred, try.use.ID)
+	read = resetReading{}
 	if answer == resetUnknown && !automatic {
 		// A person waits for an answer. Otherwise the loop finds out, and nobody waits for it.
 		time.Sleep(c.resetSettle)
-		u, info, err = c.readForReset(ctx, a.Name, cred, false)
-		settled = err == nil
+		read, _ = c.readForReset(ctx, a.Name, cred)
 	}
 	c.mu.Lock()
-	rt, now = c.ensureRuntimeLocked(a.Name), c.nowFn()
-	s := &rt.resets
+	now := c.nowFn()
+	b.busy = false
 	switch answer {
 	case resetUsed:
-		c.resetUsedLocked(a.Name, rt, use, now)
+		c.usedLocked(a.Name, b, try.use, now)
 	case resetUnknown:
 		// The balance settles it: now, with a later reading, or when the same request goes out again.
-		if s.since = now; settled {
-			c.takeBalanceLocked(a.Name, rt, u, info, now)
+		if b.since = now; read.usage != nil {
+			c.takeBalanceLocked(a.Name, b, read.usage, read.balance, now)
 		}
-	case resetGone:
-		s.Asked, s.since = nil, now // Somebody else was faster, perhaps. The next balance says so.
+	case resetGone: // Somebody else was faster, perhaps. The next balance says so.
+		if b.since = now; !try.again {
+			b.Asked = nil
+		}
 	default:
-		s.Asked = nil
+		// A clear no, but only to this request. An earlier one may have done it.
+		if !try.again {
+			b.Asked, b.Spent = nil, try.spent
+		}
 	}
-	used := s.Last != nil && s.Last.ID == use.ID
+	used := b.Last != nil && b.Last.ID == try.use.ID
 	c.recomputeLocked(now)
 	c.persistRuntimeLocked()
 	c.persistStateLocked()
@@ -206,7 +291,7 @@ func (c *Controller) useReset(ctx context.Context, query, id string, automatic b
 	c.releaseHeld(ctx, []Credential{cred})
 	c.lookAgain()
 	if used {
-		return a.Name, use, nil
+		return a.Name, try.use, nil
 	}
 	return fail(notUsed(map[resetAnswer]string{
 		resetUnknown: ResetUnconfirmed, resetNothing: ResetTooEarly, resetGone: ResetNone,
@@ -214,77 +299,110 @@ func (c *Controller) useReset(ctx context.Context, query, id string, automatic b
 	}[answer]))
 }
 
-// readForReset takes a new reading of an account and its balance. Where the usage cannot be
-// read, the last reading will do while Conduit would still route by it, unless a reset was used
-// since. Without a list, info is nil, and only automatic use goes on by what is known.
-func (c *Controller) readForReset(ctx context.Context, name string, cred Credential, automatic bool) (*Usage, *ResetCreditsInfo, error) {
-	now := c.nowFn()
-	u, err := c.mgmt.Usage(ctx, cred)
-	if ctx.Err() != nil {
-		return nil, nil, ctx.Err()
-	}
-	var login *LoginRejectedError
-	if errors.As(err, &login) {
-		return nil, nil, notUsed(ResetSignedOut)
-	}
-	c.mu.Lock()
-	rt := c.ensureRuntimeLocked(name)
-	if err == nil && !expiredUsage(u, now.UnixMilli()) {
-		rt.PausedUntil = nil // The provider answers again.
-		c.noteFullLocked(name, u, now)
-	} else if at := rt.LastUsageAt; freshReading(at, now) && !expiredUsage(rt.LastUsage, now.UnixMilli()) && at.After(rt.resets.since) {
-		u = new(*rt.LastUsage)
-	} else {
-		u = nil
-	}
-	c.mu.Unlock()
-	if u == nil {
-		return nil, nil, notUsed(ResetUnread)
-	}
-	info, err := c.mgmt.balance(ctx, cred, now, u)
-	switch {
-	case ctx.Err() != nil:
-		return nil, nil, ctx.Err()
-	case err == nil:
-		return u, info, nil
-	case automatic:
-		return u, nil, nil
-	}
-	return nil, nil, notUsed(ResetUnread)
+// resetReading is what an account says of itself right before a reset is used.
+type resetReading struct {
+	at      time.Time
+	usage   *Usage            // Nil when it could not be read.
+	balance *ResetCreditsInfo // The same.
 }
 
-// reserveLocked decides on all that is known at this moment, and writes the use down before
-// the request goes out. Settings, rules and other uses may have changed during the reading.
-func (c *Controller) reserveLocked(rt *accountRuntimeState, a AccountStatus, u *Usage, id string, automatic bool, now time.Time) (ResetUse, error) {
-	s := &rt.resets
-	refuse := func(code string) (ResetUse, error) { return ResetUse{}, notUsed(code) }
+func (c *Controller) readForReset(ctx context.Context, name string, cred Credential) (resetReading, error) {
+	read := resetReading{at: c.nowFn()}
+	u, err := c.mgmt.Usage(ctx, cred)
+	var login *LoginRejectedError
+	switch {
+	case ctx.Err() != nil:
+		return read, ctx.Err()
+	case errors.As(err, &login):
+		return read, notUsed(ResetSignedOut)
+	case err != nil || expiredUsage(u, read.at.UnixMilli()):
+		return read, nil
+	}
+	c.mu.Lock()
+	c.ensureRuntimeLocked(name).PausedUntil = nil // The provider answers again.
+	c.noteFullLocked(name, u, read.at)
+	c.mu.Unlock()
+	read.usage = u
+	read.balance, _ = c.mgmt.balance(ctx, cred, read.at, u)
+	return read, ctx.Err()
+}
+
+// resetTry is a request for a reset that is about to go out.
+type resetTry struct {
+	use   ResetUse
+	again bool      // An earlier request for it got no clear answer.
+	spent *ResetUse // What was noted before this one.
+}
+
+// reserve decides on all that is known at this moment, and writes the use down before the
+// request goes out. Settings, rules and other uses may have changed during the reading.
+func (c *Controller) reserve(ctx context.Context, name string, cred Credential, id string, automatic bool, read resetReading) (*resetBank, resetTry, error) {
+	refuse := func(code string) (*resetBank, resetTry, error) { return nil, resetTry{}, notUsed(code) }
+	// Nobody may archive or replace the account while this is decided. After that it does no
+	// harm: a reset has a name of its own, and what it did belongs to its owner.
+	c.accountMu.Lock()
+	defer c.accountMu.Unlock()
+	a, current, err := c.liveAccount(ctx, name)
+	if err != nil {
+		return nil, resetTry{}, err
+	}
+	if current.AuthIndex != cred.AuthIndex || archiveIdentity(current) != archiveIdentity(cred) {
+		return nil, resetTry{}, ErrAccountChanged
+	}
+	if ctx.Err() != nil {
+		return nil, resetTry{}, ctx.Err()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.nowFn()
+	b, u := c.bankLocked(c.ensureRuntimeLocked(name), cred, now), read.usage
+	if b.busy || u != nil && read.at.Before(b.since) {
+		return refuse(ResetSettling) // The reading is older than something that happened since.
+	}
+	if u != nil {
+		c.takeBalanceLocked(name, b, u, read.balance, now)
+		b.remember(u, read.at)
+	}
 	switch {
 	case c.settings.DryRun:
 		return refuse(ResetDryRun)
 	case automatic && !c.settings.UseBankedResets:
 		return refuse(ResetNotDue)
-	case s.Unseen != nil && (automatic || now.Sub(s.Unseen.at()) < unseenSoon):
-		return refuse(ResetSettling)
 	}
-	use := ResetUse{ID: id, At: now.UTC().Format(time.RFC3339), Automatic: automatic}
+
+	last := c.lastMinutes(b, now)
+	if u == nil {
+		// The last reading will do while Conduit would still route by it. It has to do longer
+		// where waiting would lose the reset, for a request that only goes out again, and for a
+		// person, who has decided.
+		resets, _ := expiring(&ResetCreditsInfo{Resets: b.Known}, now)
+		again := b.Asked != nil && len(resets) > 0 && resets[0].ID == b.Asked.ID
+		if u = b.remembered(now); u == nil || automatic && !last && !again && !freshReading(&b.ReadAt, now) {
+			return refuse(ResetUnread)
+		}
+	}
+	try := resetTry{use: ResetUse{ID: id, At: now.UTC().Format(time.RFC3339), Automatic: automatic}, spent: b.Spent}
 	if automatic {
-		plan := PlanReset(u, &ResetCreditsInfo{Resets: s.Known}, c.settings, now)
-		if a.Manual != nil && a.Manual.Kind != "pinned" {
-			plan = plan.atTheEnd()
+		plan := PlanReset(u, &ResetCreditsInfo{Resets: b.Known}, c.settings, now)
+		if a.Manual.parked() {
+			plan = plan.atItsTime()
 		}
 		if plan == nil {
 			return refuse(ResetNotDue)
 		}
-		if s.doubt = plan.Doubt; !plan.Due(now) {
+		if b.doubt = plan.Doubt; !plan.Due(now) {
 			return refuse(ResetNotDue)
 		}
-		use.ID, use.Why = plan.ID, plan.Why
+		try.use.ID, try.use.Why = plan.ID, plan.Why
 	}
-	if s.Asked != nil && s.Asked.ID != use.ID {
-		return refuse(ResetSettling) // Only the same request may go out again. It cannot use two.
+	if try.again = b.Asked != nil && b.Asked.ID == try.use.ID; !try.again && b.settles(try.use.ID, last || !automatic, u, now) {
+		b.doubt = DoubtSettling
+		return refuse(ResetSettling)
 	}
-	i := slices.IndexFunc(s.Known, func(r BankedReset) bool { return r.ID == use.ID && !r.over(now) })
-	if i < 0 {
+	i := slices.IndexFunc(b.Known, func(r BankedReset) bool { return r.ID == try.use.ID && !r.over(now) })
+	if i < 0 && !automatic && (read.balance == nil || read.balance.Error != "") {
+		return refuse(ResetUnread) // It may well be there.
+	} else if i < 0 {
 		return refuse(ResetNone)
 	}
 	if !refillable(u) {
@@ -292,83 +410,101 @@ func (c *Controller) reserveLocked(rt *accountRuntimeState, a AccountStatus, u *
 	}
 	w, _ := judgedBy(u)
 	if w.used <= 0 {
-		w = resetWindow{kind: "session", used: u.Session.UsedPercent}
+		w, _ = allowance("session", u.Session)
 	}
-	use.ExpiresAt, use.Window, use.Refilled = s.Known[i].ExpiresAt, w.kind, w.used
-	s.Asked = &use
-	return use, nil
-}
-
-// resetUsedLocked notes a use and what to look for next.
-func (c *Controller) resetUsedLocked(name string, rt *accountRuntimeState, use ResetUse, now time.Time) {
-	c.resetNews = append(c.resetNews, ResetEvent{Kind: ResetWasUsed, Account: name, Use: use})
-	rt.resets.Last, rt.resets.Asked = &use, nil
-	rt.resets.refilled(use, now)
-	// The same ChatGPT account can be signed in twice, under two names of its file.
-	for _, twin := range c.runtime {
-		if twin != rt && rt.scope.workspace != "" && twin.scope.workspace == rt.scope.workspace && twin.resets.knows(use.ID) {
-			twin.resets.refilled(use, now)
+	try.use.ExpiresAt, try.use.Window, try.use.Refilled = b.Known[i].ExpiresAt, w.kind, w.used
+	spent := try.use
+	if try.again {
+		try.use = *b.Asked // The first request may be the one that did it.
+	}
+	asked, before := try.use, *b
+	b.Asked, b.Spent, b.busy = &asked, &spent, true
+	if err := c.saveRuntimeLocked(); err != nil {
+		c.log.Warn("the use of a banked reset could not be written down first")
+		if !last { // Then it would be lost for certain.
+			*b = before
+			return refuse(ResetUnsaved)
 		}
 	}
+	return b, try, nil
 }
 
-// refilled is what a use means for an account, whoever made it: the reset is gone, the reading
-// is out of date, and whatever held the account for its old limit no longer should.
-func (s *resetState) refilled(use ResetUse, now time.Time) {
-	s.Unseen, s.since, s.freed, s.held = &use, now, true, true
-	s.Known = slices.DeleteFunc(slices.Clone(s.Known), func(r BankedReset) bool { return r.ID == use.ID })
-	s.tried, s.tries, s.after = "", 0, time.Time{}
+// lastMinutes reports whether the first reset of an account is lost within minutes.
+func (c *Controller) lastMinutes(b *resetBank, now time.Time) bool {
+	_, ends := expiring(&ResetCreditsInfo{Resets: b.Known}, now)
+	return len(ends) > 0 && !ends[0].Add(-c.finalMinutes()).After(now)
 }
 
-func (s *resetState) knows(id string) bool {
-	return slices.ContainsFunc(s.Known, func(r BankedReset) bool { return r.ID == id })
+func (c *Controller) finalMinutes() time.Duration { return min(resetFinal, resetLead(c.settings)) }
+
+// usedLocked notes that Conduit used a reset, once.
+func (c *Controller) usedLocked(name string, b *resetBank, use ResetUse, now time.Time) {
+	b.Asked = nil
+	if b.Last != nil && b.Last.ID == use.ID {
+		return
+	}
+	b.Last = &use
+	c.resetNews = append(c.resetNews, ResetEvent{Kind: ResetWasUsed, Account: name, Use: use})
+	c.refilledLocked(b, use, now)
 }
 
-// belongsTo starts afresh for another account under the same name.
-func (s *resetState) belongsTo(cred Credential) {
-	if owner := archiveIdentity(cred); s.Owner != owner {
-		*s = resetState{Owner: owner}
+// refilledLocked is what a use means for an account, whoever made it: the reset is gone, the
+// reading is out of date, and whatever held its sign-ins for the old limit no longer should.
+func (c *Controller) refilledLocked(b *resetBank, use ResetUse, now time.Time) {
+	b.Known = slices.DeleteFunc(slices.Clone(b.Known), func(r BankedReset) bool { return r.ID == use.ID })
+	if b.Spent == nil || b.Spent.ID != use.ID {
+		b.Spent = &use
+	}
+	b.since, b.Read = now, nil
+	b.tried, b.tries, b.after = "", 0, time.Time{}
+	for _, rt := range c.runtime {
+		if c.banks[rt.owner] == b {
+			rt.freed, rt.held = true, true
+		}
 	}
 }
 
 // takeBalanceLocked goes through a new reading of an account and its balance: what became of a
 // request without an answer, which resets somebody else has used, and which have expired. info
-// is nil or has an error when the balance could not be read. It runs before the reading takes
-// the place of the last one.
-func (c *Controller) takeBalanceLocked(name string, rt *accountRuntimeState, u *Usage, info *ResetCreditsInfo, now time.Time) {
-	s := &rt.resets
-	info = s.unspent(info)
+// is nil or has an error when the balance could not be read.
+func (c *Controller) takeBalanceLocked(name string, b *resetBank, u *Usage, info *ResetCreditsInfo, now time.Time) {
+	if b.busy {
+		return // The answer is not in yet, and this may be from before the request.
+	}
+	info = b.unspent(info)
 	listed := info != nil && info.Error == ""
 	lacks := func(id string) bool { return listed && info.whole && !info.holds(id) }
+	pending := func(id string) bool { return b.Asked != nil && b.Asked.ID == id }
 
-	if asked := s.Asked; asked != nil {
-		over := (BankedReset{ExpiresAt: asked.ExpiresAt}).over(now)
+	if asked := b.Asked; asked != nil {
+		over, quiet := (BankedReset{ExpiresAt: asked.ExpiresAt}).over(now), b.quiet(now)
 		switch {
-		case !over && lacks(asked.ID), over && asked.shows(u): // Once it is over, only the usage can say.
-			c.resetUsedLocked(name, rt, *asked, now)
-		case over, now.Sub(asked.at()) >= unseenWait:
-			s.Asked = nil // It never arrived.
+		case !over && lacks(asked.ID), over && asked.Shows(u): // Once it is over, only the usage can say.
+			c.usedLocked(name, b, *asked, now)
+		case quiet >= unseenWait, quiet >= unseenSoon && (over || listed && info.holds(asked.ID)):
+			b.Asked = nil // It never arrived.
 		}
 	}
-	if w, ok := judgedBy(rt.LastUsage); ok && w.used > 0 {
-		for _, r := range s.Known {
-			// Gone before its time, so somebody used it: in OpenAI's own app, perhaps.
-			if !r.over(now) && lacks(r.ID) && (s.Asked == nil || s.Asked.ID != r.ID) {
-				s.refilled(ResetUse{ID: r.ID, At: now.UTC().Format(time.RFC3339), Window: w.kind, Refilled: w.used}, now)
-			}
+	for _, r := range slices.Clone(b.Known) {
+		// Gone before its time, so somebody used it: in OpenAI's own app, perhaps.
+		if !r.over(now) && lacks(r.ID) && !pending(r.ID) {
+			w, _ := judgedBy(cmp.Or(b.Read, u))
+			c.refilledLocked(b, ResetUse{ID: r.ID, At: now.UTC().Format(time.RFC3339), Window: w.kind, Refilled: w.used}, now)
 		}
 	}
-	if s.Unseen != nil && (s.Unseen.shows(u) || now.Sub(s.Unseen.at()) >= unseenWait) {
-		s.Unseen = nil
+	if b.Spent != nil && !pending(b.Spent.ID) && listed && info.holds(b.Spent.ID) {
+		b.Spent = nil // It is still there after all.
 	}
 
-	gone := ResetEvent{Kind: ResetExpired, Account: name, Automatic: c.settings.UseBankedResets && !c.settings.DryRun, Doubt: s.doubt}
+	gone := ResetEvent{Kind: ResetExpired, Account: name, Automatic: c.settings.UseBankedResets, DryRun: c.settings.DryRun, Doubt: b.doubt}
 	var known []BankedReset
-	for _, r := range s.Known {
+	for _, r := range b.Known {
 		if listed && info.holds(r.ID) {
 			r = info.Resets[slices.IndexFunc(info.Resets, r.same)] // OpenAI may have moved its date.
 		}
 		switch {
+		case pending(r.ID):
+			known = append(known, r)
 		case r.over(now):
 			gone.Count++
 		case !lacks(r.ID):
@@ -382,20 +518,20 @@ func (c *Controller) takeBalanceLocked(name string, rt *accountRuntimeState, u *
 			}
 		}
 	}
-	s.Known = known
+	b.Known = known
 	if gone.Count > 0 {
 		c.resetNews = append(c.resetNews, gone)
-		s.doubt = ""
+		b.doubt = ""
 	}
 }
 
 // unspent leaves out of a balance what Conduit has used, because a list can lag behind.
-func (s *resetState) unspent(info *ResetCreditsInfo) *ResetCreditsInfo {
-	if info == nil || s.Last == nil || !info.holds(s.Last.ID) {
+func (b *resetBank) unspent(info *ResetCreditsInfo) *ResetCreditsInfo {
+	if info == nil || b.Last == nil || !info.holds(b.Last.ID) {
 		return info
 	}
 	left := *info
-	left.Resets = slices.DeleteFunc(slices.Clone(info.Resets), func(r BankedReset) bool { return r.ID == s.Last.ID })
+	left.Resets = slices.DeleteFunc(slices.Clone(info.Resets), func(r BankedReset) bool { return r.ID == b.Last.ID })
 	left.AvailableCount = min(info.AvailableCount, len(left.Resets))
 	left.nameFirst()
 	return &left
@@ -437,9 +573,11 @@ func (c *Controller) noteFullLocked(name string, u *Usage, now time.Time) {
 // a provider that takes minutes to answer must not cost a reset its last ones, and it reads only
 // the accounts it is about, because providers limit how often usage may be read.
 func (c *Controller) runResets(ctx context.Context) {
+	var looked time.Time
 	for {
 		c.useDueResets(ctx)
-		if c.wantsReading(c.nowFn()) {
+		if now := c.nowFn(); c.wantsReading(now) && (now.Before(looked) || now.Sub(looked) >= lookPause) {
+			looked = now
 			_ = c.runPass(ctx, passFocused)
 		}
 		wait := time.Hour
@@ -480,53 +618,74 @@ func (c *Controller) useDueResets(ctx context.Context) {
 	}
 }
 
-// dueResets lists the accounts whose reset is to be used now. In the last minutes that is every
-// one that would expire, whatever the last check said: using a reset reads the account again by
-// itself, and decides on that.
+// eachBankLocked goes through the accounts that can have banked resets. Archived ones are not
+// among them: nobody reads those.
+func (c *Controller) eachBankLocked(now time.Time, do func(a AccountStatus, rt *accountRuntimeState, b *resetBank)) {
+	for _, a := range c.snapshot.Accounts {
+		rt := c.runtime[a.Name]
+		if b := c.bankOfLocked(rt, now); b != nil && a.Provider == ProviderCodex {
+			do(a, rt, b)
+		}
+	}
+}
+
+// dueResets lists the accounts whose reset is to be used now, the first to end in front. In the
+// last minutes that is every one that would expire, whatever the last check said: using a reset
+// reads the account again by itself, and decides on that.
 func (c *Controller) dueResets(now time.Time) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.settings.UseBankedResets || c.settings.DryRun {
 		return nil
 	}
-	var due []string
-	for _, a := range c.snapshot.Accounts {
-		rt := c.runtime[a.Name]
-		if rt == nil || a.Provider != ProviderCodex || rt.resets.Unseen != nil || rt.resets.after.After(now) {
-			continue
-		}
-		_, ends := expiring(&ResetCreditsInfo{Resets: rt.resets.Known}, now)
-		last := len(ends) > 0 && !ends[0].Add(-c.finalMinutes()).After(now)
-		if last || !rt.LoginRejected && a.ResetPlan.Due(now) {
-			due = append(due, a.Name)
-		}
+	type due struct {
+		name string
+		ends time.Time
 	}
-	return due
+	var all []due
+	c.eachBankLocked(now, func(a AccountStatus, rt *accountRuntimeState, b *resetBank) {
+		resets, ends := expiring(&ResetCreditsInfo{Resets: b.Known}, now)
+		if len(resets) == 0 || b.busy || b.after.After(now) {
+			return
+		}
+		last := c.lastMinutes(b, now)
+		if (last || !rt.LoginRejected && a.ResetPlan.Due(now)) && !b.waits(resets[0].ID, last, now) {
+			all = append(all, due{a.Name, ends[0]})
+		}
+	})
+	slices.SortStableFunc(all, func(a, b due) int { return a.ends.Compare(b.ends) })
+	names := make([]string, len(all))
+	for i, d := range all {
+		names[i] = d.name
+	}
+	return names
 }
-
-func (c *Controller) finalMinutes() time.Duration { return min(resetFinal, resetLead(c.settings)) }
 
 // putOff decides when the next try comes after one that failed.
 func (c *Controller) putOff(name string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	rt := c.runtime[name]
-	if rt == nil {
+	now, wait := c.nowFn(), resetRetry
+	b := c.bankOfLocked(c.runtime[name], now)
+	if b == nil {
 		return
 	}
-	s, now, wait := &rt.resets, c.nowFn(), resetRetry
-	resets, ends := expiring(&ResetCreditsInfo{Resets: s.Known}, now)
+	resets, ends := expiring(&ResetCreditsInfo{Resets: b.Known}, now)
+	code := "the account changed, or could not be reached" // The error itself can name it.
 	var why *ResetError
-	if len(resets) > 0 && !(errors.As(err, &why) && why.Code == ResetNotDue) {
-		c.log.Warn("a banked reset could not be used", "why", err)
-		if s.tried != resets[0].ID {
-			s.tried, s.tries = resets[0].ID, 0
-		}
-		s.tries++
-		// Whatever went wrong before, the last minutes are not spent waiting.
-		wait = max(resetRetry, min(expBackoff(resetRetry, s.tries), resetRetryMax, ends[0].Add(-c.finalMinutes()).Sub(now)))
+	if errors.As(err, &why) {
+		code = why.Code
 	}
-	s.after = now.Add(wait)
+	if len(resets) > 0 && code != ResetNotDue {
+		c.log.Warn("a banked reset could not be used", "why", code)
+		if b.tried != resets[0].ID {
+			b.tried, b.tries = resets[0].ID, 0
+		}
+		b.tries++
+		// Whatever went wrong before, the last minutes are not spent waiting.
+		wait = max(resetRetry, min(expBackoff(resetRetry, b.tries), resetRetryMax, ends[0].Add(-c.finalMinutes()).Sub(now)))
+	}
+	b.after = now.Add(wait)
 }
 
 // nextResetCheck is when a banked reset needs attention: at its time, every minute at its end,
@@ -540,25 +699,17 @@ func (c *Controller) nextResetCheck(now time.Time) time.Time {
 			next = at
 		}
 	}
-	for _, a := range c.snapshot.Accounts {
-		rt := c.runtime[a.Name]
-		if rt == nil || a.Provider != ProviderCodex {
-			continue
-		}
-		s := &rt.resets
-		if s.outdates(rt, now) || s.Unseen != nil && now.Sub(s.Unseen.at()) < unseenSoon {
+	c.eachBankLocked(now, func(_ AccountStatus, rt *accountRuntimeState, b *resetBank) {
+		if b.outdates(rt, now) || b.looks(rt, now) {
 			soonest(now.Add(unseenCheck))
 		}
-		if s.Unseen != nil || !c.settings.UseBankedResets || c.settings.DryRun {
-			continue
-		}
-		if s.after.After(now) {
-			soonest(s.after)
-			continue
-		}
-		_, ends := expiring(&ResetCreditsInfo{Resets: s.Known}, now)
-		if len(ends) == 0 {
-			continue
+		_, ends := expiring(&ResetCreditsInfo{Resets: b.Known}, now)
+		switch {
+		case !c.settings.UseBankedResets || c.settings.DryRun || len(ends) == 0:
+			return
+		case b.after.After(now):
+			soonest(b.after)
+			return
 		}
 		for _, at := range []time.Time{ends[0].Add(-resetLead(c.settings)), ends[0].Add(-c.finalMinutes()), now.Add(resetRetry)} {
 			if at.After(now) {
@@ -566,15 +717,20 @@ func (c *Controller) nextResetCheck(now time.Time) time.Time {
 				break
 			}
 		}
-	}
+	})
 	return next
 }
 
 // outdates reports whether something happened to an account since its last reading began, and
 // a newer one can be had.
-func (s *resetState) outdates(rt *accountRuntimeState, now time.Time) bool {
+func (b *resetBank) outdates(rt *accountRuntimeState, now time.Time) bool {
 	paused := rt.PausedUntil != nil && rt.PausedUntil.After(now)
-	return !s.since.IsZero() && !paused && (rt.LastUsageAt == nil || !rt.LastUsageAt.After(s.since))
+	return !b.since.IsZero() && !paused && !b.busy && (rt.LastUsageAt == nil || !rt.LastUsageAt.After(b.since))
+}
+
+// looks reports whether the effect of a reset is still being looked for.
+func (b *resetBank) looks(rt *accountRuntimeState, now time.Time) bool {
+	return b.quiet(now) < unseenSoon && rt.LastUsage != nil && !b.Spent.Shows(rt.LastUsage)
 }
 
 // wantsReading reports whether any account needs a new reading right away. One whose reset does
@@ -582,13 +738,12 @@ func (s *resetState) outdates(rt *accountRuntimeState, now time.Time) bool {
 func (c *Controller) wantsReading(now time.Time) (any bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, rt := range c.runtime {
-		s := &rt.resets
-		if s.Unseen != nil && now.Sub(s.Unseen.at()) < unseenSoon && rt.LastUsageAt != nil && now.Sub(*rt.LastUsageAt) >= unseenCheck {
-			s.since = now.Add(-1)
+	c.eachBankLocked(now, func(_ AccountStatus, rt *accountRuntimeState, b *resetBank) {
+		if b.looks(rt, now) && now.Sub(*rt.LastUsageAt) >= unseenCheck {
+			b.since = now.Add(-1)
 		}
-		any = any || s.outdates(rt, now)
-	}
+		any = any || b.outdates(rt, now)
+	})
 	return any
 }
 
@@ -598,22 +753,29 @@ func (c *Controller) releaseHeld(ctx context.Context, creds []Credential) {
 	for _, cred := range creds {
 		c.mu.Lock()
 		rt := c.runtime[cred.Name]
-		held := rt != nil && rt.resets.held
+		held := rt != nil && rt.held
 		c.mu.Unlock()
 		if !held {
 			continue
 		}
-		if err := c.mgmt.ClearCooldown(ctx, cred); err != nil {
-			c.log.Warn("the hold on a refilled account could not be ended yet")
-			continue
-		}
+		err := c.mgmt.ClearCooldown(ctx, cred)
 		c.mu.Lock()
 		if rt := c.runtime[cred.Name]; rt != nil {
-			// The list of holds belongs to the last reading, so that has to be taken again too.
-			rt.resets.held, rt.resets.since = false, c.nowFn()
+			if err == nil {
+				// The list of holds belongs to the last reading, so that has to be taken again too.
+				rt.held = false
+				if b := c.bankOfLocked(rt, c.nowFn()); b != nil {
+					b.since = c.nowFn()
+				}
+			} else if !rt.heldTold {
+				c.log.Warn("the hold on a refilled account could not be ended yet")
+			}
+			rt.heldTold = err != nil
 		}
 		c.mu.Unlock()
-		c.lookAgain()
+		if err == nil {
+			c.lookAgain()
+		}
 	}
 }
 
@@ -622,10 +784,10 @@ func (c *Controller) refilledModelsLocked() []string {
 	var models []string
 	for _, a := range c.snapshot.Accounts {
 		rt := c.runtime[a.Name]
-		if rt == nil || !rt.resets.freed || rt.resets.Unseen != nil || a.State != StateReady {
+		if rt == nil || !rt.freed || a.State != StateReady {
 			continue
 		}
-		rt.resets.freed = false
+		rt.freed = false
 		for _, m := range a.Models {
 			if !slices.Contains(a.ExcludedModels, m) && !slices.Contains(a.ExcludedModels, "*") {
 				models = append(models, m)

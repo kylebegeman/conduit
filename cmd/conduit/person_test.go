@@ -283,10 +283,12 @@ func TestStartingInATerminalSaysWhereToGo(t *testing.T) {
 
 // resetStub is a Conduit with one account that has two banked resets. answer replies to every
 // change, and asked is what was asked for so far.
-func resetStub(t *testing.T, answer http.HandlerFunc) (base string, asked func() string) {
+func resetStub(t *testing.T, answer http.HandlerFunc, accounts ...pool.AccountStatus) (base string, asked func() string) {
 	t.Helper()
 	var changes lockedBuffer
-	accounts := []pool.AccountStatus{bankedAccount("Pro", 54, 38*time.Hour, 20*day)}
+	if len(accounts) == 0 {
+		accounts = []pool.AccountStatus{bankedAccount("Pro", 54, 38*time.Hour, 20*day)}
+	}
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/dashboard":
@@ -311,7 +313,7 @@ func resetStub(t *testing.T, answer http.HandlerFunc) (base string, asked func()
 }
 
 const (
-	refilled = `{"accepted":true,  "summary":"A banked reset refilled Codex · Pro","detail":"54% of the week came back. A new week begins with the first request."}`
+	refilled = `{"accepted":true,  "summary":"A banked reset refilled Codex · Pro","detail":"54% of the week came back, and a new week has begun."}`
 	usesOne  = `{"account":"Pro.json","op":"use","reset":"pro-1"}` + "\n"
 	usesTwo  = `{"account":"Pro.json","op":"use","reset":"pro-2"}` + "\n"
 )
@@ -327,8 +329,8 @@ func TestUsingAResetTakesAYes(t *testing.T) {
 		{"nobody to ask", "use Pro", "", "This cannot be undone.\n\n", "nothing was used, because there is no terminal to ask in." + exact, ""},
 		{"a yes from a pipe", "use Pro", "y\n", "This cannot be undone.\n\n", "nothing was used, because there is no terminal to ask in." + exact, ""},
 		{"json", "use Pro --json", "", `{"error":"--json does not ask, and a reset cannot be taken back. To use it, add --yes"}` + "\n", "", ""},
-		{"yes", "use Pro --yes", "", "This cannot be undone.\n\nA banked reset refilled Codex · Pro. 54% of the week came back. A new week begins with the first\nrequest.\n", "", usesOne},
-		{"yes to another", "--yes use --reset pro-2 Pro", "", "with the first\nrequest.\n", "", usesTwo},
+		{"yes", "use Pro --yes", "", "This cannot be undone.\n\nA banked reset refilled Codex · Pro. 54% of the week came back, and a new week has begun.\n", "", usesOne},
+		{"yes to another", "--yes use --reset pro-2 Pro", "", "and a new week has begun.\n", "", usesTwo},
 		{"yes to one that is gone", "use Pro --yes --reset pro-0", "", "", "Codex · Pro has no banked reset \"pro-0\". It has pro-1 and pro-2\n", ""},
 		{"yes in json", "use Pro --json --yes", "", refilled + "\n", "", usesOne},
 	} {
@@ -465,11 +467,53 @@ func TestAutomaticUseIsSwitchedWithItsTime(t *testing.T) {
 	}
 }
 
+// Switching it on can use resets in the same second. Whoever does it hears that first.
+func TestSwitchingOnAsksBeforeItUsesOne(t *testing.T) {
+	const saved = `{"accepted":true,"summary":"Conduit uses banked resets before they expire","automatic":true,"leadMinutes":2880}`
+	account := func(name string, resetsIn time.Duration) pool.AccountStatus {
+		a := bankedAccount(name, 60, 40*time.Hour)
+		a.Usage.Weekly.ResetsAt = at(resetsIn)
+		return a
+	}
+	const now = "This uses a banked reset on Codex · Work and Codex · Spare now. That cannot be undone."
+	const exact = "If this is what you want: conduit resets auto on --before 2d --yes\n"
+	for _, tc := range []struct {
+		args, stdout, stderr string
+		done                 bool
+	}{
+		{"auto on --before 2d", now + "\n", "conduit: nothing was changed, because there is no terminal to ask in. " + exact, false},
+		{"auto on --before 2d --json", `{"error":"` + now + ` To do it, add --yes"}` + "\n", "", false},
+		{"auto on --before 2d --yes", "Conduit uses banked resets before they expire: 48 hours before the end,", "", true},
+		{"auto on --before 2d --yes --json", saved + "\n", "", true},
+		{"auto on", "Conduit uses banked resets before they expire:", "", true}, // Nothing is due an hour before the end.
+		{"auto off", "Conduit uses banked resets before they expire:", "", true},
+	} {
+		base, asked := resetStub(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, saved) }, account("Work", 5*day), account("Spare", 6*day), account("Slow", 18*time.Hour))
+		cmd := personCommand(t, t.TempDir(), []string{"CONDUIT_CONTROL_URL=" + base}, append([]string{"resets"}, strings.Fields(tc.args)...)...)
+		var stdout, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); (err == nil) != tc.done || (asked() != "") != tc.done || !strings.HasPrefix(stdout.String(), tc.stdout) || stderr.String() != tc.stderr {
+			t.Errorf("%s: %v, asked %q\nstdout:\n%s\nstderr:\n%s", tc.args, err, asked(), stdout.String(), stderr.String())
+		}
+	}
+}
+
+// Within the hour, and while the figure is still the old one, another reset would be wasted.
+func TestASecondResetWaitsUntilTheFirstShows(t *testing.T) {
+	a := bankedAccount("Pro", 54, 38*time.Hour, 20*day)
+	a.LastReset = &pool.ResetUse{ID: "pro-0", At: fixtureNow.Add(-6 * time.Minute).Format(time.RFC3339), Window: "weekly", Refilled: 54}
+	base, asked := resetStub(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, refilled) }, a)
+	out, err := personCommand(t, t.TempDir(), []string{"CONDUIT_CONTROL_URL=" + base}, "resets", "use", "Pro", "--yes").CombinedOutput()
+	if err == nil || asked() != "" || !strings.Contains(string(out), "a reset was used on Codex · Pro 6m ago, and OpenAI does not show it yet") {
+		t.Errorf("%v, asked %q: %s", err, asked(), out)
+	}
+}
+
 func TestEveryFormOfResetsHasHelp(t *testing.T) {
 	for args, wants := range map[string][]string{
 		"resets":      {"Usage: conduit resets [--json]", "conduit resets use <account>", "conduit resets auto on", "on the providers' own pages"},
 		"resets use":  {"Usage: conduit resets use <account> [--reset ID] [--yes] [--json]", "It cannot be undone.", "once more than 20% of an allowance is used", "-reset ID"},
-		"resets auto": {"Usage: conduit resets auto on|off [--before 1h] [--json]", "It is off until you turn", "its computer awake", "-before time"},
+		"resets auto": {"Usage: conduit resets auto on|off [--before 1h] [--yes] [--json]", "It is off until you turn", "its computer awake", "-before time"},
 	} {
 		out, err := personCommand(t, t.TempDir(), []string{"CONDUIT_CONTROL_URL=http://127.0.0.1:1"}, append(strings.Fields(args), "--help")...).CombinedOutput()
 		if err != nil {

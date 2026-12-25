@@ -176,7 +176,7 @@ test("a used up account whose reset is due runs from now on, whatever limit it h
   assert.equal(due.pool.burning, null);
   const run = lookAhead(due.pool, due.rates, now, { days: 2 });
   assert.deepEqual([turnsOf(run), gapsOf(run)], [[["Gone", 0, 48, "beyond"]], []]);
-  assert.equal(run.stretches[0].banked, "planned");
+  assert.equal(run.stretches[0].banked, "early");
   // Its 5-hour window is used up for two more hours. A reset in one hour refills that as well.
   const window = line(1, account("Only", { left: 30, resets: 100, five: 0, state: "session-limited", resetPlan: plan(1) }));
   assert.deepEqual(gapsOf(lookAhead(window.pool, window.rates, now, { days: 1 })), [[0, 1, "Only", "banked"]]);
@@ -201,4 +201,51 @@ test("an account out of the line is refilled at the last moment, by what it has 
   assert.deepEqual(paused({ left: 20, resets: 100, resetPlan: plan(30) }), { at: hours(30), banked: "planned" });
   assert.deepEqual(paused({ left: 0, resets: 100, resetPlan: plan(30) }), { at: hours(30), banked: "planned" });
   assert.deepEqual(paused({ left: 90, resets: 100, resetPlan: plan(30) }), { at: hours(100) });
+});
+
+/** When banked resets refill anybody, in hours from now. */
+const refillsOf = (run) => run.stretches.filter((item) => item.banked).map((item) => inHours(item.from));
+/** The resets of an account, each ending so many hours from now. */
+const endingIn = (...ends) => ({ resetCredits: { resets: ends.map((end, i) => ({ id: i ? `next-${i}` : "rc", expiresAt: new Date(hours(end)).toISOString() })) } });
+/** The plan for the first of them, five minutes before its end. */
+const ending = (end, rest) => plan(end - 1 / 12, rest);
+const TWO_DAYS = { lead: 48 * 60 * MINUTE };
+
+// An independent review played the real gateway forward beside this, account by account. These are its cases.
+test("an account that runs out is refilled the moment it does, also in a week that began by itself", () => {
+  const half = line(2, account("Only", { left: 50, resets: 100, resetPlan: ending(160) }));
+  const later = line(4, account("Only", { left: 10, resets: 10, resetPlan: ending(195) }));
+  assert.deepEqual([half, later].map(({ pool, rates }) => refillsOf(lookAhead(pool, rates, now))[0]), [25, 35]);
+});
+
+test("with two days of lead, a reset goes as soon as it gives back a tenth, and so does the next", () => {
+  const first = line(3, account("Only", { left: 70, resets: 125, resetPlan: plan(40 - 1 / 6, { lead: 10 }) }));
+  const [at] = refillsOf(lookAhead(first.pool, { ...first.rates, ...TWO_DAYS }, now));
+  assert.ok(at < 4, `refilled at hour ${at}`);
+  const both = line(1, account("Only", { left: 80, resets: 130, resetPlan: plan(20 - 1 / 6, { lead: 10, doubt: "lasts" }), ...endingIn(20, 100) }));
+  assert.deepEqual(refillsOf(lookAhead(both.pool, { ...both.rates, ...TWO_DAYS }, now)), [19.8, 52]);
+});
+
+test("whoever goes first for its banked reset steps back once that would not pay off", () => {
+  const { pool, rates } = line(0.2, account("Front", { left: 68, resets: 120, resetPlan: ending(60) }), account("Behind", { left: 55, resets: 100, priority: 99 }));
+  const [, [who, from]] = turnsOf(lookAhead(pool, rates, now));
+  assert.ok(who === "Behind" && from > 8 && from < 10, `${who} takes over at hour ${from}`);
+});
+
+test("on an account that is out of the line, a banked reset goes at its time or in the last minutes, or not at all", () => {
+  const paused = line(1, account("Front", { left: 80, resets: 90 }), account("Paused", { left: 50, resets: 120, priority: 99, manual: { kind: "paused" }, resetPlan: plan(24, { lead: 2880 }) }));
+  assert.deepEqual(fullAgain(paused.pool.cells[1], lookAhead(paused.pool, paused.rates, now), now), { at: hours(120) });
+  // Set aside for two days, it is refilled in that time, and has another one for later.
+  const until = new Date(hours(48)).toISOString();
+  const aside = line(3, account("Pinned", { left: 80, resets: 90, priority: 200, manual: { kind: "pinned", until } }),
+    account("Aside", { left: 20, resets: 150, manual: { kind: "sidelined", until }, excludedModels: ["*"], resetPlan: ending(30), ...endingIn(30, 200) }));
+  const next = fullAgain(aside.pool.cells[1], lookAhead(aside.pool, aside.rates, now), now);
+  assert.deepEqual([inHours(next.at), next.banked], [29.9, "planned"]);
+});
+
+test("nothing below the pace that is promised runs dry", () => {
+  const { pool, rates } = line(0.5, account("Only", { left: 73, resets: 98, resetPlan: ending(47, { doubt: "lasts" }), ...endingIn(47, 185.5) }));
+  const most = lastsUpTo(pool, rates, now, 4);
+  for (let pace = 0.1; pace < most; pace += 0.1) assert.deepEqual(gapsOf(lookAhead(pool, rates, now, { pace, days: 7 })), [], `at ${pace.toFixed(1)}, of ${most.toFixed(2)}`);
+  assert.ok(most > 1 && most < 1.7, `${most}`);
 });

@@ -191,6 +191,42 @@ func TestOfflineReplayAndStaleExpiration(t *testing.T) {
 	}
 }
 
+// Switching banked resets on saves that and nothing else. What config.yaml says about paid
+// credits must not be frozen by it.
+func TestSwitchingBankedResetsLeavesTheRestToConfig(t *testing.T) {
+	dir := t.TempDir()
+	start := func(models ...string) *Controller {
+		config := DefaultPolicySettings()
+		config.CodexCreditModels = append([]string{}, models...)
+		return NewController(NewManagementClient("http://engine.invalid", "fixture", &http.Client{}), config, dir, false, nil, nil)
+	}
+	c := start("*")
+	if err := c.SetBankedResets(true, 720); err != nil {
+		t.Fatal(err)
+	}
+	c = start() // config.yaml now allows no paid credits.
+	if got := c.Snapshot().Settings; len(got.CodexCreditModels) != 0 || !got.UseBankedResets || got.BankedResetLeadMinutes != 720 {
+		t.Fatalf("after a change in config.yaml: %+v", got)
+	}
+	// Saved in the dashboard, the others count, and the switch leaves them alone.
+	saved := c.Snapshot().Settings
+	saved.CodexCreditModels = []string{"gpt-5"}
+	if _, err := c.UpdateSettings(saved, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetBankedResets(false, 5); err != nil {
+		t.Fatal(err)
+	}
+	if got := start("*").Snapshot().Settings; !slices.Equal(got.CodexCreditModels, []string{"gpt-5"}) || got.UseBankedResets || got.BankedResetLeadMinutes != 5 {
+		t.Errorf("after saving in the dashboard: %+v", got)
+	}
+	for _, minutes := range []int{0, 4, 2881} {
+		if c.SetBankedResets(true, minutes) == nil {
+			t.Errorf("%d minutes were taken", minutes)
+		}
+	}
+}
+
 // A replay puts the accounts in the order the gateway did, and their banked resets are part of that.
 func TestReplayCountsBankedResets(t *testing.T) {
 	at := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)

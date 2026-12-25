@@ -101,8 +101,9 @@ type ResetCreditsInfo struct {
 	Resets []BankedReset `json:"resets,omitempty"`
 	// askedAt is when a later question went unanswered, so that it is not asked at every check.
 	askedAt time.Time
-	// whole is true when the usage named a count that the list lives up to. Only then does a
-	// reset that is missing from it say anything.
+	// named is how many the list had, and whole is true when that is as many as the usage
+	// counts. Only then does a reset that is missing from it say anything.
+	named int
 	whole bool
 }
 

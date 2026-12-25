@@ -27,6 +27,7 @@ type usageReply struct {
 	EvaluatedAt   string               `json:"evaluatedAt"`
 	ProviderNames pool.ProviderNames   `json:"providerNames"`
 	Accounts      []pool.AccountStatus `json:"accounts"`
+	DryRun        bool                 `json:"dryRun"`
 }
 
 // readAccounts decodes a usage reply. With compat.switchboard_api on, that reply leaves
@@ -378,17 +379,38 @@ func (v *accountView) usedUp(note func(string, ...any), now time.Time) {
 	if text := creditText(v.Usage.Credits); text != "" {
 		note("%s left, but no model may spend them.", text)
 	}
-	if n := v.Usage.BankedResets; n > 0 {
-		which := "one"
-		if n == 1 {
-			which = "it"
-		}
-		next := fmt.Sprintf("Use %s: conduit resets use %s", which, shellWord(v.ID))
-		if at, ok := plannedReset(v.ResetPlan); ok && v.ResetPlan.Doubt == "" {
-			next = fmt.Sprintf("Conduit uses %s %s.", which, inTime(at, now))
-		}
-		note("%s ready to use. %s", countOf(n, "banked reset"), next)
+}
+
+// bankedNote is what a used up account could do with its banked resets, by Conduit's own rule.
+func (v *accountView) bankedNote(dryRun bool, now time.Time) string {
+	n, confirmed := resetCount(v.AccountStatus, now)
+	if v.state != "Used up" || n == 0 || !confirmed {
+		return ""
 	}
+	which, has := "one", countOf(n, "banked reset")
+	if n == 1 {
+		which = "it"
+	}
+	if dryRun {
+		return has + ", and none is used during a dry run."
+	}
+	plan, use := v.ResetPlan, "conduit resets use "+shellWord(v.ID)
+	switch {
+	case plan.Due(now):
+		return fmt.Sprintf("%s ready to use. Conduit uses %s now.", has, which)
+	case plan != nil && plan.Doubt == pool.DoubtSettling:
+		return has + ". One was used within the hour, or may have been, so Conduit waits until that shows."
+	}
+	// Where it is left to the owner, the advice goes by the same rule.
+	rule := v.ResetPlanWith(pool.PolicySettings{UseBankedResets: true}, now)
+	if rule == nil || rule.Due(now) || v.plan == nil || v.plan.ResetsAt == nil {
+		return fmt.Sprintf("%s ready to use. Use %s: %s", has, which, use)
+	}
+	itself := fmt.Sprintf("%s ready to use. The %s resets by itself %s, so ", has, v.planWord, ahead(v.plan.ResetsAt, now))
+	if plan != nil {
+		return itself + "Conduit keeps " + which + " for later."
+	}
+	return itself + "use " + which + " only if work cannot wait: " + use
 }
 
 // plannedReset is when Conduit uses the next banked reset of an account by itself.
@@ -409,7 +431,7 @@ func placeByReset(a pool.AccountStatus, now time.Time) string {
 	if !ok || a.ResetPlan.Why != pool.ResetExpiring || a.ResetPlan.Doubt != "" || week == nil || week.ResetsAt == nil || at.UnixMilli() >= *week.ResetsAt {
 		return ""
 	}
-	return "Goes by its banked reset, which Conduit uses " + inTime(at, now) + "."
+	return "Goes by its banked reset, which Conduit uses by " + clock(at, now) + "."
 }
 
 // heldReason names the safety rule that keeps an account out.
@@ -808,6 +830,9 @@ func writeBurn(w io.Writer, usage usageReply, used, colour bool) {
 			}
 			if v.planWord == "month" {
 				notes = append(slices.Clone(notes), "This plan is counted by the month, not the week.")
+			}
+			if text := v.bankedNote(usage.DryRun, now); text != "" {
+				notes = append(slices.Clone(notes), text)
 			}
 			t.add(notes, cell{text: placeText(v.place)}, cell{text: clip(v.short, 40)}, cell{text: v.state, tone: v.tone},
 				cell{text: five}, cell{text: amount(v.plan)}, cell{text: resets})

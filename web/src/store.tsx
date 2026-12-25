@@ -316,6 +316,7 @@ export function ConduitProvider({
       forecasts: capacityForecast(accounts, seen, now, { hours: 24, multiplier: 1 }, gap),
       paces: providerPaces(accounts, seen, now, gap),
       nextCheckAt: data ? nextCheckOf(data.pool.health) : null,
+      lead: data ? data.pool.settings.bankedResetLeadMinutes * 60_000 : undefined,
     };
   }, [data, pools, history, now, stale]);
   const { forecasts } = rates;

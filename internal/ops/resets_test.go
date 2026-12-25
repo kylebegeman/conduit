@@ -3,6 +3,7 @@ package ops
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,7 +60,7 @@ func TestResetsEndpointInTheDemo(t *testing.T) {
 
 	first := before["codex-promax.json"].ResetCredits.NextCreditID
 	code, out := resetCall(t, s, "POST", "/api/v1/resets", map[string]any{"op": "use", "account": "Pro Max", "reset": first})
-	if code != 200 || out["account"] != "codex-promax.json" || out["summary"] != "A banked reset refilled Codex · Pro Max" || !strings.HasPrefix(out["detail"].(string), "54% of the week came back. A new week begins ") {
+	if code != 200 || out["account"] != "codex-promax.json" || out["summary"] != "A banked reset refilled Codex · Pro Max" || !strings.HasPrefix(out["detail"].(string), "54% of the week came back, and a new week has begun.") {
 		t.Fatalf("use = %d %v", code, out)
 	}
 	after := accounts("")["codex-promax.json"]
@@ -93,6 +94,13 @@ func TestResetsEndpointInTheDemo(t *testing.T) {
 	// Switched on, each account says when, and what speaks against it.
 	if code, out := resetCall(t, s, "POST", "/api/v1/resets", map[string]any{"op": "automatic", "on": true, "leadMinutes": 60}); code != 200 || out["automatic"] != true || out["leadMinutes"] != 60.0 {
 		t.Fatalf("automatic = %d %v", code, out)
+	}
+	// Whoever is refilled by the switch itself is named in the answer.
+	fresh := NewServer(ServerOptions{Demo: true, NowFn: func() time.Time { return now }})
+	for on, want := range map[bool]string{false: "[]", true: "[Codex · Pro #2]"} {
+		if _, out := resetCall(t, fresh, "POST", "/api/v1/resets?scenario=credits", map[string]any{"op": "automatic", "on": on}); fmt.Sprint(out["atOnce"]) != want {
+			t.Errorf("switched %v, it refills %v, want %s", on, out["atOnce"], want)
+		}
 	}
 	planned := accounts("")["codex-pro.json"]
 	// What Pro #2 has left would last, so its reset does not put it in front yet.
@@ -151,26 +159,30 @@ func TestResetsNeedPermissionToChange(t *testing.T) {
 
 func TestResetWords(t *testing.T) {
 	// Every refusal says what became of the reset or what to do. The page adds the full stop.
-	for _, code := range []string{pool.ResetUnnamed, pool.ResetNone, pool.ResetUnread, pool.ResetNothingUsed, pool.ResetTooEarly, pool.ResetRefused, pool.ResetWaiting, pool.ResetSignedOut, pool.ResetUnconfirmed, pool.ResetSettling, pool.ResetDryRun} {
+	for _, code := range []string{pool.ResetUnnamed, pool.ResetNone, pool.ResetUnread, pool.ResetNothingUsed, pool.ResetTooEarly, pool.ResetRefused, pool.ResetWaiting, pool.ResetSignedOut, pool.ResetUnconfirmed, pool.ResetSettling, pool.ResetUnsaved, pool.ResetDryRun} {
 		if status, text := resetRefusal(&pool.ResetError{Code: code}, "Work"); status < 400 || text == "" || strings.HasSuffix(text, ".") || strings.Contains(text, "banked reset not used") {
 			t.Errorf("%s: %d %q", code, status, text)
 		}
 	}
-	if status, _ := resetRefusal(errors.New("boom"), "Work"); status != http.StatusBadGateway {
-		t.Errorf("an unknown error = %d", status)
+	// HTTP 502 says that it may have been used. Nothing was sent when anything else goes wrong.
+	if status, text := resetRefusal(errors.New("boom"), "Work"); status != http.StatusServiceUnavailable || strings.Contains(text, "boom") {
+		t.Errorf("an unknown error = %d %s", status, text)
+	}
+	if status, _ := resetRefusal(&pool.ResetError{Code: pool.ResetUnconfirmed}, "Work"); status != http.StatusBadGateway {
+		t.Errorf("no answer = %d", status)
 	}
 	for _, tc := range []struct {
 		automatic         bool
 		why, window, ends string
 		want              string
 	}{
-		{false, "", "weekly", "2030-04-03T12:00:00Z", "63% of the week came back. A new week begins with the first request."},
-		{false, "", "monthly", "", "63% of the month came back. A new month begins with the first request."},
+		{false, "", "weekly", "2030-04-03T12:00:00Z", "63% of the week came back, and a new week has begun."},
+		{false, "", "monthly", "", "63% of the month came back, and a new month has begun."},
 		{true, pool.ResetExpiring, "session", "2030-04-01T12:05:00Z", "63% of the 5-hour window came back. Conduit used it just before it expired."},
 		{true, pool.ResetExpiring, "session", "2030-04-01T13:00:00Z", "63% of the 5-hour window came back. Conduit used it 60 minutes before it expired."},
 		{true, pool.ResetExpiring, "session", "2030-04-01T18:00:00Z", "63% of the 5-hour window came back. Conduit used it 6 hours before it expired."},
 		{true, pool.ResetExpiring, "session", "2030-04-03T12:00:00Z", "63% of the 5-hour window came back. Conduit used it 2 days before it expired."},
-		{true, pool.ResetUsedUp, "weekly", "2030-04-03T12:00:00Z", "63% of the week came back. A new week begins with the first request. Conduit used it at once, because the account was used up and waiting would have given back less."},
+		{true, pool.ResetUsedUp, "weekly", "2030-04-03T12:00:00Z", "63% of the week came back, and a new week has begun. Conduit used it at once, because the account was used up and waiting would have given back less."},
 	} {
 		ev := resetEvent(pool.ResetEvent{Kind: pool.ResetWasUsed, Use: pool.ResetUse{At: "2030-04-01T12:00:00Z", ExpiresAt: tc.ends, Why: tc.why, Automatic: tc.automatic, Window: tc.window, Refilled: 62.6}}, "Work")
 		if ev.Title != "A banked reset refilled Work" || ev.Detail != tc.want || ev.Severity != "info" {
@@ -185,6 +197,8 @@ func TestResetWords(t *testing.T) {
 		{pool.ResetEvent{Count: 1}, "warn", "Turn it on under Settings, Routing and spending."},
 		{pool.ResetEvent{Count: 1, Automatic: true, Doubt: pool.DoubtNothingUsed}, "info", "nothing to refill"},
 		{pool.ResetEvent{Count: 1, Automatic: true, Doubt: pool.DoubtLasts}, "info", "moved that date back"},
+		{pool.ResetEvent{Count: 1, Automatic: true, Doubt: pool.DoubtSettling}, "info", "Another one had been used shortly before"},
+		{pool.ResetEvent{Count: 1, Automatic: true, DryRun: true}, "warn", "A dry run was on"},
 		{pool.ResetEvent{Count: 1, Automatic: true}, "warn", "could not use it in time"},
 	} {
 		tc.event.Kind = pool.ResetExpired

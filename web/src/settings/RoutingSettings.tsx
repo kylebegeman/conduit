@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { previewPolicy, RevisionConflict, savePolicy } from "../api";
-import { isDue, leadLabel, LEADS } from "../banked";
+import { bankedResetAdvice, dueAtOnce, leadLabel, LEADS } from "../banked";
 import { runs } from "../connection";
 import { accountState, accountTitle, formatWhen, plural } from "../format";
 import { words } from "../headline";
@@ -16,7 +16,7 @@ const LONGEST = 25 * 60;
 
 /** The rules behind the burn order. Nothing here is saved until Save is pressed. */
 export function RoutingSettings() {
-  const { data, scenario, notify, reload, overrides, route, now } = useConduit();
+  const { data, pools, scenario, notify, reload, overrides, route, now } = useConduit();
   const editor = useDraft(data.pool.settings, data.pool.settingsRevision);
   const { draft, dirty, conflict } = editor;
   const [rawCredits, setRawCredits] = useState<string>();
@@ -76,8 +76,12 @@ export function RoutingSettings() {
   const mode = every ? "every" : draft.codexCreditModels.length || chosen ? "some" : "none";
   const others = draft.codexCreditModels.filter((model) => model !== "*" && !known.includes(model));
   const spend = (models: string[]) => patch({ codexCreditModels: [...new Set(models)] });
-  // Whose banked reset Conduit would use as soon as this is saved.
-  const refilled = (preview?.decisions ?? []).filter(({ name, resetPlan }) => isDue(resetPlan, now) && !isDue(findAccount(data, name)?.resetPlan, now)).map(({ name }) => accountLabel(data, name));
+  // Whose banked reset Conduit would use as soon as this is saved. Nothing takes that back, so nobody has to ask for it.
+  const used = ({ useBankedResets, bankedResetLeadMinutes, dryRun }: PolicySettings) => !useBankedResets || dryRun ? [] : pools.flatMap(({ cells }) => cells).filter(({ account, parked }) => {
+    const advice = bankedResetAdvice(account, now);
+    return advice && dueAtOnce(advice, bankedResetLeadMinutes * 60_000, now, parked);
+  }).map(({ account }) => accountLabel(data, account.name));
+  const already = used(data.pool.settings), refilled = used(draft).filter((name) => !already.includes(name));
   return (
     <>
       <fieldset disabled={data.readOnly || !!busy} className="cd-draft">
@@ -159,10 +163,10 @@ export function RoutingSettings() {
 
       {dirty ? (
         <div className="cd-savebar">
-          {preview && !conflict ? (
+          {(preview || refilled.length) && !conflict ? (
             <div role="status" className="cd-preview">
               {refilled.length ? <p><strong>{words(refilled)}</strong> would be refilled at once. That uses {refilled.length === 1 ? "a banked reset" : "banked resets"} and cannot be undone.</p> : null}
-              {preview.changes.length === 0 ? <p>The order stays as it is.</p> : (
+              {!preview ? null : preview.changes.length === 0 ? <p>The order stays as it is.</p> : (
                 <>
                   <p><strong>{plural(preview.changes.length, "account")} would change</strong></p>
                   <ul>{preview.changes.map((change) => (

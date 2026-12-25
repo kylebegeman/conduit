@@ -14,11 +14,11 @@ export const LAST_DAYS = 48 * HOUR;
 const TAKEN_ABOVE = 20;
 /** By itself Conduit wants at least this share of the allowance back until the last minutes, because the account goes on being used. */
 const LEAST_GAIN = 0.1;
-const LAST_MINUTES = 10 * MINUTE;
+export const LAST_MINUTES = 10 * MINUTE;
 /** A used up account is refilled at once when that gives this much more than waiting. */
 const ADVANTAGE = 0.05;
-/** The gateway looks for the effect of a reset for this long before it uses another. */
-const SETTLES = 5 * MINUTE;
+/** After a reset was used, the gateway takes a figure that does not show it for an old one, for this long. */
+const SETTLES = HOUR;
 
 /** The allowance that a reset is judged by. */
 export interface Refill {
@@ -48,13 +48,30 @@ export function refillOf(usage: Usage | null): Refill | null {
 
 type Judged = Pick<Refill, "used" | "resetsAt" | "period" | "fullSince">;
 
+const passedOf = ({ resetsAt, period }: Judged, at: number): number => resetsAt ? Math.min(Math.max(1 - (resetsAt - at) / period, 0), 1) : 0;
+
 /**
  * What using a reset now gives back, as a share of the allowance: what is used, less the share of
  * its time that has to be waited for again. An allowance that is spent faster than its time passes
  * runs out before its own date. A slower one lasts, and then the reset that comes anyway is worth more.
  */
-const gainOf = ({ used, resetsAt, period }: Judged, at: number): number =>
-  used / 100 - (resetsAt ? Math.min(Math.max(1 - (resetsAt - at) / period, 0), 1) : 0);
+export const gainOf = (refill: Judged, at: number): number => refill.used / 100 - passedOf(refill, at);
+
+/** What using one later would give back, if the account goes on being used as fast as since its week began. */
+function gainBy(refill: Judged, then: number, at: number): number {
+  const used = refill.used / 100, passed = passedOf(refill, at), later = passedOf(refill, then);
+  return (later > passed ? Math.min((used * later) / Math.max(passed, 1e-9), 1) : used) - later;
+}
+
+/** Until when a reset can wait: for its time, and once that has come for its last minutes. */
+export const canWaitUntil = (ends: number, lead: number, at: number): number => ends - (ends - lead > at ? lead : Math.min(lead, LAST_MINUTES));
+
+/** When its banked reset refills an account, for its place in line. Infinity for one that would be left alone. */
+export function refilledBy(refill: Judged, ends: number, lead: number, at: number): number {
+  if (!paysOff(refill, at)) return Infinity;
+  const time = Math.max(at, ends - lead), open = time > at && refill.resetsAt !== null && refill.resetsAt <= time;
+  return open || gainBy(refill, time, at) >= LEAST_GAIN ? time : Math.max(at, ends - Math.min(lead, LAST_MINUTES));
+}
 
 /** Whether using a reset gives back more than it takes away. */
 export const paysOff = (refill: Judged, at: number): boolean => refill.used > 0 && gainOf(refill, at) > 0;
@@ -102,6 +119,8 @@ export interface ResetAdvice {
   /** When all of them are lost, the first in front. */
   ends: readonly number[];
   refill: Refill | null;
+  /** When the recent pace uses up what is left, or null where it does not, or nobody can say. */
+  runsOut: number | null;
   action:
     /** Nothing is known for certain: the usage is old, the balance is unread, or one was used a moment ago. */
     | "refresh" | "verify" | "settling"
@@ -113,8 +132,6 @@ export interface ResetAdvice {
     | "consider" | "expiry" | "keep"
     /** What is left lasts, so a reset would only move the next one back. */
     | "leave";
-  /** When the recent pace uses up what is left. */
-  at?: number;
 }
 
 /** Whether it can be used now, as far as the last reading says. */
@@ -125,13 +142,15 @@ export const canUseNow = ({ reset, action }: ResetAdvice) => reset !== null && !
  * pace informs it. A pace the reader tries out must never turn into advice to spend a reset.
  */
 export function bankedResetAdvice(account: AccountStatus, now: number, weekly?: Forecast): ResetAdvice | null {
-  const { usage, resetCredits: credits, lastReset } = account;
+  const { usage, resetCredits: credits, lastReset, resetPlan } = account;
   const count = usage?.bankedResets ?? 0;
   if (account.provider !== "codex" || (!count && !credits?.availableCount)) return null;
-  const unknown = { count: null, reset: null, expiresAt: null, ends: [], refill: null };
+  // OpenAI counts some that this plan cannot use, and names them as such.
+  if (credits && !credits.error && !credits.availableCount) return null;
+  const unknown = { count: null, reset: null, expiresAt: null, ends: [], refill: null, runsOut: null };
   if (!hasFreshUsage(account, now)) return { ...unknown, action: "refresh" };
   const refill = refillOf(usage);
-  if (lastReset && refill && unsettled(lastReset, account, now)) return { ...unknown, action: "settling" };
+  if (resetPlan?.doubt === "settling" || (lastReset && refill && unsettled(lastReset, account, now))) return { ...unknown, action: "settling" };
   const reset = credits?.resets?.[0] ?? (credits?.nextCreditId ? { id: credits.nextCreditId, expiresAt: credits.nextExpiresAt } : null);
   const checked = Date.parse(credits?.checkedAt ?? ""), expiry = Date.parse(credits?.nextExpiresAt ?? "");
   // The list can be shorter than the count, because it leaves out what this plan cannot use.
@@ -140,7 +159,8 @@ export function bankedResetAdvice(account: AccountStatus, now: number, weekly?: 
     return { ...unknown, action: "verify" };
   }
   const lost = (credits?.resets ?? []).map(({ expiresAt }) => Date.parse(expiresAt ?? "")).filter((at) => at > now);
-  const known = { count: credits?.availableCount ?? count, reset, expiresAt: Number.isFinite(expiry) ? expiry : null, ends: lost.length ? lost : Number.isFinite(expiry) ? [expiry] : [], refill };
+  const runsOut = refill ? usedUpAt(account, refill, weekly) : null;
+  const known = { count: credits?.availableCount ?? count, reset, expiresAt: Number.isFinite(expiry) ? expiry : null, ends: lost.length ? lost : Number.isFinite(expiry) ? [expiry] : [], refill, runsOut };
   if (!refill) return { ...known, action: "nothing" };
   if (!validPercent(refill.used) || !refill.resetsAt || refill.resetsAt <= now) return { ...known, action: "refresh" };
   const ends = known.expiresAt ?? Infinity;
@@ -148,18 +168,22 @@ export function bankedResetAdvice(account: AccountStatus, now: number, weekly?: 
   if (refill.used >= 100) return { ...known, action: paysAtOnce(refill, now, known.ends) ? "use" : "save" };
   // Nobody comes back for the very last minutes.
   if (ends - now <= HOUR && paysOff(refill, now)) return { ...known, action: "use" };
-  const runsOut = usedUpAt(account, refill, weekly);
   if (runsOut !== null && runsOut < Math.min(refill.resetsAt, ends) && paysAtOnce({ ...refill, used: 100, fullSince: runsOut }, runsOut, known.ends)) {
-    return runsOut <= now ? { ...known, action: "refresh" } : { ...known, action: "consider", at: runsOut };
+    return { ...known, action: runsOut <= now ? "refresh" : "consider" };
   }
-  return { ...known, action: !paysOff(refill, now) ? "leave" : ends <= refill.resetsAt ? "expiry" : "keep" };
+  // It does not last, but one that is used then gives back no more than one that waits.
+  if (!paysOff(refill, now)) return { ...known, action: runsOut !== null && runsOut < refill.resetsAt ? "keep" : "leave" };
+  return { ...known, action: ends <= refill.resetsAt ? "expiry" : "keep" };
 }
 
 /** True until a reading shows what the last reset did. Nothing about the account is certain before that. */
 function unsettled({ at, window, refilled = 0 }: ResetUse, { usage, usageAt }: AccountStatus, now: number): boolean {
-  const used = Date.parse(at);
-  const left = window === "session" ? usage?.session : usage?.weekly;
-  return Date.parse(usageAt ?? "") <= used || (now - used < SETTLES && (left?.usedPercent ?? 0) >= refilled);
+  const used = Date.parse(at), left = window === "session" ? usage?.session : usage?.weekly;
+  if (Date.parse(usageAt ?? "") <= used) return true;
+  if (now - used >= SETTLES || !left || left.usedPercent < refilled) return false;
+  // As much is used as before, unless the week has begun again since.
+  const period = (left.periodSeconds || (window === "session" ? 5 * 3600 : 7 * 86_400)) * 1000;
+  return !left.resetsAt || left.resetsAt - period <= used - MINUTE;
 }
 
 /** When the recent pace uses up an allowance, or null where there is no pace that belongs to this reading. */
@@ -168,14 +192,14 @@ function usedUpAt(account: AccountStatus, { used, resetsAt }: Refill, weekly?: F
   return own && weekly.pace?.perHour ? Date.parse(account.usageAt!) + (100 - used) * HOUR / weekly.pace.perHour : null;
 }
 
-/** Whether Conduit would use it at this very moment if it were allowed to, this long before the end. */
-export function dueAtOnce({ refill, ends }: ResetAdvice, lead: number, now: number): boolean {
+/**
+ * Whether Conduit would use it at this very moment if it were allowed to, this long before the end.
+ * An account that is out of the line waits for that time, even when it is used up.
+ */
+export function dueAtOnce({ refill, ends }: ResetAdvice, lead: number, now: number, parked = false): boolean {
   if (!refill || !ends.length) return false;
-  return (ends[0]! - lead <= now && paysByItself(refill, now, ends[0]!)) || paysAtOnce(refill, now, ends.map((at) => at - lead));
+  return (ends[0]! - lead <= now && paysByItself(refill, now, ends[0]!)) || (!parked && paysAtOnce(refill, now, ends.map((at) => canWaitUntil(at, lead, now))));
 }
-
-/** Whether a plan is to use it right away. The gateway's clock can be a little ahead of the page's. */
-export const isDue = (plan: ResetPlan | null | undefined, now: number): boolean => Boolean(plan && !plan.doubt && Date.parse(plan.at) <= now + MINUTE);
 
 /** How many there are, or were when they could last be confirmed. One that was just used is not among them. */
 export const countText = ({ count, action }: ResetAdvice, { usage }: Pick<AccountStatus, "usage">) => count ?? (action === "settling" ? "?" : usage?.bankedResets ?? "?");
@@ -189,18 +213,18 @@ const spanOf = (refill: Refill | null) => refill?.span ?? "week";
 const byItself = (refill: Refill | null, now: number) => `resets by itself${refill?.resetsAt ? ` ${formatWhen(refill.resetsAt, now)}` : ""}`;
 
 /** What to do with it, for someone who decides alone. */
-export function resetAdviceText({ action, refill, expiresAt, at }: ResetAdvice, now: number): string {
+export function resetAdviceText({ action, refill, expiresAt, runsOut }: ResetAdvice, now: number): string {
   const span = spanOf(refill), itself = byItself(refill, now);
   switch (action) {
     case "refresh": return "Check usage to confirm what is left and how many are banked.";
     case "verify": return "Conduit could not confirm the balance. It asks again with the next usage check.";
-    case "settling": return "One was used a moment ago. The next usage check shows what came back.";
+    case "settling": return "One was used a short while ago, and OpenAI does not show it yet. Conduit looks again with each usage check.";
     case "nothing": return "Nothing is used yet, so there is nothing to refill.";
     case "early": return `Keep it for now. OpenAI takes one once more than ${TAKEN_ABOVE}% is used${expiresAt ? ", or in its last 48 hours" : ""}.`;
     case "use": return refill && refill.used < 100 ? "This is the last hour to use it."
       : `The ${span} is used up until ${formatWhen(refill?.resetsAt, now)}, and waiting would give back less.`;
     case "save": return `The ${span} is used up, and ${itself}. This one keeps, so use it only if work cannot wait.`;
-    case "consider": return `At the recent pace the ${span} is used up around ${formatAbout(at!, now)}. That is the time to use one.`;
+    case "consider": return `At the recent pace the ${span} is used up around ${formatAbout(runsOut!, now)}. That is the time to use one.`;
     case "expiry": return "Use it shortly before it expires. The more is used by then, the more comes back.";
     case "keep": return `Keep it until the ${span} is used up.`;
     case "leave": return expiresAt && refill?.resetsAt && expiresAt <= refill.resetsAt
@@ -209,16 +233,20 @@ export function resetAdviceText({ action, refill, expiresAt, at }: ResetAdvice, 
   }
 }
 
-/** What Conduit does with it by itself, or why it would leave it alone. */
-export function resetPlanText({ at: when, why, doubt }: ResetPlan, refill: Refill | null, now: number): string {
-  const at = Date.parse(when), due = at <= now, uses = due ? "Conduit is about to use it" : `Conduit uses it ${formatWhen(at, now)}`;
-  if (why === "used-up") return `The ${spanOf(refill)} is used up, so Conduit is about to use it.`;
-  if (doubt === "nothing-used") return due ? "Conduit leaves it alone as long as nothing is used." : `${uses}, if anything is used by then.`;
+/** What Conduit does with it by itself, or why it would leave it alone. The time it names is the latest. */
+export function resetPlanText({ at: when, why, doubt }: ResetPlan, { refill, runsOut }: Pick<ResetAdvice, "refill" | "runsOut">, now: number, parked = false): string {
+  const at = Date.parse(when), due = at <= now, span = spanOf(refill), time = formatWhen(at, now), own = refill?.resetsAt ?? Infinity;
+  if (why === "used-up") return `The ${span} is used up, so Conduit is about to use it.`;
+  if (doubt === "nothing-used") return due ? "Conduit leaves it alone as long as nothing is used." : `Conduit uses it by ${time}, if anything is used by then.`;
+  if (!doubt && due) return "Conduit is about to use it.";
   // By then this week is over, so nothing about it says how the next one will stand.
-  if (refill?.resetsAt && refill.resetsAt < at) return `${uses}, if that gives something back by then.`;
-  if (!doubt) return `${uses}.`;
-  const lasts = `what is left lasts until the ${spanOf(refill)} ${byItself(refill, now)}`;
-  return due ? `Conduit leaves it alone as long as ${lasts}.` : `Conduit decides ${formatWhen(at, now)}. For now it would leave it alone, because ${lasts}.`;
+  if (own < at) return `Conduit uses it by ${time}, if that gives something back by then.`;
+  if (doubt && (runsOut === null || runsOut >= own)) {
+    const lasts = `what is left lasts until the ${span} ${byItself(refill, now)}`;
+    return due ? `Conduit leaves it alone as long as ${lasts}.` : `Conduit decides ${time}. For now it would leave it alone, because ${lasts}.`;
+  }
+  return parked ? `Conduit uses it by ${time}, if that gives something back by then.`
+    : `Conduit uses it as soon as the ${span} is used up, and by ${time} if that still gives something back.`;
 }
 
 /** What using it now does, in numbers. */
@@ -228,19 +256,19 @@ export function resetEffect({ count, refill, expiresAt }: ResetAdvice, now: numb
   return [
     count !== null && count > 1 && expiresAt ? `This is the one that expires ${formatWhen(expiresAt, now)}.` : "",
     `${shareOf(used)} of the ${span} comes back${five ? ", and the 5-hour window is full again" : ""}.`,
-    // The new week begins with the first request after it, so it names a day and no minute.
+    // Nobody but OpenAI knows the minute, so it names a day.
     `The ${span} then resets ${period < 24 * HOUR ? formatAbout(next, now) : formatDay(next, now)}${resetsAt ? ` instead of ${formatWhen(resetsAt, now)}` : ""}.`,
     "This cannot be undone.",
   ].filter(Boolean).join(" ");
 }
 
 /** What speaks for waiting with it, or nothing where now is the time. */
-export function whyWait({ action, refill, expiresAt, at }: ResetAdvice, now: number): string {
+export function whyWait({ action, refill, expiresAt, runsOut }: ResetAdvice, now: number): string {
   const span = spanOf(refill), more = "Waiting would give back more.", ends = expiresAt ? `keeps until ${formatWhen(expiresAt, now)}` : "does not expire";
   switch (action) {
     case "leave": return `What is left would last until ${formatWhen(refill?.resetsAt, now)} anyway, so this costs more than it gives.`;
     case "save": return `It can wait. The ${span} ${byItself(refill, now)}, and this one ${ends}.`;
-    case "consider": return `${more} Around ${formatAbout(at!, now)} the ${span} is used up, and then all of it comes back.`;
+    case "consider": return `${more} Around ${formatAbout(runsOut!, now)} the ${span} is used up, and then all of it comes back.`;
     case "expiry": return `${more} This one ${ends}, and the more is used by then, the more comes back.`;
     case "keep": return `${more} Once the ${span} is used up, all of it comes back.`;
     default: return "";

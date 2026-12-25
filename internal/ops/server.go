@@ -622,6 +622,7 @@ func (s *Server) handleV1Usage(w http.ResponseWriter, r *http.Request) {
 			"health":        d.Pool.Health,
 			"accounts":      d.Pool.Accounts,
 			"providerNames": d.Pool.ProviderNames,
+			"dryRun":        d.Pool.Settings.DryRun,
 		})
 		return
 	}
@@ -638,6 +639,7 @@ func (s *Server) handleV1Usage(w http.ResponseWriter, r *http.Request) {
 		"health":        snap.Health,
 		"accounts":      snap.Accounts,
 		"providerNames": snap.ProviderNames,
+		"dryRun":        snap.Settings.DryRun,
 	})
 }
 
@@ -1193,7 +1195,7 @@ func (s *Server) handlePolicyPreview(w http.ResponseWriter, r *http.Request) {
 				if dec.Name == a.Name && (dec.Priority != a.Priority || dec.State != a.State || !reflect.DeepEqual(dec.ExcludedModels, a.ExcludedModels)) {
 					changes = append(changes, pool.PolicyChange{
 						Account: a.Name,
-						Before:  pool.Decision{Name: a.Name, Provider: a.Provider, State: a.State, Priority: a.Priority, ExcludedModels: a.ExcludedModels, Reason: a.Reason},
+						Before:  pool.Decision{Name: a.Name, Provider: a.Provider, State: a.State, Priority: a.Priority, ExcludedModels: a.ExcludedModels, Reason: a.Reason, Manual: a.Manual},
 						After:   dec,
 					})
 				}

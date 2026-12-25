@@ -1,12 +1,16 @@
 package pool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -38,14 +42,19 @@ type resetWorld struct {
 	uncounted bool     // The usage names no count.
 	empty     bool     // The list is empty for a moment, whatever the count says.
 	held      bool     // The SDK does not end its holds.
+	apart     bool     // Every sign-in is an account of its own, and a reset always works.
+	otherDark int      // The status of the other account's usage, when it cannot be read.
+	archived  map[string]bool
 
 	onRedeem, onUsage, onOther func()
 
 	requests  []string // The resets that were asked for, one by one.
 	ids       []string // The IDs of those requests.
 	cooldowns int
+	lists     int // Of the sign-ins, which every check begins with.
 	reads     int // Of this account's usage, and of the other one's.
 	others    int
+	log       bytes.Buffer
 	events    []ResetEvent
 	freed     [][]string
 }
@@ -59,7 +68,7 @@ func newResetWorld(t *testing.T, used float64, resetsIn time.Duration, banked ..
 // start begins a new Conduit on what an earlier one saved.
 func (w *resetWorld) start(dir string) {
 	mgmt := NewManagementClient("http://engine.invalid", "fixture", &http.Client{Transport: w})
-	w.c = NewController(mgmt, automatic(5), dir, false, nil, w.clock)
+	w.c = NewController(mgmt, automatic(5), dir, false, slog.New(slog.NewTextHandler(&w.log, nil)), w.clock)
 	w.c.EnableEmbeddedDispatch()
 	w.c.resetSettle = 0
 	w.c.OnResetEvent(func(e ResetEvent) { w.mu.Lock(); w.events = append(w.events, e); w.mu.Unlock() })
@@ -106,11 +115,22 @@ func (w *resetWorld) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	switch r.Method + " " + r.URL.Path {
 	case "GET /v8/management/credentials":
+		w.lists++
 		files := []string{`{"name":"other.json","provider":"claude","auth_index":"other"}`}
 		for _, name := range w.files {
-			files = append(files, fmt.Sprintf(`{"name":%q,"provider":"codex","auth_index":%q,"id_token":{"chatgpt_account_id":"workspace"}}`, name, name))
+			files = append(files, fmt.Sprintf(`{"name":%q,"provider":"codex","auth_index":%q,"disabled":%v,"id_token":{"chatgpt_account_id":%q}}`, name, name, w.archived[name], w.workspace(name)))
 		}
 		return reply(200, `{"files":[`+strings.Join(files, ",")+`]}`)
+	case "PATCH /v8/management/credentials/status":
+		var change struct {
+			Name     string `json:"name"`
+			Disabled bool   `json:"disabled"`
+		}
+		if err := json.Unmarshal(raw, &change); err != nil || change.Name == "" {
+			w.t.Errorf("invalid change: %s", raw)
+		}
+		w.archived = map[string]bool{change.Name: change.Disabled}
+		return reply(200, `{"disabled":`+fmt.Sprint(change.Disabled)+`}`)
 	case "GET /v8/management/credentials/models":
 		return reply(200, `{"models":[{"id":"model-a"},{"id":"model-b"}]}`)
 	case "POST /v8/management/routing/cooldown/reset":
@@ -135,6 +155,9 @@ func (w *resetWorld) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "GET " + claudeUsageURL:
 		w.others++
 		hook(&w.onOther)
+		if w.otherDark != 0 {
+			return upstream(w.otherDark, "")
+		}
 		return upstream(200, `{"five_hour":null,"seven_day":{"utilization":12,"resets_at":"2031-01-01T00:00:00Z"},"extra_usage":{"is_enabled":false}}`)
 	case "GET " + codexUsageURL:
 		w.reads++
@@ -170,7 +193,7 @@ func (w *resetWorld) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "POST " + codexConsumeURL:
 		var body map[string]string
 		if err := json.Unmarshal([]byte(req.Data), &body); err != nil || len(body) != 2 || !requestUUID.MatchString(body["redeem_request_id"]) ||
-			len(req.Header) != 3 || req.Header["Content-Type"] != "application/json" || req.Header["Chatgpt-Account-Id"] != "workspace" {
+			len(req.Header) != 3 || req.Header["Content-Type"] != "application/json" || req.Header["Chatgpt-Account-Id"] != w.workspace(req.AuthIndex) {
 			w.t.Errorf("invalid request to use a reset: %s", raw)
 		}
 		w.requests, w.ids = append(w.requests, body["credit_id"]), append(w.ids, body["redeem_request_id"])
@@ -181,7 +204,7 @@ func (w *resetWorld) RoundTrip(r *http.Request) (*http.Response, error) {
 		if w.answer != "" {
 			return upstream(200, fmt.Sprintf(`{"code":%q,"windows_reset":0,"credit":null}`, w.answer))
 		}
-		if !w.spendLocked(body["credit_id"]) {
+		if !w.apart && !w.spendLocked(body["credit_id"]) {
 			return upstream(200, `{"code":"no_credit","windows_reset":0,"credit":null}`)
 		}
 		if w.lost {
@@ -191,6 +214,22 @@ func (w *resetWorld) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	w.t.Errorf("unexpected provider request: %s %s", req.Method, req.URL)
 	return reply(404, "")
+}
+
+func (w *resetWorld) workspace(file string) string {
+	if w.apart {
+		return file
+	}
+	return "workspace"
+}
+
+// elsewhere uses a reset in OpenAI's own app.
+func (w *resetWorld) elsewhere(id string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.spendLocked(id) {
+		w.t.Fatalf("%s is not there", id)
+	}
 }
 
 func (w *resetWorld) spendLocked(id string) bool {
@@ -246,10 +285,11 @@ func (w *resetWorld) account() AccountStatus {
 	return accounts[i]
 }
 
-func (w *resetWorld) state() resetState {
+// bank is what Conduit knows about the resets of that account.
+func (w *resetWorld) bank() *resetBank {
 	w.c.mu.Lock()
 	defer w.c.mu.Unlock()
-	return w.c.runtime["one.json"].resets
+	return w.c.bankOfLocked(w.c.runtime["one.json"], w.clock())
 }
 
 // asked fails unless exactly these resets were asked for so far.
@@ -336,7 +376,7 @@ func TestResetIsLeftAloneUnlessAskedFor(t *testing.T) {
 			}
 			w.asked("without permission")
 			w.told("at its end", ResetExpired)
-			if !w.c.nextResetCheck(quotaNow).IsZero() || w.events[0].Count != 1 || w.events[0].Automatic {
+			if e := w.events[0]; !w.c.nextResetCheck(quotaNow).IsZero() || e.Count != 1 || e.Automatic != (name == "dry run") || e.DryRun != (name == "dry run") {
 				t.Fatalf("event = %+v", w.events[0])
 			}
 			if _, _, err := w.c.UseReset(t.Context(), "one", "first"); name == "dry run" && resetCode(err) != ResetDryRun {
@@ -404,11 +444,16 @@ func TestOneNeedNeverTakesTwoResets(t *testing.T) {
 		}
 		minutes(w, 10)
 		w.asked("on an old reading", "first")
-		// It shows at last, and the account runs out again.
+		// It shows at last, and the account runs out again. No account needs two within the hour.
 		w.lag, w.used = false, 3
 		minutes(w, 1)
 		w.used = 100
-		minutes(w, 1)
+		if minutes(w, 1); !w.account().ResetPlan.Due(w.clock()) && w.account().ResetPlan.Doubt != DoubtSettling {
+			t.Errorf("held back without saying so: %+v", w.account().ResetPlan)
+		}
+		minutes(w, 5)
+		w.asked("within the hour", "first")
+		minutes(w, 5)
 		w.asked("the next one", "first", "second")
 	})
 	t.Run("a reply is lost and the list drops the reset late", func(t *testing.T) {
@@ -441,17 +486,17 @@ func TestOneNeedNeverTakesTwoResets(t *testing.T) {
 		w.start(dir)
 		w.read()
 		w.lag = true
+		file := filepath.Join(dir, "state", "pool-runtime.json")
 		var saved []byte
-		w.onRedeem = func() { // The machine stops here: what is on disk now is all there will be.
-			saved, _ = json.Marshal(w.state())
-		}
+		w.onRedeem = func() { saved, _ = os.ReadFile(file) } // The machine stops here.
 		w.c.useDueResets(t.Context())
-		var state resetState
-		if err := json.Unmarshal(saved, &state); err != nil || state.Asked == nil || state.Asked.ID != "first" {
+		if !strings.Contains(string(saved), `"asked"`) {
 			t.Fatalf("saved before the request: %s", saved)
 		}
-		w.start(t.TempDir())
-		w.c.ensureRuntimeLocked("one.json").resets = state
+		if err := os.WriteFile(file, saved, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w.start(dir)
 		w.events = nil
 		w.check()
 		minutes(w, 5)
@@ -463,9 +508,7 @@ func TestOneNeedNeverTakesTwoResets(t *testing.T) {
 		w.used = 80
 		w.check()
 		w.lag, w.used = true, 100
-		w.mu.Lock()
-		w.spendLocked("first") // In the Codex app.
-		w.mu.Unlock()
+		w.elsewhere("first")
 		minutes(w, 5)
 		w.asked("on top of the owner's own")
 		if w.told("that was not Conduit"); w.cooldowns != 1 {
@@ -495,15 +538,11 @@ func TestOneNeedNeverTakesTwoResets(t *testing.T) {
 		w.onUsage = func() {
 			w.used, w.lag = 100, true
 			w.later(time.Second)
-			w.c.runtime["one.json"].resets.after = time.Time{}
 			if _, _, err := w.c.UseReset(t.Context(), "one", "first"); err != nil {
 				t.Error(err)
 			}
 		}
 		w.read()
-		if w.state().Unseen == nil {
-			t.Fatal("the old reading was taken for the effect")
-		}
 		minutes(w, 5)
 		w.asked("on the old reading", "first")
 	})
@@ -591,9 +630,13 @@ func TestLostReplies(t *testing.T) {
 				w.status = 502
 			}
 			w.c.useDueResets(t.Context())
-			// Gone from the list either way, so the usage has to say.
+			// Gone from the list either way, so the usage has to say. It gets some time for that.
 			w.at(5 * time.Minute)
 			w.blind, w.banked = false, nil
+			if w.read(); !used {
+				w.told(name + ", a minute later")
+			}
+			w.at(9 * time.Minute)
 			w.read()
 			w.told(name, map[bool]ResetEventKind{true: ResetWasUsed, false: ResetExpired}[used])
 		})
@@ -682,8 +725,25 @@ func TestResetByHand(t *testing.T) {
 		t.Errorf("another at once: %s", got)
 	}
 	w.later(unseenSoon)
+	if got := use(w, "later"); got != ResetSettling {
+		t.Errorf("while the first does not show: %s", got)
+	}
+	w.used, w.resets = 30, w.clock().Add(7*day-4*time.Minute) // It shows, and as much is used since.
 	if got := use(w, "later"); got != "used later" {
-		t.Errorf("another minutes later: %s", got)
+		t.Errorf("once it shows: %s", got)
+	}
+	w.used, w.resets = 30, quotaNow.Add(5*day) // This one never shows.
+	w.later(unseenWait)
+	if got := use(w, "endless"); got != "used endless" {
+		t.Errorf("after an hour: %s", got)
+	}
+	// Without a new reading a person's word is enough, and what was known before.
+	w = three()
+	w.read()
+	w.dark = 503
+	w.later(2 * time.Hour)
+	if _, got, err := w.c.UseReset(t.Context(), "one", "sooner"); err != nil || got.Refilled != 30 {
+		t.Errorf("without a reading: %+v, %v", got, err)
 	}
 	if _, _, err := three().c.UseReset(t.Context(), "nobody", "sooner"); !errors.Is(err, ErrAccountNotFound) {
 		t.Errorf("an unknown account: %v", err)
@@ -778,13 +838,33 @@ func TestNothingKeepsAResetFromItsLastMinutes(t *testing.T) {
 			w.asked("in the last minutes", "first")
 		})
 	}
-	// A reading that is too old to route by is too old for this as well.
-	w := newResetWorld(t, 80, 5*day, banked("first", 2*time.Hour))
+	// What is used of a week only grows, so an old reading will do. Only then, though.
+	for name, again := range map[string]bool{"unread for hours": false, "unread for hours, and a restart": true} {
+		w, dir := newResetWorld(t, 80, 5*day, banked("first", 2*time.Hour)), t.TempDir()
+		w.start(dir)
+		w.c.settings.BankedResetLeadMinutes = 60
+		w.c.settings.UseBankedResets = false
+		w.check()
+		w.c.settings.UseBankedResets = true
+		w.dark = 429
+		w.at(70 * time.Minute)
+		w.check()
+		w.asked(name + ", with time left")
+		if again {
+			w.start(dir)
+		}
+		w.at(2*time.Hour - 3*time.Minute)
+		w.read()
+		w.tend()
+		w.asked(name, "first")
+	}
+	// Another week has begun since then. Nobody knows anything about that one.
+	w := newResetWorld(t, 80, time.Hour, banked("first", 2*time.Hour))
 	w.check()
 	w.dark = 429
 	w.at(2*time.Hour - 3*time.Minute)
 	w.check()
-	w.asked("on a reading from hours ago")
+	w.asked("on a reading from last week")
 }
 
 func TestPutOffNeverSkipsTheEnd(t *testing.T) {
@@ -792,7 +872,7 @@ func TestPutOffNeverSkipsTheEnd(t *testing.T) {
 	w.read()
 	wait := func(err error) time.Duration {
 		w.c.putOff("one.json", err)
-		return w.state().after.Sub(w.clock())
+		return w.bank().after.Sub(w.clock())
 	}
 	for _, want := range []time.Duration{1, 2, 4, 8, 16, 32, 60, 60} {
 		if got := wait(notUsed(ResetWaiting)); got != want*time.Minute {
@@ -840,12 +920,12 @@ func TestHoldOfARefilledAccountIsEndedLater(t *testing.T) {
 	w := newResetWorld(t, 80, 5*day, banked("first", 4*time.Minute))
 	w.held = true
 	w.check()
-	if w.asked("once", "first"); w.cooldowns != 0 || !w.state().held {
+	if w.asked("once", "first"); w.cooldowns != 0 || !w.c.runtime["one.json"].held {
 		t.Fatal("the hold is forgotten")
 	}
 	w.held = false
 	w.later(3 * time.Minute)
-	if w.check(); w.cooldowns != 1 || w.state().held {
+	if w.check(); w.cooldowns != 1 || w.c.runtime["one.json"].held {
 		t.Errorf("not tried again: %d", w.cooldowns)
 	}
 }
@@ -1005,17 +1085,17 @@ func TestLoopsUseAResetInTimeAndLeaveOthersAlone(t *testing.T) {
 }
 
 func TestCodexResetList(t *testing.T) {
-	list, err := parseCodexResets([]byte(`{"credits":[
+	list, named, err := parseCodexResets([]byte(`{"credits":[
 		{"id":"endless","status":"available","reset_type":"codex_rate_limits","expires_at":null},
 		{"id":"second","status":"available","reset_type":"codex_rate_limits","expires_at":"2030-04-08T10:00:00Z"},
 		{"id":"another plan","status":"available","reset_type":"codex_rate_limits","expires_at":"2030-04-02T10:00:00Z","is_supported_by_plan":false},
 		{"id":"going","status":"redeeming","reset_type":"codex_rate_limits","expires_at":"2030-04-02T10:00:00Z"},
 		{"id":"first","status":"available","reset_type":"codex_rate_limits","expires_at":"2030-04-05T10:00:00Z","is_supported_by_plan":true}]}`), quotaNow)
 	want := []BankedReset{{ID: "first", ExpiresAt: "2030-04-05T10:00:00Z"}, {ID: "second", ExpiresAt: "2030-04-08T10:00:00Z"}, {ID: "endless"}}
-	if err != nil || !slices.Equal(list, want) {
-		t.Fatalf("resets = %+v, %v", list, err)
+	if err != nil || !slices.Equal(list, want) || named != 4 {
+		t.Fatalf("resets = %+v of %d, %v", list, named, err)
 	}
-	if _, err := parseCodexResets([]byte(`{"credits":null}`), quotaNow); err == nil {
+	if _, _, err := parseCodexResets([]byte(`{"credits":null}`), quotaNow); err == nil {
 		t.Error("no list is not an empty list")
 	}
 	cred, other := Credential{Name: "one.json"}, Credential{Name: "two.json"}

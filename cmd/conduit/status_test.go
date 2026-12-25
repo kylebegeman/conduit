@@ -196,6 +196,7 @@ func TestBurnOrderAndReasons(t *testing.T) {
 	broke := codexAccount("Broke", -10, pool.StateCredits, 0, 100)
 	balance := 12.5
 	broke.ExcludedModels, broke.Usage.Credits, broke.Usage.BankedResets = []string{"*"}, &pool.CreditInfo{HasCredits: true, Balance: &balance}, 2
+	broke.ResetCredits = &pool.ResetCreditsInfo{CheckedAt: *broke.UsageAt, AvailableCount: 2}
 	contains(t, "unspendable", burnText(reply(broke), false), "1 Broke Used up", "12.5 credits left, but no model may spend them.", "2 banked resets ready to use. Use one: conduit resets use Broke.json")
 }
 

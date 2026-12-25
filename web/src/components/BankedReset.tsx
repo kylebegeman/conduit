@@ -45,7 +45,7 @@ export function BankedReset({ cell, advice }: { cell: PoolCell; advice: ResetAdv
   };
   const wait = whyWait(advice, now);
   // Nobody can promise anything on a reading that no longer counts.
-  const says = account.resetPlan && advice.count !== null ? resetPlanText(account.resetPlan, advice.refill, now) : resetAdviceText(advice, now);
+  const says = account.resetPlan && advice.count !== null ? resetPlanText(account.resetPlan, advice, now, cell.parked) : resetAdviceText(advice, now);
   return (
     <div className="cd-banked" tabIndex={-1}>
       {open ? (
@@ -73,7 +73,7 @@ export function LetConduit({ items }: { items: readonly { cell: PoolCell; advice
   const [busy, setBusy] = useState(false);
   const { settings } = data.pool;
   if (data.readOnly || settings.useBankedResets || settings.dryRun || !items.some(({ advice }) => advice.expiresAt)) return null;
-  const atOnce = items.filter(({ cell, advice }) => !cell.parked && dueAtOnce(advice, settings.bankedResetLeadMinutes * 60_000, now)).map(({ cell }) => accountShortName(cell.account));
+  const atOnce = items.filter(({ cell, advice }) => dueAtOnce(advice, settings.bankedResetLeadMinutes * 60_000, now, cell.parked)).map(({ cell }) => accountShortName(cell.account));
   return (
     <p className="cd-banked-offer">
       Conduit can use them by itself before they expire. One it has used cannot be taken back. {atOnce.length ? `It would refill ${words(atOnce)} at once. ` : ""}

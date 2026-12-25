@@ -48,15 +48,16 @@ func (r BankedReset) same(other BankedReset) bool { return r.ID == other.ID }
 type ResetPlan struct {
 	ID        string `json:"id"`
 	ExpiresAt string `json:"expiresAt"`
-	// At is when Conduit uses it by itself, RFC 3339. It is now or earlier for one that is due.
+	// At is when Conduit uses it by itself at the latest, RFC 3339. It is now or earlier for one
+	// that is due.
 	At string `json:"at"`
 	// Why is ResetExpiring for one that is about to be lost, or ResetUsedUp when waiting would
 	// give back less.
 	Why string `json:"why"`
-	// Doubt is why it would be left to expire if nothing changed until then.
+	// Doubt is why it would be left alone if nothing changed until then.
 	Doubt string `json:"doubt,omitempty"`
 
-	last time.Time
+	last time.Time // At, if it were not for the used up week.
 }
 
 const (
@@ -68,6 +69,9 @@ const (
 	// DoubtLasts: at this week's pace the allowance outlasts the week, and using the reset
 	// would only move the next refill back.
 	DoubtLasts = "lasts"
+	// DoubtSettling: another one was used within the hour, or may have been, and OpenAI's
+	// figures may not show that yet.
+	DoubtSettling = "settling"
 )
 
 // resetWindow is the allowance that a reset is judged by.
@@ -83,20 +87,30 @@ type resetWindow struct {
 // counts only for an account that has no other. It is spent along with the week, and what it
 // lacks is never worth a week's date.
 func judgedBy(u *Usage) (resetWindow, bool) {
-	if u == nil || u.Weekly == nil && u.Session == nil {
+	if u == nil {
 		return resetWindow{}, false
 	}
-	w, from := resetWindow{kind: "weekly", period: 7 * 24 * time.Hour}, u.Weekly
+	if w, known := allowance("weekly", u.Weekly); known {
+		return w, true
+	}
+	return allowance("session", u.Session)
+}
+
+// allowance describes one window of a reading, and says whether the account has it.
+func allowance(kind string, from *UsageWindow) (resetWindow, bool) {
 	if from == nil {
-		w, from = resetWindow{kind: "session", period: 5 * time.Hour}, u.Session
+		return resetWindow{}, false
+	}
+	w := resetWindow{kind: kind, used: from.UsedPercent, period: 7 * 24 * time.Hour}
+	if kind == "session" {
+		w.period = 5 * time.Hour
 	}
 	if from.PeriodSeconds > 0 {
 		w.period = time.Duration(from.PeriodSeconds) * time.Second
 	}
-	if w.kind == "weekly" && w.period > 14*24*time.Hour {
+	if kind == "weekly" && w.period > 14*24*time.Hour {
 		w.kind = "monthly"
 	}
-	w.used = from.UsedPercent
 	if from.ResetsAt != nil {
 		w.resetsAt = time.UnixMilli(*from.ResetsAt)
 	}
@@ -115,11 +129,25 @@ func refillable(u *Usage) bool {
 // the share of its time that has to be waited for again. Spent faster than its time passes, it
 // would run out before its own date. Slower, and the refill that comes anyway is worth more.
 func (w resetWindow) gain(now time.Time) float64 {
-	passed := 0.0
-	if !w.resetsAt.IsZero() {
-		passed = 1 - float64(w.resetsAt.Sub(now))/float64(w.period)
+	return w.used/FullPercent - w.passed(now)
+}
+
+// passed is the share of its time that is over.
+func (w resetWindow) passed(at time.Time) float64 {
+	if w.resetsAt.IsZero() {
+		return 0
 	}
-	return w.used/FullPercent - min(max(passed, 0), 1)
+	return min(max(1-float64(w.resetsAt.Sub(at))/float64(w.period), 0), 1)
+}
+
+// gainBy is what using one now or later gives back, if the account goes on being used as fast
+// as since its week began.
+func (w resetWindow) gainBy(at, now time.Time) float64 {
+	used, passed, then := w.used/FullPercent, w.passed(now), w.passed(at)
+	if then > passed {
+		used = min(used*then/max(passed, 1e-9), 1)
+	}
+	return used - then
 }
 
 // worthNow says whether a used up allowance is refilled at once. It adds up what all the resets
@@ -193,29 +221,27 @@ func PlanReset(u *Usage, info *ResetCreditsInfo, settings PolicySettings, now ti
 		return nil
 	}
 	lead := resetLead(settings)
+	// Until when each of them can wait: for its time, and once that has come for its last minutes.
 	lasts := make([]time.Time, len(ends))
 	for i, end := range ends {
-		lasts[i] = end.Add(-lead)
+		if lasts[i] = end.Add(-lead); !lasts[i].After(now) {
+			lasts[i] = end.Add(-min(lead, resetFinal))
+		}
 	}
 	plan := &ResetPlan{ID: resets[0].ID, ExpiresAt: resets[0].ExpiresAt, Why: ResetExpiring}
 	w, known := judgedBy(u)
-	gain := 0.0
-	switch {
-	case !known || w.used <= 0:
+	if !known || w.used <= 0 {
 		plan.Doubt = DoubtNothingUsed
-	default:
-		if gain = w.gain(now); gain <= 0 {
-			plan.Doubt = DoubtLasts
-		}
+	} else if w.gain(now) <= 0 {
+		plan.Doubt = DoubtLasts
 	}
-	at := lasts[0]
-	if !at.After(now) {
-		// Its time has come. Hours before the end the account goes on being used, so only a real
-		// gain will do. What there is in the last minutes is all there will ever be.
-		at = now
-		if final := ends[0].Add(-min(lead, resetFinal)); gain < minEarlyGain && final.After(now) {
-			at = final
-		}
+	// Hours before the end the account goes on being used, so only a real gain will do. What there
+	// is in the last minutes is all there will ever be.
+	at, final := later(ends[0].Add(-lead), now), later(ends[0].Add(-min(lead, resetFinal)), now)
+	switch ahead := at.After(now); {
+	case ahead && (plan.Doubt != "" || !w.resetsAt.After(at)): // By then all of this can be different.
+	case w.gainBy(at, now) < minEarlyGain:
+		at = final
 	}
 	plan.last = at
 	if worthNow(w, lasts, now) {
@@ -225,15 +251,38 @@ func PlanReset(u *Usage, info *ResetCreditsInfo, settings PolicySettings, now ti
 	return plan
 }
 
-// atTheEnd is the plan for an account that is out of the line for now. Nobody waits for its
-// allowance, so its reset is kept until the last moment.
-func (p *ResetPlan) atTheEnd() *ResetPlan {
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+// atItsTime is the plan for an account that is out of the line for now. Nobody waits for its
+// allowance, so a used up week is no reason to use its reset before its time.
+func (p *ResetPlan) atItsTime() *ResetPlan {
 	if p == nil || p.Why != ResetUsedUp {
 		return p
 	}
 	kept := *p
 	kept.Why, kept.At = ResetExpiring, p.last.UTC().Format(time.RFC3339)
 	return &kept
+}
+
+// ResetPlanWith is the plan for an account under settings that are not saved yet.
+func (a AccountStatus) ResetPlanWith(settings PolicySettings, now time.Time) *ResetPlan {
+	plan := PlanReset(a.Usage, a.ResetCredits, settings, now)
+	if a.Manual.parked() {
+		return plan.atItsTime()
+	}
+	return plan
+}
+
+// settling is the plan while another reset may not show yet.
+func (p *ResetPlan) settling() *ResetPlan {
+	held := *p
+	held.Doubt = DoubtSettling
+	return &held
 }
 
 // Due reports whether the plan is to use the reset now.

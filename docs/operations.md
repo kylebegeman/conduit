@@ -240,30 +240,32 @@ OpenAI gives Codex accounts [banked resets](https://help.openai.com/en/articles/
 **Automatic use is off by default, because a used reset cannot be taken back.** Switch on **Use them before they expire** under **Settings > Routing and spending > Banked resets**, or run `conduit resets auto on`. Conduit then does this:
 
 - It uses the reset that expires first, five minutes before it expires. Choose a longer time there or with `--before 12h`, up to 48 hours. A reset that does not expire is left to you.
-- With a longer time, it waits until the reset gives back at least a tenth of the week. In the last ten minutes, anything it gives back will do.
-- It uses one earlier when the week is used up and waiting would give back less. That is always so when the reset expires before the week resets by itself.
-- An account whose reset it is going to use goes first in the burn order, so that more is used by then.
-- It uses one at a time. The next one on the same account waits until a usage check shows what the last one did.
-- An account that is paused or set aside keeps its reset until the last moment.
+- With a longer time, it uses the reset as soon as that gives back at least a tenth of the week. In the last ten minutes, anything it gives back will do.
+- It uses one earlier when the week is used up and waiting would give back less. That is always so when the reset expires before the week resets by itself. An account that is paused or set aside waits for the time you chose.
+- In the burn order, a reset that Conduit is going to use counts as the date the account resets. The account goes before those that reset later, so that more is used by then.
+- After a reset was used on an account, by Conduit or by you in the Codex app, the next one waits for an hour. OpenAI's figures can take a while to show the first.
+- When OpenAI cannot be read in the last minutes, Conduit goes by its last reading of that week.
 
 **Conduit leaves a reset alone in one case: when using it would cost more than it gives.** A Codex reset begins a new week at that moment, so the refill that was due anyway moves back too. If the share of the week's allowance that is used is not larger than the share of the week that has passed, the allowance lasts until its own date, and a reset would only move that date back.
 
 Say half of the allowance is used and the week resets tomorrow, so 86% of the week has passed. Left alone, the account has 50% for today and a full week from tomorrow, which makes 150% for the next seven days. With the reset it has a full week now and nothing new for seven days, which makes 100%. Conduit lets that reset expire. With five days to go, only 29% of the week has passed, and at that pace the allowance would run out three days early. In that case Conduit uses the reset.
 
-In `config.yaml`, the two settings are keys of `pool_controller`. The time is 5 to 2880 minutes, and 5 if you leave it out. Conduit reads both at startup. Once routing settings have been saved in the dashboard or with `conduit resets auto`, those count instead.
+In `config.yaml`, the two settings belong to the `pool_controller` of your upstream, next to `enabled: true`. The time is 5 to 2880 minutes, and 5 if you leave it out. Conduit reads both at startup. Once you have switched automatic use in the dashboard or with `conduit resets auto`, that counts instead. **Save** under **Routing and spending** saves the other settings on that page as well, and `conduit resets auto` saves only these two.
 
 ```yaml
-pool_controller:
-  enabled: true
-  use_banked_resets: true
-  banked_reset_lead_minutes: 720
+upstreams:
+  pool: # the name of your upstream
+    pool_controller:
+      enabled: true
+      use_banked_resets: true
+      banked_reset_lead_minutes: 720
 ```
 
 ### Use one yourself
 
 In the dashboard, look for **Banked resets** on the account or on **Forecast**. In a terminal, `conduit resets` lists them, and `conduit resets use Work` uses the one that expires first on that account. The command says what you would get back and asks before it goes ahead. You decide, even when waiting would give more. `--reset ID` chooses another one, by an ID from `conduit resets --json`, and `--yes` skips the question. OpenAI takes a reset once more than 20% of an allowance is used, or for any use at all in the reset's last 48 hours.
 
-**If the answer from OpenAI gets lost, the reset may have been used.** Conduit then reads the balance, and a reset that is gone from it was used. If the balance cannot be read either, Conduit says so and settles it with the next reading. Run `conduit resets` before you try again, and name the same reset. The request for one reset always carries the same ID, so repeating it cannot use a second one.
+**If the answer from OpenAI gets lost, the reset may have been used.** Conduit then reads the balance, and a reset that is gone from it was used. If the balance cannot be read either, Conduit says so and settles it with the next reading. Run `conduit resets` before you try again, and name the same reset. The request for one reset always carries the same ID, so repeating it cannot use a second one. Another reset waits for five minutes, and for as long as OpenAI does not show one that Conduit used within the hour.
 
 During a dry run, Conduit uses no reset, not even when you ask for it.
 
@@ -272,9 +274,10 @@ During a dry run, Conduit uses no reset, not even when you ask for it.
 ### Before you switch on automatic use
 
 - **It cannot be undone.** OpenAI does not replace a reset that was used by accident.
-- **Conduit has to be running and the computer awake at that time.** If the computer sleeps, choose a longer time. Conduit then uses the reset as soon as the computer is awake within that time.
+- **It can use one at once.** The moment you switch it on, an account that is used up or whose reset is about to expire may be refilled. The dashboard and `conduit resets auto on` name those accounts first.
+- **Conduit has to be running and the computer awake at that time.** If the computer sleeps, choose a longer time. Conduit then uses the reset as soon as the computer is awake within that time and the reset gives back at least a tenth of the week.
 - **OpenAI has not said whether a program may do this by itself.** It [documents the call](https://learn.chatgpt.com/docs/app-server#8-earned-rate-limit-resets-chatgpt) for its own client protocol and says nothing for or against automating it. That is why it is off until you switch it on.
-- **Resets can also be used outside Conduit.** Codex has a setting of its own, **Allow your assistant to use resets**. Conduit notices a reset that was used there with the next usage check and does not use another for the same need.
+- **Resets can also be used outside Conduit.** Codex has a setting of its own, **Allow your assistant to use resets**. Conduit notices a reset that was used there with the next usage check and holds back the next one.
 - **Other resets are left to you.** Claude and Grok have them too. Anthropic shows [limit resets](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset) only to its own software, and xAI offers no public way to use one safely. Use those on the providers' own pages. Google has announced none yet.
 
 ## Provider names and archived accounts
@@ -415,8 +418,8 @@ Run `conduit help` for the command list and `conduit <command> --help` for optio
 
 - The gateway serves `/v1/models`, `/v1/responses` over HTTP and WebSocket, `/v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens` and Gemini `/v1beta/models/*` routes.
 - The [control API](../internal/ops/server.go) exposes `health`, `availability`, `usage`, `readiness`, `service-tier`, `watches`, `overrides` and `resets` under `/api/v1/`. For routing changes, send the `csrfToken` from `GET /api/dashboard` as the `X-Conduit-CSRF` header on `POST /api/v1/overrides`.
-- Read [banked resets](#banked-resets) with `GET /api/v1/resets`. It says whether automatic use is on (`automatic`, `leadMinutes`) and lists the accounts that have resets, and any Codex account whose balance could not be read. `resetCredits.resets` has the resets of an account, the first to expire in front. `lastReset` is the last one Conduit used. While automatic use is on, `resetPlan.at` is when Conduit uses the next one, and `resetPlan.doubt` says why it would leave it alone if nothing changed.
-- Send the same CSRF header to change something. `POST /api/v1/resets` takes `{"op":"use","account":"work.json","reset":"<id>"}` to use one, and `{"op":"automatic","on":true,"leadMinutes":720}` to switch automatic use. The ID is required. If no reset was used, `error` says why. HTTP 502 means that it may have been used. Read the list again, and if the reset is still there, repeat the request with its ID.
+- Read [banked resets](#banked-resets) with `GET /api/v1/resets`. It says whether automatic use is on (`automatic`, `leadMinutes`) and lists the accounts that have resets, and any Codex account whose balance could not be read. `resetCredits.resets` has the resets of an account, the first to expire in front. `lastReset` is the last one Conduit used. While automatic use is on, `resetPlan.at` is when Conduit uses the next one at the latest. `resetPlan.doubt` says why it would leave it alone if nothing changed: `nothing-used`, `lasts`, or `settling` within an hour of another one.
+- Send the same CSRF header to change something. `POST /api/v1/resets` takes `{"op":"use","account":"work.json","reset":"<id>"}` to use one, and `{"op":"automatic","on":true,"leadMinutes":720}` to switch automatic use. The ID is required. If no reset was used, `error` says why. HTTP 502 means that it may have been used. Read the list again, and if the reset is still there, repeat the request with its ID. Switching automatic use on can use resets at once, and `atOnce` in the reply names those accounts.
 - Read display names with `GET /api/providers` and archived accounts with `GET /api/accounts/archived`. The dashboard includes optional `pool.providerNames` and `pool.archivedAccounts`. Usage, availability and offline snapshots cover the active pool.
 - Send the same CSRF header for name and membership changes. Use `POST /api/providers/name` with `{"provider":"codex","displayName":"Engineering"}`, `POST /api/accounts/name` with `{"account":"work.json","displayName":"Work"}`, or `POST /api/accounts/connect` with `{"action":"archive","account":"work.json"}`. Use `"restore"` to reverse an archive, or an empty `displayName` to reset a name.
 

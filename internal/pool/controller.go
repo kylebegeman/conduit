@@ -54,7 +54,11 @@ type accountRuntimeState struct {
 	KnownModels   []string
 	Applied       *AppliedPolicy
 
-	resets resetState // See reset_use.go.
+	// For the banked resets, see reset_use.go. owner is the key of its resetBank.
+	owner    string
+	freed    bool // It was refilled, and the gateway may still hold its models for the old limit.
+	held     bool // The SDK may still hold the account for it.
+	heldTold bool // Somebody knows that this could not be ended.
 }
 
 // Controller is the single-owner scheduled pool collector and burn-order
@@ -108,6 +112,7 @@ type Controller struct {
 	leaders       map[Provider]string
 	poolChanged   func([]Change)
 	desktopAlerts bool
+	banks         map[string]*resetBank // By their owner.
 	resetEvent    func(ResetEvent)
 	resetNews     []ResetEvent // Not told yet.
 	resetCh       chan struct{}
@@ -154,6 +159,7 @@ func NewController(mgmt *ManagementClient, settings PolicySettings, stateDir str
 		log:         log,
 		nowFn:       nowFn,
 		runtime:     make(map[string]*accountRuntimeState),
+		banks:       make(map[string]*resetBank),
 		histSorted:  true,
 		wakeCh:      make(chan struct{}, 1),
 		resetCh:     make(chan struct{}, 1),
@@ -417,11 +423,8 @@ func (c *Controller) runPass(ctx context.Context, kind passKind) error {
 		return nil
 	}
 	reuse := ReuseSampleMaxAge
-	switch kind {
-	case passForced:
+	if kind == passForced {
 		reuse = 0
-	case passFocused:
-		reuse = StaleUsageMaxAge
 	}
 	if kind != passFocused {
 		c.passMu.Lock()
@@ -472,6 +475,7 @@ func (c *Controller) runPass(ctx context.Context, kind passKind) error {
 	type passFetchPlan struct {
 		scope             quotaScope
 		paused            bool
+		skipped           bool // This pass is about others.
 		canReuse          bool
 		needUsage         bool
 		previousCredits   *ResetCreditsInfo
@@ -504,19 +508,24 @@ func (c *Controller) runPass(ctx context.Context, kind passKind) error {
 			rt.LastUsage, rt.LastUsageAt, rt.ResetCredits = nil, nil, nil
 			rt.scope = scope
 		}
-		rt.resets.belongsTo(cred)
 		lastUsage, lastUsageAt, previousCredits := rt.LastUsage, rt.LastUsageAt, rt.ResetCredits
-		if rt.resets.Asked != nil || rt.resets.outdates(rt, now) {
-			previousCredits = nil // Only a new balance says what became of a reset.
+		outdated := false
+		if cred.Provider == ProviderCodex {
+			b := c.bankLocked(rt, cred, now)
+			if outdated = b.outdates(rt, now); outdated || b.Asked != nil {
+				previousCredits = nil // Only a new balance says what became of a reset.
+			}
 		}
 		paused := rt.PausedUntil != nil && rt.PausedUntil.After(now)
-		canReuse := !paused && !rt.LoginRejected && rt.LastError == "" && !rt.resets.outdates(rt, now) &&
-			freshReading(lastUsageAt, now) && now.Sub(*lastUsageAt) < reuse && !expiredUsage(lastUsage, now.UnixMilli())
+		skipped := kind == passFocused && !outdated && !paused
+		canReuse := !paused && !rt.LoginRejected && rt.LastError == "" && !outdated && freshReading(lastUsageAt, now) &&
+			(skipped || now.Sub(*lastUsageAt) < reuse) && !expiredUsage(lastUsage, now.UnixMilli())
 		plans[i] = passFetchPlan{
 			scope:             scope,
 			paused:            paused,
+			skipped:           skipped,
 			canReuse:          canReuse,
-			needUsage:         !canReuse && !paused,
+			needUsage:         !canReuse && !paused && !skipped,
 			previousCredits:   previousCredits,
 			previousPolicy:    rt.Applied,
 			lastUsage:         lastUsage,
@@ -653,7 +662,7 @@ func (c *Controller) runPass(ctx context.Context, kind passKind) error {
 			usageAt = plan.lastUsageAt
 			reusedFlags[cred.Name] = true
 			resetCredits[cred.Name] = plan.previousCredits
-		case plan.paused:
+		case plan.paused || plan.skipped:
 			if plan.prevLoginRejected {
 				loginRejected = true
 				errText = plan.prevErr
@@ -670,7 +679,7 @@ func (c *Controller) runPass(ctx context.Context, kind passKind) error {
 				staleFlags[cred.Name] = true
 				rateLimFlags[cred.Name] = plan.prevRateLimited
 				errText = plan.prevErr
-				if errText == "" {
+				if errText == "" && plan.paused {
 					errText = "collection paused by provider backoff"
 				}
 			}
@@ -684,8 +693,11 @@ func (c *Controller) runPass(ctx context.Context, kind passKind) error {
 					rt.Applied = nil
 				}
 				c.noteFullLocked(cred.Name, u, now)
-				if cred.Provider == ProviderCodex && now.After(rt.resets.since) {
-					c.takeBalanceLocked(cred.Name, rt, u, res.resetCredits, now)
+				if cred.Provider == ProviderCodex {
+					if b := c.bankLocked(rt, cred, now); now.After(b.since) {
+						c.takeBalanceLocked(cred.Name, b, u, res.resetCredits, now)
+						b.remember(u, now)
+					}
 				}
 				rt.LastUsage = u
 				rt.LastUsageAt = &t
@@ -877,6 +889,7 @@ func (c *Controller) runPass(ctx context.Context, kind passKind) error {
 			delete(c.runtime, name)
 		}
 	}
+	c.dropBanksLocked(creds, now)
 	completedAt := c.nowFn()
 	nowISO := now.UTC().Format(time.RFC3339)
 	completedISO := completedAt.UTC().Format(time.RFC3339)
@@ -936,7 +949,9 @@ func (c *Controller) runPass(ctx context.Context, kind passKind) error {
 	if refilledCb != nil && len(refilled) > 0 {
 		refilledCb(refilled)
 	}
-	c.lookAgain()
+	if kind != passFocused { // That one was asked for by the loop this wakes.
+		c.lookAgain()
+	}
 	if settingsChangedMidPass {
 		c.TriggerSync()
 	}
@@ -1077,6 +1092,7 @@ func (c *Controller) PreviewPolicy(candidate PolicySettings) PolicyPreview {
 			Priority:       a.Priority,
 			ExcludedModels: a.ExcludedModels,
 			Reason:         a.Reason,
+			Manual:         a.Manual,
 		}
 	}
 	after := ApplyOverrides(Decide(inputs, candidate, now), c.Overrides(), now)
@@ -1121,6 +1137,28 @@ func (c *Controller) UpdateSettings(candidate PolicySettings, expectedRevision s
 	if err := c.persistSettingsLocked(cloned); err != nil {
 		return "", errors.New("unable to save pool settings")
 	}
+	c.settingsChangedLocked(cloned)
+	return c.settingsRev, nil
+}
+
+// SetBankedResets switches the automatic use of banked resets. It saves these two settings and
+// no others, so that config.yaml goes on deciding what nobody has saved here.
+func (c *Controller) SetBankedResets(on bool, leadMinutes int) error {
+	if leadMinutes < DefaultResetLeadMinutes || leadMinutes > MaxResetLeadMinutes {
+		return fmt.Errorf("bankedResetLeadMinutes must be between %d and %d", DefaultResetLeadMinutes, MaxResetLeadMinutes)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.persistBankedSettingsLocked(on, leadMinutes); err != nil {
+		return errors.New("unable to save pool settings")
+	}
+	next := clonePolicySettings(c.settings)
+	next.UseBankedResets, next.BankedResetLeadMinutes = on, leadMinutes
+	c.settingsChangedLocked(next)
+	return nil
+}
+
+func (c *Controller) settingsChangedLocked(cloned PolicySettings) {
 	c.settings = cloned
 	c.settingsRev = hashSettings(cloned)
 	c.snapshot.Settings = clonePolicySettings(cloned)
@@ -1134,7 +1172,6 @@ func (c *Controller) UpdateSettings(candidate PolicySettings, expectedRevision s
 	default:
 	}
 	c.lookAgain()
-	return c.settingsRev, nil
 }
 
 func (c *Controller) recordPassFailure(now time.Time, err error) {
@@ -1631,10 +1668,10 @@ func hashSettings(s PolicySettings) string {
 func (c *Controller) recomputeLocked(now time.Time) {
 	accounts := make([]AccountStatus, len(c.snapshot.Accounts))
 	copy(accounts, c.snapshot.Accounts)
+	banks := make([]*resetBank, len(accounts))
 	for i := range accounts {
-		if rt := c.runtime[accounts[i].Name]; rt != nil && accounts[i].Provider == ProviderCodex {
-			accounts[i].LastReset = rt.resets.Last
-			accounts[i].ResetCredits = rt.resets.unspent(accounts[i].ResetCredits)
+		if b := c.bankOfLocked(c.runtime[accounts[i].Name], now); b != nil && accounts[i].Provider == ProviderCodex {
+			banks[i], accounts[i].LastReset, accounts[i].ResetCredits = b, b.Last, b.unspent(accounts[i].ResetCredits)
 		}
 	}
 	decisions := ApplyOverrides(Decide(inputsOf(accounts), c.settings, now), c.overrides, now)
@@ -1650,8 +1687,11 @@ func (c *Controller) recomputeLocked(now time.Time) {
 			accounts[i].Reason = d.Reason
 			accounts[i].Manual = d.Manual
 			accounts[i].ResetPlan = d.ResetPlan
-			if rt := c.runtime[d.Name]; rt != nil && d.ResetPlan != nil {
-				rt.resets.doubt = d.ResetPlan.Doubt
+			if b := banks[i]; b != nil && d.ResetPlan != nil {
+				if d.ResetPlan.Due(now) && b.settles(d.ResetPlan.ID, c.lastMinutes(b, now), accounts[i].Usage, now) {
+					accounts[i].ResetPlan = d.ResetPlan.settling()
+				}
+				b.doubt = accounts[i].ResetPlan.Doubt
 			}
 		}
 	}

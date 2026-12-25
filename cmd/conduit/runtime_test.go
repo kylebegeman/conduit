@@ -565,6 +565,7 @@ func TestUnreachableAndSwappedAddresses(t *testing.T) {
 		{page.URL, []string{"status"}, []string{"not as Conduit"}},
 		{page.URL, []string{"models"}, []string{"not with a list of models"}},
 		{older.URL, []string{"resets"}, []string{"the Conduit running at " + older.URL + " is older than this command", "conduit service restart"}},
+		{older.URL, []string{"resets", "auto", "on"}, []string{"the Conduit running at " + older.URL + " is older than this command", "conduit service restart"}},
 	} {
 		base := strings.Replace(tc.target, "://", "://fixture:fixture-private@", 1)
 		cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-test.run=^TestCommandProcess$", "--"}, tc.args...)...)

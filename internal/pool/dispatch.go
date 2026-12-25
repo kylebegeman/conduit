@@ -128,7 +128,7 @@ func (c *Controller) invalidateLocked(name string) {
 	}
 	if rt := c.runtime[name]; rt != nil {
 		// A new sign-in is usually the same account, and a reset it used a moment ago still counts.
-		*rt = accountRuntimeState{resets: rt.resets}
+		*rt = accountRuntimeState{owner: rt.owner, freed: rt.freed, held: rt.held}
 	}
 	for i := range c.snapshot.Accounts {
 		a := &c.snapshot.Accounts[i]

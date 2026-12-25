@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bankedFirst, bankedResetAdvice, canUseNow, countText, dueAtOnce, expiryText, isDue, lastResetText, leadLabel, paysAtOnce, paysByItself, paysOff, refillOf, resetAdviceText, resetEffect, resetPlanText, whyWait } from "../src/banked.ts";
+import { bankedFirst, bankedResetAdvice, canUseNow, countText, dueAtOnce, expiryText, lastResetText, leadLabel, paysAtOnce, paysByItself, paysOff, refillOf, resetAdviceText, resetEffect, resetPlanText, whyWait } from "../src/banked.ts";
 import { capacityForecast } from "../src/capacity.ts";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR, WEEK = 7 * DAY;
@@ -109,15 +109,21 @@ test("the recent pace says when the week will be used up, and only the observed 
   // 40 points at 2 an hour are gone in 20 hours, and the reset is lost in 2 days.
   const soon = says({ used: 60, expires: [2 * DAY] }, 2);
   assert.equal(soon.action, "consider");
-  assert.ok(Math.abs(soon.at - (now + 20 * HOUR)) < MINUTE);
+  assert.ok(Math.abs(soon.runsOut - (now + 20 * HOUR)) < MINUTE);
   assert.match(soon.text, /^At the recent pace the week is used up around .+\. That is the time to use one\.$/);
   assert.match(soon.wait, /^Waiting would give back more\. Around .+ the week is used up, and then all of it comes back\.$/);
   // A slower pace does not get there, and a pace someone tries out changes nothing.
   assert.equal(says({ used: 60, expires: [2 * DAY] }, 0.5).action, "expiry");
   const acct = account({ expires: [2 * DAY] }), tried = { ...paced(acct, 2), exhaustsAt: now + HOUR };
-  assert.equal(bankedResetAdvice(acct, now, tried).at, soon.at);
+  assert.equal(bankedResetAdvice(acct, now, tried).runsOut, soon.runsOut);
   // One that belongs to another reading says nothing about this one.
   assert.equal(bankedResetAdvice({ ...acct, usageAt: iso(now - 2000) }, now, paced(acct, 2)).action, "expiry");
+  // What runs out tonight does not last until the week resets, even where waiting gives back as much.
+  for (const expires of [[20 * DAY], [null]]) {
+    const { action, text, wait } = says({ used: 45, resets: 3.5 * DAY, expires }, 5);
+    assert.deepEqual([action, text], ["keep", "Keep it until the week is used up."]);
+    assert.match(wait, /^Waiting would give back more\./);
+  }
 });
 
 test("OpenAI takes one above a fifth, or for any use in its last two days", () => {
@@ -149,12 +155,13 @@ test("the question before using one gives the effect in numbers, and names the r
 
 test("without a balance that can be trusted nothing is advised and nothing can be used", () => {
   const credit = (patch) => { const acct = account({ expires: [12 * HOUR, 9 * DAY] }); return bankedResetAdvice({ ...acct, resetCredits: { ...acct.resetCredits, ...patch } }, now); };
-  for (const patch of [{ checkedAt: iso(now - 31 * MINUTE) }, { checkedAt: iso(now + 1) }, { error: "unknown" }, { availableCount: 0 }, { availableCount: 3 }, { nextExpiresAt: "bad date" }, { nextExpiresAt: iso(now - 1) }]) {
+  for (const patch of [{ checkedAt: iso(now - 31 * MINUTE) }, { checkedAt: iso(now + 1) }, { error: "unknown" }, { error: "incomplete", availableCount: 0 }, { availableCount: 3 }, { nextExpiresAt: "bad date" }, { nextExpiresAt: iso(now - 1) }]) {
     const advice = credit(patch);
     assert.deepEqual([advice.action, advice.count, canUseNow(advice), expiryText(advice, now)], ["verify", null, false, "Not confirmed"]);
   }
-  // The list leaves out what this plan cannot use, and what is on it still counts.
+  // The list leaves out what this plan cannot use, and what is on it still counts. With nothing on it there is nothing to say.
   assert.equal(credit({ availableCount: 1 }).count, 1);
+  assert.equal(credit({ availableCount: 0, resets: [] }), null);
   // The server asks at most every ten minutes, so an older answer than that is still the latest.
   assert.equal(credit({ checkedAt: iso(now - 29 * MINUTE) }).count, 2);
   assert.match(expiryText(credit({}), now), /^One expires /);
@@ -179,6 +186,13 @@ test("after one was used, everything waits for a reading that shows it", () => {
   assert.equal(used(MINUTE).action, "settling");
   assert.equal(used(MINUTE, { used: 0 }).action, "nothing");
   assert.notEqual(used(MINUTE, { used: 4 }).action, "settling");
+  // The gateway holds back the next one for an hour, or until it shows: here the week has begun again since.
+  assert.equal(used(50 * MINUTE).action, "settling");
+  assert.notEqual(used(50 * MINUTE, { resets: WEEK - 40 * MINUTE }).action, "settling");
+  assert.notEqual(used(61 * MINUTE).action, "settling");
+  // One that somebody used elsewhere is known only from the plan.
+  const plan = { id: "rc-1", at: iso(now), expiresAt: iso(now + DAY), why: "used-up", doubt: "settling" };
+  assert.equal(bankedResetAdvice(account({ used: 100, resetPlan: plan }), now).action, "settling");
   // Days later the account is simply in use again.
   assert.notEqual(used(3 * DAY).action, "settling");
 });
@@ -186,15 +200,19 @@ test("after one was used, everything waits for a reading that shows it", () => {
 test("a plan says when Conduit uses it, or why it would leave it alone", () => {
   const refill = (used, resets) => ({ span: "week", used, resetsAt: now + resets, period: WEEK });
   const plan = (after, patch) => ({ id: "rc-1", expiresAt: iso(now + after + 5 * MINUTE), at: iso(now + after), why: "expiring", ...patch });
-  const text = (after, patch, left = refill(60, 4 * DAY)) => resetPlanText(plan(after, patch), left, now);
-  assert.match(text(DAY), /^Conduit uses it [^,]+\.$/);
+  const text = (after, patch, left = refill(60, 4 * DAY), runsOut = null, parked = false) => resetPlanText(plan(after, patch), { refill: left, runsOut }, now, parked);
+  // Used up sooner, it goes at once, and at a slow pace it may never go. An account that is out of the line waits.
+  assert.match(text(DAY), /^Conduit uses it as soon as the week is used up, and by .+ if that still gives something back\.$/);
+  assert.match(text(DAY, {}, undefined, null, true), /^Conduit uses it by .+, if that gives something back by then\.$/);
   assert.equal(text(-1000), "Conduit is about to use it.");
   assert.equal(text(0, { why: "used-up" }), "The week is used up, so Conduit is about to use it.");
   assert.match(text(DAY, { doubt: "lasts" }), /^Conduit decides .+\. For now it would leave it alone, because what is left lasts until the week resets by itself .+\.$/);
   assert.match(text(-1000, { doubt: "lasts" }), /^Conduit leaves it alone as long as what is left lasts until the week resets by itself .+\.$/);
-  assert.match(text(DAY, { doubt: "nothing-used" }, null), /^Conduit uses it .+, if anything is used by then\.$/);
+  assert.match(text(DAY, { doubt: "nothing-used" }, null), /^Conduit uses it by .+, if anything is used by then\.$/);
+  // At the recent pace it does not last, whatever the week as a whole says.
+  assert.match(text(DAY, { doubt: "lasts" }, refill(31, 4 * DAY), now + 14 * HOUR), /^Conduit uses it as soon as the week is used up, and by /);
   // Once this week is over, how it stands today says nothing any more.
-  for (const doubt of [undefined, "lasts"]) assert.match(text(11 * DAY, { doubt }), /^Conduit uses it .+, if that gives something back by then\.$/);
+  for (const doubt of [undefined, "lasts"]) assert.match(text(11 * DAY, { doubt }), /^Conduit uses it by .+, if that gives something back by then\.$/);
 });
 
 test("the place in line goes by the banked reset only where it comes first", () => {
@@ -216,9 +234,11 @@ test("whoever would be refilled at once is known before it is turned on", () => 
   assert.equal(due({ used: 31, resets: 4 * DAY, expires: [38 * HOUR] }, 2880), false);
   assert.equal(due({ used: 100, resets: 4 * DAY, expires: [null] }), false);
   assert.equal(due({ used: 45, resets: 4 * DAY, expires: [38 * HOUR] }, 2880), false, "next to nothing, with a day and a half to go");
-  // A plan of the gateway's is due from its time on, unless something speaks against it.
-  const plan = (after, doubt) => ({ id: "rc-1", at: iso(now + after), expiresAt: iso(now + DAY), why: "expiring", doubt });
-  assert.deepEqual([plan(5000), plan(-HOUR), plan(HOUR), plan(-HOUR, "lasts"), undefined].map((item) => isDue(item, now)), [true, true, false, false, false]);
+  // Its time has come, and it still waits for the week that begins in an hour.
+  assert.equal(due({ used: 100, resets: HOUR, expires: [47 * HOUR] }, 2880), false);
+  // Out of the line, an account waits for that time even when it is used up. Then it goes like any other.
+  const parked = (options, lead) => dueAtOnce(bankedResetAdvice(account(options), now), lead * MINUTE, now, true);
+  assert.deepEqual([parked({ used: 100, resets: 4 * DAY, expires: [38 * HOUR] }, 5), parked({ used: 60, expires: [38 * HOUR] }, 2880)], [false, true]);
 });
 
 test("the last one that was used says what came back, and who used it", () => {

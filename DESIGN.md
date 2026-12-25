@@ -475,7 +475,7 @@ Fields are paper with a strong neutral edge, 12px corners and 36px height. On fo
 Rows are ruled, never striped or boxed. Heads stay under the header and sit on a strong hairline. The name is the row's link and its target covers the row. Minor columns leave first as the table narrows.
 
 ### Settings
-A page with its sections down the side, or in a select below 860px. Rows hold a title, a sentence and one control. Appearance saves as it changes. Routing and client rules wait in a draft: a save bar floats at the foot with Discard and Save, and can show what would change first, and whose banked reset would be used at once.
+A page with its sections down the side, or in a select below 860px. Rows hold a title, a sentence and one control. Appearance saves as it changes. Routing and client rules wait in a draft: a save bar floats at the foot with Discard and Save, and can show what would change first. It says without being asked whose banked reset saving would use at once.
 
 ### First visit
 The page as it will be, with every gauge as two dashed rings and a Sign in button inside. Below it, three steps say what happens next. After the first account, the page helps connect a tool and waits for the first request.

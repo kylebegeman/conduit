@@ -738,7 +738,7 @@ describe("dashboard", { concurrency: 4 }, () => {
     await expect(button(question, "Cancel")).toBeDisabled();
     using.release();
     const said = notices(page).getByRole("article", { name: /^A banked reset refilled Codex · Pro #2/ });
-    await expect(said).toContainText("31% of the week came back.");
+    await expect(said).toContainText("31% of the week came back, and a new week has begun.");
     // There is no way back, so none is offered.
     await expect(button(notices(page), "Undo")).toHaveCount(0);
     assert.deepEqual(sent, [{ op: "use", account: "codex-pro.json", reset: id }]);
@@ -830,17 +830,20 @@ describe("dashboard", { concurrency: 4 }, () => {
     await page.keyboard.press("Escape");
     await accountRow(page, "Codex · Stream").click();
     await expect(dialog(page, "Codex · Stream")).toContainText(/New Codex requests go to this account first, because its banked reset is due in [56]h\./);
-    await expect(dialog(page, "Codex · Stream").getByRole("region", { name: "Banked resets" })).toContainText(/Conduit uses it [^.]+ [AP]M\. Use one now$/);
+    await expect(dialog(page, "Codex · Stream").getByRole("region", { name: "Banked resets" })).toContainText(/Conduit uses it as soon as the week is used up, and by .+ [AP]M if that still gives something back\. Use one now$/);
     // On this one enough is left. It keeps its place, and the panel says what would become of the reset.
     await visit(page, "scenario=many&account=codex-pro.json");
     await expect(dialog(page, "Codex · Pro #2").getByRole("region", { name: "Banked resets" })).toContainText(/Conduit decides .+\. For now it would leave it alone, because what is left lasts until the week resets by itself /);
 
-    // Where the week is used up, the reset would be used the moment this is saved. The preview says so.
+    // Where the week is used up, the reset would be used the moment this is saved. Nobody has to ask for that.
     await post("/api/v1/resets", { op: "automatic", on: false, leadMinutes: 5 });
     await visit(page, "settings=routing&scenario=credits");
     await automatic.click();
-    await button(page, "Preview").click();
     await expect(page.getByText(/would be refilled at once\. That uses .+ and cannot be undone\.$/)).toContainText("Codex · Pro #2");
+    await capture(page, "banked-at-once-desktop");
+    await button(page, "Preview").click();
+    await expect(page.getByText("The order stays as it is.")).toBeVisible();
+    await expect(page.getByText(/would be refilled at once\./)).toHaveCount(1);
     await button(page, "Discard").click();
     await expect(automatic).not.toBeChecked();
 

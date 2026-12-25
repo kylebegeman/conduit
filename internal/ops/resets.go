@@ -107,15 +107,14 @@ func (s *Server) useReset(w http.ResponseWriter, r *http.Request, req resetReque
 // resetRefusal says why a reset was not used, and what became of it.
 func resetRefusal(err error, title string) (int, string) {
 	var why *pool.ResetError
-	if !errors.As(err, &why) {
-		status := http.StatusBadGateway
-		switch {
-		case errors.Is(err, pool.ErrAccountChanged):
-			status = http.StatusConflict
-		case errors.Is(err, pool.ErrAccountNotFound):
-			status = http.StatusNotFound
-		}
-		return status, err.Error()
+	switch {
+	case errors.As(err, &why):
+	case errors.Is(err, pool.ErrAccountChanged):
+		return http.StatusConflict, err.Error()
+	case errors.Is(err, pool.ErrAccountNotFound):
+		return http.StatusNotFound, err.Error()
+	default: // Nothing was sent, so this is not the 502 that says it may have been used.
+		return http.StatusServiceUnavailable, "Conduit could not reach " + title + " just now, so it used nothing. Try again in a minute"
 	}
 	switch why.Code {
 	case pool.ResetUnnamed:
@@ -135,7 +134,9 @@ func resetRefusal(err error, title string) (int, string) {
 	case pool.ResetUnconfirmed:
 		return http.StatusBadGateway, "The answer from OpenAI got lost. Conduit is checking whether the reset was used. Look here again before you try another"
 	case pool.ResetSettling:
-		return http.StatusConflict, "A reset was used on " + title + " a moment ago, and it does not show yet. Wait a few minutes before using another"
+		return http.StatusConflict, "A reset was used on " + title + " within the last hour, or may have been, and OpenAI does not show it yet. Another one now could be wasted. Try again in a few minutes"
+	case pool.ResetUnsaved:
+		return http.StatusServiceUnavailable, "Conduit could not write down what it was about to do, so it used nothing. Check that its disk has room"
 	case pool.ResetDryRun:
 		return http.StatusConflict, "Turn off dry run before using a reset"
 	}
@@ -149,9 +150,9 @@ func cameBack(use pool.ResetUse) string {
 	case "session":
 		return fmt.Sprintf("%d%% of the 5-hour window came back.", refilled)
 	case "monthly":
-		return fmt.Sprintf("%d%% of the month came back. A new month begins with the first request.", refilled)
+		return fmt.Sprintf("%d%% of the month came back, and a new month has begun.", refilled)
 	}
-	return fmt.Sprintf("%d%% of the week came back. A new week begins with the first request.", refilled)
+	return fmt.Sprintf("%d%% of the week came back, and a new week has begun.", refilled)
 }
 
 // timeLeft is how long a reset still had when it was used: "just", "20 minutes", "2 days".
@@ -195,10 +196,14 @@ func resetEvent(e pool.ResetEvent, title string) telemetry.ActivityEvent {
 	switch {
 	case !e.Automatic:
 		ev.Severity, ev.Detail = "warn", "Conduit can use them before that happens. Turn it on under Settings, Routing and spending."
+	case e.DryRun:
+		ev.Severity, ev.Detail = "warn", "A dry run was on, and Conduit uses none during one."
 	case e.Doubt == pool.DoubtNothingUsed:
 		ev.Detail = "Nothing had been used, so there was nothing to refill."
 	case e.Doubt == pool.DoubtLasts:
 		ev.Detail = "What was left would last until the week resets by itself. Using the reset would only have moved that date back."
+	case e.Doubt == pool.DoubtSettling:
+		ev.Detail = "Another one had been used shortly before, so there was nothing to refill."
 	default:
 		ev.Severity, ev.Detail = "warn", "Conduit could not use it in time."
 	}
@@ -222,17 +227,20 @@ func (s *Server) setAutomaticResets(w http.ResponseWriter, r *http.Request, req 
 		fail(http.StatusBadRequest, "choose between 5 minutes and 48 hours")
 		return
 	}
+	// Whoever switches it on may be refilled in the same second, which nothing can take back.
+	atOnce, titles, now := []string{}, snap.Titles(), s.nowFn()
+	for _, a := range snap.Accounts {
+		if a.ResetPlanWith(settings, now).Due(now) {
+			atOnce = append(atOnce, titles[a.Name])
+		}
+	}
 	if s.demo {
 		s.demoMu.Lock()
 		s.demoSettings = &settings
 		s.demoPolicyVersion++
 		s.demoMu.Unlock()
-	} else if _, err := s.pool.UpdateSettings(settings, snap.SettingsRevision); err != nil {
-		status := http.StatusInternalServerError
-		if strings.Contains(err.Error(), "conflict") {
-			status = http.StatusConflict
-		}
-		fail(status, err.Error())
+	} else if err := s.pool.SetBankedResets(settings.UseBankedResets, settings.BankedResetLeadMinutes); err != nil {
+		fail(http.StatusInternalServerError, err.Error())
 		return
 	}
 	summary := "Banked resets are left to you"
@@ -245,7 +253,9 @@ func (s *Server) setAutomaticResets(w http.ResponseWriter, r *http.Request, req 
 	if s.telemetry != nil && !s.demo {
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{Severity: "info", Category: "policy", Title: summary})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"accepted": true, "summary": summary, "automatic": settings.UseBankedResets, "leadMinutes": settings.BankedResetLeadMinutes})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"accepted": true, "summary": summary, "automatic": settings.UseBankedResets, "leadMinutes": settings.BankedResetLeadMinutes, "atOnce": atOnce,
+	})
 }
 
 // demoReset is a reset the reader used in the demo, or that the demo used by itself.
