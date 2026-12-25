@@ -30,6 +30,8 @@ type resetRequest struct {
 	// Without LeadMinutes the saved time stays.
 	On          *bool `json:"on"`
 	LeadMinutes int   `json:"leadMinutes"`
+	// Named are the accounts that somebody has been told would be refilled at once, or "*".
+	Named []string `json:"named"`
 }
 
 func (s *Server) handleResetsGet(w http.ResponseWriter, r *http.Request) {
@@ -227,12 +229,8 @@ func (s *Server) setAutomaticResets(w http.ResponseWriter, r *http.Request, req 
 		fail(http.StatusBadRequest, "choose between 5 minutes and 48 hours")
 		return
 	}
-	// Whoever switches it on may be refilled in the same second, which nothing can take back.
-	atOnce, titles, now := []string{}, snap.Titles(), s.nowFn()
-	for _, a := range snap.Accounts {
-		if a.ResetPlanWith(settings, now).Due(now) {
-			atOnce = append(atOnce, titles[a.Name])
-		}
+	if s.refillsUntold(w, snap, settings, req.Named) {
+		return
 	}
 	if s.demo {
 		s.demoMu.Lock()
@@ -253,9 +251,44 @@ func (s *Server) setAutomaticResets(w http.ResponseWriter, r *http.Request, req 
 	if s.telemetry != nil && !s.demo {
 		s.telemetry.RecordActivity(telemetry.ActivityEvent{Severity: "info", Category: "policy", Title: summary})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"accepted": true, "summary": summary, "automatic": settings.UseBankedResets, "leadMinutes": settings.BankedResetLeadMinutes, "atOnce": atOnce,
+	writeJSON(w, http.StatusOK, map[string]any{"accepted": true, "summary": summary, "automatic": settings.UseBankedResets, "leadMinutes": settings.BankedResetLeadMinutes})
+}
+
+// refillsUntold stops a change of settings that would use banked resets in the same second,
+// unless whoever asks for it knows all of these accounts. Nothing can take that back, so the
+// page, the terminal and an agent all have to say that they know. It answers HTTP 428.
+func (s *Server) refillsUntold(w http.ResponseWriter, snap pool.PoolSnapshot, settings pool.PolicySettings, named []string) bool {
+	var names []string
+	if s.demo {
+		now := s.nowFn()
+		for _, a := range snap.Accounts {
+			if a.ResetPlanWith(settings, now).Due(now) && !a.ResetPlanWith(snap.Settings, now).Due(now) {
+				names = append(names, a.Name)
+			}
+		}
+	} else {
+		names = s.pool.RefilledAtOnce(settings)
+	}
+	untold := slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(named, name) && !slices.Contains(named, "*") })
+	if !untold {
+		return false
+	}
+	titles, atOnce, words := snap.Titles(), []map[string]string{}, []string{}
+	for _, name := range names {
+		atOnce, words = append(atOnce, map[string]string{"account": name, "title": titles[name]}), append(words, titles[name])
+	}
+	writeJSON(w, http.StatusPreconditionRequired, map[string]any{
+		"error": "This uses a banked reset on " + andWords(words) + " now, and that cannot be undone", "atOnce": atOnce,
 	})
+	return true
+}
+
+// andWords lists names as people do: "A", "A and B", "A, B and C".
+func andWords(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // demoReset is a reset the reader used in the demo, or that the demo used by itself.

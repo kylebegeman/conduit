@@ -48,8 +48,9 @@ type resetWorld struct {
 
 	onRedeem, onUsage, onOther func()
 
-	requests  []string // The resets that were asked for, one by one.
-	ids       []string // The IDs of those requests.
+	done      map[string]bool // The requests that were carried out. OpenAI knows them again.
+	requests  []string        // The resets that were asked for, one by one.
+	ids       []string        // The IDs of those requests.
 	cooldowns int
 	lists     int // Of the sign-ins, which every check begins with.
 	reads     int // Of this account's usage, and of the other one's.
@@ -204,9 +205,16 @@ func (w *resetWorld) RoundTrip(r *http.Request) (*http.Response, error) {
 		if w.answer != "" {
 			return upstream(200, fmt.Sprintf(`{"code":%q,"windows_reset":0,"credit":null}`, w.answer))
 		}
+		if w.done[body["redeem_request_id"]] {
+			return upstream(200, `{"code":"already_redeemed","windows_reset":0,"credit":null}`)
+		}
 		if !w.apart && !w.spendLocked(body["credit_id"]) {
 			return upstream(200, `{"code":"no_credit","windows_reset":0,"credit":null}`)
 		}
+		if w.done == nil {
+			w.done = map[string]bool{}
+		}
+		w.done[body["redeem_request_id"]] = true
 		if w.lost {
 			return nil, errors.New("connection reset")
 		}
@@ -214,6 +222,13 @@ func (w *resetWorld) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	w.t.Errorf("unexpected provider request: %s %s", req.Method, req.URL)
 	return reply(404, "")
+}
+
+// useDueResets uses the resets that are due, and waits for all of them.
+func (c *Controller) useDueResets(ctx context.Context) {
+	var work sync.WaitGroup
+	c.startDueResets(ctx, make(chan struct{}, resetWorkers), &work)
+	work.Wait()
 }
 
 func (w *resetWorld) workspace(file string) string {
@@ -501,7 +516,7 @@ func TestOneNeedNeverTakesTwoResets(t *testing.T) {
 		var saved []byte
 		w.onRedeem = func() { saved, _ = os.ReadFile(file) } // The machine stops here.
 		w.c.useDueResets(t.Context())
-		if !strings.Contains(string(saved), `"asked"`) {
+		if !strings.Contains(string(saved), `"open"`) {
 			t.Fatalf("saved before the request: %s", saved)
 		}
 		if err := os.WriteFile(file, saved, 0o600); err != nil {
@@ -641,13 +656,13 @@ func TestLostReplies(t *testing.T) {
 				w.status = 502
 			}
 			w.c.useDueResets(t.Context())
-			// Gone from the list either way, so the usage has to say. It gets some time for that.
+			// Gone from the list either way, so the usage has to say. It gets an hour for that.
 			w.at(5 * time.Minute)
 			w.blind, w.banked = false, nil
 			if w.read(); !used {
 				w.told(name + ", a minute later")
 			}
-			w.at(9 * time.Minute)
+			w.at(64 * time.Minute)
 			w.read()
 			w.told(name, map[bool]ResetEventKind{true: ResetWasUsed, false: ResetExpired}[used])
 		})
@@ -907,7 +922,7 @@ func TestPutOffNeverSkipsTheEnd(t *testing.T) {
 // must not cost the others their turn.
 func TestAccountsDoNotWaitForEachOther(t *testing.T) {
 	w := newResetWorld(t, 80, 5*day, banked("first", 4*time.Minute))
-	w.files = []string{"a.json", "b.json", "one.json"}
+	w.files, w.apart = []string{"a.json", "b.json", "one.json"}, true
 	w.read()
 	stuck := make(chan struct{})
 	w.onUsage = func() { <-stuck } // The first of them.
@@ -1096,17 +1111,17 @@ func TestLoopsUseAResetInTimeAndLeaveOthersAlone(t *testing.T) {
 }
 
 func TestCodexResetList(t *testing.T) {
-	list, named, err := parseCodexResets([]byte(`{"credits":[
+	list, err := parseCodexResets([]byte(`{"credits":[
 		{"id":"endless","status":"available","reset_type":"codex_rate_limits","expires_at":null},
 		{"id":"second","status":"available","reset_type":"codex_rate_limits","expires_at":"2030-04-08T10:00:00Z"},
 		{"id":"another plan","status":"available","reset_type":"codex_rate_limits","expires_at":"2030-04-02T10:00:00Z","is_supported_by_plan":false},
 		{"id":"going","status":"redeeming","reset_type":"codex_rate_limits","expires_at":"2030-04-02T10:00:00Z"},
 		{"id":"first","status":"available","reset_type":"codex_rate_limits","expires_at":"2030-04-05T10:00:00Z","is_supported_by_plan":true}]}`), quotaNow)
 	want := []BankedReset{{ID: "first", ExpiresAt: "2030-04-05T10:00:00Z"}, {ID: "second", ExpiresAt: "2030-04-08T10:00:00Z"}, {ID: "endless"}}
-	if err != nil || !slices.Equal(list, want) || named != 4 {
-		t.Fatalf("resets = %+v of %d, %v", list, named, err)
+	if err != nil || !slices.Equal(list.Resets, want) || list.named != 4 || !slices.Equal(list.going, []string{"going"}) {
+		t.Fatalf("resets = %+v, %v", list, err)
 	}
-	if _, _, err := parseCodexResets([]byte(`{"credits":null}`), quotaNow); err == nil {
+	if _, err := parseCodexResets([]byte(`{"credits":null}`), quotaNow); err == nil {
 		t.Error("no list is not an empty list")
 	}
 	cred, other := Credential{Name: "one.json"}, Credential{Name: "two.json"}

@@ -217,7 +217,7 @@ function Banked({ cell }: { cell: PoolCell }) {
         <>
           <p><strong className="cd-num">{countText(advice, cell.account)}</strong><span className="cd-subtle">{expiryText(advice, now)}</span></p>
           <BankedReset cell={cell} advice={advice} />
-          <LetConduit items={[{ cell, advice }]} />
+          <LetConduit items={[{ advice }]} />
         </>
       ) : null}
       {lastReset ? <p className="cd-subtle">{lastResetText(lastReset, now)}</p> : null}

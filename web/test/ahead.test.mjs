@@ -249,3 +249,9 @@ test("nothing below the pace that is promised runs dry", () => {
   for (let pace = 0.1; pace < most; pace += 0.1) assert.deepEqual(gapsOf(lookAhead(pool, rates, now, { pace, days: 7 })), [], `at ${pace.toFixed(1)}, of ${most.toFixed(2)}`);
   assert.ok(most > 1 && most < 1.7, `${most}`);
 });
+
+test("while another one may not show yet, no banked reset is played", () => {
+  const { pool, rates } = line(1, account("Work", { left: 0, resets: 96, resetPlan: plan(0, { why: "used-up", lead: 4320, doubt: "settling" }) }));
+  const run = lookAhead(pool, rates, now);
+  assert.deepEqual([refillsOf(run), fullAgain(pool.cells[0], run, now)], [[], { at: hours(96) }]);
+});

@@ -44,10 +44,14 @@ func readAccounts(base string, raw []byte) (usageReply, error) {
 	if err != nil {
 		return usageReply{}, err
 	}
-	if json.Unmarshal(raw, &full) != nil {
+	var status struct {
+		Settings pool.PolicySettings `json:"settings"`
+	}
+	if json.Unmarshal(raw, &full) != nil || json.Unmarshal(raw, &status) != nil {
 		return usageReply{}, fmt.Errorf("could not read the reply from %s", bareOrigin(base))
 	}
 	full.EvaluatedAt = usage.EvaluatedAt // /status is stamped with its last check, not with now
+	full.DryRun = status.Settings.DryRun
 	return full, nil
 }
 
@@ -399,14 +403,20 @@ func (v *accountView) bankedNote(dryRun bool, now time.Time) string {
 	case plan.Due(now):
 		return fmt.Sprintf("%s ready to use. Conduit uses %s now.", has, which)
 	case plan != nil && plan.Doubt == pool.DoubtSettling:
-		return has + ". One was used within the hour, or may have been, so Conduit waits until that shows."
+		return has + ". One was used within the hour, or may have been, so Conduit waits with the next."
+	}
+	if _, unseen := unseenReset(v.AccountStatus, now); unseen {
+		return has + ". One was used a short while ago, and OpenAI does not show it yet."
 	}
 	// Where it is left to the owner, the advice goes by the same rule.
-	rule := v.ResetPlanWith(pool.PolicySettings{UseBankedResets: true}, now)
-	if rule == nil || rule.Due(now) || v.plan == nil || v.plan.ResetsAt == nil {
+	if v.plan == nil || v.plan.ResetsAt == nil || !canWait(v.AccountStatus, now) {
 		return fmt.Sprintf("%s ready to use. Use %s: %s", has, which, use)
 	}
-	itself := fmt.Sprintf("%s ready to use. The %s resets by itself %s, so ", has, v.planWord, ahead(v.plan.ResetsAt, now))
+	word := "week"
+	if windowSpan(v.plan, 7*24*time.Hour) > 27*24*time.Hour {
+		word = "month"
+	}
+	itself := fmt.Sprintf("%s ready to use. The %s resets by itself %s, so ", has, word, ahead(v.plan.ResetsAt, now))
 	if plan != nil {
 		return itself + "Conduit keeps " + which + " for later."
 	}

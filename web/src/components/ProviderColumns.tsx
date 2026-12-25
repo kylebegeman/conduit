@@ -55,7 +55,8 @@ function ProviderColumn({ pool, draw, drawRow, alone, shape }: {
   const hidden = pool.cells.slice(visible.length);
   const room = nextRoom(pool, scene.now, scene.ahead);
   const credits = pool.cells.reduce((sum, cell) => sum + (cell.account.usage?.credits?.balance ?? 0), 0);
-  const banked = pool.cells.reduce((sum, cell) => sum + (cell.account.usage?.bankedResets ?? 0), 0);
+  // OpenAI counts some that a plan cannot use. Once the list is there, it says how many are left of those.
+  const banked = pool.cells.reduce((sum, { account: { usage, resetCredits } }) => sum + (resetCredits && !resetCredits.error ? resetCredits.availableCount : usage?.bankedResets ?? 0), 0);
   const sure = pool.cells.every((cell) => adviceFor(cell)?.count !== null);
   const lead = pool.burning ?? pool.onCredits;
   const heading = `cd-provider-${pool.provider}`;

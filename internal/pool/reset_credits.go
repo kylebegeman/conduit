@@ -38,11 +38,11 @@ func (m *ManagementClient) ResetCredits(ctx context.Context, cred Credential, no
 	if err != nil {
 		return nil, err
 	}
-	resets, named, err := parseCodexResets(raw, now)
+	info, err := parseCodexResets(raw, now)
 	if err != nil {
 		return nil, err
 	}
-	info := &ResetCreditsInfo{CheckedAt: now.UTC().Format(time.RFC3339Nano), AvailableCount: len(resets), Resets: resets, named: named}
+	info.CheckedAt, info.AvailableCount = now.UTC().Format(time.RFC3339Nano), len(info.Resets)
 	info.nameFirst()
 	return info, nil
 }
@@ -56,16 +56,16 @@ func (info *ResetCreditsInfo) nameFirst() {
 }
 
 // parseCodexResets lists what can be used, the one that is lost first in front and those
-// without an end last. named counts the available ones that this plan cannot use as well,
-// because OpenAI's own count does too.
-func parseCodexResets(raw []byte, now time.Time) (resets []BankedReset, named int, err error) {
+// without an end last. It counts the available ones that this plan cannot use as well, because
+// OpenAI's own count does too.
+func parseCodexResets(raw []byte, now time.Time) (*ResetCreditsInfo, error) {
 	var body struct {
 		Credits []json.RawMessage `json:"credits"`
 	}
 	if json.Unmarshal(raw, &body) != nil || body.Credits == nil {
-		return nil, 0, errors.New("malformed reset credits")
+		return nil, errors.New("malformed reset credits")
 	}
-	ends := make(map[string]int64)
+	info, ends := &ResetCreditsInfo{}, make(map[string]int64)
 	for _, entry := range body.Credits {
 		var c struct {
 			ID        string  `json:"id"`
@@ -74,10 +74,16 @@ func parseCodexResets(raw []byte, now time.Time) (resets []BankedReset, named in
 			Expires   *string `json:"expires_at"` // null for one that does not expire
 			Supported *bool   `json:"is_supported_by_plan"`
 		}
-		if json.Unmarshal(entry, &c) != nil || c.Status != "available" {
+		if json.Unmarshal(entry, &c) != nil {
 			continue
 		}
-		named++
+		if c.Status == "redeeming" {
+			info.going = append(info.going, c.ID)
+		}
+		if c.Status != "available" {
+			continue
+		}
+		info.named++
 		if c.Type != "codex_rate_limits" || c.Supported != nil && !*c.Supported ||
 			c.ID == "" || len(c.ID) > 256 || strings.TrimSpace(c.ID) != c.ID {
 			continue
@@ -94,10 +100,10 @@ func parseCodexResets(raw []byte, now time.Time) (resets []BankedReset, named in
 			r.ExpiresAt, end = expiry.UTC().Format(time.RFC3339Nano), expiry.UnixMilli()
 		}
 		ends[c.ID] = end
-		resets = append(resets, r)
+		info.Resets = append(info.Resets, r)
 	}
-	slices.SortStableFunc(resets, func(a, b BankedReset) int { return cmp.Compare(ends[a.ID], ends[b.ID]) })
-	return resets, named, nil
+	slices.SortStableFunc(info.Resets, func(a, b BankedReset) int { return cmp.Compare(ends[a.ID], ends[b.ID]) })
+	return info, nil
 }
 
 func currentResetCredits(info *ResetCreditsInfo, now time.Time) bool {

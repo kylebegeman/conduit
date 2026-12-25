@@ -511,13 +511,14 @@ func (c *Controller) runPass(ctx context.Context, kind passKind) error {
 		lastUsage, lastUsageAt, previousCredits := rt.LastUsage, rt.LastUsageAt, rt.ResetCredits
 		outdated := false
 		if cred.Provider == ProviderCodex {
-			b := c.bankLocked(rt, cred, now)
-			if outdated = b.outdates(rt, now); outdated || b.Asked != nil {
+			b := c.bankLocked(rt, cred, c.nowFn())
+			if outdated = b.outdates(rt, now); outdated || slices.ContainsFunc(b.Notes, func(n resetNote) bool { return n.Open }) {
 				previousCredits = nil // Only a new balance says what became of a reset.
 			}
 		}
 		paused := rt.PausedUntil != nil && rt.PausedUntil.After(now)
-		skipped := kind == passFocused && !outdated && !paused
+		// A focused pass leaves the others as they are, as long as their reading counts.
+		skipped := kind == passFocused && !outdated && !paused && (lastUsageAt == nil || freshReading(lastUsageAt, now))
 		canReuse := !paused && !rt.LoginRejected && rt.LastError == "" && !outdated && freshReading(lastUsageAt, now) &&
 			(skipped || now.Sub(*lastUsageAt) < reuse) && !expiredUsage(lastUsage, now.UnixMilli())
 		plans[i] = passFetchPlan{
@@ -661,7 +662,7 @@ func (c *Controller) runPass(ctx context.Context, kind passKind) error {
 			usage = plan.lastUsage
 			usageAt = plan.lastUsageAt
 			reusedFlags[cred.Name] = true
-			resetCredits[cred.Name] = plan.previousCredits
+			resetCredits[cred.Name] = rt.ResetCredits
 		case plan.paused || plan.skipped:
 			if plan.prevLoginRejected {
 				loginRejected = true
@@ -694,8 +695,10 @@ func (c *Controller) runPass(ctx context.Context, kind passKind) error {
 				}
 				c.noteFullLocked(cred.Name, u, now)
 				if cred.Provider == ProviderCodex {
-					if b := c.bankLocked(rt, cred, now); now.After(b.since) {
-						c.takeBalanceLocked(cred.Name, b, u, res.resetCredits, now)
+					// The reading is as old as this pass. What it says about resets is heard now.
+					heard := c.nowFn()
+					if b := c.bankLocked(rt, cred, heard); now.After(b.since) {
+						c.takeBalanceLocked(cred.Name, b, u, res.resetCredits, heard)
 						b.remember(u, now)
 					}
 				}
@@ -889,8 +892,8 @@ func (c *Controller) runPass(ctx context.Context, kind passKind) error {
 			delete(c.runtime, name)
 		}
 	}
-	c.dropBanksLocked(creds, now)
 	completedAt := c.nowFn()
+	c.dropBanksLocked(creds, completedAt)
 	nowISO := now.UTC().Format(time.RFC3339)
 	completedISO := completedAt.UTC().Format(time.RFC3339)
 	before := c.snapshot.Accounts
@@ -1688,7 +1691,7 @@ func (c *Controller) recomputeLocked(now time.Time) {
 			accounts[i].Manual = d.Manual
 			accounts[i].ResetPlan = d.ResetPlan
 			if b := banks[i]; b != nil && d.ResetPlan != nil {
-				if d.ResetPlan.Due(now) && b.settles(d.ResetPlan.ID, c.lastMinutes(b, now), accounts[i].Usage, now) {
+				if d.ResetPlan.Due(now) && b.settles(d.ResetPlan.ID, b.lastMinutes(c.settings, now), accounts[i].Usage, now) {
 					accounts[i].ResetPlan = d.ResetPlan.settling()
 				}
 				b.doubt = accounts[i].ResetPlan.Doubt

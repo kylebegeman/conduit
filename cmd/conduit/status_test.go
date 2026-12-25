@@ -197,7 +197,7 @@ func TestBurnOrderAndReasons(t *testing.T) {
 	balance := 12.5
 	broke.ExcludedModels, broke.Usage.Credits, broke.Usage.BankedResets = []string{"*"}, &pool.CreditInfo{HasCredits: true, Balance: &balance}, 2
 	broke.ResetCredits = &pool.ResetCreditsInfo{CheckedAt: *broke.UsageAt, AvailableCount: 2}
-	contains(t, "unspendable", burnText(reply(broke), false), "1 Broke Used up", "12.5 credits left, but no model may spend them.", "2 banked resets ready to use. Use one: conduit resets use Broke.json")
+	contains(t, "unspendable", burnText(reply(broke), false), "1 Broke Used up", "12.5 credits left, but no model may spend them.", "2 banked resets ready to use. The week resets by itself in 18h, so use one only if work cannot wait: conduit resets use Broke.json")
 }
 
 // A reading from a server that sends little must not crash or promise anything.

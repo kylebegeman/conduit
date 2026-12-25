@@ -161,6 +161,9 @@ func TestWhatAResetDoesToAnAccount(t *testing.T) {
 	undated.Usage.Weekly.ResetsAt, undated.Usage.Session = nil, nil
 	waits := bankedAccount("Waits", 100, 20*day)
 	waits.Usage.Weekly.ResetsAt = at(time.Hour)
+	endless, paused := bankedAccount("Endless", 100, 0), bankedAccount("Paused", 100, 2*day)
+	endless.Usage.Weekly.ResetsAt, paused.Usage.Weekly.ResetsAt = at(time.Hour), at(5*day)
+	paused.Manual = &pool.ManualRule{Kind: "paused"}
 	aWeek := "A new week begins, so the account next refills about a week from now, on " + fixtureNow.Add(7*day).Local().Format("Mon, Jan 2")
 	for _, tc := range []struct {
 		a     pool.AccountStatus
@@ -182,6 +185,18 @@ func TestWhatAResetDoesToAnAccount(t *testing.T) {
 			"Codex · Waits has 1 banked reset, which expires " + in(20*day) + " (waits-1). This uses it.",
 			"100% of the week comes back, and 28% of the 5-hour window. " + aWeek + ", instead of " + in(time.Hour) + ".",
 			"It can wait: the week resets by itself in 1h, and this one keeps until " + clock(fixtureNow.Add(20*day), fixtureNow) + ".",
+			"This cannot be undone.",
+		}},
+		{endless, 0, []string{
+			"Codex · Endless has 1 banked reset, which does not expire (endless-1). This uses it.",
+			"100% of the week comes back, and 28% of the 5-hour window. " + aWeek + ", instead of " + in(time.Hour) + ".",
+			"It can wait: the week resets by itself in 1h, and this one does not expire.",
+			"This cannot be undone.",
+		}},
+		// Paused, it is lost in two days all the same.
+		{paused, 0, []string{
+			"Codex · Paused has 1 banked reset, which expires " + in(2*day) + " (paused-1). This uses it.",
+			"100% of the week comes back, and 28% of the 5-hour window. " + aWeek + ", instead of " + in(5*day) + ".",
 			"This cannot be undone.",
 		}},
 		{undated, 0, []string{
@@ -344,6 +359,16 @@ func TestBurnSaysWhenABankedResetIsUsed(t *testing.T) {
 	soon.Accounts[0].ResetCredits = bankedAccount("Hand", 100, 2*day).ResetCredits
 	contains(t, "by hand", burnText(soon, false), "1 banked reset ready to use. Use it: conduit resets use Hand.json")
 	contains(t, "by hand, in an hour", burnText(byHand(time.Hour), false), "1 banked reset ready to use. The week resets by itself in 1h, so use it only if work cannot wait: conduit resets use Hand.json")
+	// One without an end keeps for good, and one that was just used does not show yet.
+	endless := byHand(time.Hour)
+	endless.Accounts[0].ResetCredits = bankedAccount("Hand", 100, 0).ResetCredits
+	contains(t, "without an end", burnText(endless, false), "The week resets by itself in 1h, so use it only if work cannot wait:")
+	unseen := byHand(6 * day)
+	unseen.Accounts[0].LastReset = &pool.ResetUse{ID: "older", At: fixtureNow.Add(-3 * time.Minute).Format(time.RFC3339), Window: "weekly", Refilled: 100}
+	contains(t, "just used", burnText(unseen, false), "1 banked reset. One was used a short while ago, and OpenAI does not show it yet.")
+	month := byHand(2 * day)
+	month.Accounts[0].Usage.Weekly.PeriodSeconds = int64(30 * day / time.Second)
+	contains(t, "by the month", burnText(month, false), "The month resets by itself in 2d, so")
 	dry := byHand(6 * day)
 	dry.DryRun = true
 	contains(t, "in a dry run", burnText(dry, false), "1 banked reset, and none is used during a dry run.")

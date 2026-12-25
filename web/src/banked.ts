@@ -142,7 +142,7 @@ export const canUseNow = ({ reset, action }: ResetAdvice) => reset !== null && !
  * pace informs it. A pace the reader tries out must never turn into advice to spend a reset.
  */
 export function bankedResetAdvice(account: AccountStatus, now: number, weekly?: Forecast): ResetAdvice | null {
-  const { usage, resetCredits: credits, lastReset, resetPlan } = account;
+  const { usage, resetCredits: credits, lastReset } = account;
   const count = usage?.bankedResets ?? 0;
   if (account.provider !== "codex" || (!count && !credits?.availableCount)) return null;
   // OpenAI counts some that this plan cannot use, and names them as such.
@@ -150,7 +150,7 @@ export function bankedResetAdvice(account: AccountStatus, now: number, weekly?: 
   const unknown = { count: null, reset: null, expiresAt: null, ends: [], refill: null, runsOut: null };
   if (!hasFreshUsage(account, now)) return { ...unknown, action: "refresh" };
   const refill = refillOf(usage);
-  if (resetPlan?.doubt === "settling" || (lastReset && refill && unsettled(lastReset, account, now))) return { ...unknown, action: "settling" };
+  if (lastReset && refill && unsettled(lastReset, account, now)) return { ...unknown, action: "settling" };
   const reset = credits?.resets?.[0] ?? (credits?.nextCreditId ? { id: credits.nextCreditId, expiresAt: credits.nextExpiresAt } : null);
   const checked = Date.parse(credits?.checkedAt ?? ""), expiry = Date.parse(credits?.nextExpiresAt ?? "");
   // The list can be shorter than the count, because it leaves out what this plan cannot use.
@@ -236,6 +236,7 @@ export function resetAdviceText({ action, refill, expiresAt, runsOut }: ResetAdv
 /** What Conduit does with it by itself, or why it would leave it alone. The time it names is the latest. */
 export function resetPlanText({ at: when, why, doubt }: ResetPlan, { refill, runsOut }: Pick<ResetAdvice, "refill" | "runsOut">, now: number, parked = false): string {
   const at = Date.parse(when), due = at <= now, span = spanOf(refill), time = formatWhen(at, now), own = refill?.resetsAt ?? Infinity;
+  if (doubt === "settling") return "One was used within the last hour, or may have been. Conduit waits for that hour to pass before it uses another.";
   if (why === "used-up") return `The ${span} is used up, so Conduit is about to use it.`;
   if (doubt === "nothing-used") return due ? "Conduit leaves it alone as long as nothing is used." : `Conduit uses it by ${time}, if anything is used by then.`;
   if (!doubt && due) return "Conduit is about to use it.";

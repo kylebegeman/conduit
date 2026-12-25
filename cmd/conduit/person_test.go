@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -303,6 +304,7 @@ func resetStub(t *testing.T, answer http.HandlerFunc, accounts ...pool.AccountSt
 			}
 			raw, _ := io.ReadAll(r.Body)
 			fmt.Fprintf(&changes, "%s\n", raw)
+			r.Body = io.NopCloser(bytes.NewReader(raw))
 			answer(w, r)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -467,33 +469,70 @@ func TestAutomaticUseIsSwitchedWithItsTime(t *testing.T) {
 	}
 }
 
-// Switching it on can use resets in the same second. Whoever does it hears that first.
+// Switching it on can use resets in the same second. Conduit then wants to hear that somebody
+// knows on which accounts, and the terminal asks.
 func TestSwitchingOnAsksBeforeItUsesOne(t *testing.T) {
 	const saved = `{"accepted":true,"summary":"Conduit uses banked resets before they expire","automatic":true,"leadMinutes":2880}`
-	account := func(name string, resetsIn time.Duration) pool.AccountStatus {
-		a := bankedAccount(name, 60, 40*time.Hour)
-		a.Usage.Weekly.ResetsAt = at(resetsIn)
-		return a
+	const warning = "This uses a banked reset on Codex · Work and Codex · Spare now, and that cannot be undone"
+	stub := func(t *testing.T, due bool) (base string, accepted func() string) {
+		var done lockedBuffer
+		base, _ = resetStub(t, func(w http.ResponseWriter, r *http.Request) {
+			var body struct{ Named []string }
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &body)
+			if named := strings.Join(body.Named, " "); due && named != "*" && named != "Work.json Spare.json" {
+				w.WriteHeader(http.StatusPreconditionRequired)
+				io.WriteString(w, `{"error":"`+warning+`","atOnce":[{"account":"Work.json","title":"Codex · Work"},{"account":"Spare.json","title":"Codex · Spare"}]}`)
+				return
+			}
+			fmt.Fprintf(&done, "%s\n", raw)
+			io.WriteString(w, saved)
+		})
+		return base, done.String
 	}
-	const now = "This uses a banked reset on Codex · Work and Codex · Spare now. That cannot be undone."
-	const exact = "If this is what you want: conduit resets auto on --before 2d --yes\n"
 	for _, tc := range []struct {
-		args, stdout, stderr string
-		done                 bool
+		args           string
+		due            bool
+		stdout, stderr string
+		accepted       string
 	}{
-		{"auto on --before 2d", now + "\n", "conduit: nothing was changed, because there is no terminal to ask in. " + exact, false},
-		{"auto on --before 2d --json", `{"error":"` + now + ` To do it, add --yes"}` + "\n", "", false},
-		{"auto on --before 2d --yes", "Conduit uses banked resets before they expire: 48 hours before the end,", "", true},
-		{"auto on --before 2d --yes --json", saved + "\n", "", true},
-		{"auto on", "Conduit uses banked resets before they expire:", "", true}, // Nothing is due an hour before the end.
-		{"auto off", "Conduit uses banked resets before they expire:", "", true},
+		{"auto on --before 2d", true, warning + ".\n", "conduit: nothing was changed, because there is no terminal to ask in. If this is what you want: conduit resets auto on --before 2d --yes\n", ""},
+		{"auto on --control BASE", true, warning + ".\n", "conduit: nothing was changed, because there is no terminal to ask in. If this is what you want: conduit resets auto on --control BASE --yes\n", ""},
+		{"auto on --before 2d --json", true, `{"error":"` + warning + `. To do it, add --yes"}` + "\n", "", ""},
+		{"auto on --before 2d --yes", true, "Conduit uses banked resets before they expire: 48 hours before the end,", "", `{"leadMinutes":2880,"named":["*"],"on":true,"op":"automatic"}` + "\n"},
+		{"auto on --yes --json", true, saved + "\n", "", `{"named":["*"],"on":true,"op":"automatic"}` + "\n"},
+		{"auto on", false, "Conduit uses banked resets before they expire:", "", `{"on":true,"op":"automatic"}` + "\n"},
 	} {
-		base, asked := resetStub(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, saved) }, account("Work", 5*day), account("Spare", 6*day), account("Slow", 18*time.Hour))
-		cmd := personCommand(t, t.TempDir(), []string{"CONDUIT_CONTROL_URL=" + base}, append([]string{"resets"}, strings.Fields(tc.args)...)...)
+		base, accepted := stub(t, tc.due)
+		fill := func(text string) string { return strings.ReplaceAll(text, "BASE", base) }
+		cmd := personCommand(t, t.TempDir(), []string{"CONDUIT_CONTROL_URL=" + base}, append([]string{"resets"}, strings.Fields(fill(tc.args))...)...)
 		var stdout, stderr strings.Builder
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		if err := cmd.Run(); (err == nil) != tc.done || (asked() != "") != tc.done || !strings.HasPrefix(stdout.String(), tc.stdout) || stderr.String() != tc.stderr {
-			t.Errorf("%s: %v, asked %q\nstdout:\n%s\nstderr:\n%s", tc.args, err, asked(), stdout.String(), stderr.String())
+		err := cmd.Run()
+		if said := strings.Join(strings.Fields(stdout.String()), " "); (err == nil) != (tc.accepted != "") || accepted() != tc.accepted || !strings.HasPrefix(said, strings.TrimSpace(tc.stdout)) || strings.Join(strings.Fields(stderr.String()), " ") != strings.TrimSpace(fill(tc.stderr)) {
+			t.Errorf("%s: %v, accepted %q\nstdout:\n%s\nstderr:\n%s", tc.args, err, accepted(), stdout.String(), stderr.String())
+		}
+	}
+	for answer, want := range map[string]string{"n\n": "", "y\n": `{"named":["Work.json","Spare.json"],"on":true,"op":"automatic"}` + "\n"} {
+		base, accepted := stub(t, true)
+		cmd := inTerminal(t, personCommand(t, t.TempDir(), []string{"CONDUIT_CONTROL_URL=" + base}, "resets", "auto", "on"))
+		var out lockedBuffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		keys, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		for start := time.Now(); !strings.Contains(out.String(), "Turn it on? [y/N] "); time.Sleep(10 * time.Millisecond) {
+			if time.Since(start) > 15*time.Second {
+				t.Fatalf("never asked:\n%s", out.String())
+			}
+		}
+		_, _ = io.WriteString(keys, answer)
+		if err := cmd.Wait(); (err == nil) != (want != "") || accepted() != want {
+			t.Errorf("%q: %v, accepted %q:\n%s", answer, err, accepted(), out.String())
 		}
 	}
 }

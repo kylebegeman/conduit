@@ -29,6 +29,14 @@ export class RevisionConflict extends Error {}
 export class Refused extends Error {}
 /** Conduit gave no answer, or got none itself. What was asked for may have been done all the same. */
 export class Unanswered extends Error {}
+/** Saving this would use banked resets in the same second, on accounts that nobody has been told about. */
+export class NeedsYes extends Error {
+  readonly accounts: string[];
+  constructor(message: string, accounts: string[]) {
+    super(message);
+    this.accounts = accounts;
+  }
+}
 
 /** Every request to Conduit. The browsers' own words for getting no answer differ, and help nobody. */
 async function ask(path: string, init: RequestInit): Promise<Response> {
@@ -47,6 +55,7 @@ async function parseJSON<T>(res: Response): Promise<T> {
         ? sentence(data.error)
         : `Conduit answered with HTTP ${res.status}.`;
     if (res.status === 409) throw new RevisionConflict(msg);
+    if (res.status === 428 && Array.isArray(data?.atOnce)) throw new NeedsYes(msg, data.atOnce.map(({ account }: { account: string }) => account));
     if (res.status === 400) throw new Refused(msg);
     if (res.status === 502) throw new Unanswered(msg);
     throw new Error(msg);
@@ -239,19 +248,20 @@ export function redeemReset(csrf: string, account: string, reset: string, scenar
 }
 
 /** Lets Conduit use banked resets by itself before they expire, or stops it. The saved time before that stays as it is. */
-export function automateResets(csrf: string, on: boolean, scenario?: string) {
-  return postMutation<{ accepted: boolean; summary: string; automatic: boolean; leadMinutes: number }>("/api/v1/resets", csrf, { op: "automatic", on }, scenario);
+export function automateResets(csrf: string, on: boolean, named: readonly string[], scenario?: string) {
+  return postMutation<{ accepted: boolean; summary: string; automatic: boolean; leadMinutes: number }>("/api/v1/resets", csrf, { op: "automatic", on, named }, scenario);
 }
 
 export function previewPolicy(csrf: string, settings: PolicySettings, scenario?: string) {
   return postMutation<PolicyPreview>("/api/policy/preview", csrf, { settings }, scenario);
 }
 
-export async function savePolicy(csrf: string, settings: PolicySettings, revision: string, scenario?: string) {
+/** `named` are the accounts the page has said would be refilled at once. */
+export async function savePolicy(csrf: string, settings: PolicySettings, revision: string, named: readonly string[], scenario?: string) {
   const saved = await postMutation<{ settings: PolicySettings; revision: string }>(
     "/api/policy",
     csrf,
-    { settings, revision },
+    { settings, revision, named },
     scenario,
   );
   if (typeof saved.revision !== "string" || !saved.revision.trim() || !saved.settings || typeof saved.settings !== "object" || Array.isArray(saved.settings)) {

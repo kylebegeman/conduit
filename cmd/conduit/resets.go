@@ -344,10 +344,8 @@ func useReset(flags, rest []string) {
 	if err != nil {
 		fatalf("%v", err)
 	}
-	if last := a.LastReset; last != nil && last.ID != reset.ID && hasReading(a, now) && !last.Shows(a.Usage) {
-		if at, err := time.Parse(time.RFC3339, last.At); err == nil && now.Sub(at) < time.Hour {
-			fatalf("a reset was used on %s %s, and OpenAI does not show it yet. Another one now could be wasted. Try again in a few minutes", title, ago(at, now))
-		}
+	if at, unseen := unseenReset(a, now); unseen && a.LastReset.ID != reset.ID {
+		fatalf("a reset was used on %s %s, and OpenAI does not show it yet. Another one now could be wasted. Try again in a few minutes", title, ago(at, now))
 	}
 	account := firstNonEmpty(a.ID, a.Name)
 	if !*yes {
@@ -368,7 +366,7 @@ func useReset(flags, rest []string) {
 		fmt.Println()
 	}
 	if !*yes {
-		confirmReset(fmt.Sprintf("conduit resets use %s --reset %s --yes", shellWord(account), shellWord(printable(reset.ID))))
+		confirmReset(fmt.Sprintf("conduit resets use %s --reset %s%s --yes", shellWord(account), shellWord(printable(reset.ID)), controlArg(fs, *ctrl)))
 	}
 
 	csrf, err := fetchControlCSRF(origin)
@@ -400,6 +398,16 @@ func useReset(flags, rest []string) {
 	}
 	_ = json.Unmarshal(out, &done)
 	say(os.Stdout, sentence(done.Summary)+" "+done.Detail)
+}
+
+// unseenReset is when Conduit used the last reset of an account, while the usage does not show
+// it. Within the hour that means that the figure is old.
+func unseenReset(a pool.AccountStatus, now time.Time) (at time.Time, unseen bool) {
+	if a.LastReset == nil || !hasReading(a, now) || a.LastReset.Shows(a.Usage) {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339, a.LastReset.At)
+	return at, err == nil && now.Sub(at) < time.Hour
 }
 
 // alsoSay adds a sentence to a message, which may already end in a full stop.
@@ -526,14 +534,20 @@ func resetEffect(a pool.AccountStatus, now time.Time) []string {
 		passed := 100 * (1 - float64(time.UnixMilli(*w.ResetsAt).Sub(now))/float64(span))
 		said = append(said, fmt.Sprintf("That gives back less than waiting would: %d%% of the %s is used and %d%% of it has passed. At this pace the rest lasts until the %s resets by itself.",
 			spent(w), name, 100-percentLeft(passed), name))
-	} else if plan := a.ResetPlanWith(pool.PolicySettings{UseBankedResets: true}, now); w == week && spent(week) == 100 && plan != nil && !plan.Due(now) {
-		keeps := "this one keeps"
+	} else if w == week && spent(week) == 100 && w.ResetsAt != nil && canWait(a, now) {
+		keeps := "this one does not expire"
 		if end, ok := firstEnd(a); ok {
-			keeps += " until " + clock(end, now)
+			keeps = "this one keeps until " + clock(end, now)
 		}
 		said = append(said, fmt.Sprintf("It can wait: the %s resets by itself %s, and %s.", name, ahead(w.ResetsAt, now), keeps))
 	}
 	return append(said, "This cannot be undone.")
+}
+
+// canWait reports whether waiting gives a used up account as much as its next reset would now.
+// A pause has no say in that: it only keeps Conduit from using one early by itself.
+func canWait(a pool.AccountStatus, now time.Time) bool {
+	return !pool.PlanReset(a.Usage, a.ResetCredits, pool.PolicySettings{UseBankedResets: true}, now).Due(now)
 }
 
 // resetDoubt is what speaks against using a reset at this moment. It asks the rule that
@@ -574,19 +588,13 @@ func confirmed(question, outcome, exact string) bool {
 	return yes
 }
 
-// usedAtOnce names the accounts whose reset would be used the moment this is switched on.
-func usedAtOnce(resets resetsReply, on bool, lead any) (names []string) {
-	settings := pool.PolicySettings{UseBankedResets: on, DryRun: resets.DryRun, BankedResetLeadMinutes: resets.LeadMinutes}
-	if minutes, chosen := lead.(int); chosen {
-		settings.BankedResetLeadMinutes = minutes
+// controlArg repeats the address in a command to paste. Without it, that command would go to
+// another Conduit than the one that was asked.
+func controlArg(fs *flag.FlagSet, address string) string {
+	if !flagVisited(fs, "control") {
+		return ""
 	}
-	now := evaluatedAt(resets.EvaluatedAt)
-	for _, a := range resets.Accounts {
-		if hasReading(a, now) && a.ResetPlanWith(settings, now).Due(now) {
-			names = append(names, accountTitle(resets.Titles, a))
-		}
-	}
-	return names
+	return " --control " + shellWord(printable(address))
 }
 
 // readYes reads one answer. Anything but a yes is a no, and no line at all is no answer.
@@ -627,33 +635,47 @@ func autoResets(flags, rest []string) {
 	if !ok {
 		fatalf("usage: conduit resets auto on|off [--before 1h] [--yes] [--control URL] [--json]")
 	}
-	body := map[string]any{"op": "automatic", "on": on}
+	body, exact := map[string]any{"op": "automatic", "on": on}, "conduit resets auto on"
 	if flagVisited(fs, "before") {
 		minutes, err := parseLead(*before)
 		if err != nil {
 			fatalf("%v", err)
 		}
 		body["leadMinutes"] = minutes
+		exact += " --before " + *before
 	}
-	// Read first: an older Conduit says so here, and this can use a reset in the same second.
+	if *yes {
+		body["named"] = []string{"*"}
+	}
 	origin := strings.TrimRight(*ctrl, "/")
-	resets := readResets(origin, mustGET(origin, resetsPath))
-	if names := usedAtOnce(resets, on, body["leadMinutes"]); len(names) > 0 && !*yes {
-		text := fmt.Sprintf("This uses a banked reset on %s now. That cannot be undone.", listWords(names))
+	mustGET(origin, resetsPath) // An older Conduit says so here.
+	out, status, err := doControlMutation(http.MethodPost, origin, resetsPath, body)
+	if err == nil && status == http.StatusPreconditionRequired {
+		// This would use resets in the same second. Conduit names them, and wants to hear that somebody knows.
+		var asks struct {
+			Error  string `json:"error"`
+			AtOnce []struct {
+				Account string `json:"account"`
+			} `json:"atOnce"`
+		}
+		if json.Unmarshal(out, &asks) != nil || asks.Error == "" {
+			fatalf("could not read the reply from %s", bareOrigin(origin))
+		}
 		if *asJSON {
-			fatalf("%s To do it, add --yes", text)
+			fatalf("%s. To do it, add --yes", asks.Error)
 		}
-		say(os.Stdout, text)
-		exact := "conduit resets auto on"
-		if *before != "" {
-			exact += " --before " + *before
-		}
-		if !confirmed("Turn it on? [y/N] ", "nothing was changed", exact+" --yes") {
+		say(os.Stdout, sentence(asks.Error))
+		if !confirmed("Turn it on? [y/N] ", "nothing was changed", exact+controlArg(fs, *ctrl)+" --yes") {
 			fmt.Println("Nothing was changed.")
 			os.Exit(1)
 		}
+		named := []string{}
+		for _, a := range asks.AtOnce {
+			named = append(named, a.Account)
+		}
+		body["named"] = named
+		out, status, err = doControlMutation(http.MethodPost, origin, resetsPath, body)
 	}
-	out, status, err := doControlMutation(http.MethodPost, origin, resetsPath, body)
 	if err != nil {
 		fatalf("%v", err)
 	}

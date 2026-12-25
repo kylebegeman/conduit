@@ -95,11 +95,34 @@ func TestResetsEndpointInTheDemo(t *testing.T) {
 	if code, out := resetCall(t, s, "POST", "/api/v1/resets", map[string]any{"op": "automatic", "on": true, "leadMinutes": 60}); code != 200 || out["automatic"] != true || out["leadMinutes"] != 60.0 {
 		t.Fatalf("automatic = %d %v", code, out)
 	}
-	// Whoever is refilled by the switch itself is named in the answer.
+	// Whoever would be refilled by the switch itself has to be known to those who press it.
 	fresh := NewServer(ServerOptions{Demo: true, NowFn: func() time.Time { return now }})
-	for on, want := range map[bool]string{false: "[]", true: "[Codex · Pro #2]"} {
-		if _, out := resetCall(t, fresh, "POST", "/api/v1/resets?scenario=credits", map[string]any{"op": "automatic", "on": on}); fmt.Sprint(out["atOnce"]) != want {
-			t.Errorf("switched %v, it refills %v, want %s", on, out["atOnce"], want)
+	_, first2 := resetCall(t, fresh, "GET", "/api/dashboard?scenario=credits", nil)
+	before2 := first2["pool"].(map[string]any)
+	settings := before2["settings"].(map[string]any)
+	settings["useBankedResets"] = true
+	for name, tc := range map[string]struct {
+		path string
+		body map[string]any
+	}{
+		"the switch": {"/api/v1/resets?scenario=credits", map[string]any{"op": "automatic", "on": true}},
+		"Settings":   {"/api/policy?scenario=credits", map[string]any{"revision": before2["settingsRevision"], "settings": settings}},
+	} {
+		for _, named := range [][]string{nil, {"codex-promax.json"}} {
+			tc.body["named"] = named
+			code, out := resetCall(t, fresh, "POST", tc.path, tc.body)
+			if code != http.StatusPreconditionRequired || out["error"] != "This uses a banked reset on Codex · Pro #2 now, and that cannot be undone" || fmt.Sprint(out["atOnce"]) != "[map[account:codex-pro.json title:Codex · Pro #2]]" {
+				t.Errorf("%s, having named %v: %d %v", name, named, code, out)
+			}
+		}
+	}
+	for path, body := range map[string]map[string]any{
+		"/api/policy?scenario=credits":    {"revision": before2["settingsRevision"], "settings": settings, "named": []string{"codex-pro.json"}},
+		"/api/v1/resets?scenario=credits": {"op": "automatic", "on": true, "named": []string{"*"}},
+	} {
+		again := NewServer(ServerOptions{Demo: true, NowFn: func() time.Time { return now }})
+		if code, out := resetCall(t, again, "POST", path, body); code != 200 {
+			t.Errorf("%s, having named them: %d %v", path, code, out)
 		}
 	}
 	planned := accounts("")["codex-pro.json"]

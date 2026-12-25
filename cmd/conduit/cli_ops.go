@@ -141,9 +141,16 @@ func doCLIRequest(req *http.Request, timeout time.Duration) ([]byte, int, error)
 			var detail struct {
 				Error string `json:"error"`
 			}
-			raw, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
-			if err == nil && len(raw) <= 4096 && json.Unmarshal(raw, &detail) == nil &&
+			limit := 4096
+			if status == http.StatusPreconditionRequired {
+				limit = 64 << 10 // It names accounts, and there can be dozens.
+			}
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+			if err == nil && len(raw) <= limit && json.Unmarshal(raw, &detail) == nil &&
 				strings.TrimSpace(detail.Error) != "" && strings.IndexFunc(detail.Error, unicode.IsControl) < 0 {
+				if status == http.StatusPreconditionRequired {
+					return raw, status, nil // The caller needs those names, and prints none of the rest.
+				}
 				message = detail.Error
 			}
 		}

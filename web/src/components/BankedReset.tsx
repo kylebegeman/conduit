@@ -4,8 +4,9 @@ import { accountShortName, accountTitle } from "../format";
 import { words } from "../headline";
 import { Button } from "../iris/react";
 import { planForecast } from "../line";
-import type { PoolCell } from "../model";
+import type { PoolCell, ProviderPool } from "../model";
 import { useConduitData } from "../store";
+import type { PolicySettings } from "../types";
 
 /** What is known about the banked resets of an account, or null where it has none. */
 export function useBankedAdvice(): (cell: PoolCell) => ResetAdvice | null {
@@ -67,17 +68,37 @@ export function BankedReset({ cell, advice }: { cell: PoolCell; advice: ResetAdv
   );
 }
 
-/** Offers to let Conduit do it by itself, once for all of them. It names whoever would be refilled the moment it is on. */
-export function LetConduit({ items }: { items: readonly { cell: PoolCell; advice: ResetAdvice }[] }) {
-  const { data, now, automateResets } = useConduitData();
+/** Whose banked reset Conduit would use right away under these settings, as far as the readings say. */
+export function refilledAtOnce(pools: readonly ProviderPool[], { useBankedResets, bankedResetLeadMinutes, dryRun }: PolicySettings, now: number): string[] {
+  if (!useBankedResets || dryRun) return [];
+  return pools.flatMap(({ cells }) => cells).filter(({ account, parked }) => {
+    const advice = bankedResetAdvice(account, now);
+    return advice && dueAtOnce(advice, bankedResetLeadMinutes * 60_000, now, parked);
+  }).map(({ account }) => account.name);
+}
+
+/**
+ * Offers to let Conduit do it by itself. That is one switch for every account, so it names all that
+ * would be refilled the moment it is on. Conduit has the last word on who that is: where the page
+ * did not know, the first press only brings up the names.
+ */
+export function LetConduit({ items }: { items: readonly { advice: ResetAdvice }[] }) {
+  const { data, pools, now, automateResets } = useConduitData();
   const [busy, setBusy] = useState(false);
-  const { settings } = data.pool;
+  const [told, setTold] = useState<readonly string[]>([]);
+  const { settings, accounts } = data.pool;
   if (data.readOnly || settings.useBankedResets || settings.dryRun || !items.some(({ advice }) => advice.expiresAt)) return null;
-  const atOnce = items.filter(({ cell, advice }) => dueAtOnce(advice, settings.bankedResetLeadMinutes * 60_000, now, cell.parked)).map(({ cell }) => accountShortName(cell.account));
+  const named = [...new Set([...refilledAtOnce(pools, { ...settings, useBankedResets: true }, now), ...told])];
+  const press = async () => {
+    if (busy) return;
+    setBusy(true);
+    setTold(await automateResets(named));
+    setBusy(false);
+  };
   return (
-    <p className="cd-banked-offer">
-      Conduit can use them by itself before they expire. One it has used cannot be taken back. {atOnce.length ? `It would refill ${words(atOnce)} at once. ` : ""}
-      <button type="button" className="cd-link" aria-disabled={busy || undefined} onClick={async () => { if (busy) return; setBusy(true); await automateResets(); setBusy(false); }}>Turn it on</button>
+    <p className="cd-banked-offer" role="status">
+      Conduit can use them by itself before they expire. One it has used cannot be taken back. {named.length ? `It would refill ${words(accounts.filter(({ name }) => named.includes(name)).map(accountShortName))} at once. ` : ""}
+      <button type="button" className="cd-link" aria-disabled={busy || undefined} onClick={() => void press()}>Turn it on</button>
     </p>
   );
 }

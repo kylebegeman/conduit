@@ -857,7 +857,7 @@ describe("dashboard", { concurrency: 4 }, () => {
     await expect.poll(saved).toEqual([false, 90]);
   });
 
-  check("a banked reset about to be lost shows on Pool, and one press lets Conduit take care of it", async ({ open, get, visit }) => {
+  check("a banked reset about to be lost shows on Pool, and one press lets Conduit take care of it", async ({ open, get, post, visit }) => {
     const page = await open("scenario=many", { phone: true });
     const note = page.getByRole("button", { name: /^A banked reset on Stream expires in (29|30)h\.$/ }), offer = button(page, "Turn it on");
     await note.click();
@@ -879,6 +879,31 @@ describe("dashboard", { concurrency: 4 }, () => {
     await visit(page, "scenario=many");
     await expect(page.getByText("left this week").first()).toBeVisible();
     await expect(note).toHaveCount(0);
+
+    // It is one switch for every account, so the panel of another one names whoever it would refill as well.
+    await post("/api/v1/resets", { op: "automatic", on: false });
+    await visit(page, "scenario=credits&account=codex-promax.json");
+    await expect(dialog(page, "Codex · Pro Max").getByRole("region", { name: "Banked resets" })).toContainText("It would refill Pro #2 at once. Turn it on");
+    // Where the page is not sure, Conduit has the last word, and the first press changes nothing.
+    const unsure = (data) => { data.pool.accounts.find((one) => one.name === "codex-pro.json").resetCredits.error = "unavailable"; };
+    await rewrite(page, "/api/dashboard", unsure);
+    await visit(page, "scenario=credits&tab=resets");
+    await expect(banked).toContainText("One it has used cannot be taken back. Turn it on");
+    await offer.click();
+    await expect(banked).toContainText("It would refill Pro #2 at once. Turn it on");
+    assert.equal((await get("/api/v1/resets?scenario=credits")).automatic, false);
+    // The same in Settings: the first Save brings up the name.
+    await visit(page, "scenario=credits&settings=routing");
+    await page.getByRole("switch", { name: "Use banked resets before they expire" }).click();
+    const warning = page.getByText(/would be refilled at once\. That uses a banked reset and cannot be undone\.$/);
+    await expect(warning).toHaveCount(0);
+    await button(page, "Save").click();
+    await expect(warning).toContainText("Codex · Pro #2");
+    assert.equal((await get("/api/v1/resets?scenario=credits")).automatic, false);
+    await button(page, "Save").click();
+    await expect(notices(page).getByText("The rules are saved").first()).toBeVisible();
+    assert.equal((await get("/api/v1/resets?scenario=credits")).automatic, true);
+    await page.unroute("**/api/dashboard*");
 
     // Where one was due at once, it is used by now.
     await visit(page, "scenario=credits&account=codex-pro.json");

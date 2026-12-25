@@ -190,9 +190,11 @@ test("after one was used, everything waits for a reading that shows it", () => {
   assert.equal(used(50 * MINUTE).action, "settling");
   assert.notEqual(used(50 * MINUTE, { resets: WEEK - 40 * MINUTE }).action, "settling");
   assert.notEqual(used(61 * MINUTE).action, "settling");
-  // One that somebody used elsewhere is known only from the plan.
-  const plan = { id: "rc-1", at: iso(now), expiresAt: iso(now + DAY), why: "used-up", doubt: "settling" };
-  assert.equal(bankedResetAdvice(account({ used: 100, resetPlan: plan }), now).action, "settling");
+  // Held back for the rest of the hour, the next one is still there, and a person may use it.
+  const plan = { id: "rc-1", at: iso(now), expiresAt: iso(now + DAY), why: "expiring", doubt: "settling" };
+  const held = used(40 * MINUTE, { used: 15, resets: WEEK - 40 * MINUTE, resetPlan: plan });
+  assert.deepEqual([held.count, canUseNow(held)], [1, true]);
+  assert.match(resetPlanText(plan, held, now), /^One was used within the last hour, or may have been\. Conduit waits/);
   // Days later the account is simply in use again.
   assert.notEqual(used(3 * DAY).action, "settling");
 });

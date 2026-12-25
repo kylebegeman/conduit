@@ -1215,18 +1215,23 @@ func (s *Server) handlePolicySave(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Settings pool.PolicySettings `json:"settings"`
 		Revision string              `json:"revision"`
+		// Named are the accounts that somebody has been told would be refilled at once.
+		Named []string `json:"named"`
 	}
 	body.Settings = pool.DefaultPolicySettings()
 	body.Settings.CodexCreditModels = []string{}
 	// A page from before the update does not know these, and must not turn them off.
-	saved := s.accountSnapshot(r).Settings
-	body.Settings.UseBankedResets, body.Settings.BankedResetLeadMinutes = saved.UseBankedResets, saved.BankedResetLeadMinutes
+	snap := s.accountSnapshot(r)
+	body.Settings.UseBankedResets, body.Settings.BankedResetLeadMinutes = snap.Settings.UseBankedResets, snap.Settings.BankedResetLeadMinutes
 	if err := readJSONBody(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 	if body.Revision == "" {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "a current revision is required"})
+		return
+	}
+	if body.Revision == snap.SettingsRevision && (s.demo || s.pool != nil) && s.refillsUntold(w, snap, body.Settings, body.Named) {
 		return
 	}
 	if s.demo {

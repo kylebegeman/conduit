@@ -119,7 +119,7 @@ function runnersOf(pool: ProviderPool, rates: Rates, now: number, pace: number):
     const own = cell.burning ? null : ownHold(cell, now);
     const ends = own ? holdEnds(own, rates.nextCheckAt, now) ?? Infinity : 0;
     const out = (until: number) => anyInPlay ? until : Math.max(until, ruleEnds);
-    const plan = cell.account.resetPlan;
+    const plan = planOf(cell);
     return [{
       cell, index, left: cell.weeklyLeft, resetsAt: cell.weeklyResetAt && cell.weeklyResetAt > now ? cell.weeklyResetAt : Infinity,
       period: cell.plan?.kind === "monthly" ? MONTH : (plan && cell.plan?.periodSeconds ? cell.plan.periodSeconds * 1000 : WEEK_MS),
@@ -133,6 +133,9 @@ function runnersOf(pool: ProviderPool, rates: Rates, now: number, pace: number):
     }];
   });
 }
+
+/** What Conduit does with a banked reset of an account. While another one may not show yet, it does nothing. */
+const planOf = ({ account: { resetPlan } }: PoolCell): ResetPlan | null => resetPlan && resetPlan.doubt !== "settling" ? resetPlan : null;
 
 /** When the resets of an account end, the one in the plan first. */
 const endsOf = (cell: PoolCell, plan: ResetPlan): number[] => [
@@ -313,7 +316,7 @@ function play(runners: Runner[], perMs: number, now: number, until: number): Pic
 /** When an account is next full again: at its own reset, or before that by a banked one, as far as the run says. */
 export function fullAgain(cell: PoolCell, run: Ahead | undefined, now: number): { at: number; banked?: Stretch["banked"] } | null {
   const own = cell.weeklyResetAt && cell.weeklyResetAt > now ? cell.weeklyResetAt : Infinity;
-  const { resetPlan: plan, usage } = cell.account, week = refillOf(usage);
+  const plan = planOf(cell), week = refillOf(cell.account.usage);
   if (plan && cell.parked && week) {
     // Nobody uses an account that is out of the line, so what it has now decides: at its time, or else in the last minutes.
     const ends = Date.parse(plan.expiresAt), joins = holdOf(cell, now)?.until ?? Infinity;

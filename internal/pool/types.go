@@ -102,9 +102,11 @@ type ResetCreditsInfo struct {
 	// askedAt is when a later question went unanswered, so that it is not asked at every check.
 	askedAt time.Time
 	// named is how many the list had, and whole is true when that is as many as the usage
-	// counts. Only then does a reset that is missing from it say anything.
+	// counts. Only then does a reset that is missing from it say anything. going has those that
+	// OpenAI is working on.
 	named int
 	whole bool
+	going []string
 }
 
 // Usage normalizes allowance readings across Claude, Codex, Antigravity, and xAI.

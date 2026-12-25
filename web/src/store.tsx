@@ -86,7 +86,8 @@ export interface ConduitData {
   /** Uses one banked reset of an account, by its ID, and says what came of it. Nothing can take that back, so there is no Undo. */
   refill: (account: string, reset: string) => Promise<boolean>;
   /** Lets Conduit use banked resets by itself from now on. Settings has the switch to stop it. */
-  automateResets: () => Promise<void>;
+  /** Resolves to the accounts that somebody has to hear about first, because it would refill them at once. */
+  automateResets: (named: readonly string[]) => Promise<string[]>;
   rename: (target: api.NameTarget, displayName: string) => Promise<void>;
   changeArchive: (account: string, action: "archive" | "restore") => Promise<void>;
   notify: (options: ToastOptions) => void;
@@ -582,18 +583,20 @@ export function ConduitProvider({
           return false;
         }
       },
-      automateResets: async () => {
-        if (data.readOnly) return;
+      automateResets: async (named) => {
+        if (data.readOnly) return [];
         try {
-          const { summary, leadMinutes } = await api.automateResets(data.csrfToken, true, scenario);
+          const { summary, leadMinutes } = await api.automateResets(data.csrfToken, true, named, scenario);
           await load();
           notify({
             message: summary, description: `${leadLabel(leadMinutes)} before that, if it gives something back.`, tone: "ok", duration: 8000,
             action: { label: "Settings", onAction: () => nav.openSettings("routing") },
           });
         } catch (cause) {
+          if (cause instanceof api.NeedsYes) return cause.accounts;
           notify({ message: "Could not turn it on", description: message(cause), tone: "danger" });
         }
+        return [];
       },
       notify,
       copy: async (text, what) => {

@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { previewPolicy, RevisionConflict, savePolicy } from "../api";
-import { bankedResetAdvice, dueAtOnce, leadLabel, LEADS } from "../banked";
+import { NeedsYes, previewPolicy, RevisionConflict, savePolicy } from "../api";
+import { leadLabel, LEADS } from "../banked";
+import { refilledAtOnce } from "../components/BankedReset";
 import { runs } from "../connection";
 import { accountState, accountTitle, formatWhen, plural } from "../format";
 import { words } from "../headline";
@@ -24,17 +25,21 @@ export function RoutingSettings() {
   const [chosen, setChosen] = useState(false);
   const [preview, setPreview] = useState<PolicyPreview | null>(null);
   const [busy, setBusy] = useState<"preview" | "save" | null>(null);
+  /** Whom saving would refill at once besides those the page knows of. Conduit has the last word. */
+  const [told, setTold] = useState<readonly string[]>([]);
   useUnsavedChanges(dirty, busy === "save");
 
   const patch = (change: Partial<PolicySettings>) => {
     editor.change({ ...draft, ...change });
     setPreview(null);
+    setTold([]);
   };
   const discard = () => {
     editor.discard();
     setRawCredits(undefined);
     setChosen(false);
     setPreview(null);
+    setTold([]);
   };
 
   async function run(kind: "preview" | "save") {
@@ -44,12 +49,16 @@ export function RoutingSettings() {
       if (kind === "preview") {
         setPreview(await previewPolicy(data.csrfToken, draft, scenario));
       } else {
-        await savePolicy(data.csrfToken, draft, editor.revision, scenario);
+        await savePolicy(data.csrfToken, draft, editor.revision, refilled, scenario);
         await reload();
         discard();
         notify({ message: "The rules are saved", tone: "ok" });
       }
     } catch (cause) {
+      if (cause instanceof NeedsYes) {
+        setTold(cause.accounts); // The bar names them now, and the next press on Save says that this is known.
+        return;
+      }
       if (cause instanceof RevisionConflict) {
         editor.reject();
         await reload();
@@ -77,11 +86,8 @@ export function RoutingSettings() {
   const others = draft.codexCreditModels.filter((model) => model !== "*" && !known.includes(model));
   const spend = (models: string[]) => patch({ codexCreditModels: [...new Set(models)] });
   // Whose banked reset Conduit would use as soon as this is saved. Nothing takes that back, so nobody has to ask for it.
-  const used = ({ useBankedResets, bankedResetLeadMinutes, dryRun }: PolicySettings) => !useBankedResets || dryRun ? [] : pools.flatMap(({ cells }) => cells).filter(({ account, parked }) => {
-    const advice = bankedResetAdvice(account, now);
-    return advice && dueAtOnce(advice, bankedResetLeadMinutes * 60_000, now, parked);
-  }).map(({ account }) => accountLabel(data, account.name));
-  const already = used(data.pool.settings), refilled = used(draft).filter((name) => !already.includes(name));
+  const already = refilledAtOnce(pools, data.pool.settings, now);
+  const refilled = [...new Set([...refilledAtOnce(pools, draft, now).filter((name) => !already.includes(name)), ...told])];
   return (
     <>
       <fieldset disabled={data.readOnly || !!busy} className="cd-draft">
@@ -165,7 +171,7 @@ export function RoutingSettings() {
         <div className="cd-savebar">
           {(preview || refilled.length) && !conflict ? (
             <div role="status" className="cd-preview">
-              {refilled.length ? <p><strong>{words(refilled)}</strong> would be refilled at once. That uses {refilled.length === 1 ? "a banked reset" : "banked resets"} and cannot be undone.</p> : null}
+              {refilled.length ? <p><strong>{words(refilled.map((name) => accountLabel(data, name)))}</strong> would be refilled at once. That uses {refilled.length === 1 ? "a banked reset" : "banked resets"} and cannot be undone.</p> : null}
               {!preview ? null : preview.changes.length === 0 ? <p>The order stays as it is.</p> : (
                 <>
                   <p><strong>{plural(preview.changes.length, "account")} would change</strong></p>
