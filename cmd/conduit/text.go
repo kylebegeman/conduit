@@ -84,6 +84,11 @@ func clock(at, now time.Time) string {
 	return at.Format("Jan 2, 3:04 PM")
 }
 
+// moment is a time ahead, both ways: "in 37h, Sat 1:00 AM".
+func moment(at, now time.Time) string {
+	return inTime(at, now) + ", " + clock(at, now)
+}
+
 // shortCount writes a token count: 640, 1.2K, 412K, 1.42M, 5M.
 func shortCount(n int64) string {
 	trim := func(v float64, digits int) string {

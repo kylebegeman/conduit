@@ -67,6 +67,8 @@ func main() {
 		runOverride(args[0], args[1:])
 	case "auto":
 		runOverride("clear", args[1:])
+	case "resets":
+		runResets(args[1:])
 	case "clients":
 		runClients(args[1:])
 	case "traffic":
