@@ -387,6 +387,32 @@ describe("dashboard", { concurrency: 4 }, () => {
     await expect(heading(page, "Connect a tool", 2)).toHaveCount(0);
   });
 
+  check("a protected Claude dashboard stays open while localhost finishes sign-in", async ({ open, visit }) => {
+    const page = await open("scenario=empty", { phone: true });
+    await rewrite(page, "/api/dashboard", (data) => { data.demo = false; });
+    let connected = false;
+    const actions = [];
+    await page.route("**/api/accounts/connect*", async (route) => {
+      const body = route.request().postDataJSON();
+      actions.push(body.action);
+      const start = { state: "test", provider: "claude", callback: "new-tab", authUrl: "https://provider.example/sign-in" };
+      const status = connected ? { status: "ok", account: "example.json", confirmed: true, known: true } : { status: "wait" };
+      await route.fulfill({ json: body.action === "start" ? start : status });
+    });
+    await visit(page, "scenario=empty&connect=claude");
+    const signIn = dialog(page, "Sign in to Claude");
+    await button(signIn, "Continue to Claude").click();
+    await expect(signIn.getByRole("link", { name: "Open Claude's page" })).toHaveAttribute("target", "_blank");
+    await expect(signIn).toContainText("this tab updates automatically");
+    await expect(signIn.getByLabel("Address of that page")).toBeHidden();
+    await signIn.getByText("Did localhost refuse to connect?").click();
+    await expect(signIn.getByLabel("Address of that page")).toBeVisible();
+    await fits(page);
+    connected = true;
+    await expect(dialog(page, "Signed in again")).toBeVisible();
+    assert.ok(!actions.includes("callback"));
+  });
+
   check("a sign-in can be left, declined, or finished with a pasted address or a code", async ({ open, visit }) => {
     const page = await open("scenario=empty");
     let start, status;
