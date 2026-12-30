@@ -121,11 +121,17 @@ func main() {
 	}
 }
 
-func runServe(args []string) { serve(args, terminal(os.Stderr)) }
+func runServe(args []string) {
+	if terminal(os.Stderr) {
+		serve(args, os.Stderr)
+		return
+	}
+	serve(args, nil)
+}
 
-// serve runs Conduit until it is told to stop. A person at a terminal is also told, in
-// plain lines before the log, where to go next.
-func serve(args []string, person bool) {
+// serve runs Conduit until it is told to stop. A person at a terminal is also told there, in
+// plain lines, where to go next as soon as Conduit can answer.
+func serve(args []string, person io.Writer) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	envCfg := config.LoadFromEnv()
 
@@ -171,8 +177,8 @@ func serve(args []string, person bool) {
 		opsSrv := ops.NewServer(ops.ServerOptions{UI: uiMgr, Demo: true, Command: runCommand(), DemoAddr: listener.Addr().String()})
 		httpSrv := &http.Server{Addr: addr, Handler: opsSrv, ReadHeaderTimeout: 15 * time.Second}
 
-		if person {
-			fmt.Fprintf(os.Stderr, "The demo is at http://%s. It runs for as long as this window is open.\n", listener.Addr())
+		if person != nil {
+			fmt.Fprintf(person, "The demo is at http://%s. It runs for as long as this window is open.\n", listener.Addr())
 		}
 		go func() {
 			logger.Info("conduit demo dashboard listening",
@@ -257,19 +263,39 @@ func serve(args []string, person bool) {
 		fc.Timeouts.DrainShutdown.Duration = time.Duration(*drainSec) * time.Second
 	}
 
-	if person {
-		writeStarting(os.Stderr, fc)
+	ready := func() {
+		if person != nil {
+			writeStarting(person, fc)
+		}
 	}
-	if err := serveGateway(ctx, fc, original, logger); err != nil {
+	if err := serveGateway(ctx, fc, original, logger, ready); err != nil {
 		logger.Error("gateway stopped", "err", err)
 		os.Exit(1)
 	}
 	logger.Info("conduit stopped")
 }
 
-func serveGateway(parent context.Context, fc *config.FileConfig, original config.FileConfig, logger *slog.Logger) error {
+// serveGateway calls ready once nothing can stop the start any more, before the first answer.
+func serveGateway(parent context.Context, fc *config.FileConfig, original config.FileConfig, logger *slog.Logger, ready func()) error {
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
+	// Both come before anything reads or rewrites saved state, so a start that cannot go
+	// ahead leaves the Conduit that is running alone.
+	release, err := holdState(ctx, fc.StateDir, logger)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	defer release()
+	// Bind the complete listener set before serving traffic or launching
+	// managed processes. A busy control port must not leave a partial gateway.
+	listeners, err := openListeners(fc, original)
+	if err != nil {
+		return err
+	}
+	defer closeAll(listeners)
 	// Keep managed providers alive through draining. Startup failures must
 	// also cancel and reap every child before returning to the command.
 	managedCtx, managedCancel := context.WithCancel(context.Background())
@@ -294,6 +320,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 	if err != nil {
 		return fmt.Errorf("client policy initialization failed: %w", err)
 	}
+	polMgr.LogTo(logger)
 	telStore := telemetry.NewStore(fc.StateDir)
 	var cdTracker *proxy.CooldownTracker
 	if fc.Cooldowns.PersistEnabled() && fc.StateDir != "" {
@@ -493,17 +520,6 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		servers = append(servers, ctrlHTTP)
 	}
 
-	// Bind the complete listener set before serving traffic or launching
-	// managed processes. A busy control port must not leave a partial gateway.
-	listeners := make([]net.Listener, 0, len(servers))
-	for _, srv := range servers {
-		listener, err := net.Listen("tcp", srv.Addr)
-		if err != nil {
-			return fmt.Errorf("listen on %s: %w", srv.Addr, err)
-		}
-		defer listener.Close()
-		listeners = append(listeners, listener)
-	}
 	for _, name := range upstreamNames {
 		uc := fc.Upstreams[name]
 		if uc.Managed {
@@ -527,6 +543,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		listenReload(ctx, reload)
 	}
 	var background sync.WaitGroup
+	background.Go(func() { polMgr.Run(ctx) })
 	if alertManager != nil {
 		background.Go(func() { alertManager.Run(ctx, poolCtrl, telStore, logger) })
 	}
@@ -537,6 +554,11 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 			background.Add(1)
 			go func() { defer background.Done(); notify.Run(ctx, poolCtrl, fc.StateDir, logger) }()
 		}
+	}
+	ready()
+	if fc.OpenToOtherDevices() {
+		logger.Warn(fmt.Sprintf("The gateway takes requests without a key. Any device that can reach %s can use the models and accounts behind it. To ask for a key, %s. If only this computer can reach it, as with a container port published on 127.0.0.1, it can stay as it is.",
+			fc.Listeners.Local.Addr, requireKey(fc)))
 	}
 	failures := make(chan error, len(servers))
 	for i, srv := range servers {
@@ -958,14 +980,32 @@ func runDoctor(args []string) {
 
 	httpClient := cliHTTPClient(2 * time.Second)
 	if resp, err := httpClient.Get(gateway + "/healthz"); err == nil {
+		var health struct {
+			Accounting string `json:"accounting"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&health)
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			add("gateway", "warn", fmt.Sprintf("Gateway health returned HTTP %d", resp.StatusCode), "Verify the local gateway listener")
 		} else {
 			add("gateway", "ok", "Answering at "+bareOrigin(gateway), "")
 		}
+		dir := "the state directory"
+		if fc != nil {
+			dir = filepath.Join(fc.StateDir, "state")
+		}
+		if message, repair := accountingCheck(health.Accounting, dir); message != "" {
+			add("accounting", "error", message, repair)
+		}
 	} else {
 		add("gateway", "warn", "Not answering at "+bareOrigin(gateway), "Start it: conduit serve, or conduit service install to start it at login too")
+	}
+	exposed := fc
+	if exposed == nil {
+		exposed = config.FromSimpleConfig(config.LoadFromEnv()) // How conduit serve starts without a file.
+	}
+	if exposed.OpenToOtherDevices() {
+		add("access", "warn", "The gateway takes requests without a key from any device that can reach "+exposed.Listeners.Local.Addr, "To ask for a key, "+requireKey(exposed))
 	}
 
 	var live []pool.AccountStatus
