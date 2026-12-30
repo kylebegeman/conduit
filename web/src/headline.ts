@@ -207,7 +207,8 @@ function troubleHeadline(trouble: Trouble, mine: readonly Stopped[], now: number
     case "held":
       return {
         tone: "warn", title: `${who} ${many ? "are" : "is"} held back`,
-        detail: pool.provider !== "claude" ? `Conduit cannot confirm what ${pool.cells.length > 1 ? "these accounts" : "this account"} may run.`
+        detail: pool.provider === "codex" ? "Conduit stops before the allowance runs out, so that no paid credits are spent."
+          : pool.provider !== "claude" ? `Conduit cannot confirm what ${pool.cells.length > 1 ? "these accounts" : "this account"} may run.`
           : pool.cells.some((cell) => cell.account.usage?.extraUsageEnabled === true) ? "Paid extra usage is on, and your rules keep Conduit from spending it."
           : "Conduit cannot confirm that paid extra usage is off.",
         action: { do: "settings", label: "Review spending", section: "routing" },

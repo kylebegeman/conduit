@@ -538,6 +538,71 @@ func TestSnapshotOmitsDiagnosticsCopiedIntoAccountReasons(t *testing.T) {
 	}
 }
 
+// After a failed check an account can go on with its last reading. Everyone who asks hears
+// about the failure, and a client that may not spend credits hears that it cannot run.
+func TestAFailedCheckShowsWhileTheAccountGoesOn(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	usage := `{"status_code":200,"body":{"rate_limit":{"allowed":true,"primary_window":{"used_percent":10,"reset_at":1780329600,"limit_window_seconds":18000}},"credits":{"has_credits":true,"balance":25}}}`
+	mgmt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v8/management/credentials":
+			_, _ = w.Write([]byte(`{"files":[{"name":"a.json","auth_index":"1","provider":"codex"}]}`))
+		case "/v8/management/credentials/models":
+			_, _ = w.Write([]byte(`{"models":[{"id":"gpt-5.4"},{"id":"gpt-6-luna"}]}`))
+		default:
+			_, _ = w.Write([]byte(usage))
+		}
+	}))
+	defer mgmt.Close()
+	clock := func() time.Time { return now }
+	ctrl := pool.NewController(pool.NewManagementClient(mgmt.URL, "secret", mgmt.Client()), pool.DefaultPolicySettings(), "", false, nil, clock)
+	ctrl.EnableEmbeddedDispatch()
+	fc := &config.FileConfig{Clients: map[string]config.ClientConfig{"app": {Key: "app-key", Credits: "preserve"}, "personal": {Key: "pers-key"}}}
+	policies, err := policy.NewManager(t.Context(), fc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass := func() {
+		if err := ctrl.RunPass(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	now, usage = now.Add(3*time.Minute), `{"status_code":503}`
+	pass()
+	get := func(cfg *config.FileConfig, path string) string {
+		w := httptest.NewRecorder()
+		NewServer(ServerOptions{Config: cfg, Policies: policies, Pool: ctrl, NowFn: clock}).ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:8318"+path, nil))
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	compat := *fc
+	compat.Compat.SwitchboardAPI = true
+	for _, tc := range []struct {
+		cfg         *config.FileConfig
+		path, wants string
+	}{
+		{fc, "/api/v1/usage", `"checkError":"usage: upstream HTTP 503"`},
+		{fc, "/status", `"checkError":"usage: upstream HTTP 503"`},
+		{fc, "/api/snapshot", `"checkError":"unavailable"`},
+		{&compat, "/api/v1/usage", `"error":"usage-unavailable"`},
+		{&compat, "/api/v1/usage", `"reused":true`},
+		{fc, "/api/v1/readiness?client=personal&model=gpt-6-luna", `"reasonCode":"ready"`},
+		{fc, "/api/v1/readiness?client=app&model=gpt-6-luna", `"reasonCode":"credits_preserve"`},
+		{fc, "/api/v1/readiness?client=personal&provider=codex", `"reasonCode":"ready"`},
+		{fc, "/api/v1/readiness?client=app&provider=codex", `"reasonCode":"provider_unavailable"`},
+	} {
+		if body := get(tc.cfg, tc.path); !strings.Contains(body, tc.wants) {
+			t.Errorf("%s: missing %s in %s", tc.path, tc.wants, body)
+		}
+	}
+	if body := get(fc, "/api/v1/usage"); strings.Contains(body, `"error":`) {
+		t.Error("the account is in use, and still carries the error that keeps one out")
+	}
+}
+
 func TestControlRetryTiming(t *testing.T) {
 	now := time.Date(2026, 12, 19, 14, 0, 0, 432100000, time.UTC)
 	clock := func() time.Time { return now }

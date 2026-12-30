@@ -197,6 +197,14 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 		}
 		return true
 	}
+	// Allowance that could end before Conduit notices is not for a client without credits.
+	couldSpend := func(id string) bool {
+		if !preserveCredits || s.demo || s.pool == nil {
+			return false
+		}
+		blocked, _ := s.pool.CreditPreserveBlocked(id, now)
+		return blocked
+	}
 	var models []pool.ModelAvailability
 	if qModel != "" {
 		var candidate pool.ModelAvailability
@@ -232,6 +240,10 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 	if matched != nil {
 		switch matched.State {
 		case "available":
+			if couldSpend(matched.ID) {
+				reply(false, "credits_preserve", "The next request could draw on paid credits, and this client may not spend them.", false, nil)
+				return
+			}
 			reply(true, "ready", matched.Reason, false, nil)
 			return
 		case "restricted":
@@ -266,7 +278,7 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 			if _, held := cooling[m.ID]; held {
 				continue
 			}
-			if m.State == "available" {
+			if m.State == "available" && !couldSpend(m.ID) {
 				reply(true, "ready", fmt.Sprintf("%s has eligible capacity.", label), false, nil)
 				return
 			}

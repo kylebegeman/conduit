@@ -604,8 +604,11 @@ func requestCause(r telemetry.RequestRecord) string {
 	case "cooldown":
 		return "The model was cooling down"
 	case "maintenance":
-		if r.ErrorCode == "pool_starting" {
+		switch r.ErrorCode {
+		case "pool_starting":
 			return "Conduit had just started, and had not read its accounts yet"
+		case "usage_check_pending":
+			return "Conduit was waiting for a usage check of the accounts that could take it"
 		}
 		return "Conduit was finishing its last requests before a restart"
 	case "authentication":
@@ -819,6 +822,8 @@ func writePreflight(w io.Writer, res preflightResult, now time.Time, colour bool
 		why = "Conduit has no fresh usage reading for its accounts."
 	case strings.HasPrefix(res.ReasonCode, "pool_"):
 		why = "No account can take it now. See each one: conduit explain " + shellWord(res.Model)
+	case res.ReasonCode == "credits_preserve" && !res.CreditOnly:
+		why = "It could go on to spend credits, and this client may not."
 	case res.ReasonCode == "credits_preserve":
 		why = "It can run only by spending credits, and this client may not."
 	case res.ReasonCode == "model_not_found":

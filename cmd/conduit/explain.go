@@ -97,6 +97,8 @@ func (v *accountView) whyModel(d pool.ModelAccountDecision, now time.Time) strin
 	switch {
 	case d.Eligible && d.CreditOnly:
 		return "By spending credits"
+	case d.Eligible && v.CheckError != "":
+		return strings.TrimSuffix(oldReading(v.AccountStatus, now), ".")
 	case d.Eligible && v.state == "Resting":
 		return "Near the end of its 5-hour window, so the others go first"
 	case d.Eligible && v.plan != nil && v.plan.ResetsAt != nil:
@@ -119,6 +121,8 @@ func (v *accountView) whyModel(d pool.ModelAccountDecision, now time.Time) strin
 		return back("Allowance used up")
 	case d.ReasonCode == "model-excluded" && v.state == "Held back", d.ReasonCode == "usage-reading-stale", d.ReasonCode == "usage-read-failed", d.ReasonCode == "route-unknown":
 		return strings.TrimSuffix(heldReason(v.AccountStatus, v.plan != nil || hasReading(v.AccountStatus, now), now), ".")
+	case d.ReasonCode == "model-excluded" && creditStop(v.AccountStatus):
+		return strings.TrimSuffix(creditStopReason(v.AccountStatus), ".")
 	case d.State == pool.StateCredits:
 		return "Allowance used up, and this model may not spend credits"
 	case d.ResetsAt != nil && v.Usage != nil:

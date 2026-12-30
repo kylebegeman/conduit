@@ -21,6 +21,12 @@ test("a check says what it found, and names whoever it could not read", () => {
   assert.equal(check([account("Studio", busy)]).message, "No account could be read");
 });
 
+test("a failed check that keeps nobody out is still a failed check", () => {
+  const said = check([account("Studio"), account("Work", { checkError: "usage: upstream HTTP 503", pausedUntil: iso(1) })]);
+  assert.deepEqual([said.message, said.tone], ["1 of 2 accounts read", "warn"]);
+  assert.match(said.description, /^Not read: Claude · Work\. Claude answered the usage check with HTTP 503\. .* Requests go on with the last reading until it is 30 minutes old\.$/);
+});
+
 test("signed out is something to do, and never a reading that failed", () => {
   const said = check([account("Studio"), account("Work", { state: "signed-out", loginRejected: true, error: "401" })]);
   assert.equal(said.message, "1 of 2 accounts read");
