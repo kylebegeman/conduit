@@ -12,7 +12,7 @@ Read the [product goals](./PRODUCT.md) for the scope of the gateway and dashboar
 
 ## Set up a local checkout
 
-Fork the repository, branch from an up-to-date `main` and use a short descriptive name such as `fix/expired-pin`. Install Git, [Go 1.26.12 or newer](./go.mod) and Node.js 24 with npm. From the repository root on macOS or Linux, run
+Fork the repository, branch from an up-to-date `main` and use a short descriptive name such as `fix/expired-pin`. Install Git, [Go](./go.mod) 1.26.12, or 1.27.5 or newer, and Node.js 24 with npm. From the repository root on macOS or Linux, run
 
 ```sh
 npm --prefix web ci --ignore-scripts

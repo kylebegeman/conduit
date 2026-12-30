@@ -10,7 +10,7 @@
 <p align="center">
   <a href="#get-conduit">Download</a> ·
   <a href="#try-the-demo">Try the demo</a> ·
-  <a href="#before-you-connect-accounts">VPS &amp; safety</a> ·
+  <a href="#before-you-connect-accounts">Provider rules &amp; safety</a> ·
   <a href="#run-on-your-computer">Set up accounts</a> ·
   <a href="#use-ollama">Use Ollama</a> ·
   <a href="#connect-t3-code">Connect T3 Code</a> ·
@@ -21,16 +21,18 @@
 <p align="center">
   <a href="https://github.com/kylebegeman/conduit/actions/workflows/ci.yml"><img src="https://github.com/kylebegeman/conduit/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
   <a href="https://github.com/kylebegeman/conduit/releases"><img src="https://img.shields.io/github/v/release/kylebegeman/conduit?label=release" alt="GitHub release"></a>
-  <a href="./experiments/cliproxy/README.md#temporary-claude-fork"><img src="https://img.shields.io/badge/CLIProxyAPI-v8.1.35%20fork-50236d" alt="Embedded CLIProxyAPI v8.1.35 fork"></a>
+  <a href="./experiments/cliproxy/README.md#claude-fork"><img src="https://img.shields.io/badge/CLIProxyAPI-v8.1.35-50236d" alt="Built on CLIProxyAPI v8.1.35"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-50236d" alt="MIT license"></a>
 </p>
 
 **Conduit's subscription gateway is built on [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).** The embedded CLIProxyAPI SDK handles provider sign-in, token refresh, model discovery and API translation. Conduit adds account selection, usage forecasts, per-tool budgets and a dashboard.
 
-> [!WARNING]
-> **Conduit is in beta. Run it on your own computer and avoid using a VPS for subscription accounts.** Providers see the public IP address of the machine running Conduit. A shared or reassigned VPS address may have a poor reputation and could trigger an account review.
+> [!IMPORTANT]
+> **Run Conduit on one dedicated computer at home, not on a VPS.** That is the trade-off for managing several accounts in one place. Providers see the public address of the computer it runs on, and a shared or reassigned VPS address could trigger an account review.
 >
-> Keep the gateway and dashboard private. The default dashboard and control API have **no login**. [Check provider rules and access settings](#before-you-connect-accounts) before signing in.
+> Connect only accounts you pay for yourself. Some providers don't allow their subscriptions in other tools, even for your own accounts. [See where each one stands](#before-you-connect-accounts) before you sign in.
+>
+> Conduit is in beta. The default dashboard has **no login**, so keep it private.
 
 Suppose you have two accounts that can run the same model. One has **46% left** and resets tonight. The other has **69% left** and resets in four days. Conduit normally uses the first one while its allowance is still available. Once the first account has used 90% of its five-hour allowance, Conduit favors the one with more room. You keep working in the same tool.
 
@@ -49,7 +51,7 @@ Each account keeps its own limits. Conduit checks which accounts can serve the m
 | Stop checking the dashboard | [Get an alert](#alerts-and-webhooks) for low credits, a reset, a service problem or a recovery. |
 | Connect another tool | [Launch a CLI](#connect-a-coding-tool), [configure T3 Code](#connect-t3-code) or [send a request from your app](#use-conduit-in-your-own-app). |
 
-If you only need provider sign-in and API translation, you can [run CLIProxyAPI on its own](https://help.router-for.me/). Conduit bundles a [pinned SDK with Claude updates](./experiments/cliproxy/README.md#temporary-claude-fork) in the same executable as the gateway and dashboard, so you don't need to install a separate proxy.
+If you only need provider sign-in and API translation, you can [run CLIProxyAPI on its own](https://help.router-for.me/). Conduit bundles a [pinned SDK with Claude updates](./experiments/cliproxy/README.md#claude-fork) in the same executable as the gateway and dashboard, so you don't need to install a separate proxy.
 
 ## Get Conduit
 
@@ -63,7 +65,7 @@ If you only need provider sign-in and API translation, you can [run CLIProxyAPI 
 | Linux on ARM64 | `linux_arm64.tar.gz` |
 | Windows on Intel or AMD (64-bit) | `windows_amd64.zip` |
 
-1. [Check the archive's SHA-256](./docs/upgrades.md#prepare) against the trusted checksum for that filename. On Windows, use `Get-FileHash` in PowerShell.
+1. Check the download. In the folder with the archive and `checksums.txt`, run `shasum -a 256 --ignore-missing -c checksums.txt` on a Mac or `sha256sum --ignore-missing -c checksums.txt` on Linux, and look for **OK**. On Windows, compare the output of `Get-FileHash` in PowerShell with the line for your file.
 2. Extract it into a new folder. Open a terminal in the folder containing `conduit` or `conduit.exe`.
 3. Run `./conduit --version` or `.\conduit.exe --version` in PowerShell. Check that it matches your download.
 
@@ -75,7 +77,7 @@ If you only need provider sign-in and API translation, you can [run CLIProxyAPI 
 <details>
 <summary><strong>Build from source on macOS or Linux</strong></summary>
 
-Install Git, [Go 1.26.12 or newer](https://go.dev/dl/) and [Node.js 24](https://nodejs.org/en/download) with npm. Build the dashboard first so Go can include it in the executable.
+Install Git, [Go](https://go.dev/dl/) 1.26.12, or 1.27.5 or newer, and [Node.js 24](https://nodejs.org/en/download) with npm. Build the dashboard first so Go can include it in the executable.
 
 ```sh
 git clone https://github.com/kylebegeman/conduit.git
@@ -155,9 +157,27 @@ Both presets create `~/.config/conduit/config.yaml`. Running `init` again leaves
 
 ### Before you connect accounts
 
-**Your tools use port 8317. You open port 8318.** Keep both ports private, including on a VPS. Anyone who can reach the default [dashboard](http://127.0.0.1:8318/) and control API can read account details and change routing without signing in. For access from another device, set up a [separate, authenticated listener](./docs/operations.md#protected-dashboard-access). Never forward the primary control port to the public internet.
+Conduit is made for one person who pays for several subscriptions and runs them from one computer at home. Each account keeps its own limits, and Conduit moves to the next one when an account runs low.
 
-- **Check permission first.** Running locally still requires permission from your provider. Some subscriptions cover only the provider's own software. Read the [rules for OpenAI, Anthropic, Google and xAI](./docs/operations.md#provider-restrictions). Use an approved API when required. Never share logins or use account switching to bypass limits or bans.
+**Paying for every account does not settle whether a provider allows this.** The rules differ, and the account at risk is yours. This is where each provider stood on 29 December 2026.
+
+| Accounts | What the provider says | What it can do |
+| --- | --- | --- |
+| Claude | Anthropic [does not permit](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) other apps to use Claude.ai sign-ins or plan allowances. Its [usage policy](https://www.anthropic.com/legal/aup) also rules out misrepresenting the client. | Enforce this without notice. Its [terms](https://www.anthropic.com/legal/consumer-terms) allow closing an account without a refund. |
+| Codex | OpenAI [describes](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway#sign-in-with-chatgpt-through-a-gateway) sending your own sign-in through a gateway. It does not cover pooling several. Its [terms](https://openai.com/policies/terms-of-use/) prohibit getting around rate limits, and we found no word on switching between accounts you pay for. | Suspend or close an account that breaks its terms. It also [limits](https://help.openai.com/en/articles/20001559-understanding-card-and-device-limits-in-chatgpt) how many paid accounts work on one device. |
+| Antigravity | Google [does not allow](https://antigravity.google/terms/) Antigravity sign-ins outside its own app. | Suspend Antigravity access, with a way to appeal. Google says your wider account is not affected. |
+| Grok | xAI's subscription allowance [covers](https://docs.grok.com/x-subscription/usage-limits) its own apps. API use is billed separately. | The page does not say. |
+
+**The provider sees its own app.** For these accounts the built-in engine identifies itself as the provider's own client, such as Claude Code or Codex. For Claude it also adds Claude Code's system prompt and moves yours into the conversation. A provider can count this against its rules.
+
+If you decide to go ahead, keep it ordinary.
+
+- **Use one computer at home.** Leave Conduit running there instead of moving accounts between machines or hosting them on a VPS.
+- **Use your own accounts for your own work.** Don't share logins, resell access or use Conduit to get around a ban.
+- **Use an API key for anything you can't afford to lose**, and for apps you offer to other people. Ollama and other servers of your own have none of these limits.
+
+**Your tools use port 8317. You open port 8318.** Keep both private. Anyone who can reach the default [dashboard](http://127.0.0.1:8318/) and control API can read account details, change routing, allow credit spending, add webhooks and remove accounts, all without signing in. Don't use the default setup on a computer you share with people you don't trust. For access from another device, set up a [separate, authenticated listener](./docs/operations.md#protected-dashboard-access). Never forward the primary control port to the public internet.
+
 - **Know where requests go.** Cloud providers receive the content you send. Conduit checks usage periodically, and CLIProxyAPI can refresh tokens and model lists in the background.
 - **Check billing.** New pools start with Codex credit spending disabled. Existing pools keep saved settings. Review **Settings → Routing and spending** and your provider's billing page. Client budgets limit access through Conduit and cannot guarantee a spending cap.
 
@@ -169,11 +189,11 @@ One command creates the configuration, starts Conduit and opens the dashboard. I
 ./conduit setup
 ```
 
-1. **Sign in.** Choose a provider you may use this way and select **Sign in**. Your browser goes to the provider and comes back to the dashboard. Give the account a name you will recognize. Its gauge fills once Conduit has read what is left, usually within seconds.
+1. **Sign in.** Choose a provider, read the rule beside it and select **Sign in**. Your browser goes to the provider and comes back to the dashboard. Give the account a name you will recognize. Its gauge fills once Conduit has read what is left, usually within seconds.
 2. **Connect a tool.** The page shows the exact lines for T3 Code, Claude Code, Codex or any other tool.
 3. **Send a request.** It appears on the page with the account that answered it.
 
-Select **Add account** for each further account you are permitted to use. A supported sign-in method alone does not establish permission to use it.
+Select **Add account** for each further account of your own.
 
 <details>
 <summary><strong>Do it from a terminal, for example on a computer without a browser</strong></summary>
@@ -215,7 +235,17 @@ Skip initialization and point the gateway directly at an OpenAI-compatible serve
 
 Without a configuration, `./conduit` alone does the same for Ollama at that address. Subscriptions and a dashboard start with `./conduit setup`.
 
-The [container image](https://github.com/kylebegeman/conduit/pkgs/container/conduit) supports Linux on amd64 and arm64. From the repository root, `docker compose up --build` runs the [gateway-only setup](https://github.com/kylebegeman/conduit/blob/main/docker-compose.yml). It publishes port 8317 on host loopback and expects to reach Ollama through `host.docker.internal`. Set `CONDUIT_UPSTREAM_URL` to a server the container can reach if needed.
+The [container image](https://github.com/kylebegeman/conduit/pkgs/container/conduit) supports Linux on amd64 and arm64. It runs the gateway alone unless you mount a configuration. This example reaches Ollama on the same computer through Docker Desktop. Set `CONDUIT_API_KEY` to a long random value first.
+
+```sh
+docker run --rm -p 127.0.0.1:8317:8317 \
+  -e CONDUIT_ADDR=0.0.0.0:8317 \
+  -e CONDUIT_UPSTREAM_URL=http://host.docker.internal:11434/v1 \
+  -e CONDUIT_API_KEY \
+  ghcr.io/kylebegeman/conduit:latest
+```
+
+From the repository root, `docker compose up --build` runs the [gateway-only setup](https://github.com/kylebegeman/conduit/blob/main/docker-compose.yml). It publishes port 8317 on host loopback and expects to reach Ollama through `host.docker.internal`. Set `CONDUIT_UPSTREAM_URL` to a server the container can reach if needed.
 
 Both gateway-only examples accept requests without authentication unless you set `CONDUIT_API_KEY`. Use `CONDUIT_UPSTREAM_API_KEY` for a separately billed upstream that needs a key. Supply secrets through your environment or secret manager.
 
@@ -247,7 +277,7 @@ If you use v0.3.1 outside your `PATH`, replace `command="conduit"` with the full
 
 T3 Connect’s relay links devices to the T3 Code server. **Add hub** reads usage limits. The Codex provider handles model requests.
 
-[Setup options and older Codex versions](./docs/operations.md#connect-t3-code) · [Loom compatibility](./docs/operations.md#optional-loom-compatibility)
+[Setup options and older Codex versions](./docs/operations.md#connect-t3-code)
 
 ### Use Conduit in your own app
 
@@ -371,7 +401,6 @@ Run `./conduit help` for the command list. With `--json`, a command prints its e
 | Evaluate routing changes offline | [Export a private snapshot](./docs/operations.md#read-quota-and-traffic-evidence) and use `./conduit replay` |
 | Customize the dashboard without rebuilding | [Themes, layout, density and keyboard navigation](https://github.com/kylebegeman/conduit/blob/main/web/AGENT_GUIDE.md) |
 | Use an existing CLIProxyAPI server | [External and supervised pools](./docs/operations.md#local-models-and-other-upstreams) |
-| Move from Switchboard | [Rehearse an offline migration](./docs/migration.md) |
 | Update an installation | [Versions and downloads](./docs/releases.md) · [Verify, upgrade and roll back](./docs/upgrades.md) |
 
 ### Agent prompts

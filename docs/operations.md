@@ -1,15 +1,17 @@
 # Operating Conduit
 
-Run Conduit on a computer you control. Keep one controller per account pool. Keep provider credentials, client keys, certificates, logs, local service definitions, and machine-specific addresses outside the repository.
+Run Conduit on one dedicated computer at home. Keep one controller per account pool. Keep provider credentials, client keys, certificates, logs, local service definitions, and machine-specific addresses outside the repository.
 
 ## Provider restrictions
 
-Only connect accounts authorized for your client, sign-in method and workload. Cloud providers receive the requests you send them. Never share credentials or switch accounts to bypass limits or bans.
+Connect only your own paid accounts, and decide for each provider whether you accept its rules. Paying for an account does not by itself permit its use in another tool. Cloud providers receive the requests you send them. Don't share credentials, resell access or use Conduit to get around a ban. The [README](../README.md#before-you-connect-accounts) sums up what each provider can do about it.
 
-- [Anthropic’s authentication rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) restrict third-party use of Claude.ai credentials. For your own app, use an API key or a supported cloud provider.
-- [Google’s Antigravity terms](https://antigravity.google/terms/) prohibit using Antigravity OAuth tokens outside its official runtime or repurposing the harness as a raw inference proxy.
-- [OpenAI’s gateway guide](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway#sign-in-with-chatgpt-through-a-gateway) describes forwarding the signed-in developer’s credentials for first-party inference. That guidance doesn’t authorize pooling logins. Review the [terms of use](https://openai.com/policies/terms-of-use/) and [authentication guidance for automation](https://learn.chatgpt.com/docs/auth#sign-in-with-an-api-key).
+- [Anthropic’s authentication rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) do not permit third-party developers to offer Claude.ai sign-in or to route requests through Free, Pro, Max or Ultra plan credentials. Anthropic can enforce this without prior notice. Its [usage policy](https://www.anthropic.com/legal/aup) lists routing requests through consumer subscriptions and misrepresenting the client as abuse. The [consumer terms](https://www.anthropic.com/legal/consumer-terms) give no refund after a termination for a violation. For your own app, use an API key or a supported cloud provider.
+- [Google’s Antigravity terms](https://antigravity.google/terms/) prohibit using Antigravity OAuth tokens outside its official runtime or repurposing the harness as a raw inference proxy. A violation can suspend Antigravity access, with an appeal path and no effect on the wider Google account.
+- [OpenAI’s gateway guide](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway#sign-in-with-chatgpt-through-a-gateway) describes forwarding the signed-in developer’s credentials for first-party inference. That guidance doesn’t authorize pooling logins. The [terms of use](https://openai.com/policies/terms-of-use/) prohibit circumventing rate limits. OpenAI also [limits how many paid ChatGPT accounts work on one device](https://help.openai.com/en/articles/20001559-understanding-card-and-device-limits-in-chatgpt), without giving a number. For automation, see the [authentication guidance](https://learn.chatgpt.com/docs/auth#sign-in-with-an-api-key).
 - [xAI’s X Subscription allowance](https://docs.grok.com/x-subscription/usage-limits) covers eligible first-party usage. [API billing](https://docs.grok.com/developers/faq/billing) is separate.
+
+For subscription accounts, the embedded [CLIProxyAPI engine](../experiments/cliproxy/README.md) identifies itself to the provider as the provider's own client: Claude Code, Codex, Antigravity or Grok's own tools. For Claude requests from other tools it also adds Claude Code's system prompt, moves the caller's system prompt into the messages and adds the current date. A real Claude Code client passes through as itself. Requests to separately configured upstreams, such as Ollama or an API with its own key, are not changed this way.
 
 If a provider requires API access, use its approved API directly or configure a compatible, separately billed upstream. The embedded subscription pool takes provider sign-ins. A Conduit client key only authenticates a tool to your gateway.
 
@@ -271,6 +273,8 @@ additional_controls:
 Use the username `conduit` and a separate, high-entropy password of at least 16 bytes. Basic authentication outside loopback requires TLS. Alternatively, configure `cloudflare_access` with your HTTPS `team_origin`, application `audience` and optional `allowed_subjects`. Send one Access assertion of at most 64 KiB. If the assertion header is absent, Conduit accepts a single `CF_Authorization` cookie. Restrict direct origin access and protect the connection to the origin. Each additional listener requires authentication. Read-only access still exposes account and traffic metadata. It rejects all mutations, including account management and settings writes. On a read-only dashboard, refresh reads cached usage. The theme and the drawing chosen there stay in that browser and change nothing on the gateway. Keep administrative access private. Never forward the primary control listener publicly.
 
 ## Optional Loom compatibility
+
+Skip this section unless you use Loom or a client made for Switchboard, an earlier gateway. To move from Switchboard, rehearse an [offline migration](migration.md).
 
 Set `compat: {switchboard_api: true}` for a client expecting the Switchboard service identifier and operational contract. Point its gateway at the authenticated listener and its operational API at the local control address. Compatibility supplies reset timestamps, health and freshness status, cached usage and supported service-tier decisions. No polling of providers is needed to read these endpoints.
 
