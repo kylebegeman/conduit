@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -697,6 +698,9 @@ listeners:
     addr: "127.0.0.1:8318"
     dashboard: true
 
+timeouts:
+  response_header: 10m
+
 upstreams:
   ollama:
     kind: ollama
@@ -726,7 +730,7 @@ listeners:
     ui_overrides_dir: %q
 
 timeouts:
-  response_header: 60s
+  response_header: 10m
   stream_idle: 15m
   drain_shutdown: 30s
 
@@ -862,6 +866,9 @@ func runDoctor(args []string) {
 		add("config", "warn", fmt.Sprintf("No valid config at %s (%v)", *cfgFlag, err), "Run: conduit init --preset t3-code")
 	} else {
 		add("config", "ok", fmt.Sprintf("Valid, with %s and %s", countOf(len(fc.Upstreams), "upstream"), countOf(len(fc.Clients), "client")), "")
+		if message, repair := waitCheck(fc.Timeouts.ResponseHeader.Duration); message != "" {
+			add("timeouts", "warn", message, repair)
+		}
 		ctx := context.Background()
 		upNames := make([]string, 0, len(fc.Upstreams))
 		for name := range fc.Upstreams {
@@ -1072,6 +1079,15 @@ func accountsCheck(embedded bool, saved int, answered bool, live []pool.AccountS
 		return "warn", fmt.Sprintf("No account is in use. Saved sign-ins: %d", saved), "Look for archived accounts: conduit accounts list --archived"
 	}
 	return "ok", countOf(saved, "saved sign-in"), ""
+}
+
+// waitCheck finds a short wait for answers. Starter files up to v0.3.5 set one of 60s.
+func waitCheck(wait time.Duration) (message, repair string) {
+	if wait > time.Minute {
+		return "", ""
+	}
+	return fmt.Sprintf("Conduit gives up on an answer that does not start within %s", countOf(int(math.Ceil(wait.Seconds())), "second")),
+		"An answer that is not streamed only starts once it is complete, so a long one is lost after the provider did the work. Set timeouts.response_header to 10m in config.yaml, then restart Conduit"
 }
 
 // secretRepair says where a key is supposed to come from, never what it is.

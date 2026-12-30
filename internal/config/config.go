@@ -19,6 +19,11 @@ var DefaultAllowedOrigins = []string{
 	"http://127.0.0.1:3000",
 }
 
+// DefaultResponseHeader is how long an upstream may take to start its answer.
+// An answer that is not streamed only starts when it is finished, and a local
+// model may load first. Connecting has its own short limit.
+const DefaultResponseHeader = 10 * time.Minute
+
 // Config controls the local Conduit HTTP gateway.
 type Config struct {
 	ListenAddr      string
@@ -49,7 +54,7 @@ func LoadFromEnv() Config {
 		AllowedOrigins:  origins,
 		StaticModels:    parseCSV(os.Getenv("CONDUIT_MODELS")),
 		DefaultCooldown: envSeconds("CONDUIT_COOLDOWN_DEFAULT_SEC", 1, 30*time.Second),
-		RequestTimeout:  envSeconds("CONDUIT_TIMEOUT_SEC", 5, 300*time.Second),
+		RequestTimeout:  envSeconds("CONDUIT_TIMEOUT_SEC", 5, DefaultResponseHeader),
 		MaxBodyBytes:    16 << 20, // 16 MiB (accommodates image/multimodal payloads)
 	}
 }

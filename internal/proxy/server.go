@@ -67,6 +67,8 @@ type Server struct {
 	handler         http.Handler
 	requireAuthFlag bool
 	restricted      bool
+	loopback        bool
+	hosts           hostNames
 	maxBodyBytes    int64
 }
 
@@ -136,6 +138,8 @@ func NewGateway(opts GatewayOptions) (*Server, error) {
 		log:             logger,
 		requireAuthFlag: opts.RequireAuth,
 		restricted:      opts.Restricted,
+		loopback:        opts.Config.Listeners.Local.IsLoopback(),
+		hosts:           newHostNames(opts.Config.Listeners.Local.Addr, opts.AllowedOrigins),
 		maxBodyBytes:    maxBody,
 	}
 
@@ -178,7 +182,7 @@ func NewGateway(opts GatewayOptions) (*Server, error) {
 	}))
 	mux.HandleFunc("POST /v1beta/models/{spec}", s.withAuth("gemini", s.handleGemini))
 
-	s.handler = s.cors.Wrap(s.logMiddleware(mux))
+	s.handler = s.cors.Wrap(s.logMiddleware(s.guardHost(mux)))
 	return s, nil
 }
 
@@ -375,7 +379,13 @@ func (s *Server) logRequest(r *http.Request, status int, duration time.Duration,
 	)
 }
 
-func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	draining := s.policies != nil && s.policies.IsDraining()
+	if s.hosts.foreign(r.Host) {
+		// Enough for a probe behind a proxy or tunnel, and nothing about the setup.
+		writeJSON(w, http.StatusOK, map[string]any{"ok": !draining})
+		return
+	}
 	upstreamHost := ""
 	if def := s.router.Default(); def != nil {
 		upstreamHost = def.OriginLabel()
@@ -389,14 +399,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		})
 	}
 	activeReqs := 0
-	draining := false
-	authRequired := s.requireAuthFlag
 	if s.policies != nil {
 		activeReqs = s.policies.ActiveRequests()
-		draining = s.policies.IsDraining()
-		if s.policies.RequiresCredential() || s.restricted {
-			authRequired = true
-		}
 	}
 	serviceName := "conduit"
 	if s.fc != nil && s.fc.Compat.SwitchboardAPI {
@@ -408,7 +412,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"version":         Version,
 		"upstreamHost":    upstreamHost,
 		"upstreams":       upstreams,
-		"authRequired":    authRequired,
+		"authRequired":    s.requiresKey(),
 		"activeCooldowns": s.cooldowns.ActiveCount(),
 		"activeRequests":  activeReqs,
 		"draining":        draining,
@@ -508,8 +512,14 @@ func ownerFromModelID(id string) string {
 	}
 }
 
+// A catalog is quick to read. One silent server must not hold back the models
+// of the others for as long as an answer may take.
+const catalogTimeout = time.Minute
+
 func (s *Server) addUpstreamModels(r *http.Request, up *router.Upstream, client *policy.Client, seen map[string]modelEntry) error {
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, up.V1URL("/models"), nil)
+	ctx, cancel := context.WithTimeout(r.Context(), catalogTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, up.V1URL("/models"), nil)
 	if err != nil {
 		return errors.New("Could not construct the upstream model discovery request.")
 	}
@@ -795,7 +805,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		if rec.Status == "aborted" {
 			return
 		}
-		writeLocalError(w, routeName, http.StatusBadGateway, "upstream_unreachable", unreachableMessage(up, err))
+		writeLocalError(w, routeName, http.StatusBadGateway, "upstream_unreachable", s.unreachableMessage(up, err))
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -1397,7 +1407,7 @@ func registeredRouteLabel(r *http.Request) string {
 
 // unreachableMessage separates a server that was never reached, where nothing can
 // have run, from one that went silent after the request was sent.
-func unreachableMessage(up *router.Upstream, err error) string {
+func (s *Server) unreachableMessage(up *router.Upstream, err error) string {
 	name := up.Name
 	if up.Embedded {
 		name = "The provider"
@@ -1410,7 +1420,12 @@ func unreachableMessage(up *router.Upstream, err error) string {
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		return name + " took too long to respond. Check for completed work before retrying."
+		message := name + " took too long to respond. Check for completed work before retrying."
+		// A slow handshake is a timeout too, and waiting longer does not help it.
+		if strings.Contains(err.Error(), "awaiting response headers") {
+			message += " To wait longer, raise " + s.setting("timeouts.response_header", "CONDUIT_TIMEOUT_SEC") + "."
+		}
+		return message
 	}
 	return name + " did not respond. Check for completed work before retrying."
 }

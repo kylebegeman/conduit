@@ -402,6 +402,9 @@ func TestInitLocalSkipsClientKey(t *testing.T) {
 	if cfg.Upstreams["ollama"].Kind != "ollama" || cfg.Listeners.Local.RequireAuth || len(cfg.Clients) != 0 {
 		t.Error("expected local Ollama configuration without client authentication")
 	}
+	if message, _ := waitCheck(cfg.Timeouts.ResponseHeader.Duration); message != "" {
+		t.Errorf("doctor complains about a new configuration: %s", message)
+	}
 
 	// Even an unusable fallback key must be irrelevant when reinitializing.
 	if err := os.Mkdir(keyPath, 0700); err != nil {
@@ -424,6 +427,9 @@ func TestInitDefaultsToT3Code(t *testing.T) {
 	keyPath := filepath.Join(dir, "client.key")
 	if !cfg.Upstreams["cliproxy"].Embedded || !cfg.Listeners.Local.RequireAuth || cfg.Clients["personal"].Key != "file:"+keyPath {
 		t.Error("expected authenticated embedded gateway with a personal client key")
+	}
+	if message, _ := waitCheck(cfg.Timeouts.ResponseHeader.Duration); message != "" {
+		t.Errorf("doctor complains about a new configuration: %s", message)
 	}
 	if info, err := os.Stat(keyPath); err != nil || info.Mode().Perm() != 0600 {
 		t.Error("expected a private fallback key")
