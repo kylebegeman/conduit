@@ -146,9 +146,9 @@ func ApplyOverrides(decisions []Decision, overrides []Override, now time.Time) [
 					d.Reason = "pinned; on credits with every model allowed"
 					continue
 				}
-				// So does the stop before the allowance runs out.
+				// So does the stop before the allowance runs out, and nothing is used up then.
 				if pin.AllowCredits && d.Provider == ProviderCodex && d.State == StateReady {
-					d.ExcludedModels = []string{}
+					d.ExcludedModels, d.ResetPlan = []string{}, d.ResetPlan.atItsTime()
 				}
 				d.Reason = "pinned; " + d.Reason
 				continue

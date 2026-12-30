@@ -66,8 +66,14 @@ function gainBy(refill: Judged, then: number, at: number): number {
   return (later > passed ? Math.min((used * later) / Math.max(passed, 1e-9), 1) : used) - later;
 }
 
-/** Until when a reset can wait: for its time, and once that has come for its last minutes. */
-export const canWaitUntil = (ends: number, lead: number, at: number): number => ends - (ends - lead > at ? lead : Math.min(lead, LAST_MINUTES));
+/**
+ * Until when a reset can wait: for its time, and once that has come for its last minutes. Its time
+ * also passes unused when the week is about to begin again by itself just then.
+ */
+export function canWaitUntil(refill: Judged, ends: number, lead: number, at: number): number {
+  const time = ends - lead, open = refill.resetsAt !== null && refill.resetsAt >= time && 1 - passedOf(refill, time) < LEAST_GAIN;
+  return time > at && !open ? time : ends - Math.min(lead, LAST_MINUTES);
+}
 
 /** When its banked reset refills an account, for its place in line. Infinity for one that would be left alone. */
 export function refilledBy(refill: Judged, ends: number, lead: number, at: number): number {
@@ -181,7 +187,9 @@ export function bankedResetAdvice(account: AccountStatus, now: number, weekly?: 
 
 /** True until a reading shows what the last reset did. Nothing about the account is certain before that. */
 function unsettled({ at, window, refilled = 0 }: ResetUse, { usage, usageAt }: AccountStatus, now: number): boolean {
-  const used = Date.parse(at), left = window === "session" ? usage?.session : usage?.weekly;
+  const used = Date.parse(at);
+  if (used > now + SETTLES) return false; // The clock was ahead then.
+  const left = window === "session" ? usage?.session : usage?.weekly;
   if (Date.parse(usageAt ?? "") <= used) return true;
   if (now - used >= SETTLES || !left || left.usedPercent < refilled) return false;
   // As much is used as before, unless the week has begun again since.
@@ -201,7 +209,7 @@ function usedUpAt(account: AccountStatus, { used, resetsAt }: Refill, weekly?: F
  */
 export function dueAtOnce({ refill, ends }: ResetAdvice, lead: number, now: number, parked = false): boolean {
   if (!refill || !ends.length) return false;
-  return (ends[0]! - lead <= now && paysByItself(refill, now, ends[0]!)) || (!parked && paysAtOnce(refill, now, ends.map((at) => canWaitUntil(at, lead, now))));
+  return (ends[0]! - lead <= now && paysByItself(refill, now, ends[0]!)) || (!parked && paysAtOnce(refill, now, ends.map((at) => canWaitUntil(refill, at, lead, now))));
 }
 
 /** How many there are, or were when they could last be confirmed. One that was just used is not among them. */

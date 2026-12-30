@@ -314,3 +314,24 @@ func TestLeaderChangeNamesTheBankedReset(t *testing.T) {
 		t.Fatalf("changes = %+v, want until %s", changes, want)
 	}
 }
+
+// Shortly before the week begins again by itself, a used up account needs no reset. The time of
+// this one comes just before that, and it can wait for two days after it.
+func TestResetPlanLeavesTheLastHoursOfAWeekAlone(t *testing.T) {
+	for _, tc := range []struct {
+		resets, expires time.Duration
+		lead            int
+		due             bool
+	}{
+		{time.Hour, 48*time.Hour + 30*time.Minute, 48 * 60, false},
+		{12 * time.Hour, 50 * time.Hour, 48 * 60, false},
+		{30 * time.Hour, 50 * time.Hour, 48 * 60, true}, // A day would be lost.
+		{time.Hour, 30 * time.Minute, 5, true},          // It is gone before the week begins.
+	} {
+		u := planUsage(100, tc.resets)
+		u.Weekly.FullSince = quotaNow.Add(-3 * day).UnixMilli()
+		if plan := PlanReset(u, bankedInfo(tc.expires), automatic(tc.lead), quotaNow); (plan.Why == ResetUsedUp) != tc.due {
+			t.Errorf("week in %s, expires in %s: %+v", tc.resets, tc.expires, plan)
+		}
+	}
+}

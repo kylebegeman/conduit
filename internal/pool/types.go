@@ -61,8 +61,12 @@ type UsageWindow struct {
 	ResetsAt    *int64  `json:"resetsAt"` // epoch milliseconds, or nil
 	// PeriodSeconds is how long the window lasts, where the provider says so.
 	PeriodSeconds int64 `json:"periodSeconds,omitempty"`
-	// FullSince is when Conduit first saw that nothing was left of it, in epoch milliseconds.
+	// FullSince is when Conduit first saw that nothing was left of it, in epoch milliseconds. An
+	// account that Conduit stops before its credits would take over counts from then on.
 	FullSince int64 `json:"fullSince,omitempty"`
+	// StopSince is when it first saw that this point was reached, whatever the rules say about
+	// it now. They can change between two readings, so FullSince is worked out from it anew.
+	StopSince int64 `json:"stopSince,omitempty"`
 }
 
 // ScopedLimit represents a per-model allowance bucket (e.g. Claude scoped models or Gemini quotas).

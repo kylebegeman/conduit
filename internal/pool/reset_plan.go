@@ -120,6 +120,30 @@ func allowance(kind string, from *UsageWindow) (resetWindow, bool) {
 	return w, true
 }
 
+// countStop returns a reading that says whether its week counts as used up. With nothing left it
+// does. An account with credits also does from where Conduit stops it, see creditRisk, unless
+// every model of it may spend them, or a pin says so.
+func countStop(u *Usage, models []string, spends bool, settings PolicySettings) *Usage {
+	if u == nil || u.Provider != ProviderCodex || u.Weekly == nil || u.Weekly.StopSince == 0 {
+		return u
+	}
+	var since int64
+	if u.Weekly.UsedPercent >= FullPercent || drawsCredits(u) && !spends && len(CreditExclusions(models, settings.CodexCreditModels)) > 0 {
+		since = u.Weekly.StopSince
+	}
+	if u.Weekly.FullSince == since {
+		return u
+	}
+	counted, week := *u, *u.Weekly
+	week.FullSince, counted.Weekly = since, &week
+	return &counted
+}
+
+// counted is the same for a reading of this account under some settings.
+func (a AccountStatus) counted(u *Usage, settings PolicySettings) *Usage {
+	return countStop(u, catalogOf(a.Models, a.ModelsError), a.Manual != nil && a.Manual.Kind == "pinned" && a.Manual.AllowCredits, settings)
+}
+
 // refillable reports whether a reset would refill anything at all.
 func refillable(u *Usage) bool {
 	return u != nil && (u.Weekly != nil && u.Weekly.UsedPercent > 0 || u.Session != nil && u.Session.UsedPercent > 0)
@@ -224,15 +248,17 @@ func PlanReset(u *Usage, info *ResetCreditsInfo, settings PolicySettings, now ti
 		return nil
 	}
 	lead := resetLead(settings)
+	w, known := judgedBy(u)
 	// Until when each of them can wait: for its time, and once that has come for its last minutes.
+	// Its time also passes unused when the week is about to begin again by itself just then.
 	lasts := make([]time.Time, len(ends))
 	for i, end := range ends {
-		if lasts[i] = end.Add(-lead); !lasts[i].After(now) {
+		lasts[i] = end.Add(-lead)
+		if !lasts[i].After(now) || !w.resetsAt.Before(lasts[i]) && 1-w.passed(lasts[i]) < minEarlyGain {
 			lasts[i] = end.Add(-min(lead, resetFinal))
 		}
 	}
 	plan := &ResetPlan{ID: resets[0].ID, ExpiresAt: resets[0].ExpiresAt, Why: ResetExpiring}
-	w, known := judgedBy(u)
 	if !known || w.used <= 0 {
 		plan.Doubt = DoubtNothingUsed
 	} else if w.gain(now) <= 0 {
@@ -274,7 +300,7 @@ func (p *ResetPlan) atItsTime() *ResetPlan {
 
 // ResetPlanWith is the plan for an account under settings that are not saved yet.
 func (a AccountStatus) ResetPlanWith(settings PolicySettings, now time.Time) *ResetPlan {
-	plan := PlanReset(a.Usage, a.ResetCredits, settings, now)
+	plan := PlanReset(a.counted(a.Usage, settings), a.ResetCredits, settings, now)
 	if a.Manual.parked() {
 		return plan.atItsTime()
 	}

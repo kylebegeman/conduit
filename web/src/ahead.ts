@@ -189,7 +189,7 @@ function play(runners: Runner[], perMs: number, now: number, until: number): Pic
     const [first] = runner.banked, week = weekOf(runner);
     if (first === undefined || at >= first) return undefined;
     if (at >= first - runner.lead && paysByItself(week, at, first)) return "planned";
-    return runner.joined && runner.outAnyway <= at && paysAtOnce(week, at, runner.banked.map((ends) => canWaitUntil(ends, runner.lead, at))) ? "early" : undefined;
+    return runner.joined && runner.outAnyway <= at && paysAtOnce(week, at, runner.banked.map((ends) => canWaitUntil(week, ends, runner.lead, at))) ? "early" : undefined;
   };
   const refill = (runner: Runner) => {
     Object.assign(runner, { left: 100, emptySince: Infinity, resetsAt: at + runner.period, renewedAt: at, banked: runner.banked.slice(1), outUntil: runner.outAnyway, restsUntil: 0, five: null, leads: false });

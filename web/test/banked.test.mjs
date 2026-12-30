@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bankedFirst, bankedResetAdvice, canUseNow, countText, dueAtOnce, expiryText, lastResetText, leadLabel, paysAtOnce, paysByItself, paysOff, refillOf, resetAdviceText, resetEffect, resetPlanText, whyWait } from "../src/banked.ts";
+import { canWaitUntil, bankedFirst, bankedResetAdvice, canUseNow, countText, dueAtOnce, expiryText, lastResetText, leadLabel, paysAtOnce, paysByItself, paysOff, refillOf, resetAdviceText, resetEffect, resetPlanText, whyWait } from "../src/banked.ts";
 import { capacityForecast } from "../src/capacity.ts";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR, WEEK = 7 * DAY;
@@ -53,6 +53,13 @@ test("the rule is the gateway's: a reset has to give back more than it takes awa
   // How long the week lasted is what counts, not how long the account has sat idle since.
   const idle = (since) => paysAtOnce({ ...week(100, 1.5 * DAY), fullSince: now - since }, now, [now + 4 * DAY]);
   assert.deepEqual([idle(0), idle(3 * DAY)], [true, false]);
+});
+
+test("the time of a reset passes unused when the week begins again just then", () => {
+  const lead = 48 * HOUR, wait = (resets, ends) => canWaitUntil({ used: 100, resetsAt: now + resets, period: WEEK }, now + ends, lead, now) - now;
+  assert.equal(wait(HOUR, 48.5 * HOUR), 48.5 * HOUR - 10 * MINUTE);
+  assert.equal(wait(30 * HOUR, 50 * HOUR), 2 * HOUR, "a day would be lost");
+  assert.equal(wait(HOUR, 60 * HOUR), 12 * HOUR, "the week has begun by then");
 });
 
 test("by itself Conduit wants a real gain, until the last minutes", () => {

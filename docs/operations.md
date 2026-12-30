@@ -257,7 +257,7 @@ OpenAI gives Codex accounts [banked resets](https://help.openai.com/en/articles/
 
 - It uses the reset that expires first, five minutes before it expires. Choose a longer time there or with `--before 12h`, up to 48 hours. A reset that does not expire is left to you.
 - With a longer time, it uses the reset as soon as that gives back at least a tenth of the week. In the last ten minutes, anything it gives back will do.
-- It uses one earlier when the week is used up and waiting would give back less. That is always so when the reset expires before the week resets by itself. An account with credits counts as used up at 98%, where Conduit [stops it](#account-selection-and-limits), unless every model may spend them. An account that is paused or set aside waits for the time you chose.
+- It uses one earlier when the week is used up and waiting would give back less. That is always so when the reset expires before the week resets by itself. An account with credits counts as used up at 98%, where Conduit [stops it](#account-selection-and-limits), unless every model or a pin may spend them. Changing those rules can therefore use a reset at once, and Conduit asks first. An account that is paused or set aside waits for the time you chose.
 - In the burn order, a reset that Conduit is going to use counts as the date the account resets. The account goes before those that reset later, so that more is used by then.
 - After a reset was used on an account, by Conduit or by you in the Codex app, the next one waits for an hour. OpenAI's figures can take a while to show the first.
 - When OpenAI cannot be read in the last minutes, Conduit goes by its last reading of that week.

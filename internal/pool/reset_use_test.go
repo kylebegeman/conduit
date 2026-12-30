@@ -1186,3 +1186,139 @@ func TestAnAccountThatStopsBeforeItsCreditsIsUsedUp(t *testing.T) {
 		t.Error("nobody told the request")
 	}
 }
+
+// Which models may spend credits decides whether 98 percent is the end. A change of that is as
+// good a reason for a reset as switching the automatic on, and has to be named the same way.
+func TestRulesForCreditsDecideWhatIsUsedUp(t *testing.T) {
+	pin := []Override{{Kind: OverridePin, Account: "one.json", Provider: ProviderCodex, AllowCredits: true}}
+	for name, tc := range map[string]struct {
+		from, to []string
+		off      bool // Automatic use is switched on with the same change.
+		pin      []Override
+		dark     int // The usage cannot be read any more.
+		goes     bool
+	}{
+		"every model, then none":           {from: []string{"*"}, goes: true},
+		"every model, then one":            {from: []string{"*"}, to: []string{"model-a"}, goes: true},
+		"and switched on":                  {from: []string{"*"}, off: true, goes: true},
+		"none, then every model":           {to: []string{"*"}, off: true},
+		"the same, and nothing to be read": {to: []string{"*"}, off: true, dark: 503},
+		"every model by a pattern":         {to: []string{"model-*"}, off: true},
+		"every model by name":              {to: []string{"model-a", "MODEL-B"}, off: true},
+		"a pin that allows credits":        {off: true, pin: pin},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newResetWorld(t, 98, 4*day, banked("first", 2*day))
+			w.credits = true
+			w.c.settings.CodexCreditModels, w.c.settings.UseBankedResets = tc.from, !tc.off
+			if err := w.c.SetOverrides(tc.pin); err != nil {
+				t.Fatal(err)
+			}
+			w.read()
+			w.c.useDueResets(t.Context())
+			w.asked("before the change")
+			next := w.c.Snapshot().Settings
+			next.CodexCreditModels, next.UseBankedResets = tc.to, true
+			named := w.c.RefilledAtOnce(next)
+			if _, err := w.c.UpdateSettings(next, w.c.Snapshot().SettingsRevision); err != nil {
+				t.Fatal(err)
+			}
+			w.dark = tc.dark
+			w.c.useDueResets(t.Context())
+			if len(w.requests) > 0 != tc.goes || len(named) > 0 != tc.goes {
+				t.Errorf("named %v, and used %v right after", named, w.requests)
+			}
+			if full := w.account().Usage.Weekly.FullSince; !tc.goes && full != 0 {
+				t.Errorf("the page says it is used up since %d", full)
+			}
+		})
+	}
+	// While the usage cannot be read, the last reading still says that the account is stopped.
+	w := newResetWorld(t, 98, 4*day, banked("first", 2*day))
+	w.credits = true
+	w.read()
+	w.dark = 503
+	w.c.useDueResets(t.Context())
+	w.asked("stopped, and nothing to be read", "first")
+}
+
+// The access token ran out overnight, and the computer wakes in the last minute of a reset.
+func TestSignInIsRenewedBeforeAReset(t *testing.T) {
+	w := newResetWorld(t, 80, 5*day, banked("first", 9*time.Hour))
+	w.check()
+	w.at(9*time.Hour - 50*time.Second)
+	w.dark = 401
+	renewed := 0
+	w.c.OnRenew(func(context.Context, string) error {
+		renewed++
+		w.mu.Lock()
+		w.dark = 0
+		w.mu.Unlock()
+		return nil
+	})
+	w.c.useDueResets(t.Context())
+	w.asked("in its last minute", "first")
+	if renewed != 1 {
+		t.Errorf("renewed %d times", renewed)
+	}
+}
+
+// The first reading after a use can still show the old figure. The holds end once it does not.
+func TestHoldsEndOnceAStoppedAccountIsBack(t *testing.T) {
+	w := newResetWorld(t, 98, 4*day, banked("first", 2*day))
+	w.credits, w.lag = true, true
+	w.check()
+	w.asked("stopped", "first")
+	if len(w.freed) != 0 {
+		t.Fatalf("back before anything shows: %v", w.freed)
+	}
+	w.used, w.resets, w.lag = 0, w.clock().Add(7*day), false
+	w.later(time.Minute)
+	w.check()
+	if len(w.freed) != 1 || !slices.Equal(w.freed[0], []string{"model-a", "model-b"}) {
+		t.Errorf("ended the holds of %v", w.freed)
+	}
+}
+
+// A clock that is corrected forward does not make an hour pass. One that a Mac slept through
+// does count where a reset would be lost.
+func TestAnHourIsNotSkippedByTheClock(t *testing.T) {
+	w := newResetWorld(t, 100, 5*day, banked("first", 2*day), banked("second", 3*day))
+	awake := time.Hour
+	w.c.steady = func() time.Duration { return awake }
+	w.lag = true // OpenAI's figures do not show the first one.
+	w.check()
+	w.asked("used up", "first")
+	pass := func(clock, real time.Duration) {
+		w.later(clock)
+		awake += real
+		w.check()
+	}
+	pass(3*time.Hour, 6*time.Minute)
+	pass(3*time.Minute, 3*time.Minute)
+	w.asked("nine minutes later", "first")
+	pass(time.Hour, time.Hour)
+	w.asked("an hour later", "first", "second")
+
+	w = newResetWorld(t, 100, 5*day, banked("first", 2*day), banked("second", 2*day+3*time.Hour))
+	w.c.steady = func() time.Duration { return awake }
+	w.lag = true
+	w.check()
+	pass(2*day+2*time.Hour+56*time.Minute, time.Minute)
+	w.asked("after a long sleep, in its last minutes", "first", "second")
+}
+
+// The clock was days ahead when a reset was used. Once it is right, the next one is not held up.
+func TestAUseInTheFutureHoldsNothingUp(t *testing.T) {
+	w := newResetWorld(t, 100, 6*day, banked("first", 3*day), banked("second", 4*day))
+	w.lag = true
+	w.at(2 * day)
+	w.check()
+	w.asked("with the clock ahead", "first")
+	w.at(0)
+	w.check()
+	w.asked("just corrected", "first")
+	w.at(time.Hour + time.Minute)
+	w.check()
+	w.asked("an hour later", "first", "second")
+}

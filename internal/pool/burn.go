@@ -172,7 +172,7 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 			}
 		}
 		byName[a.Name] = a
-		if plan := PlanReset(a.Usage, a.ResetCredits, settings, now); plan != nil {
+		if plan := PlanReset(countStop(a.Usage, effectiveCatalog(a), false, settings), a.ResetCredits, settings, now); plan != nil {
 			plans[a.Name] = plan
 		}
 		if _, ok := byProvider[a.Provider]; !ok {
@@ -489,11 +489,13 @@ func CreditExclusions(models []string, allowed []string) []string {
 	return excluded
 }
 
-func effectiveCatalog(a AccountInput) []string {
-	if a.ModelsError != "" {
+func effectiveCatalog(a AccountInput) []string { return catalogOf(a.Models, a.ModelsError) }
+
+func catalogOf(models []string, failed string) []string {
+	if failed != "" {
 		return nil
 	}
-	return a.Models
+	return models
 }
 
 const providerAmbiguous = Provider("\x00")

@@ -87,6 +87,7 @@ type Controller struct {
 	stateDir    string
 	log         *slog.Logger
 	nowFn       func() time.Time
+	steady      func() time.Duration // see NewController
 
 	snapshot       PoolSnapshot
 	snapshotAt     time.Time
@@ -142,8 +143,13 @@ type Controller struct {
 // NewController initializes a pool controller backed by stateDir. It logs an
 // error and returns nil if saved state cannot be recovered safely.
 func NewController(mgmt *ManagementClient, settings PolicySettings, stateDir string, switchboardCompat bool, log *slog.Logger, nowFn func() time.Time) *Controller {
+	// A clock that nobody can set. It stands still while the computer sleeps.
+	begun := time.Now()
+	steady := func() time.Duration { return time.Since(begun) + 1 }
 	if nowFn == nil {
 		nowFn = time.Now
+	} else {
+		steady = nil
 	}
 	// Go's monotonic clock stands still while the computer sleeps. Ages and pauses have to
 	// follow the wall clock, or a reading from last night looks a minute old.
@@ -185,6 +191,10 @@ func NewController(mgmt *ManagementClient, settings PolicySettings, stateDir str
 		resetSettle: 2 * time.Second,
 		wallCheck:   clockTick,
 		wantCh:      make(chan struct{}, 1),
+		steady:      steady,
+	}
+	if c.steady == nil { // A clock was given, and it is the only one there is.
+		c.steady = func() time.Duration { return c.nowFn().Sub(time.Unix(0, 0)) }
 	}
 	c.settingsRev = hashSettings(settings)
 	c.snapshot = PoolSnapshot{
@@ -1709,6 +1719,12 @@ func (c *Controller) recomputeLocked(now time.Time) {
 		if b := c.bankOfLocked(c.runtime[accounts[i].Name], now); b != nil && accounts[i].Provider == ProviderCodex {
 			banks[i], accounts[i].LastReset, accounts[i].ResetCredits = b, b.Last, b.unspent(accounts[i].ResetCredits)
 		}
+		// The rules for credits, and with them what counts as used up, may have changed.
+		name := accounts[i].Name
+		spends := slices.ContainsFunc(ActiveOverrides(c.overrides, now), func(o Override) bool {
+			return o.Kind == OverridePin && o.Account == name && o.AllowCredits
+		})
+		accounts[i].Usage = countStop(accounts[i].Usage, catalogOf(accounts[i].Models, accounts[i].ModelsError), spends, c.settings)
 	}
 	decisions := ApplyOverrides(Decide(inputsOf(accounts), c.settings, now), c.overrides, now)
 	byName := make(map[string]Decision, len(decisions))
