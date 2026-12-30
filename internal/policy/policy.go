@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -897,9 +898,26 @@ type Manager struct {
 	ledgerFlushCond     *sync.Cond
 	policiesPath        string
 	configured          MutablePoliciesFile
+	shortKeys           []ShortKey
 	revision            string
 	nowFn               func() time.Time
 	draining            atomic.Bool
+}
+
+// ShortKey names a client or device whose key is short enough to guess.
+type ShortKey struct{ Client, Device string }
+
+// ShortKeys lists the keys worth replacing, by name only.
+func (m *Manager) ShortKeys() []ShortKey {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.shortKeys)
+}
+
+func (m *Manager) noteShortKey(key, client, device string) {
+	if secrets.Short(key) {
+		m.shortKeys = append(m.shortKeys, ShortKey{client, device})
+	}
 }
 
 // NewManager initializes the client policy manager from FileConfig, loading any
@@ -976,6 +994,7 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 			seenDigests[digest] = name
 			cl.KeyDigest = digest
 			cl.HasKey = true
+			m.noteShortKey(rawKey, name, "")
 		}
 		if len(cc.DeviceKeys) > 0 {
 			cl.deviceKeys = make(map[string][32]byte, len(cc.DeviceKeys))
@@ -991,6 +1010,7 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 			}
 			seenDigests[digest] = name
 			cl.deviceKeys[device] = digest
+			m.noteShortKey(key, name, device)
 		}
 		cl.compile()
 		m.clients[name] = cl

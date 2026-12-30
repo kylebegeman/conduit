@@ -395,9 +395,9 @@ func TestInitLocalSkipsClientKey(t *testing.T) {
 	if bytes.Contains(out, []byte("conduit key")) || bytes.Contains(out, []byte("secret store")) {
 		t.Errorf("unexpected key instructions: %s", out)
 	}
-	cfg, err := config.LoadFile(filepath.Join(dir, "config.yaml"))
-	if err != nil {
-		t.Fatal(err)
+	cfg, err := config.LoadForServing(filepath.Join(dir, "config.yaml"))
+	if err != nil || len(cfg.Unknown) != 0 {
+		t.Fatal(err, cfg)
 	}
 	if cfg.Upstreams["ollama"].Kind != "ollama" || cfg.Listeners.Local.RequireAuth || len(cfg.Clients) != 0 {
 		t.Error("expected local Ollama configuration without client authentication")
@@ -417,9 +417,9 @@ func TestInitDefaultsToT3Code(t *testing.T) {
 	if out, err := initCommand(t, dir).CombinedOutput(); err != nil {
 		t.Fatalf("init: %v: %s", err, out)
 	}
-	cfg, err := config.LoadFile(filepath.Join(dir, "config.yaml"))
-	if err != nil {
-		t.Fatal(err)
+	cfg, err := config.LoadForServing(filepath.Join(dir, "config.yaml"))
+	if err != nil || len(cfg.Unknown) != 0 {
+		t.Fatal(err, cfg)
 	}
 	keyPath := filepath.Join(dir, "client.key")
 	if !cfg.Upstreams["cliproxy"].Embedded || !cfg.Listeners.Local.RequireAuth || cfg.Clients["personal"].Key != "file:"+keyPath {
@@ -616,7 +616,7 @@ func TestSetupStartsOnceAndThenOnlyPointsAtTheDashboard(t *testing.T) {
 		l.Close()
 	}
 	path := filepath.Join(root, "config.yaml")
-	text := fmt.Sprintf("version: 1\nstate_dir: %q\nlisteners:\n  local: {addr: %q}\n  control: {addr: %q, dashboard: true}\nupstreams:\n  local: {kind: openai, url: \"http://127.0.0.1:1/v1\"}\n", root, addrs[0], addrs[1])
+	text := fmt.Sprintf("version: 1\nstate_dir: %q\nlisteners:\n  local: {addr: %q}\n  control: {addr: %q, dashboard: true}\nupstreams:\n  pool: {kind: cliproxyapi, url: \"http://127.0.0.1:1/v1\", management_key: fixture, pool_controller: {enabled: true}}\n", root, addrs[0], addrs[1])
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}

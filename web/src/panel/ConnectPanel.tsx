@@ -3,8 +3,8 @@ import { CopyLine } from "../components/CopyLine";
 import { MiniDial } from "../components/Gauge";
 import { ProviderDisc } from "../components/Identity";
 import { NameForm } from "../components/NameForm";
-import { endpoint, loginCommand, runs } from "../connection";
-import { RULES } from "../connect/providers";
+import { endpoint, loginCommand, poolCommand, runs } from "../connection";
+import { ENGINE, RULES } from "../connect/providers";
 import { safeLink, useSignIn, type Attempt, type Phase } from "../connect/useSignIn";
 import { accountTitle, formatPercent, PROVIDER_ORDER, providerLabel } from "../format";
 import { whyFailed } from "../hold";
@@ -32,7 +32,7 @@ export default function ConnectPanel() {
   if (!data.demo && !data.pool.health.enabled) {
     return (
       <SidePanel title="Add account" resetKey="no-pool">
-        <p className="cd-say">This Conduit has no subscription pool. Its requests go straight to {data.upstreams.map((up) => up.name).join(", ") || "its servers"}. Run <code className="cd-code">{runs(data.command)} init</code> to set up a pool.</p>
+        <p className="cd-say">This Conduit has no subscription pool. Its requests go straight to {data.upstreams.map((up) => up.name).join(", ") || "its servers"}. To use subscriptions, stop Conduit, run <code className="cd-code">{poolCommand(data.command)}</code>, then <code className="cd-code">{runs(data.command)} setup</code>. The old config.yaml is kept as a backup.</p>
       </SidePanel>
     );
   }
@@ -72,6 +72,7 @@ function Choose({ pick }: { pick: (provider: Provider) => void }) {
 function Before({ provider, name, start, other }: { provider: Provider; name: string; start: () => void; other: () => void }) {
   const { data } = useConduit();
   const { rule, link, from } = RULES[provider];
+  const builtIn = data.demo || data.upstreams.some((up) => up.origin === "embedded");
   return (
     <>
       <section>
@@ -83,6 +84,7 @@ function Before({ provider, name, start, other }: { provider: Provider; name: st
       <section>
         <h3>Before you do</h3>
         <p className="cd-say cd-rule">{rule} <a href={link} target="_blank" rel="noreferrer">{from}</a></p>
+        {builtIn ? <p className="cd-say cd-subtle">{ENGINE}</p> : null}
         <p className="cd-say">Only connect accounts you may use this way.</p>
       </section>
       <Terminal provider={provider} />

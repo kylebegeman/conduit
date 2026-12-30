@@ -45,7 +45,7 @@ var helpGroups = []struct {
 	{"Clients and keys", []helpEntry{
 		{"clients [show|preview|apply <file>]", "What each client may use, and what it used today"},
 		{"key --client NAME [--copy]", "Print or copy a client's key"},
-		{"rotate-key <client> [--apply]", "Replace a client's key"},
+		{"rotate-key <client> [--apply]", "Replace a client's key, or create a missing one"},
 		{"reload", "Apply changes to clients, limits and routes"},
 	}},
 	{"Maintenance", []helpEntry{

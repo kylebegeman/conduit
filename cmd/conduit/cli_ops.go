@@ -24,7 +24,6 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
-	"unicode"
 
 	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/policy"
@@ -135,15 +134,12 @@ func doCLIRequest(req *http.Request, timeout time.Duration) ([]byte, int, error)
 	status := resp.StatusCode
 	if status < 200 || status >= 300 {
 		message := fmt.Sprintf("HTTP %d", status)
-		// Only control mutations return human-readable validation errors.
-		if req.Method != http.MethodGet && status >= 400 && status < 500 {
-			var detail struct {
-				Error string `json:"error"`
-			}
-			raw, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
-			if err == nil && len(raw) <= 4096 && json.Unmarshal(raw, &detail) == nil &&
-				strings.TrimSpace(detail.Error) != "" && strings.IndexFunc(detail.Error, unicode.IsControl) < 0 {
-				message = detail.Error
+		reading := req.Method == http.MethodGet
+		if !reading && status >= 400 && status < 500 || reading && (status == 401 || status == 403 || status == 502) {
+			if detail := serverMessage(resp.Body); detail != "" && reading {
+				message += ": " + detail
+			} else if detail != "" {
+				message = detail
 			}
 		}
 		if status == 429 || status >= 500 {
@@ -165,6 +161,30 @@ func doCLIRequest(req *http.Request, timeout time.Duration) ([]byte, int, error)
 		return nil, status, errors.New("server response exceeds 4 MiB")
 	}
 	return raw, status, nil
+}
+
+// serverMessage is the explanation Conduit gave with a refusal: a sentence from the control
+// API, or an object with one from the gateway. Anything else is not Conduit's to repeat.
+func serverMessage(body io.Reader) string {
+	raw, err := io.ReadAll(io.LimitReader(body, 4097))
+	var reply struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if err != nil || len(raw) > 4096 || json.Unmarshal(raw, &reply) != nil {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(reply.Error, &text) != nil {
+		var detail struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(reply.Error, &detail)
+		text = detail.Message
+	}
+	if text = strings.TrimSpace(text); printable(text) != text {
+		return ""
+	}
+	return text
 }
 
 func doControlMutation(method, origin, path string, payload any) ([]byte, int, error) {
@@ -828,7 +848,7 @@ func writePreflight(w io.Writer, res preflightResult, now time.Time, colour bool
 	}
 	fmt.Fprintln(w, strings.TrimSpace(fmt.Sprintf("%s is %s. %s", target, state, asTyped(why))))
 	if len(res.Alternatives) > 0 {
-		fmt.Fprintf(w, "Can run instead: %s\n", strings.Join(res.Alternatives, ", "))
+		fmt.Fprintf(w, "Can run instead: %s\n", printable(strings.Join(res.Alternatives, ", ")))
 	}
 }
 
@@ -1051,7 +1071,11 @@ func runLogin(args []string) {
 		fatalf("%v", err)
 	}
 	if status >= 300 {
-		fatalf("%s", extractAPIError(out))
+		message := extractAPIError(out)
+		if message == "account management is not configured" {
+			fatalf("this Conduit has no subscription pool, so there is no account to sign in to. %s", poolAdvice())
+		}
+		fatalf("%s", message)
 	}
 	var started struct {
 		AuthURL  string `json:"authUrl"`
@@ -1070,23 +1094,18 @@ func runLogin(args []string) {
 		// The SDK's web UI forwarder binds every interface. Receive the
 		// browser redirect on this machine's loopback interface instead.
 		u, _ := url.Parse(redirect)
-		ln, err := net.Listen("tcp4", "127.0.0.1:"+u.Port())
+		srv, err := pool.ServeLogin(net.Listen, u.Port(), pool.LoginCallbackHandler(redirect, started.State, func(callbackURL string) bool {
+			return submit(started.State, callbackURL)
+		}))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "Local callback port unavailable. Paste the redirected URL here to finish sign-in.")
 		} else {
-			srv := &http.Server{
-				Handler: pool.LoginCallbackHandler(redirect, started.State, func(callbackURL string) bool {
-					return submit(started.State, callbackURL)
-				}),
-				ReadHeaderTimeout: 5 * time.Second,
-				IdleTimeout:       5 * time.Second,
-				MaxHeaderBytes:    16 << 10,
-			}
 			defer srv.Close()
-			go func() { _ = srv.Serve(ln) }()
 		}
 	}
 
+	rule := providerRules[pool.Provider(provider)]
+	fmt.Printf("%s\n%s: %s\n\n", rule.text, rule.from, rule.link)
 	fmt.Printf("Open this URL to sign in with %s:\n  %s\n", provider, started.AuthURL)
 	if started.UserCode != "" {
 		fmt.Printf("Device code: %s\n", started.UserCode)

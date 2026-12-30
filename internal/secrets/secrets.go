@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kylebegeman/conduit/internal/statefile"
 )
@@ -33,6 +34,9 @@ func HashKey(raw string) [32]byte {
 func EqualDigest(a, b [32]byte) bool {
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
+
+// Short reports a key that someone could guess. Conduit's own keys have 64 characters.
+func Short(key string) bool { return key != "" && utf8.RuneCountInString(key) < 16 }
 
 // GenerateHexKey returns a cryptographically random 64-character lowercase hex key.
 func GenerateHexKey() (string, error) {

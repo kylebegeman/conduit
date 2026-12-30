@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"html/template"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // LoginRedirect checks the authorization URL and returns the fixed loopback
@@ -91,6 +93,27 @@ func (m *ManagementClient) SubmitLogin(ctx context.Context, provider Provider, s
 		return errors.New("sign-in callback was rejected")
 	}
 	return nil
+}
+
+// ServeLogin waits for the browser on this computer's loopback interface. The provider
+// redirects to localhost, and some browsers try only its IPv6 address. IPv4 alone keeps
+// working on computers without IPv6. Never bind a wildcard address.
+func ServeLogin(listen func(network, addr string) (net.Listener, error), port string, handler http.Handler) (*http.Server, error) {
+	ln, err := listen("tcp4", "127.0.0.1:"+port)
+	if err != nil {
+		return nil, err
+	}
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       5 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+	go func() { _ = srv.Serve(ln) }()
+	if ln6, err := listen("tcp6", "[::1]:"+port); err == nil {
+		go func() { _ = srv.Serve(ln6) }()
+	}
+	return srv, nil
 }
 
 // LoginCallbackHandler receives the CLI browser redirect on loopback. Only

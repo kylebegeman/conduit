@@ -1,10 +1,15 @@
 // What each provider says about using its sign-in here, shown before the reader presses
-// anything. Keep these in step with "Provider restrictions" in docs/operations.md.
+// anything. Keep these in step with "Provider restrictions" in docs/operations.md. The login
+// command prints the same words (cmd/conduit/rules.go), and a Go test compares the two.
 import type { Provider } from "../types";
+
+/** True for each of the four in the pinned engine: every sign-in and request uses the client
+ *  ID and the names of Claude Code, Codex, Antigravity or Grok. Check again when it is updated. */
+export const ENGINE = "The built-in engine identifies itself to the provider as the provider's own app.";
 
 export const RULES: Record<Provider, { rule: string; link: string; from: string }> = {
   claude: {
-    rule: "Anthropic restricts the use of Claude.ai sign-ins outside its own apps.",
+    rule: "Anthropic does not permit other apps to use Claude.ai sign-ins or plan allowances, and can enforce this without notice.",
     link: "https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use", from: "Anthropic's rules",
   },
   codex: {

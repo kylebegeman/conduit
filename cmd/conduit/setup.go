@@ -5,9 +5,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
@@ -37,28 +39,48 @@ func runSetup(args []string) {
 	}
 	fc, err := config.LoadFile(path)
 	if err == nil && fc.Listeners.Control.Addr == "" {
+		if err := fc.CheckUnknown(); err != nil {
+			fatalf("%v", err)
+		}
 		fatalf("%s has no dashboard. Add listeners.control to it, or start it with conduit serve", path)
 	}
 
 	dashboard := defaultControlURL()
 	// Running accounts inside Conduit silences os.Stdout, and the dashboard answers after that.
 	out := os.Stdout
+	hasPool := err != nil || fc.HasPool()
 	show := func() {
+		opened, open := "Opened the dashboard at %s. Connect your first account there.\n", "Open the dashboard on this computer and connect your first account: %s\n"
+		if !hasPool {
+			opened, open = "Opened the dashboard at %s.\n", "Open the dashboard on this computer: %s\n"
+		}
 		// Over SSH the browser is on another computer, which cannot reach this address.
 		if u, err := launchURL(dashboard); err == nil && !*noBrowser && os.Getenv("SSH_CONNECTION") == "" && openBrowser(u.String()) {
-			fmt.Fprintf(out, "Opened the dashboard at %s. Connect your first account there.\n", bareOrigin(dashboard))
+			fmt.Fprintf(out, opened, bareOrigin(dashboard))
 			return
 		}
-		fmt.Fprintf(out, "Open the dashboard on this computer and connect your first account: %s\n", bareOrigin(dashboard))
+		fmt.Fprintf(out, open, bareOrigin(dashboard))
+	}
+	aboutPool := func() {
+		if !hasPool {
+			fmt.Printf("This configuration has no subscription pool, so there is no account to connect. Requests go straight to %s.\n%s\n",
+				listWords(slices.Sorted(maps.Keys(fc.Upstreams))), asTyped(poolAdvice()))
+		}
 	}
 	if answersJSON(dashboard + "/api/v1/health") {
 		fmt.Println("Conduit is already running.")
+		aboutPool()
 		show()
 		return
 	}
 	if err == nil {
-		writeStarting(out, fc)
+		err = fc.CheckUnknown()
 	}
+	if err != nil {
+		fatalf("%v", err)
+	}
+	aboutPool()
+	writeStarting(out, fc)
 	go func() {
 		for range 100 {
 			if answersJSON(dashboard + "/api/v1/health") {
@@ -69,6 +91,16 @@ func runSetup(args []string) {
 		}
 	}()
 	serve([]string{"--config", path}, false)
+}
+
+// poolAdvice is how to go from a setup without subscriptions to one that has them.
+func poolAdvice() string {
+	command := "conduit init --preset t3-code --force"
+	// CONDUIT_CONFIG can name a file in another folder, and init has to replace that one.
+	if path := config.DefaultConfigPath(); filepath.Base(path) == "config.yaml" && filepath.Dir(path) != filepath.Clean(config.DefaultStateDir()) {
+		command += " --state-dir " + shellWord(filepath.Dir(path))
+	}
+	return "To use subscriptions, stop Conduit, run " + command + ", then conduit setup. The old config.yaml is kept as a backup."
 }
 
 // writeStarting is what a person wants to know when Conduit starts in their terminal. The log
