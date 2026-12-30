@@ -164,14 +164,37 @@ func (e *Engine) another(t *Turn, failed string) bool {
 	free := &Turn{Model: t.Model, Provider: t.Provider, Preserve: t.Preserve, Check: t.Check}
 	now := time.Now()
 	for _, a := range e.manager.List() {
-		if a.ID == failed || !auth.IsAuthAvailableForModel(a, t.Model, now) || !cliproxy.GlobalModelRegistry().ClientSupportsModel(a.ID, t.Model) {
-			continue
-		}
-		if _, _, ok := e.eligible(free, a); ok {
+		if a.ID != failed && auth.IsAuthAvailableForModel(a, t.Model, now) && e.takes(free, a) {
 			return true
 		}
 	}
 	return false
+}
+
+func (e *Engine) takes(free *Turn, a *auth.Auth) bool {
+	if !cliproxy.GlobalModelRegistry().ClientSupportsModel(a.ID, free.Model) {
+		return false
+	}
+	_, _, ok := e.eligible(free, a)
+	return ok
+}
+
+// MustMove reports whether the account that a conversation is tied to cannot take the next
+// turn now, while another one can. The gateway asks before it reserves or sends anything.
+func (e *Engine) MustMove(t *Turn) bool {
+	if t.Pinned == "" {
+		return false
+	}
+	free := &Turn{Model: t.Model, Provider: t.Provider, Preserve: t.Preserve, Check: func() bool { return true }}
+	if a, ok := e.manager.GetByID(t.Pinned); ok {
+		now := time.Now()
+		// A token that ran out is renewed with the turn, and is no reason to move.
+		until, expires := a.AccessTokenExpirationTime()
+		if (auth.IsAuthAvailableForModel(a, t.Model, now) || expires && !until.After(now)) && e.takes(free, a) {
+			return false
+		}
+	}
+	return e.another(free, t.Pinned)
 }
 
 // Tier normalizes exactly the billing options accepted at the gateway.

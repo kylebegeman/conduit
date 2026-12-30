@@ -735,3 +735,99 @@ func TestASignInIsRenewedBeforeItsUsageIsRead(t *testing.T) {
 		t.Errorf("dispatch %t, order %v, %+v", ok, order, a)
 	}
 }
+
+// The clock had been ahead, and is corrected while an account is paused.
+func TestAClockSetBackDoesNotStretchAPause(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body  string
+		pause time.Duration
+	}{
+		"own pause":     {`{"status_code":503}`, time.Minute},
+		"provider asks": {`{"status_code":429,"header":{"Retry-After":["900"]}}`, 15 * time.Minute},
+	} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, restart %t", name, restart), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := newReadings(t, "a")
+					r.answer(func(string) string { return tc.body })
+					if err := r.RunPass(t.Context(), true); err != nil {
+						t.Fatal(err)
+					}
+					r.answer(func(string) string { return codexUsage(40, 40, r.now().Add(5*time.Hour), "") })
+					r.sleep(-3 * time.Hour)
+					if restart {
+						r.Controller = NewController(r.mgmt, DefaultPolicySettings(), r.dir, false, nil, r.now)
+						r.EnableEmbeddedDispatch()
+					}
+					r.start()
+					// The provider still gets the whole pause it asked for.
+					time.Sleep(tc.pause - 10*time.Second)
+					if r.count() != 1 {
+						t.Errorf("asked again %s into a pause of %s", tc.pause-10*time.Second, tc.pause)
+					}
+					time.Sleep(10*time.Second + 3*time.Minute + clockTick)
+					if !r.can("a", false) {
+						_, retry := r.WaitForReading(t.Context(), Route{Model: readingModel})
+						t.Errorf("still out after the pause, waiting %t: %+v", retry, r.runtime["a"])
+					}
+				})
+			})
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		r := newReadings(t, "a")
+		r.answer(func(string) string { return codexUsage(40, 40, r.now().Add(5*time.Hour), "") })
+		r.start()
+		if accepted, _ := r.RequestRefresh(); !accepted {
+			t.Fatal("refresh not accepted")
+		}
+		r.sleep(-3 * time.Hour)
+		if accepted, next := r.RequestRefresh(); accepted || next.Sub(r.now()) > refreshCooldown {
+			t.Errorf("accepted %t, next refresh in %s", accepted, next.Sub(r.now()))
+		}
+	})
+}
+
+func TestAnAccountListThatCannotBeReadIsNotAskedForEverySecond(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newReadings(t, "a")
+		r.answer(func(string) string { return codexUsage(40, 40, r.now().Add(time.Minute), "") })
+		r.start()
+		r.mu.Lock()
+		r.broken, r.lists = true, 0
+		r.mu.Unlock()
+		time.Sleep(11 * time.Minute)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.lists < 10 || r.lists > 25 {
+			t.Errorf("%d tries in ten minutes", r.lists)
+		}
+	})
+}
+
+// The watch near the limit is only a plan. A provider that hangs, or a short sleep, breaks it.
+func TestAnOldReadingNearTheLimitDoesNotCountForClientsThatMayNotSpend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newReadings(t, "a", "b")
+		week := 95.0
+		r.answer(func(account string) string {
+			credits := someCredits
+			if account == "b" {
+				credits = ""
+			}
+			return codexUsage(10, week, r.now().Add(5*time.Hour), credits)
+		})
+		r.start()
+		if !r.can("a", true) || !r.can("b", true) {
+			t.Fatal("a fresh reading below the stop does not count")
+		}
+		r.sleep(5 * time.Minute)
+		if r.can("a", true) || !r.can("a", false) || !r.can("b", true) {
+			t.Errorf("old reading: never spend %t, may spend %t, without credits %t", r.can("a", true), r.can("a", false), r.can("b", true))
+		}
+		// A request that lacks nothing but the reading has it made.
+		if _, waiting := r.WaitForReading(t.Context(), Route{Model: readingModel, Account: "a", Preserve: true}); waiting || !r.can("a", true) {
+			t.Errorf("waiting %t, %+v", waiting, r.account("a"))
+		}
+	})
+}

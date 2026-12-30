@@ -1188,7 +1188,7 @@ func (client *Client) TokenReserve(bodyBytes int) int64 {
 func (m *Manager) ClientReadiness(name string) (*Client, *RefusalError) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if refusal := m.checkAvailabilityLocked(m.nowFn()); refusal != nil {
+	if refusal := m.checkAvailabilityLocked(); refusal != nil {
 		return nil, refusal
 	}
 	var cl *Client

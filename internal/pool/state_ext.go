@@ -61,6 +61,7 @@ type persistedAccountMemory struct {
 	LastError     string         `json:"lastError,omitempty"`
 	PausedUntil   string         `json:"pausedUntil,omitempty"`
 	RetryAt       *string        `json:"retryAt,omitempty"`
+	PausedAt      string         `json:"pausedAt,omitempty"`
 	LastRecheckAt string         `json:"lastRecheckAt,omitempty"`
 	KnownModels   []string       `json:"knownModels,omitempty"`
 	Applied       *AppliedPolicy `json:"applied,omitempty"`
@@ -341,6 +342,9 @@ func (c *Controller) loadDurableExtensionsLocked() error {
 				rt.RetryAt = &t
 			}
 		}
+		if t, err := time.Parse(time.RFC3339, entry.PausedAt); err == nil && rt.PausedUntil != nil {
+			rt.PausedAt = &t
+		}
 		if entry.LastRecheckAt != "" {
 			if t, err := time.Parse(time.RFC3339, entry.LastRecheckAt); err == nil {
 				rt.LastRecheckAt = &t
@@ -403,6 +407,9 @@ func (c *Controller) persistRuntimeLocked() {
 			entry.RetryAt = new("")
 			if rt.RetryAt != nil {
 				*entry.RetryAt = rt.RetryAt.UTC().Format(time.RFC3339Nano)
+			}
+			if rt.PausedAt != nil {
+				entry.PausedAt = rt.PausedAt.UTC().Format(time.RFC3339Nano)
 			}
 		}
 		if rt.LastRecheckAt != nil {

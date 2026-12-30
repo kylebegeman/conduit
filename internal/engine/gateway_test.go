@@ -194,7 +194,7 @@ func TestEmbeddedGateway(t *testing.T) {
 	}
 	t.Cleanup(func() { logFile.Close() })
 	logger := slog.New(slog.NewTextHandler(logFile, nil))
-	gw, err := proxy.NewGateway(proxy.GatewayOptions{Config: configFile, Router: rt, Policies: pm, RequireAuth: true, Restricted: true, Telemetry: traffic, Cooldowns: cooldowns, Logger: logger})
+	gw, err := proxy.NewGateway(proxy.GatewayOptions{Config: configFile, Router: rt, Policies: pm, MustMove: e.MustMove, RequireAuth: true, Restricted: true, Telemetry: traffic, Cooldowns: cooldowns, Logger: logger})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,6 +259,7 @@ func TestEmbeddedGateway(t *testing.T) {
 		}
 	})
 	t.Run("limits", func(t *testing.T) { checkLimits(t, front.URL, limitTurns, traffic, cooldowns) })
+	t.Run("two-conversations", func(t *testing.T) { checkTwoConversations(t, front.URL, limitTurns, traffic) })
 	t.Run("routes", func(t *testing.T) { routes.check(t, front.URL, traffic, pm, cooldowns) })
 	t.Run("previews", func(t *testing.T) { checkPreviews(t, front.URL, seen) })
 	t.Run("file-account", func(t *testing.T) {

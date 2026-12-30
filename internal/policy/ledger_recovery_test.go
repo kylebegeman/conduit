@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -195,4 +196,38 @@ func TestClockSetBack(t *testing.T) {
 		now = start.Add(24 * time.Hour)
 		mustAdmit(t, m, client, 10)
 	}
+}
+
+// Requests that wait for a recovery over midnight belong to the new day.
+func TestRecoveryAcrossMidnight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, err := NewManager(t.Context(), budgetConfig(t, 50, 1_000), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Until(time.Now().UTC().Truncate(24 * time.Hour).Add(24*time.Hour - 3*time.Second)))
+		client, _ := m.CurrentClient("client-a")
+		full := fullDisk(m)
+		full.Store(true)
+		if _, refusal := m.Admit(client, 10); refusal == nil {
+			t.Fatal("admitted a request that could not be saved")
+		}
+		full.Store(false)
+		time.Sleep(ledgerRetryEvery + 200*time.Millisecond) // The write below ends after midnight.
+		write := m.ledgerWrite
+		m.ledgerWrite = func(f *os.File, data []byte) (int, error) {
+			time.Sleep(2 * time.Second)
+			return write(f, data)
+		}
+		var wg sync.WaitGroup
+		for i := range 20 {
+			wg.Go(func() {
+				time.Sleep(time.Duration(i) * 100 * time.Millisecond)
+				if _, refusal := m.Admit(client, 10); refusal != nil && strings.Contains(refusal.Message, "clock") {
+					t.Errorf("request %d: %s", i, refusal.Message)
+				}
+			})
+		}
+		wg.Wait()
+	})
 }

@@ -42,6 +42,37 @@ func (rt *accountRuntimeState) pausedFor(kind checkKind, now time.Time) bool {
 	return true
 }
 
+// followClockLocked keeps pauses as long as they were meant to be when the clock is set back.
+// Otherwise a pause of a minute lasts for as long as the clock had been ahead.
+func (c *Controller) followClockLocked(now time.Time) {
+	for _, rt := range c.runtime {
+		if rt.PausedUntil != nil {
+			back := time.Duration(0)
+			if rt.PausedAt != nil {
+				back = rt.PausedAt.Sub(now)
+			} else {
+				back = rt.PausedUntil.Sub(now) - maxBackoff // saved by an older version
+			}
+			if back > 0 {
+				for _, at := range []**time.Time{&rt.PausedAt, &rt.PausedUntil, &rt.RetryAt} {
+					if *at != nil {
+						moved := (*at).Add(-back)
+						*at = &moved
+					}
+				}
+			}
+		}
+		if rt.LastRecheckAt != nil && rt.LastRecheckAt.After(now) {
+			rt.LastRecheckAt = &now
+		}
+	}
+	for _, at := range []*time.Time{&c.passFailedAt, &c.lastRefreshReq} {
+		if at.After(now) {
+			*at = now
+		}
+	}
+}
+
 // reusable reports whether the last reading is good enough for this check.
 func (rt *accountRuntimeState) reusable(kind checkKind, wanted bool, now time.Time) bool {
 	if !freshReading(rt.LastUsageAt, now) || expiredUsage(rt.LastUsage, now.UnixMilli()) || rt.resetSince(now) != nil {
@@ -104,6 +135,10 @@ func (c *Controller) nextCheckLocked(next time.Time) time.Time {
 	for i := range c.snapshot.Accounts {
 		if rt := c.runtime[c.snapshot.Accounts[i].Name]; rt != nil {
 			if due := rt.dueAt(); !due.IsZero() {
+				// While the accounts cannot even be listed, a due check stays due.
+				if retry := c.passFailedAt.Add(checkSpacing); !c.passFailedAt.IsZero() && due.Before(retry) {
+					due = retry
+				}
 				sooner(due)
 			}
 		}
@@ -118,6 +153,7 @@ func (c *Controller) awaitNextCheck(ctx context.Context, scheduled *time.Time) c
 	for {
 		c.mu.Lock()
 		now := c.nowFn()
+		c.followClockLocked(now)
 		interval := max(time.Duration(c.settings.IntervalSeconds)*time.Second, 30*time.Second)
 		// Also after the clock was set back, or the next check could be days away.
 		if scheduled.IsZero() || scheduled.Sub(now) > interval {
@@ -216,7 +252,7 @@ func (idx *availabilityIndex) awaiting(r Route, now time.Time) []string {
 		unread := d.ReasonCode == "usage-reading-stale" || d.ReasonCode == "usage-read-failed"
 		// A stop that applies only because the last check failed ends with the next one. The
 		// guard against Claude's paid extra usage is not one of those.
-		if unread || d.creditRisk && a.CheckError != "" && (d.Eligible || a.Provider == ProviderCodex) {
+		if unread || d.creditRisk && (a.CheckError != "" || p.watchLapsed(nowMs)) && (d.Eligible || a.Provider == ProviderCodex) {
 			names = append(names, a.Name)
 		}
 	}
@@ -305,6 +341,7 @@ func (c *Controller) wantReading(names []string, now time.Time) (done <-chan str
 
 // readableAtLocked is the first moment at which one of these accounts may be read again.
 func (c *Controller) readableAtLocked(names []string, now time.Time) time.Time {
+	c.followClockLocked(now)
 	var first time.Time
 	for _, name := range names {
 		at := now

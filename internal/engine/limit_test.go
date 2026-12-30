@@ -28,6 +28,7 @@ var limitCases = []struct {
 	large  bool // the conversation is too large for a socket and goes over HTTP
 	events []string
 	ends   string // the code of the last event the client sees
+	apart  bool   // has a check of its own
 }{
 	{name: "refused", events: []string{usageLimit}, ends: "previous_response_not_found"},
 	{name: "refused-after-a-reading", events: []string{`{"type":"codex.rate_limits","rate_limits":{}}`, usageLimit}, ends: "previous_response_not_found"},
@@ -42,6 +43,7 @@ var limitCases = []struct {
 	{name: "output-without-a-start", events: []string{`{"type":"response.output_text.delta","delta":"partial"}`, usageLimit}},
 	{name: "expired-connection", events: []string{`{"type":"error","status":429,"error":{"code":"websocket_connection_limit_reached","message":"secret-provider-marker"}}`}},
 	{name: "dropped"},
+	{name: "two-conversations", events: []string{usageLimit}, apart: true},
 }
 
 func limitModel(name string) string { return "gpt-limit-" + name }
@@ -131,6 +133,9 @@ func limitFixture(t *testing.T) (keys []sdk.CodexKey, elsewhere sdk.OpenAICompat
 // The client may only be asked to send it again when nothing can have run.
 func checkLimits(t *testing.T, base string, seen <-chan limitTurn, traffic *telemetry.Store, cooldowns *proxy.CooldownTracker) {
 	for _, tc := range limitCases {
+		if tc.apart {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			wait := 10 * time.Second
 			if tc.large {
@@ -204,5 +209,56 @@ func checkLimits(t *testing.T, base string, seen <-chan limitTurn, traffic *tele
 				t.Fatalf("extra dispatch %+v", <-seen)
 			}
 		})
+	}
+}
+
+// Conduit uses one account first, so several conversations sit on it when it runs out. The
+// first one hears the limit from the provider. The others are not sent there any more.
+func checkTwoConversations(t *testing.T, base string, seen <-chan limitTurn, traffic *telemetry.Store) {
+	model := limitModel("two-conversations")
+	turn := func(ws *websocket.Conn, want limitTurn) {
+		t.Helper()
+		before := len(traffic.Records())
+		sendTurn(t, ws, fmt.Appendf(nil, `{"type":"response.create","model":%q,"input":[{"role":"user","content":"initial"},{"role":"assistant","content":"first-answer"}]}`, model))
+		awaitRecords(t, traffic, before+1)
+		if got := <-seen; got != want {
+			t.Fatalf("sent as %+v, want %+v", got, want)
+		}
+	}
+	sockets := []*websocket.Conn{dialSocket(t, base, "limit-key", ""), dialSocket(t, base, "limit-key", "")}
+	for _, ws := range sockets {
+		defer ws.CloseNow()
+		turn(ws, limitTurn{full: true})
+	}
+	for i, ws := range sockets {
+		before := len(traffic.Records())
+		askedAgain(t, ws, model)
+		rec := awaitRecords(t, traffic, before+1)[0]
+		if i == 0 {
+			if got := <-seen; got != (limitTurn{delta: true}) || rec.Attempts != 1 {
+				t.Fatalf("the first conversation was sent as %+v: %+v", got, rec)
+			}
+		} else if len(seen) != 0 || rec.Status != "refused" || rec.Attempts != 0 || rec.HTTPStatus != 409 || rec.Recovery != "requested" {
+			t.Fatalf("the second conversation, %d more dispatches: %+v", len(seen), rec)
+		}
+		turn(ws, limitTurn{second: true, full: true})
+	}
+}
+
+// askedAgain sends a follow-up that must be answered with a request for the whole conversation.
+func askedAgain(t *testing.T, ws *websocket.Conn, model string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := ws.Write(ctx, websocket.MessageText, fmt.Appendf(nil, `{"type":"response.create","model":%q,"previous_response_id":"resp_one","input":[{"role":"user","content":"follow-up"}]}`, model)); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err := ws.Read(ctx)
+	var got struct {
+		Status int
+		Error  struct{ Code string }
+	}
+	if err != nil || json.Unmarshal(data, &got) != nil || got.Status != 409 || got.Error.Code != "previous_response_not_found" {
+		t.Fatalf("not asked for the whole conversation: %s %v", data, err)
 	}
 }

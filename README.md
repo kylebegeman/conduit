@@ -249,9 +249,9 @@ docker run --rm -p 127.0.0.1:8317:8317 \
   ghcr.io/kylebegeman/conduit:latest
 ```
 
-From the repository root, `docker compose up --build` runs the [gateway-only setup](https://github.com/kylebegeman/conduit/blob/main/docker-compose.yml). It publishes port 8317 on host loopback and expects to reach Ollama through `host.docker.internal`. Set `CONDUIT_UPSTREAM_URL` to a server the container can reach if needed.
+From the repository root, `docker compose up --build` runs the [gateway-only setup](https://github.com/kylebegeman/conduit/blob/main/docker-compose.yml). It publishes port 8317 on host loopback and expects to reach Ollama through `host.docker.internal`. Set `CONDUIT_API_KEY` first: Compose stops without it. Set `CONDUIT_UPSTREAM_URL` to a server the container can reach if needed.
 
-Both gateway-only examples accept requests without authentication unless you set `CONDUIT_API_KEY`. Use `CONDUIT_UPSTREAM_API_KEY` for a separately billed upstream that needs a key. Supply secrets through your environment or secret manager.
+Without `CONDUIT_API_KEY`, a gateway-only setup accepts requests from anyone who can reach it. Use `CONDUIT_UPSTREAM_API_KEY` for a separately billed upstream that needs a key. Supply secrets through your environment or secret manager.
 
 </details>
 

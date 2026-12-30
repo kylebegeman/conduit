@@ -401,6 +401,16 @@ func embeddedRequestFallback(body []byte, model, forwarded, route string, t *eng
 	return data, t, err
 }
 
+// settleTurn charges nothing for a turn that no account was allowed to take: nothing was sent.
+func settleTurn(lease *policy.Lease, u telemetry.TokenUsage, rec *telemetry.RequestRecord) {
+	if rec.Status == "refused" && rec.Attempts == 0 {
+		var none int64
+		lease.Settle(&none, true)
+		return
+	}
+	settleUsage(lease, u, rec.Status == "success")
+}
+
 // Only a complete pair on a successful turn can refund the reservation.
 // A partial counter can still establish that the estimate was too low.
 func settleUsage(lease *policy.Lease, u telemetry.TokenUsage, success bool) {

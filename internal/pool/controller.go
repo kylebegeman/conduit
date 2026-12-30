@@ -56,7 +56,9 @@ type accountRuntimeState struct {
 	OldWindow   bool
 	PausedUntil *time.Time
 	// RetryAt is the part of the pause the provider asked for. Conduit chose the rest itself.
-	RetryAt       *time.Time
+	RetryAt *time.Time
+	// PausedAt is when the pause was set, by a clock that can be set back afterwards.
+	PausedAt      *time.Time
 	LastRecheckAt *time.Time
 	KnownModels   []string
 	Applied       *AppliedPolicy
@@ -271,6 +273,7 @@ func (c *Controller) RequestRefresh() (accepted bool, nextAllowed time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.nowFn()
+	c.followClockLocked(now)
 	if c.inFlight {
 		return false, now.Add(5 * time.Second)
 	}
@@ -301,6 +304,7 @@ func (c *Controller) RecheckAccount(name string) (status int, nextAllowed time.T
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.nowFn()
+	c.followClockLocked(now)
 	found, resolveErr := c.snapshot.FindActiveAccount(name)
 	if resolveErr != nil {
 		return 404, time.Time{}, resolveErr
@@ -314,7 +318,7 @@ func (c *Controller) RecheckAccount(name string) (status int, nextAllowed time.T
 	}
 	t := now
 	rt.LastRecheckAt = &t
-	rt.PausedUntil = nil
+	rt.PausedUntil, rt.PausedAt = nil, nil
 	c.persistRuntimeLocked()
 	select {
 	case c.wakeCh <- struct{}{}:
@@ -363,7 +367,7 @@ func (rt *accountRuntimeState) recordUsageFailure(err error, receipt time.Time) 
 		pause = max(pause, rlErr.RetryAfter)
 	}
 	until := receipt.Add(min(pause, maxBackoff))
-	rt.PausedUntil = &until
+	rt.PausedUntil, rt.PausedAt = &until, &receipt
 }
 
 // trusted reports whether the last good reading still counts after a failed check: nothing
@@ -663,6 +667,7 @@ func (c *Controller) collect(ctx context.Context, kind checkKind) error {
 				rt.OldWindow = false
 				rt.LastError = ""
 				rt.PausedUntil = nil
+				rt.PausedAt = nil
 				rt.RetryAt = nil
 				usage = u
 				usageAt = &t

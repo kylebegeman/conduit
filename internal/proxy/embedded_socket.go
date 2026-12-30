@@ -321,9 +321,24 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	}
 	ready := s.pool.WaitForInitialCheck(ctx)
 	var unread time.Duration
+	move := false
 	if held, _, _, _ := s.cooldowns.Active(model); ready && !held {
-		if after, waiting := s.pool.WaitForReading(ctx, turn.Route()); waiting {
-			unread = after
+		move = s.mustMove != nil && s.mustMove(turn)
+		if move && recovering {
+			// This one brings the whole conversation, so any account will do.
+			move, turn.Pinned, c.account = false, "", ""
+		}
+		if !move {
+			if after, waiting := s.pool.WaitForReading(ctx, turn.Route()); waiting {
+				unread = after
+				// Another account may have become free, or may be readable sooner.
+				move = s.mustMove != nil && rec.Continuation && !recovering && s.mustMove(turn)
+				free := turn.Route()
+				free.Account = ""
+				if sooner, waiting := s.pool.AwaitsReading(free, s.cooldowns.nowFn()); waiting {
+					unread = min(unread, sooner)
+				}
+			}
 		}
 	}
 	if ctx.Err() != nil {
@@ -366,6 +381,22 @@ pending:
 		retry, until = seconds, deadline
 		return refuse(429, "cooldown", "cooldown")
 	}
+	// askAgain has the client send the whole conversation, which any account can take. No
+	// dispatch or reservation has taken place.
+	askAgain := func(reason string) bool {
+		rec.Device, rec.ThreadKey = extractDevice(c.request, c.client), extractThreadKey(c.request, c.client)
+		rec.Model, rec.Upstream = model, c.up.Name
+		rec.Status, rec.Reason, rec.HTTPStatus = "refused", reason, 409
+		rec.ErrorCode, rec.Recovery = missingPrevious, "requested"
+		rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
+		s.recordTelemetry(rec)
+		c.requestFullInput(model)
+		return c.local.Write(ctx, websocket.MessageText, continuationError(409, nil, true)) == nil
+	}
+	if move {
+		c.account = "" // Let the replacement go to the next account.
+		return askAgain("policy")
+	}
 	if unread > 0 {
 		rec.ErrorCode, retry = usageCheckPending, retrySeconds(unread)
 		return refuse(503, usageCheckPending, "maintenance")
@@ -395,14 +426,8 @@ pending:
 	}
 	payload, useHTTP, err := prepare(body)
 	if err == replay.ErrUnavailable && rec.Continuation && !recovering {
-		// No dispatch or reservation took place. A reconnected client can
-		// replace the missing parent with its own full input.
-		rec.Status, rec.Reason, rec.HTTPStatus = "refused", "history", 409
-		rec.ErrorCode, rec.Recovery = missingPrevious, "requested"
-		rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
-		s.recordTelemetry(rec)
-		c.requestFullInput(model)
-		return c.local.Write(ctx, websocket.MessageText, continuationError(409, nil, true)) == nil
+		// A reconnected client can replace the missing parent with its own full input.
+		return askAgain("history")
 	}
 	if err != nil {
 		return refuse(409, "replay_required", "policy")
@@ -442,7 +467,7 @@ pending:
 				rec.Recovery = "succeeded"
 			}
 		}
-		settleUsage(lease, usage, rec.Status == "success")
+		settleTurn(lease, usage, &rec)
 		if rec.Status == "success" {
 			c.model, c.account = model, account
 		}

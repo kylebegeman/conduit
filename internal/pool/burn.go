@@ -142,6 +142,12 @@ func nearCredits(u *Usage) bool {
 	return drawsCredits(u) && nearlyUsed(u, "", CreditWatchPercent)
 }
 
+// watchLapsed reports whether an account that is watched for credits has not been read for so
+// long that its reading says nothing about credits any more. A provider that hangs does that.
+func (p *preparedAccount) watchLapsed(nowMs int64) bool {
+	return nearCredits(p.acct.Usage) && nowMs-p.usageAtMs > 2*CreditWatchMaxAge.Milliseconds()
+}
+
 // creditRisk reports whether an account with allowance left could spend credits before
 // Conduit notices: it is about to use the allowance up, or the last check failed and nobody
 // knows how much is left. Work that may not spend credits stays off it until then.
@@ -1027,7 +1033,7 @@ func evaluateAccount(p *preparedAccount, modelID string, nowMs int64, readingAge
 		}
 	}
 
-	dec.creditRisk = a.State == StateReady && creditRisk(u, a.CheckError != "", modelID)
+	dec.creditRisk = a.State == StateReady && (creditRisk(u, a.CheckError != "", modelID) || p.watchLapsed(nowMs))
 
 	// Check both current decision exclusions (including manual pauses/sidelines) and
 	// last-applied upstream exclusions so neither a pending pause nor a failed

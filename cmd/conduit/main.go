@@ -406,6 +406,11 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 
 	var servers []*http.Server
 
+	var mustMove func(*engine.Turn) bool
+	if embedded != nil {
+		mustMove = embedded.MustMove
+	}
+
 	// 1. Primary local inference gateway
 	localGW, err := proxy.NewGateway(proxy.GatewayOptions{
 		Config:              fc,
@@ -414,6 +419,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		Cooldowns:           cdTracker,
 		Telemetry:           telStore,
 		Pool:                poolCtrl,
+		MustMove:            mustMove,
 		Logger:              logger,
 		AllowedOrigins:      fc.Listeners.Local.CORS.AllowedOrigins,
 		AllowPrivateNetwork: fc.Listeners.Local.CORS.AllowPrivateNetwork,
@@ -439,6 +445,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 			Cooldowns:           cdTracker,
 			Telemetry:           telStore,
 			Pool:                poolCtrl,
+			MustMove:            mustMove,
 			Logger:              logger,
 			AllowedOrigins:      rl.CORS.AllowedOrigins,
 			AllowPrivateNetwork: rl.CORS.AllowPrivateNetwork,

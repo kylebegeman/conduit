@@ -604,6 +604,9 @@ func requestCause(r telemetry.RequestRecord) string {
 		case http.StatusRequestTimeout:
 			return "The request did not arrive in time"
 		case http.StatusConflict:
+			if r.ErrorCode == "previous_response_not_found" {
+				return "The conversation's account could not go on, and another account can take over"
+			}
 			return "It came while another answer was running, or without the whole conversation it belongs to"
 		case http.StatusRequestEntityTooLarge:
 			return "The request was too large"

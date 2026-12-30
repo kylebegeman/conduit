@@ -37,12 +37,14 @@ var geminiPathRe = regexp.MustCompile(`^/v1beta/models/(gemini-[a-zA-Z0-9._-]{1,
 
 // GatewayOptions configures a full multi-upstream, multi-client Conduit proxy listener.
 type GatewayOptions struct {
-	Config              *config.FileConfig
-	Router              *router.Router
-	Policies            *policy.Manager
-	Cooldowns           *CooldownTracker
-	Telemetry           *telemetry.Store
-	Pool                *pool.Controller
+	Config    *config.FileConfig
+	Router    *router.Router
+	Policies  *policy.Manager
+	Cooldowns *CooldownTracker
+	Telemetry *telemetry.Store
+	Pool      *pool.Controller
+	// MustMove says when a conversation has to leave its account, see engine.MustMove.
+	MustMove            func(*engine.Turn) bool
 	Logger              *slog.Logger
 	AllowedOrigins      []string
 	AllowPrivateNetwork *bool
@@ -60,6 +62,7 @@ type Server struct {
 	policies        *policy.Manager
 	telemetry       *telemetry.Store
 	pool            *pool.Controller
+	mustMove        func(*engine.Turn) bool
 	client          *http.Client // primary upstream client (retained for compatibility & tests)
 	cors            CORSConfig
 	cooldowns       *CooldownTracker
@@ -132,6 +135,7 @@ func NewGateway(opts GatewayOptions) (*Server, error) {
 		policies:        opts.Policies,
 		telemetry:       opts.Telemetry,
 		pool:            opts.Pool,
+		mustMove:        opts.MustMove,
 		client:          defaultClient,
 		cors:            NewCORSConfigWithOptions(opts.AllowedOrigins, opts.AllowPrivateNetwork),
 		cooldowns:       cooldowns,
@@ -934,7 +938,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		}}
 	}
 	if lease != nil {
-		settleUsage(lease, usage, rec.Status == "success")
+		settleTurn(lease, usage, &rec)
 		lease = nil
 	}
 	if rec.Attempts > 0 && (turn != nil || routeName == "responses" || routeName == "chat") {

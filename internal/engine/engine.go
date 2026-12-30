@@ -89,10 +89,22 @@ func (e *Engine) renewed(ctx context.Context, a *auth.Auth) error {
 	}
 	// Without a way to renew it, or after a clear no, the provider's answer decides.
 	latest, ok := e.manager.GetByID(a.ID)
-	if !ok || latest.RequiresSignIn || latest.RefreshError == nil || auth.IsTerminalCredentialRefresh(latest, latest.RefreshError) {
+	if !ok || latest.RequiresSignIn || latest.HasValidAccessToken(time.Now()) {
 		return nil
 	}
-	return latest.RefreshError
+	if latest.RefreshError != nil {
+		if auth.IsTerminalCredentialRefresh(latest, latest.RefreshError) {
+			return nil
+		}
+		return latest.RefreshError
+	}
+	// The SDK puts a renewal off while the computer is only half awake, and records nothing.
+	for _, key := range []string{"refresh_token", "refreshToken"} {
+		if token, _ := latest.Metadata[key].(string); token != "" {
+			return errors.New("the sign-in has not been renewed yet")
+		}
+	}
+	return nil
 }
 
 func (e *Engine) Client() *http.Client {

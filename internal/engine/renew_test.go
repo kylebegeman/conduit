@@ -48,6 +48,9 @@ func TestAnExpiredTokenIsRenewedBeforeUsageIsRead(t *testing.T) {
 		{"codex overnight", "codex", -time.Hour, "synthetic", nil, 1, false},
 		{"still valid", "claude", time.Hour, "synthetic", nil, 0, false},
 		{"no network", "claude", -time.Hour, "synthetic", errors.New("dial tcp: network is unreachable"), 1, true},
+		// The SDK treats one it puts off while the computer is half awake the same way.
+		{"put off", "claude", -time.Hour, "synthetic", context.Canceled, 1, true},
+		{"put off", "codex", -time.Hour, "synthetic", context.Canceled, 1, true},
 		{"turned down", "claude", -time.Hour, "synthetic", &auth.Error{HTTPStatus: 401, Message: "invalid_grant"}, 1, false},
 		{"cannot be renewed", "codex", -time.Hour, "", nil, 0, false},
 		{"renewed by the check itself", "antigravity", -time.Hour, "synthetic", nil, 0, false},
