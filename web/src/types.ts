@@ -416,6 +416,8 @@ export interface DashboardPayload {
   clientPolicy: MutablePoliciesFile;
   clientRev: string;
   ledger: LedgerSnapshot;
+  /** "unsaved" or "clock_behind" while Conduit cannot count requests and refuses them all. Absent on older servers. */
+  accounting?: string;
   /** When each account last answered a request, by authIndex. Absent on older servers. */
   served?: Record<string, string>;
   /** Requests of the ledger's day that Conduit refused or a provider failed. */

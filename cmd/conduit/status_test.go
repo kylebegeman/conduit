@@ -98,6 +98,11 @@ func TestStatusScenarios(t *testing.T) {
 		t.Errorf("a healthy pool needs four providers and one line of health, got %d lines:\n%s", lines, text)
 	}
 
+	health.Gateway.Accounting = "unsaved"
+	contains(t, "unsaved", statusText(health, usage), "Conduit cannot save its request counts, so it refuses every request. Run conduit doctor to see what to do.")
+	health.Gateway.Accounting = "clock_behind"
+	contains(t, "clock behind", statusText(health, usage), "The clock is behind the last day Conduit counted")
+
 	for name, wants := range map[string][]string{
 		"credits": {"Codex 0% left First in line: Pro Max, on credits, week resets in 18h"},
 		"stale": {

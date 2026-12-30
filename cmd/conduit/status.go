@@ -635,9 +635,10 @@ func actions(views []providerView) []string {
 type healthReply struct {
 	EvaluatedAt string `json:"evaluatedAt"`
 	Gateway     struct {
-		ActiveRequests  int  `json:"activeRequests"`
-		ActiveCooldowns int  `json:"activeCooldowns"`
-		Draining        bool `json:"draining"`
+		ActiveRequests  int    `json:"activeRequests"`
+		ActiveCooldowns int    `json:"activeCooldowns"`
+		Draining        bool   `json:"draining"`
+		Accounting      string `json:"accounting"`
 	} `json:"gateway"`
 	Pool pool.PoolHealth `json:"pool"`
 }
@@ -718,6 +719,10 @@ func writeStatus(w io.Writer, health healthReply, usage usageReply, holds []prox
 		for _, line := range needs {
 			fmt.Fprintln(w, asTyped(line))
 		}
+	}
+
+	if message, _ := accountingCheck(health.Gateway.Accounting, ""); message != "" {
+		fmt.Fprintf(w, "\n%s.\n", asTyped(message+". Run conduit doctor to see what to do"))
 	}
 
 	var last []string

@@ -42,6 +42,14 @@ export function buildHeadline(
       detail: `${read ? `This is the last reading, from ${read}. ` : ""}Start it with ${runs(data.command)} serve, or run ${runs(data.command)} doctor to see what is wrong.`,
     };
   }
+  if (data.accounting === "unsaved" || data.accounting === "clock_behind") {
+    return {
+      tone: "danger", title: "Conduit is refusing every request",
+      detail: `${data.accounting === "unsaved"
+        ? "It cannot save its request counts. Check that the disk has free space. It goes on by itself once it can save again."
+        : "The clock of its computer is behind the last day it counted, and a client has a daily limit."} Run ${runs(data.command)} doctor for details.`,
+    };
+  }
   if (accounts.length === 0) return withoutAccounts(data, archivedAccounts?.length ?? 0, holds.size);
 
   const stopped = pools.flatMap((pool) => {

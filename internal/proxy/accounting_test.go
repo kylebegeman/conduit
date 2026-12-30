@@ -39,7 +39,7 @@ func TestHealthSaysWhenRequestsCannotBeCounted(t *testing.T) {
 	}
 	ask := func() int {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"m","messages":[]}`))
+		req := httptest.NewRequest(http.MethodPost, "http://localhost/v1/chat/completions", strings.NewReader(`{"model":"m","messages":[]}`))
 		req.Header.Set("Content-Type", "application/json")
 		gw.ServeHTTP(rec, req)
 		return rec.Code
@@ -47,7 +47,7 @@ func TestHealthSaysWhenRequestsCannotBeCounted(t *testing.T) {
 	health := func(ok bool, accounting string) {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://localhost/healthz", nil))
 		var got struct {
 			OK         bool   `json:"ok"`
 			Accounting string `json:"accounting"`
