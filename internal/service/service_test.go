@@ -7,6 +7,12 @@ import (
 	"testing"
 )
 
+// setHome moves the user's folder, which Windows names by another variable.
+func setHome(t *testing.T, dir string) {
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+}
+
 func TestTailFile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "conduit.log")
 	content := strings.Join([]string{"line1", "line2", "line3", "line4", "line5"}, "\n") + "\n"

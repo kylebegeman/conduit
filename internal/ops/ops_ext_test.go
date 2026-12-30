@@ -61,7 +61,7 @@ func TestServiceTierEndToEndProxyToOps(t *testing.T) {
 
 	// 1. JSON response with matching priority service_tier
 	before := time.Now().UnixMilli()
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.4","service_tier":"priority","input":"hi"}`))
+	req := httptest.NewRequest(http.MethodPost, "http://localhost/v1/responses", strings.NewReader(`{"model":"gpt-5.4","service_tier":"priority","input":"hi"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("session_id", "codex-session-abc")
 	rec := httptest.NewRecorder()
@@ -88,7 +88,7 @@ func TestServiceTierEndToEndProxyToOps(t *testing.T) {
 	}
 
 	// 2. SSE response where upstream downgraded priority -> default (differed)
-	sseReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.4","service_tier":"priority","stream":true}`))
+	sseReq := httptest.NewRequest(http.MethodPost, "http://localhost/v1/responses", strings.NewReader(`{"model":"gpt-5.4","service_tier":"priority","stream":true}`))
 	sseReq.Header.Set("Content-Type", "application/json")
 	sseReq.Header.Set("Accept", "text/event-stream")
 	sseReq.Header.Set("X-Loom-Thread-Id", "thread-xyz")
@@ -182,6 +182,7 @@ func TestReadinessClientAwareAndCooldowns(t *testing.T) {
 		NowFn:     func() time.Time { return now },
 	})
 
+	server := "" // where the last model asked about goes without an account
 	check := func(query string) (bool, string) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/api/v1/readiness?"+query, nil)
@@ -193,10 +194,12 @@ func TestReadinessClientAwareAndCooldowns(t *testing.T) {
 		var resp struct {
 			Ready      bool   `json:"ready"`
 			ReasonCode string `json:"reasonCode"`
+			Upstream   string `json:"upstream"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatal(err)
 		}
+		server = resp.Upstream
 		return resp.Ready, resp.ReasonCode
 	}
 
@@ -243,6 +246,9 @@ func TestReadinessClientAwareAndCooldowns(t *testing.T) {
 	if ready, code := check("client=personal&model=gpt-5.4"); !ready || code != "ready" {
 		t.Fatalf("local route used exhausted pool %v %s", ready, code)
 	}
+	if server != "local" {
+		t.Fatalf("a model that needs no account goes to %q", server)
+	}
 	if ready, code := check("client=pinned&model=gpt-6-luna"); ready || code != "model_not_found" {
 		t.Fatalf("ignored embedded provider pin %v %s", ready, code)
 	}
@@ -252,6 +258,9 @@ func TestReadinessClientAwareAndCooldowns(t *testing.T) {
 	opsSrv.pool = pool.NewController(mgmt, pool.DefaultPolicySettings(), "", false, nil, func() time.Time { return now })
 	if ready, code := check("model=gpt-6-luna"); ready || code != "model_not_found" {
 		t.Fatalf("empty pool ready %v %s", ready, code)
+	}
+	if server != "" {
+		t.Fatalf("a pooled model goes straight to %q", server)
 	}
 	opsSrv.pool = ctrl
 
@@ -535,6 +544,71 @@ func TestSnapshotOmitsDiagnosticsCopiedIntoAccountReasons(t *testing.T) {
 	snap, err := pool.ParseReplaySnapshot(rec.Body.Bytes())
 	if err != nil || len(snap.Accounts) != 1 || snap.Accounts[0].State != pool.StateUnknown || snap.Accounts[0].Error == "" {
 		t.Fatalf("missing replay status: %v", err)
+	}
+}
+
+// After a failed check an account can go on with its last reading. Everyone who asks hears
+// about the failure, and a client that may not spend credits hears that it cannot run.
+func TestAFailedCheckShowsWhileTheAccountGoesOn(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	usage := `{"status_code":200,"body":{"rate_limit":{"allowed":true,"primary_window":{"used_percent":10,"reset_at":1780329600,"limit_window_seconds":18000}},"credits":{"has_credits":true,"balance":25}}}`
+	mgmt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v8/management/credentials":
+			_, _ = w.Write([]byte(`{"files":[{"name":"a.json","auth_index":"1","provider":"codex"}]}`))
+		case "/v8/management/credentials/models":
+			_, _ = w.Write([]byte(`{"models":[{"id":"gpt-5.4"},{"id":"gpt-6-luna"}]}`))
+		default:
+			_, _ = w.Write([]byte(usage))
+		}
+	}))
+	defer mgmt.Close()
+	clock := func() time.Time { return now }
+	ctrl := pool.NewController(pool.NewManagementClient(mgmt.URL, "secret", mgmt.Client()), pool.DefaultPolicySettings(), "", false, nil, clock)
+	ctrl.EnableEmbeddedDispatch()
+	fc := &config.FileConfig{Clients: map[string]config.ClientConfig{"app": {Key: "app-key", Credits: "preserve"}, "personal": {Key: "pers-key"}}}
+	policies, err := policy.NewManager(t.Context(), fc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass := func() {
+		if err := ctrl.RunPass(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	now, usage = now.Add(3*time.Minute), `{"status_code":503}`
+	pass()
+	get := func(cfg *config.FileConfig, path string) string {
+		w := httptest.NewRecorder()
+		NewServer(ServerOptions{Config: cfg, Policies: policies, Pool: ctrl, NowFn: clock}).ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:8318"+path, nil))
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	compat := *fc
+	compat.Compat.SwitchboardAPI = true
+	for _, tc := range []struct {
+		cfg         *config.FileConfig
+		path, wants string
+	}{
+		{fc, "/api/v1/usage", `"checkError":"usage: upstream HTTP 503"`},
+		{fc, "/status", `"checkError":"usage: upstream HTTP 503"`},
+		{fc, "/api/snapshot", `"checkError":"unavailable"`},
+		{&compat, "/api/v1/usage", `"error":"usage-unavailable"`},
+		{&compat, "/api/v1/usage", `"reused":true`},
+		{fc, "/api/v1/readiness?client=personal&model=gpt-6-luna", `"reasonCode":"ready"`},
+		{fc, "/api/v1/readiness?client=app&model=gpt-6-luna", `"reasonCode":"credits_preserve"`},
+		{fc, "/api/v1/readiness?client=personal&provider=codex", `"reasonCode":"ready"`},
+		{fc, "/api/v1/readiness?client=app&provider=codex", `"reasonCode":"provider_unavailable"`},
+	} {
+		if body := get(tc.cfg, tc.path); !strings.Contains(body, tc.wants) {
+			t.Errorf("%s: missing %s in %s", tc.path, tc.wants, body)
+		}
+	}
+	if body := get(fc, "/api/v1/usage"); strings.Contains(body, `"error":`) {
+		t.Error("the account is in use, and still carries the error that keeps one out")
 	}
 }
 

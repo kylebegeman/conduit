@@ -9,17 +9,20 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/ui"
 )
 
 const codexRedirect = "http://localhost:1455/auth/callback"
+const claudeRedirect = "http://localhost:54545/callback"
 
 // signInFixture is a control server in front of a pretend engine, with the receiver's
 // port replaced by an ephemeral one.
@@ -35,6 +38,10 @@ type signInFixture struct {
 }
 
 func newSignInFixture(t *testing.T) *signInFixture {
+	return signInWithControl(t, nil)
+}
+
+func signInWithControl(t *testing.T, cfg *config.FileConfig) *signInFixture {
 	f := &signInFixture{t: t, outcome: `{"status":"error","error":"Failed to exchange authorization code: private provider detail"}`}
 	attempts := 0
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +55,11 @@ func newSignInFixture(t *testing.T) *signInFixture {
 				_, _ = io.WriteString(w, `{"status":"ok","url":"https://example.test/device","state":"`+state+`","user_code":"ABCD-1234","expires_in":1800}`)
 				return
 			}
-			_, _ = io.WriteString(w, `{"status":"ok","url":"`+target+`&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback","state":"`+state+`"}`)
+			redirect := codexRedirect
+			if r.URL.Query().Get("provider") == "claude" {
+				redirect = claudeRedirect
+			}
+			_, _ = io.WriteString(w, `{"status":"ok","url":"`+target+`&redirect_uri=`+url.QueryEscape(redirect)+`","state":"`+state+`"}`)
 		case "/oauth/callback":
 			f.callbacks.Add(1)
 			f.done.Store(true)
@@ -71,13 +82,19 @@ func newSignInFixture(t *testing.T) *signInFixture {
 	}))
 	t.Cleanup(engine.Close)
 	mgmt := pool.NewManagementClient(engine.URL, "fixture", engine.Client())
-	f.Server = NewServer(ServerOptions{Pool: pool.NewController(mgmt, pool.DefaultPolicySettings(), t.TempDir(), false, nil, nil)})
-	f.signIns.listen = func(addr string) (net.Listener, error) {
-		if addr != "127.0.0.1:1455" {
-			t.Errorf("asked to listen on %s", addr)
-		}
+	f.Server = NewServer(ServerOptions{Config: cfg, Pool: pool.NewController(mgmt, pool.DefaultPolicySettings(), t.TempDir(), false, nil, nil)})
+	f.signIns.listen = func(network, addr string) (net.Listener, error) {
 		if f.busy {
 			return nil, errors.New("address in use")
+		}
+		if network == "tcp6" {
+			if addr != "[::1]:1455" && addr != "[::1]:54545" {
+				t.Errorf("asked to listen on %s", addr)
+			}
+			return nil, errors.New("IPv6 unavailable")
+		}
+		if network != "tcp4" || (addr != "127.0.0.1:1455" && addr != "127.0.0.1:54545") {
+			t.Errorf("asked to listen on %s %s", network, addr)
 		}
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err == nil {
@@ -109,11 +126,16 @@ func (f *signInFixture) connect(body map[string]any, remote string, header ...st
 
 // redirect plays the browser coming back from the provider.
 func (f *signInFixture) redirect(ln net.Listener, query string) (int, string, http.Header) {
+	return f.callback(ln, codexRedirect, query)
+}
+
+func (f *signInFixture) callback(ln net.Listener, redirect, query string) (int, string, http.Header) {
 	f.t.Helper()
 	ctx, cancel := context.WithTimeout(f.t.Context(), 5*time.Second)
 	defer cancel()
-	r, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ln.Addr().String()+"/auth/callback?"+query, nil)
-	r.Host = "localhost:1455"
+	u, _ := url.Parse(redirect)
+	r, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ln.Addr().String()+u.Path+"?"+query, nil)
+	r.Host = u.Host
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(r)
 	if err != nil {
@@ -125,6 +147,107 @@ func (f *signInFixture) redirect(ln net.Listener, query string) (int, string, ht
 }
 
 const here, elsewhere = "127.0.0.1:50000", "192.0.2.7:50000"
+
+func TestClaudeCallbackOnBothLocalhostAddresses(t *testing.T) {
+	f := newSignInFixture(t)
+	f.signIns.listen = func(network, addr string) (net.Listener, error) {
+		local := map[string]string{"tcp4": "127.0.0.1:", "tcp6": "[::1]:"}[network]
+		if local == "" || addr != local+"54545" {
+			t.Fatalf("unexpected listener %s %s", network, addr)
+		}
+		ln, err := net.Listen(network, local+"0")
+		if err != nil && network == "tcp6" {
+			t.Skip("IPv6 loopback unavailable")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.opened = append(f.opened, ln)
+		t.Cleanup(func() { _ = ln.Close() })
+		return ln, nil
+	}
+	got := f.connect(map[string]any{"action": "start", "provider": "claude", "receive": true}, here)
+	if len(f.opened) != 2 || got["callback"] != callbackAutomatic {
+		t.Fatalf("mode = %v, listeners = %d", got["callback"], len(f.opened))
+	}
+	for _, ln := range f.opened {
+		if code, _, _ := f.callback(ln, claudeRedirect, "code=one&state=foreign"); code != 400 {
+			t.Fatalf("foreign state got %d on %s", code, ln.Addr())
+		}
+	}
+	if code, _, _ := f.callback(f.opened[1], claudeRedirect, "code=one&state="+got["state"].(string)); code != 303 {
+		t.Fatalf("IPv6 callback got %d", code)
+	}
+	f.connect(map[string]any{"action": "status", "state": got["state"]}, here)
+	for _, ln := range f.opened {
+		if code, _, _ := f.callback(ln, claudeRedirect, "code=again&state="+got["state"].(string)); code != 0 {
+			t.Errorf("listener still answered on %s", ln.Addr())
+		}
+	}
+}
+
+func TestClaudeSignInThroughProtectedLocalProxy(t *testing.T) {
+	const origin = "https://dashboard.test"
+	cfg := &config.FileConfig{}
+	cfg.Listeners.Control = config.ControlListenerConfig{
+		Addr: "127.0.0.1:8323", AllowedOrigins: []string{origin}, CloudflareAccess: &config.CloudflareAccessFileConfig{},
+	}
+	f := signInWithControl(t, cfg)
+	f.files = `[{"name":"claude-work.json","auth_index":"1","provider":"claude","source":"file"}]`
+	f.outcome = `{"status":"ok","account":"claude-work.json"}`
+	start := map[string]any{"action": "start", "provider": "claude", "receive": true}
+	proxy := []string{"Origin", origin, "CF-Connecting-IP", "192.0.2.7", "X-Forwarded-Host", "other.test"}
+	got := f.connect(start, here, proxy...)
+	// The browser could be on another device. Keep the original tab and paste option.
+	if got["callback"] != callbackNewTab || len(f.opened) != 1 {
+		t.Fatalf("mode = %v, listeners = %d", got["callback"], len(f.opened))
+	}
+	ln := f.opened[0]
+	if code, _, _ := f.callback(ln, claudeRedirect, "code=one&state=foreign"); code != 400 || f.callbacks.Load() != 0 {
+		t.Fatal("a foreign callback reached the engine")
+	}
+	code, page, h := f.callback(ln, claudeRedirect, "code=one-time-code&state="+got["state"].(string))
+	if code != 200 || h.Get("Location") != "" || strings.Contains(page, "one-time-code") || !strings.Contains(page, "go back to Conduit") {
+		t.Fatalf("callback should confirm locally without a redirect, got %d", code)
+	}
+	status := f.connect(map[string]any{"action": "status", "state": got["state"]}, here, proxy...)
+	if f.callbacks.Load() != 1 || status["account"] != "claude-work.json" || status["confirmed"] != true {
+		t.Fatalf("status = %v, callbacks = %d", status, f.callbacks.Load())
+	}
+	if code, _, _ := f.callback(ln, claudeRedirect, "code=again&state="+got["state"].(string)); code != 0 {
+		t.Error("the listener remained open")
+	}
+}
+
+func TestProxiedSignInRequiresProtectedLocalListenerAndConfiguredHTTPSOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name, addr, peer, origin string
+		protected                bool
+	}{
+		{"unprotected", "127.0.0.1:8323", here, "https://dashboard.test", false},
+		{"network listener", "0.0.0.0:8323", here, "https://dashboard.test", true},
+		{"remote peer", "127.0.0.1:8323", elsewhere, "https://dashboard.test", true},
+		{"insecure origin", "127.0.0.1:8323", here, "http://dashboard.test", true},
+		{"no origin", "127.0.0.1:8323", here, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.FileConfig{}
+			cfg.Listeners.Control = config.ControlListenerConfig{Addr: tc.addr, AllowedOrigins: []string{tc.origin}}
+			if tc.protected {
+				cfg.Listeners.Control.CloudflareAccess = &config.CloudflareAccessFileConfig{}
+			}
+			f := signInWithControl(t, cfg)
+			headers := []string{"X-Forwarded-For", "127.0.0.1"}
+			if tc.origin != "" {
+				headers = append(headers, "Origin", tc.origin)
+			}
+			got := f.connect(map[string]any{"action": "start", "provider": "claude", "receive": true}, tc.peer, headers...)
+			if got["callback"] != callbackPaste || len(f.opened) != 0 {
+				t.Fatal("unexpected callback listener")
+			}
+		})
+	}
+}
 
 func TestDashboardSignInReceivesTheRedirectOnThisComputerOnly(t *testing.T) {
 	f := newSignInFixture(t)
@@ -255,6 +378,8 @@ func TestLayoutSavesKeepWhatTheyLeaveOut(t *testing.T) {
 
 func TestPathsAreShownOnThisComputerOnly(t *testing.T) {
 	folder := filepath.Join(t.TempDir(), "someone")
+	quoted, _ := json.Marshal(folder) // JSON doubles the backslashes of a Windows path
+	shown := strings.Trim(string(quoted), `"`)
 	s := NewServer(ServerOptions{Demo: true, Command: folder + "/conduit", UI: ui.NewManager(folder + "/ui")})
 	for remote, want := range map[string]bool{here: true, elsewhere: false} {
 		for path, body := range map[string]string{"/api/dashboard": "", "/api/ui/config": "", "/api/ui/config?save": `{"layout":{}}`} {
@@ -264,7 +389,7 @@ func TestPathsAreShownOnThisComputerOnly(t *testing.T) {
 			r.Header.Set("X-Conduit-CSRF", s.csrfToken)
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, r)
-			if got := strings.Contains(w.Body.String(), folder); w.Code != 200 || got != want {
+			if got := strings.Contains(w.Body.String(), shown); w.Code != 200 || got != want {
 				t.Errorf("%s %s from %s: %d, and a path is shown: %v", method, path, remote, w.Code, got)
 			}
 		}

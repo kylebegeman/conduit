@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -12,7 +13,7 @@ func TestLoadFileAndValidation(t *testing.T) {
 	cfgPath := filepath.Join(dir, "config.yaml")
 	yamlText := `
 version: 1
-state_dir: "` + dir + `"
+state_dir: ` + strconv.Quote(dir) + `
 listeners:
   local:
     addr: "127.0.0.1:8317"

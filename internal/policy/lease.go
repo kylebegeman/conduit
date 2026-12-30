@@ -40,7 +40,7 @@ func accountingUnavailable() *RefusalError {
 	}
 }
 
-func (m *Manager) checkAvailabilityLocked(now time.Time) *RefusalError {
+func (m *Manager) checkAvailabilityLocked() *RefusalError {
 	if m.draining.Load() {
 		return &RefusalError{
 			HTTPStatus: http.StatusServiceUnavailable,
@@ -49,9 +49,15 @@ func (m *Manager) checkAvailabilityLocked(now time.Time) *RefusalError {
 			Message:    "Conduit is draining active requests for maintenance. Retry shortly.",
 		}
 	}
-	// A clock rollback must not grant another copy of yesterday's budget.
-	if m.ledgerErr != nil || utcDayNumber(now) < m.ledgerDayNum || m.ledgerGen >= math.MaxInt64 {
+	m.recoverLedgerLocked()
+	if m.ledgerErr != nil || m.ledgerGen >= math.MaxInt64 {
 		return accountingUnavailable()
+	}
+	now := m.nowFn() // Recovery can take a while, even past midnight.
+	if m.clockBehindLocked(now) {
+		refusal := accountingUnavailable()
+		refusal.Message = fmt.Sprintf("The clock where Conduit runs is behind %s, the last day it counted, so daily budgets cannot be checked. Correct that clock.", m.ledger.Day)
+		return refusal
 	}
 	m.rolloverDayLocked(now)
 	return nil
@@ -131,10 +137,10 @@ func clientUnavailable() *RefusalError {
 func (m *Manager) Admit(client *Client, reserveTokens int64) (*Lease, *RefusalError) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := m.nowFn()
-	if refusal := m.checkAvailabilityLocked(now); refusal != nil {
+	if refusal := m.checkAvailabilityLocked(); refusal != nil {
 		return nil, refusal
 	}
+	now := m.nowFn()
 
 	if client == nil && !m.AllowsAnonymous() {
 		return nil, clientUnavailable()
@@ -194,7 +200,7 @@ func (l *Lease) Revalidate(model string) *RefusalError {
 	m := l.mgr
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if refusal := m.checkAvailabilityLocked(m.nowFn()); refusal != nil {
+	if refusal := m.checkAvailabilityLocked(); refusal != nil {
 		return refusal
 	}
 	if l.settled || l.day != m.ledger.Day {

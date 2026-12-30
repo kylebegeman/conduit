@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
+	"net/http/httptrace"
+	"os"
+	"sync/atomic"
+	"time"
 
 	"github.com/kylebegeman/conduit/internal/jsonscan"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -259,7 +264,7 @@ func (g *guarded) dispatchContext(ctx context.Context, a *auth.Auth, attempt *at
 	turn := attempt.turn
 	id, index, provider, epoch := a.ID, a.Index, a.Provider, a.RegistrationEpoch
 	return httptransport.WithDecorator(ctx, func(next http.RoundTripper) http.RoundTripper {
-		return dispatchTransport{next: next, attempt: attempt, allowed: func() bool {
+		return dispatchTransport{next: next, attempt: attempt, connect: connectTimeout, allowed: func() bool {
 			latest, ok := g.engine.manager.GetByID(id)
 			if !ok || latest.Index != index || latest.Provider != provider || latest.RegistrationEpoch != epoch {
 				return false
@@ -273,6 +278,7 @@ func (g *guarded) dispatchContext(ctx context.Context, a *auth.Auth, attempt *at
 type dispatchTransport struct {
 	next    http.RoundTripper
 	attempt *attempt
+	connect time.Duration
 	allowed func() bool
 }
 
@@ -288,16 +294,38 @@ func (d dispatchTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		cancel()
 		return d.next.RoundTrip(r.WithContext(ctx))
 	}
+	resp, err := connectWithin(d.connect, d.next, r)
 	if n == 0 {
-		return d.next.RoundTrip(r)
+		return resp, err
 	}
-	resp, err := d.next.RoundTrip(r)
 	d.attempt.receivedHTTP(n, resp)
 	// Stop before the SDK's HTTP client follows a redirect. Its new
 	// path may no longer identify the request as an inference attempt.
 	if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		resp.Body.Close()
 		return nil, &executor.RequestTerminatedError{HTTPStatus: http.StatusBadGateway}
+	}
+	return resp, err
+}
+
+// connectWithin ends a request that has no connection yet when the limit
+// passes. Once it is connected, only the caller's own limits apply.
+func connectWithin(limit time.Duration, next http.RoundTripper, r *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(r.Context())
+	var late atomic.Bool
+	timer := time.AfterFunc(limit, func() { late.Store(true); cancel() })
+	defer timer.Stop()
+	resp, err := next.RoundTrip(r.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		ConnectDone: func(_, _ string, err error) {
+			if err == nil {
+				timer.Stop()
+			}
+		},
+		GotConn:      func(httptrace.GotConnInfo) { timer.Stop() },
+		WroteHeaders: func() { timer.Stop() },
+	})))
+	if err != nil && late.Load() && r.Context().Err() == nil {
+		err = &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}
 	}
 	return resp, err
 }

@@ -267,7 +267,7 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			switch {
 			case message != "":
 				detail["message"] = message
-			case code != poolStarting:
+			case code != poolStarting && code != usageCheckPending:
 				detail["type"] = code
 			}
 			_ = c.local.Write(ctx, websocket.MessageText, socketError(status, detail, retry, until))
@@ -314,11 +314,36 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	if up, err := s.router.Resolve(model); err != nil || up != c.up {
 		return refuse(403, "route_changed", "policy")
 	}
+	// Same-socket replacements keep the previous account. Ordinary
+	// self-contained resets can select an eligible alternate.
+	if rec.Continuation || recovering {
+		turn.Pinned = c.account
+	}
 	ready := s.pool.WaitForInitialCheck(ctx)
+	var unread time.Duration
+	move := false
+	if held, _, _, _ := s.cooldowns.Active(model); ready && !held {
+		after, waiting := s.pool.WaitForReading(ctx, turn.Route())
+		move = s.mustMove != nil && s.mustMove(turn)
+		if move && recovering {
+			// This one brings the whole conversation, so any account will do.
+			move, turn.Pinned, c.account = false, "", ""
+			after, waiting = s.pool.WaitForReading(ctx, turn.Route())
+		}
+		if waiting && !move {
+			unread = after
+			// Another account may be readable sooner.
+			free := turn.Route()
+			free.Account = ""
+			if sooner, waiting := s.pool.AwaitsReading(free, s.cooldowns.nowFn()); waiting {
+				unread = min(unread, sooner)
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		return false
 	}
-	// An interrupt may have arrived while the first collection was running.
+	// An interrupt may have arrived while a collection was running.
 	// Honor it before reserving a turn or sending anything to the provider.
 pending:
 	for {
@@ -355,6 +380,26 @@ pending:
 		retry, until = seconds, deadline
 		return refuse(429, "cooldown", "cooldown")
 	}
+	// askAgain has the client send the whole conversation, which any account can take. No
+	// dispatch or reservation has taken place.
+	askAgain := func(reason string) bool {
+		rec.Device, rec.ThreadKey = extractDevice(c.request, c.client), extractThreadKey(c.request, c.client)
+		rec.Model, rec.Upstream = model, c.up.Name
+		rec.Status, rec.Reason, rec.HTTPStatus = "refused", reason, 409
+		rec.ErrorCode, rec.Recovery = missingPrevious, "requested"
+		rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
+		s.recordTelemetry(rec)
+		c.requestFullInput(model)
+		return c.local.Write(ctx, websocket.MessageText, continuationError(409, nil, true)) == nil
+	}
+	if move {
+		c.account = "" // Let the replacement go to the next account.
+		return askAgain("policy")
+	}
+	if unread > 0 {
+		rec.ErrorCode, retry = usageCheckPending, retrySeconds(unread)
+		return refuse(503, usageCheckPending, "maintenance")
+	}
 	if blocked, seconds := s.creditPreserveBlocked(c.client, model, c.up); blocked {
 		retry = seconds
 		return refuse(429, "credits_preserve", "policy")
@@ -380,22 +425,11 @@ pending:
 	}
 	payload, useHTTP, err := prepare(body)
 	if err == replay.ErrUnavailable && rec.Continuation && !recovering {
-		// No dispatch or reservation took place. A reconnected client can
-		// replace the missing parent with its own full input.
-		rec.Status, rec.Reason, rec.HTTPStatus = "refused", "history", 409
-		rec.ErrorCode, rec.Recovery = missingPrevious, "requested"
-		rec.CompletedAt, rec.LatencyMs = time.Now().UTC().Format(time.RFC3339), time.Since(start).Milliseconds()
-		s.recordTelemetry(rec)
-		c.requestFullInput(model)
-		return c.local.Write(ctx, websocket.MessageText, continuationError(409, nil, true)) == nil
+		// A reconnected client can replace the missing parent with its own full input.
+		return askAgain("history")
 	}
 	if err != nil {
 		return refuse(409, "replay_required", "policy")
-	}
-	// Same-socket replacements keep the previous account. Ordinary
-	// self-contained resets can select an eligible alternate.
-	if rec.Continuation || recovering {
-		turn.Pinned = c.account
 	}
 	lease, refusal := s.policies.Admit(c.client, c.client.TokenReserve(len(payload)+originalSize-len(body)))
 	if refusal != nil {
@@ -432,7 +466,7 @@ pending:
 				rec.Recovery = "succeeded"
 			}
 		}
-		settleUsage(lease, usage, rec.Status == "success")
+		settleTurn(lease, usage, &rec)
 		if rec.Status == "success" {
 			c.model, c.account = model, account
 		}
@@ -506,6 +540,23 @@ pending:
 			cancel()
 			return c.interrupted(activeID)
 		case frame, ok := <-events:
+			if rec.Continuation && activeID == "" && !outputSeen && !interruptSent {
+				// An account can run out between turns. The provider refused
+				// this one before it started, so nothing can be paid twice.
+				const status = http.StatusTooManyRequests
+				limited, another := turn.Limited()
+				if limited && another {
+					rec.HTTPStatus, rec.Reason = status, telemetry.FailureReason(status)
+					rec.ErrorCode, rec.Recovery = classifyError(status).code, "requested"
+					c.requestFullInput(model)
+					c.account = "" // Let the replacement go to the next account.
+					return c.local.Write(ctx, websocket.MessageText, continuationError(409, nil, true)) == nil
+				}
+				// The engine may close the connection without a word.
+				if limited && !ok {
+					frame.data, ok = socketError(status, publicErrorFor(status, 0, "responses", ""), 0, time.Time{}), true
+				}
+			}
 			if !ok {
 				return c.lost(ctx, &rec, !useHTTP)
 			}
@@ -528,7 +579,11 @@ pending:
 						rec.Status, rec.Reason = "aborted", "aborted"
 					}
 				}
-				s.eventCooldown(model, c.up.Name, result)
+				if _, waiting := turn.AwaitsReading(); waiting && result.status == http.StatusServiceUnavailable {
+					rec.ErrorCode = usageCheckPending
+				} else {
+					s.eventCooldown(model, c.up.Name, result)
+				}
 			}
 			var env struct {
 				Type       string

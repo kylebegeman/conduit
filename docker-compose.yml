@@ -7,7 +7,7 @@ services:
       CONDUIT_ADDR: "0.0.0.0:8317"
       CONDUIT_UPSTREAM_URL: "${CONDUIT_UPSTREAM_URL:-http://host.docker.internal:11434/v1}"
       CONDUIT_UPSTREAM_API_KEY: "${CONDUIT_UPSTREAM_API_KEY:-}"
-      CONDUIT_API_KEY: "${CONDUIT_API_KEY:-}"
+      CONDUIT_API_KEY: "${CONDUIT_API_KEY:?Set CONDUIT_API_KEY to a long random value. Tools send it as their API key.}"
       CONDUIT_ALLOWED_ORIGINS: "${CONDUIT_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}"
     extra_hosts:
       - "host.docker.internal:host-gateway"

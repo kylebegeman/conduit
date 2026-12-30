@@ -199,6 +199,9 @@ func TestRunCommandIsAPathUnlessTheShellFindsThisProgram(t *testing.T) {
 	}
 	// Another program of the same name is not this one.
 	other := filepath.Join(dir, "conduit")
+	if runtime.GOOS == "windows" {
+		other += ".exe"
+	}
 	if err := os.WriteFile(other, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}

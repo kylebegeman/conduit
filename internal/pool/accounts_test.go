@@ -376,7 +376,7 @@ func TestTitles(t *testing.T) {
 	for typed, name := range map[string]string{
 		"Morgan.Reyes": "codex-3f9a1c2b-morgan.reyes@example.test-pro.json",
 		"studio":       "claude-ada@example.test.json",
-		"pat":          "antigravity-5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef.json",
+		"pat":          "antigravity-1111111111111111111111111111111111111111111111111111111111111111.json",
 	} {
 		if found, err := snap.FindAccount(typed); err != nil || found.Name != name {
 			t.Errorf("%q found %q: %v", typed, found.Name, err)

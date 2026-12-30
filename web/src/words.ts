@@ -114,16 +114,19 @@ export function requestCause(record: RequestRecord): string {
   switch (record.reason) {
     case "policy": return record.httpStatus === 401 ? "The key was not accepted."
       : record.httpStatus === 429 ? "Only credits could have run it, and the client may not spend them."
+      : record.errorCode === "previous_response_not_found" ? "The conversation's account could not go on, and another account can take over."
       : record.errorCode === "permission_denied" ? "No account could take it, or the client's rules do not allow it."
       : UNUSABLE[record.httpStatus] ?? (record.httpStatus === 403 || record.httpStatus === 404 ? "The client's rules do not allow it." : "Conduit refused it, most likely because of the client's rules.");
     case "concurrency": return "The client already had as many requests running as it may.";
     case "requests": return "The client had used its requests for the day.";
     case "tokens": return "The client had used its tokens for the day.";
     case "cooldown": return "The model was cooling down.";
-    case "maintenance": return record.errorCode === "pool_starting" ? "Conduit had just started, and had not read its accounts yet." : "Conduit was finishing its last requests before a restart.";
+    case "maintenance": return record.errorCode === "pool_starting" ? "Conduit had just started, and had not read its accounts yet."
+      : record.errorCode === "usage_check_pending" ? "Conduit was waiting for a usage check of the accounts that could take it." : "Conduit was finishing its last requests before a restart.";
     case "authentication": return record.status === "refused" ? "Conduit does not know the client key, or the request had none." : "The provider refused the sign-in.";
     case "history": return "Conduit no longer had the start of this conversation.";
-    case "rate-limit": return "The provider limited the rate, and no other account could take over.";
+    case "rate-limit": return record.recovery === "requested" ? "The provider limited the rate before it answered, and another account can take over."
+      : "The provider limited the rate, and no other account could take over.";
     case "upstream": return record.httpStatus === 502 ? BROKE_OFF : "The provider returned an error.";
     default: return sentence(record.reason);
   }

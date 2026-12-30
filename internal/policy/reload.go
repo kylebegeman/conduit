@@ -101,6 +101,7 @@ func (m *Manager) ReloadClients(ctx context.Context, fc *config.FileConfig) erro
 		}
 	}
 	m.clients = candidate.clients
+	m.shortKeys = candidate.shortKeys
 	m.maxConcurrent, m.interactiveReserved = candidate.maxConcurrent, candidate.interactiveReserved
 	m.defaultClient = candidate.defaultClient
 	m.revision = m.computeRevisionLocked()

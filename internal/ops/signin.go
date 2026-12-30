@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 )
@@ -23,7 +24,7 @@ type signInReceivers struct {
 	mu   sync.Mutex
 	open map[string]*signInReceiver
 	// listen is replaced in tests, which must not depend on the real ports being free.
-	listen func(addr string) (net.Listener, error)
+	listen func(network, addr string) (net.Listener, error)
 }
 
 type signInReceiver struct {
@@ -81,24 +82,18 @@ func (r *signInReceivers) receive(redirect, state, next string, submit func(stri
 	r.closeLocked(port)
 	listen := r.listen
 	if listen == nil {
-		listen = func(addr string) (net.Listener, error) { return net.Listen("tcp4", addr) }
+		listen = net.Listen
 	}
-	ln, err := listen("127.0.0.1:" + port)
+	srv, err := pool.ServeLogin(listen, port, pool.LoginCallbackPage(redirect, state, "Conduit", next, func(callbackURL string) bool {
+		if !submit(callbackURL) {
+			return false
+		}
+		// One redirect is all this port is for. Let the page it asked for finish first.
+		time.AfterFunc(2*time.Second, func() { r.release(state) })
+		return true
+	}))
 	if err != nil {
 		return false
-	}
-	srv := &http.Server{
-		Handler: pool.LoginCallbackPage(redirect, state, "Conduit", next, func(callbackURL string) bool {
-			if !submit(callbackURL) {
-				return false
-			}
-			// One redirect is all this port is for. Let the page it asked for finish first.
-			time.AfterFunc(2*time.Second, func() { r.release(state) })
-			return true
-		}),
-		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       5 * time.Second,
-		MaxHeaderBytes:    16 << 10,
 	}
 	if r.open == nil {
 		r.open = make(map[string]*signInReceiver)
@@ -108,7 +103,6 @@ func (r *signInReceivers) receive(redirect, state, next string, submit func(stri
 		srv:   srv,
 		timer: time.AfterFunc(signInWindow, func() { r.release(state) }),
 	}
-	go func() { _ = srv.Serve(ln) }()
 	return true
 }
 
@@ -143,7 +137,9 @@ func (r *signInReceivers) closeLocked(port string) {
 const (
 	// callbackAutomatic: this computer is listening, so the browser finishes it by itself.
 	callbackAutomatic = "automatic"
-	// callbackPaste: nothing can listen, so the reader pastes the address they end up on.
+	// callbackNewTab: listen locally and keep a fallback open in the original tab.
+	callbackNewTab = "new-tab"
+	// callbackPaste: no receiver is available. The user supplies the final address.
 	callbackPaste = "paste"
 	// callbackDevice: the provider gives a code to type. No redirect is involved.
 	callbackDevice = "device"
@@ -151,10 +147,24 @@ const (
 	callbackDemo = "demo"
 )
 
-// receiveSignIn picks how a new sign-in will come back. The loopback port is opened only
-// for a dashboard on this same computer that asked for it. A request that crossed a proxy
-// or came from another device has its browser somewhere else, where the redirect to
-// localhost could never reach this port.
+// A local tunnel can serve a browser on this very computer. Only try its callback
+// on an authenticated listener with an explicitly configured HTTPS dashboard.
+// ProtectControl and requireMutation have already checked access, origin and CSRF.
+// Never take a return address or evidence of a local browser from proxy headers.
+func (s *Server) protectedSignIn(r *http.Request) bool {
+	if s.fc == nil || !loopbackPeer(r) {
+		return false
+	}
+	c := s.fc.Listeners.Control
+	if !c.IsLoopback() || c.ReadOnly || (c.CloudflareAccess == nil && c.BasicAuthKey == "") {
+		return false
+	}
+	origin, ok := config.ParseHTTPOrigin(r.Header.Get("Origin"))
+	_, allowed := s.allowedOrigins[origin]
+	return ok && allowed && origin.Scheme == "https"
+}
+
+// receiveSignIn picks how a new sign-in will come back.
 func (s *Server) receiveSignIn(r *http.Request, provider pool.Provider, authURL, state, userCode string, wanted bool) string {
 	redirect, ok := pool.LoginRedirect(provider, authURL, state)
 	switch {
@@ -162,24 +172,36 @@ func (s *Server) receiveSignIn(r *http.Request, provider pool.Provider, authURL,
 		return callbackPaste
 	case redirect == "" && userCode != "":
 		return callbackDevice
-	case redirect == "" || !wanted || !directLoopback(r):
+	case redirect == "" || !wanted:
 		return callbackPaste
 	}
-	mgmt := s.pool.Management()
-	// guardHost has already matched this Host against the listener's own names.
-	next := url.URL{Scheme: "http", Host: r.Host, Path: "/", RawQuery: url.Values{"connect": {string(provider)}}.Encode()}
-	if r.TLS != nil {
-		next.Scheme = "https"
+	var next string
+	if directLoopback(r) {
+		// guardHost has already matched this Host against the listener's own names.
+		dashboard := url.URL{Scheme: "http", Host: r.Host, Path: "/", RawQuery: url.Values{"connect": {string(provider)}}.Encode()}
+		if r.TLS != nil {
+			dashboard.Scheme = "https"
+		}
+		next = dashboard.String()
+	} else if !s.protectedSignIn(r) {
+		return callbackPaste
 	}
-	if s.signIns.receive(redirect, state, next.String(), func(callbackURL string) bool {
+	// Behind a proxy the browser may be elsewhere. Leave the original tab polling
+	// and show a local confirmation if the provider reaches us in the second tab.
+	mgmt := s.pool.Management()
+	listening := s.signIns.receive(redirect, state, next, func(callbackURL string) bool {
 		// The request that started this has long been answered.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		return mgmt.SubmitLogin(ctx, provider, state, callbackURL) == nil
-	}) {
-		return callbackAutomatic
+	})
+	if !listening {
+		return callbackPaste
 	}
-	return callbackPaste
+	if next == "" {
+		return callbackNewTab
+	}
+	return callbackAutomatic
 }
 
 // followSignIn sees an attempt through to its end. The account is only named and read when

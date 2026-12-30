@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -98,6 +99,7 @@ func TestEmbeddedGateway(t *testing.T) {
 	routes := newRouteFixture(t)
 	claude := newClaudeFixture(t)
 	codex, seen := codexFixture(t, "gpt-5.4")
+	limits, elsewhere, limitTurns := limitFixture(t)
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -123,8 +125,11 @@ func TestEmbeddedGateway(t *testing.T) {
 			Name: "fixture", BaseURL: backend.URL + "/v1", APIKeyEntries: []sdk.OpenAICompatibilityAPIKey{{APIKey: providerKey, ProxyURL: "direct"}},
 			Models: []sdk.OpenAICompatibilityModel{{Name: "fixture-model", Alias: "fixture-model"}},
 		}}
-		cfg.OpenAICompatibility = append(cfg.OpenAICompatibility, routes.config...)
-		cfg.CodexKey = codex
+		cfg.OpenAICompatibility = append(append(cfg.OpenAICompatibility, routes.config...), elsewhere)
+		cfg.CodexKey = append(codex, limits...)
+		if cfg.TLSHandshakeTimeoutSeconds <= 0 || cfg.TLSHandshakeTimeoutSeconds > 30 {
+			t.Errorf("a provider that never finishes TLS would hold a request for %ds", cfg.TLSHandshakeTimeoutSeconds)
+		}
 	}, claude.wrap)
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +147,12 @@ func TestEmbeddedGateway(t *testing.T) {
 	if err != nil || len(catalog) == 0 || slices.Contains(catalog, "gpt-6.3-astra") {
 		t.Fatalf("unexpected Free catalog: %v %v", catalog, err)
 	}
+	// The rejecting proxy keeps this check from reaching anybody. The pool has to see that
+	// in the SDK's own answer, or it would back off from a provider that was never asked.
+	var down *pool.UnavailableError
+	if _, err := e.Management.Usage(t.Context(), accounts[1]); !errors.As(err, &down) || !down.Unreached {
+		t.Fatalf("usage check without a network: %v", err)
+	}
 	configFile := &config.FileConfig{
 		StateDir:  t.TempDir(),
 		Upstreams: map[string]config.UpstreamConfig{"pool": {Kind: "cliproxyapi", Embedded: true, PoolController: &config.PoolControllerConfig{Enabled: true}}},
@@ -149,6 +160,7 @@ func TestEmbeddedGateway(t *testing.T) {
 			"previews":   {Key: "preview-key", AllowWebSockets: true, CompressToolImages: true, MaxBodyBytes: 128 << 20, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"interrupt":  {Key: "interrupt-key", AllowWebSockets: true, RequestsPerDay: 6, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"continuity": {Key: "recovery-key", AllowWebSockets: true, RequestsPerDay: 12, ProviderPins: map[string]string{"gpt-*": "codex/"}},
+			"limits":     {Key: "limit-key", AllowWebSockets: true, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"rotation":   {Key: "rotation-key", AllowWebSockets: true, RequestsPerDay: 5, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"caller":     {Key: callerKey, AllowThreadHeader: true, AllowWebSockets: true, MaxBodyBytes: 32 << 20, RequestsPerDay: 12, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"remote":     {Key: "remote-key", AllowWebSockets: true, Interactive: true, AllowDeviceHeader: true, AllowThreadHeader: true, TokensPerDay: 100_000, ProviderPins: map[string]string{"*": "openai-compatible-sample/"}},
@@ -182,7 +194,7 @@ func TestEmbeddedGateway(t *testing.T) {
 	}
 	t.Cleanup(func() { logFile.Close() })
 	logger := slog.New(slog.NewTextHandler(logFile, nil))
-	gw, err := proxy.NewGateway(proxy.GatewayOptions{Config: configFile, Router: rt, Policies: pm, RequireAuth: true, Restricted: true, Telemetry: traffic, Cooldowns: cooldowns, Logger: logger})
+	gw, err := proxy.NewGateway(proxy.GatewayOptions{Config: configFile, Router: rt, Policies: pm, MustMove: e.MustMove, RequireAuth: true, Restricted: true, Telemetry: traffic, Cooldowns: cooldowns, Logger: logger})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,10 +258,22 @@ func TestEmbeddedGateway(t *testing.T) {
 			t.Fatalf("rotation charged an unsent turn: %+v", client)
 		}
 	})
+	t.Run("limits", func(t *testing.T) { checkLimits(t, front.URL, limitTurns, traffic, cooldowns) })
+	t.Run("two-conversations", func(t *testing.T) { checkTwoConversations(t, front.URL, limitTurns, traffic) })
 	t.Run("routes", func(t *testing.T) { routes.check(t, front.URL, traffic, pm, cooldowns) })
 	t.Run("previews", func(t *testing.T) { checkPreviews(t, front.URL, seen) })
 	t.Run("file-account", func(t *testing.T) {
 		checkFileAccount(t, e, front.URL, accounts[1], catalog, pm, traffic, rt, configFile.Routes)
+	})
+	t.Run("ended-window", func(t *testing.T) {
+		model := ""
+		for _, id := range catalog {
+			if strings.HasPrefix(id, "gpt-") && id != "gpt-5.4" {
+				model = id
+				break
+			}
+		}
+		checkEndedWindow(t, e, accounts[1], model)
 	})
 	t.Run("claude", func(t *testing.T) {
 		claude.check(t, e, front.URL, traffic)

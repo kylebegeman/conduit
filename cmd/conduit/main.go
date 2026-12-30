@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -121,11 +122,17 @@ func main() {
 	}
 }
 
-func runServe(args []string) { serve(args, terminal(os.Stderr)) }
+func runServe(args []string) {
+	if terminal(os.Stderr) {
+		serve(args, os.Stderr)
+		return
+	}
+	serve(args, nil)
+}
 
-// serve runs Conduit until it is told to stop. A person at a terminal is also told, in
-// plain lines before the log, where to go next.
-func serve(args []string, person bool) {
+// serve runs Conduit until it is told to stop. A person at a terminal is also told there, in
+// plain lines, where to go next as soon as Conduit can answer.
+func serve(args []string, person io.Writer) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	envCfg := config.LoadFromEnv()
 
@@ -171,8 +178,8 @@ func serve(args []string, person bool) {
 		opsSrv := ops.NewServer(ops.ServerOptions{UI: uiMgr, Demo: true, Command: runCommand(), DemoAddr: listener.Addr().String()})
 		httpSrv := &http.Server{Addr: addr, Handler: opsSrv, ReadHeaderTimeout: 15 * time.Second}
 
-		if person {
-			fmt.Fprintf(os.Stderr, "The demo is at http://%s. It runs for as long as this window is open.\n", listener.Addr())
+		if person != nil {
+			fmt.Fprintf(person, "The demo is at http://%s. It runs for as long as this window is open.\n", listener.Addr())
 		}
 		go func() {
 			logger.Info("conduit demo dashboard listening",
@@ -209,11 +216,12 @@ func serve(args []string, person bool) {
 	var original config.FileConfig
 	var fc *config.FileConfig
 	if resolvedConfigPath != "" {
-		loaded, err := config.LoadFile(resolvedConfigPath)
+		loaded, err := config.LoadForServing(resolvedConfigPath)
 		if err != nil {
 			logger.Error("invalid config file", "path", resolvedConfigPath, "err", err)
 			os.Exit(1)
 		}
+		warnUnknown(logger, loaded)
 		fc = loaded
 		original = *loaded
 		if flagVisited(fs, "addr") {
@@ -257,19 +265,39 @@ func serve(args []string, person bool) {
 		fc.Timeouts.DrainShutdown.Duration = time.Duration(*drainSec) * time.Second
 	}
 
-	if person {
-		writeStarting(os.Stderr, fc)
+	ready := func() {
+		if person != nil {
+			writeStarting(person, fc)
+		}
 	}
-	if err := serveGateway(ctx, fc, original, logger); err != nil {
+	if err := serveGateway(ctx, fc, original, logger, ready); err != nil {
 		logger.Error("gateway stopped", "err", err)
 		os.Exit(1)
 	}
 	logger.Info("conduit stopped")
 }
 
-func serveGateway(parent context.Context, fc *config.FileConfig, original config.FileConfig, logger *slog.Logger) error {
+// serveGateway calls ready once nothing can stop the start any more, before the first answer.
+func serveGateway(parent context.Context, fc *config.FileConfig, original config.FileConfig, logger *slog.Logger, ready func()) error {
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
+	// Both come before anything reads or rewrites saved state, so a start that cannot go
+	// ahead leaves the Conduit that is running alone.
+	release, err := holdState(ctx, fc.StateDir, logger)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	defer release()
+	// Bind the complete listener set before serving traffic or launching
+	// managed processes. A busy control port must not leave a partial gateway.
+	listeners, err := openListeners(fc, original)
+	if err != nil {
+		return err
+	}
+	defer closeAll(listeners)
 	// Keep managed providers alive through draining. Startup failures must
 	// also cancel and reap every child before returning to the command.
 	managedCtx, managedCancel := context.WithCancel(context.Background())
@@ -292,8 +320,10 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 	}
 	polMgr, err := policy.NewManager(ctx, fc, nil)
 	if err != nil {
-		return fmt.Errorf("client policy initialization failed: %w", err)
+		return fmt.Errorf("client policy initialization failed: %w%s", err, missingKeyHint(fc))
 	}
+	polMgr.LogTo(logger)
+	warnShortKeys(logger, polMgr)
 	telStore := telemetry.NewStore(fc.StateDir)
 	var cdTracker *proxy.CooldownTracker
 	if fc.Cooldowns.PersistEnabled() && fc.StateDir != "" {
@@ -376,6 +406,11 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 
 	var servers []*http.Server
 
+	var mustMove func(*engine.Turn) bool
+	if embedded != nil {
+		mustMove = embedded.MustMove
+	}
+
 	// 1. Primary local inference gateway
 	localGW, err := proxy.NewGateway(proxy.GatewayOptions{
 		Config:              fc,
@@ -384,6 +419,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		Cooldowns:           cdTracker,
 		Telemetry:           telStore,
 		Pool:                poolCtrl,
+		MustMove:            mustMove,
 		Logger:              logger,
 		AllowedOrigins:      fc.Listeners.Local.CORS.AllowedOrigins,
 		AllowPrivateNetwork: fc.Listeners.Local.CORS.AllowPrivateNetwork,
@@ -409,6 +445,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 			Cooldowns:           cdTracker,
 			Telemetry:           telStore,
 			Pool:                poolCtrl,
+			MustMove:            mustMove,
 			Logger:              logger,
 			AllowedOrigins:      rl.CORS.AllowedOrigins,
 			AllowPrivateNetwork: rl.CORS.AllowPrivateNetwork,
@@ -493,17 +530,6 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		servers = append(servers, ctrlHTTP)
 	}
 
-	// Bind the complete listener set before serving traffic or launching
-	// managed processes. A busy control port must not leave a partial gateway.
-	listeners := make([]net.Listener, 0, len(servers))
-	for _, srv := range servers {
-		listener, err := net.Listen("tcp", srv.Addr)
-		if err != nil {
-			return fmt.Errorf("listen on %s: %w", srv.Addr, err)
-		}
-		defer listener.Close()
-		listeners = append(listeners, listener)
-	}
 	for _, name := range upstreamNames {
 		uc := fc.Upstreams[name]
 		if uc.Managed {
@@ -527,6 +553,7 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 		listenReload(ctx, reload)
 	}
 	var background sync.WaitGroup
+	background.Go(func() { polMgr.Run(ctx) })
 	if alertManager != nil {
 		background.Go(func() { alertManager.Run(ctx, poolCtrl, telStore, logger) })
 	}
@@ -537,6 +564,11 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 			background.Add(1)
 			go func() { defer background.Done(); notify.Run(ctx, poolCtrl, fc.StateDir, logger) }()
 		}
+	}
+	ready()
+	if fc.OpenToOtherDevices() {
+		logger.Warn(fmt.Sprintf("The gateway takes requests without a key. Any device that can reach %s can use the models and accounts behind it. To ask for a key, %s. If only this computer can reach it, as with a container port published on 127.0.0.1, it can stay as it is.",
+			fc.Listeners.Local.Addr, requireKey(fc)))
 	}
 	failures := make(chan error, len(servers))
 	for i, srv := range servers {
@@ -635,11 +667,32 @@ func writeStarterConfig(path string, data []byte, force bool) error {
 	return replacePrivateFile(path, info, data)
 }
 
+// backUpConfig keeps a private copy of the file that init --force is about to replace. The
+// original stays in place until then, so a service that restarts meanwhile still finds it.
+func backUpConfig(path string, now time.Time) (string, error) {
+	old, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	dated := path + "." + now.Format("2006-01-02-150405")
+	backup := dated + ".bak"
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(backup); err != nil {
+			break
+		}
+		backup = fmt.Sprintf("%s-%d.bak", dated, n)
+	}
+	return backup, writeExclusiveSnapshot(backup, old)
+}
+
 func runInit(args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	preset := fs.String("preset", "t3-code", "Starter preset: t3-code | local")
 	stateDir := fs.String("state-dir", config.DefaultStateDir(), "External state & configuration directory")
-	force := fs.Bool("force", false, "Overwrite existing config.yaml")
+	force := fs.Bool("force", false, "Replace an existing config.yaml, after keeping a dated backup of it")
 	_ = fs.Parse(args)
 	if fs.NArg() != 0 {
 		fatalf("init: unexpected positional arguments (use --preset t3-code or --preset local)")
@@ -650,7 +703,7 @@ func runInit(args []string) {
 
 	cfgPath, created := initConfig(*preset, *stateDir, *force)
 	if !created {
-		fmt.Printf("%s already exists and was left alone. To replace it, add --force.\n", cfgPath)
+		fmt.Printf("%s already exists and was left alone. To replace it, add --force. That keeps a backup.\n", cfgPath)
 		return
 	}
 	fmt.Printf("Created %s\n\n", cfgPath)
@@ -697,6 +750,9 @@ listeners:
     addr: "127.0.0.1:8318"
     dashboard: true
 
+timeouts:
+  response_header: 10m
+
 upstreams:
   ollama:
     kind: ollama
@@ -726,7 +782,7 @@ listeners:
     ui_overrides_dir: %q
 
 timeouts:
-  response_header: 60s
+  response_header: 10m
   stream_idle: 15m
   drain_shutdown: 30s
 
@@ -763,6 +819,13 @@ clients:
 `, dir, uiDir, keyRef)
 	}
 
+	if force {
+		if backup, err := backUpConfig(cfgPath, time.Now()); err != nil {
+			fatalf("back up config: %v", err)
+		} else if backup != "" {
+			fmt.Printf("Kept the old configuration as %s\n", backup)
+		}
+	}
 	if err := writeStarterConfig(cfgPath, []byte(yamlText), force); err != nil {
 		fatalf("write config: %v", err)
 	}
@@ -819,7 +882,7 @@ func initClientKeyRef(dir string) string {
 			if err = writeExclusiveSnapshot(keyFile, []byte(k+"\n")); err != nil {
 				fatalf("save client key: %v", err)
 			}
-		} else if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		} else if statErr != nil || !info.Mode().IsRegular() || !statefile.Private(info) {
 			fatalf("client.key must be a private regular file")
 		}
 		if _, err := secrets.Resolve(ctx, "file:"+keyFile); err != nil {
@@ -858,10 +921,24 @@ func runDoctor(args []string) {
 	}
 
 	fc, err := config.LoadFile(*cfgFlag)
-	if err != nil {
-		add("config", "warn", fmt.Sprintf("No valid config at %s (%v)", *cfgFlag, err), "Run: conduit init --preset t3-code")
+	if errors.Is(err, os.ErrNotExist) {
+		add("config", "warn", fmt.Sprintf("No config at %s", *cfgFlag), "Run: conduit init --preset t3-code")
+	} else if err != nil {
+		add("config", "error", sentence(err.Error()), "Conduit does not start with this file. Correct it, then run conduit doctor again")
 	} else {
-		add("config", "ok", fmt.Sprintf("Valid, with %s and %s", countOf(len(fc.Upstreams), "upstream"), countOf(len(fc.Clients), "client")), "")
+		if fc.CheckUnknown() == nil {
+			add("config", "ok", fmt.Sprintf("Valid, with %s and %s", countOf(len(fc.Upstreams), "upstream"), countOf(len(fc.Clients), "client")), "")
+		}
+		for _, u := range fc.Unknown {
+			if u.Restricts {
+				add("config", "error", u.String(), "Correct the name or remove it. Conduit does not start or reload with it, because a limit or a protection could be missing")
+			} else {
+				add("config", "warn", u.String(), "Correct the name or remove it. Conduit ignores it")
+			}
+		}
+		if message, repair := waitCheck(fc.Timeouts.ResponseHeader.Duration); message != "" {
+			add("timeouts", "warn", message, repair)
+		}
 		ctx := context.Background()
 		upNames := make([]string, 0, len(fc.Upstreams))
 		for name := range fc.Upstreams {
@@ -930,8 +1007,10 @@ func runDoctor(args []string) {
 		for _, name := range clientNames {
 			cl := fc.Clients[name]
 			if cl.Key != "" {
-				if _, err := secrets.Resolve(ctx, cl.Key); err != nil {
-					add("secret:client:"+name, "error", fmt.Sprintf("Could not read the key of client %q", name), secretRepair(cl.Key))
+				if secret, err := secrets.Resolve(ctx, cl.Key); err != nil {
+					add("secret:client:"+name, "error", fmt.Sprintf("Could not read the key of client %q", name), clientKeyRepair(fc, name, ""))
+				} else if secrets.Short(secret) {
+					add("secret:client:"+name, "warn", shortKey, shortKeyRepair(fc, name, ""))
 				} else {
 					add("secret:client:"+name, "ok", "Read its key", "")
 				}
@@ -939,7 +1018,9 @@ func runDoctor(args []string) {
 			for device, ref := range cl.DeviceKeys {
 				label := "secret:device:" + name + ":" + device
 				if secret, err := secrets.Resolve(ctx, ref); err != nil || secret == "" {
-					add(label, "error", "Could not read this device key", secretRepair(ref))
+					add(label, "error", "Could not read this device key", clientKeyRepair(fc, name, device))
+				} else if secrets.Short(secret) {
+					add(label, "warn", shortKey, shortKeyRepair(fc, name, device))
 				} else {
 					add(label, "ok", "Read its key", "")
 				}
@@ -958,14 +1039,32 @@ func runDoctor(args []string) {
 
 	httpClient := cliHTTPClient(2 * time.Second)
 	if resp, err := httpClient.Get(gateway + "/healthz"); err == nil {
+		var health struct {
+			Accounting string `json:"accounting"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&health)
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			add("gateway", "warn", fmt.Sprintf("Gateway health returned HTTP %d", resp.StatusCode), "Verify the local gateway listener")
 		} else {
 			add("gateway", "ok", "Answering at "+bareOrigin(gateway), "")
 		}
+		dir := "the state directory"
+		if fc != nil {
+			dir = filepath.Join(fc.StateDir, "state")
+		}
+		if message, repair := accountingCheck(health.Accounting, dir); message != "" {
+			add("accounting", "error", message, repair)
+		}
 	} else {
 		add("gateway", "warn", "Not answering at "+bareOrigin(gateway), "Start it: conduit serve, or conduit service install to start it at login too")
+	}
+	exposed := fc
+	if exposed == nil {
+		exposed = config.FromSimpleConfig(config.LoadFromEnv()) // How conduit serve starts without a file.
+	}
+	if exposed.OpenToOtherDevices() {
+		add("access", "warn", "The gateway takes requests without a key from any device that can reach "+exposed.Listeners.Local.Addr, "To ask for a key, "+requireKey(exposed))
 	}
 
 	var live []pool.AccountStatus
@@ -1074,6 +1173,15 @@ func accountsCheck(embedded bool, saved int, answered bool, live []pool.AccountS
 	return "ok", countOf(saved, "saved sign-in"), ""
 }
 
+// waitCheck finds a short wait for answers. Starter files up to v0.3.5 set one of 60s.
+func waitCheck(wait time.Duration) (message, repair string) {
+	if wait > time.Minute {
+		return "", ""
+	}
+	return fmt.Sprintf("Conduit gives up on an answer that does not start within %s", countOf(int(math.Ceil(wait.Seconds())), "second")),
+		"An answer that is not streamed only starts once it is complete, so a long one is lost after the provider did the work. Set timeouts.response_header to 10m in config.yaml, then restart Conduit"
+}
+
 // secretRepair says where a key is supposed to come from, never what it is.
 func secretRepair(ref string) string {
 	scheme, _, _ := strings.Cut(strings.TrimSpace(ref), ":")
@@ -1114,26 +1222,35 @@ func runExplain(args []string) {
 		holds[cd.Model] = cd
 	}
 	hold, cooling := holds[targetModel]
+	server := ""
+	if !cooling {
+		server = directServer(base, targetModel)
+	}
 	var m pool.ModelAvailability
 	for _, item := range resp.Models {
-		if item.ID == targetModel {
+		// A route can send a model to a server although an account offers it too.
+		if item.ID == targetModel && server == "" {
 			m = item
 			break
 		}
 	}
 	if m.ID == "" {
-		if !cooling {
+		if !cooling && server == "" {
 			ids := make([]string, 0, len(resp.Models))
 			for _, item := range resp.Models {
 				ids = append(ids, item.ID)
 			}
 			if match := closest(targetModel, ids); match != "" {
-				fatalf("no account offers a model called %q. Did you mean %s?", targetModel, match)
+				fatalf("no account offers a model called %q. Did you mean %s?", targetModel, printable(match))
 			}
 			fatalf("no account offers a model called %q. See the names with conduit models", targetModel)
 		}
 		// External routes can be held without a matching account catalog entry.
 		m.ID, m.Accounts = targetModel, []pool.ModelAccountDecision{}
+	}
+	if server != "" {
+		m.State, m.ReasonCode = "available", "no-account-needed"
+		m.Reason = fmt.Sprintf("%s goes straight to %s. It needs no account, so there are none to choose from.", m.ID, server)
 	}
 	if cooling {
 		m.State, m.ReasonCode = "unavailable", "cooldown"
@@ -1154,6 +1271,10 @@ func runExplain(args []string) {
 			CooldownUntil     string `json:"cooldownUntil,omitempty"`
 		}{m, hold.RetryAfterSec, hold.Until}, "", "  ")
 		fmt.Println(string(b))
+		return
+	}
+	if server != "" {
+		fmt.Println(printable(m.Reason))
 		return
 	}
 	usage, _ := readUsage(base)
@@ -1204,7 +1325,7 @@ func runModels(args []string) {
 		fatalf("%v", notModels(strings.TrimRight(*gw, "/")))
 	}
 	for _, m := range parsed.Data {
-		fmt.Printf("%-36s %s\n", m.ID, m.OwnedBy)
+		fmt.Printf("%-36s %s\n", printable(m.ID), printable(m.OwnedBy))
 	}
 	if len(parsed.Data) == 0 {
 		fmt.Println(asTyped(noModels(strings.TrimRight(*gw, "/"))))
@@ -1362,13 +1483,18 @@ func runService(args []string) {
 		if fs.NArg() != 0 {
 			fatalf("service install: unexpected positional argument. Use --config for a configuration file.")
 		}
-		cfg, err := config.LoadFile(*cfgFlag)
+		cfg, err := config.LoadForServing(*cfgFlag)
 		if errors.Is(err, os.ErrNotExist) {
 			fatalf("config file %s not found. Run `conduit init` first.", *cfgFlag)
 		}
 		if err != nil {
-			// YAML decoder errors can contain values from the configuration.
-			fatalf("service install: cannot read or validate config %q. Check the file and its permissions.", *cfgFlag)
+			// Only a FileError is known to leave out values from the configuration.
+			why := "Check the file and its permissions."
+			var mistake *config.FileError
+			if errors.As(err, &mistake) {
+				why = sentence(mistake.Error())
+			}
+			fatalf("service install: cannot read or validate config %q. %s", *cfgFlag, why)
 		}
 		exe, err := os.Executable()
 		if err != nil {

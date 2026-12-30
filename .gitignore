@@ -11,3 +11,4 @@ conduit-snapshot.json
 .DS_Store
 web/node_modules/
 
+generated_images/

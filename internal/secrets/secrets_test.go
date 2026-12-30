@@ -38,6 +38,9 @@ func TestResolveEnvFileAndLiteral(t *testing.T) {
 }
 
 func TestResolveCredentialsDirectorySecurity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("systemd credentials need POSIX permission bits, so Windows refuses them all")
+	}
 	ctx := context.Background()
 	rawDir := t.TempDir()
 	// Resolve symlinks on macOS (/var -> /private/var)

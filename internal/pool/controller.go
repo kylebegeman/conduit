@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -49,7 +50,15 @@ type accountRuntimeState struct {
 	LoginRejected bool
 	RateLimited   bool
 	LastError     string
-	PausedUntil   *time.Time
+	// Transient means that the last check failed without saying anything about the account.
+	Transient bool
+	// OldWindow means that the provider still reported a window that has ended.
+	OldWindow   bool
+	PausedUntil *time.Time
+	// RetryAt is the part of the pause the provider asked for. Conduit chose the rest itself.
+	RetryAt *time.Time
+	// PausedAt is when the pause was set, by a clock that can be set back afterwards.
+	PausedAt      *time.Time
 	LastRecheckAt *time.Time
 	KnownModels   []string
 	Applied       *AppliedPolicy
@@ -91,6 +100,14 @@ type Controller struct {
 	invalidated    map[string]bool // true for removal, false for replacement
 	forceRefresh   bool
 	wakeCh         chan struct{}
+	// renew replaces a sign-in's access token that ran out while nobody used it.
+	renew func(ctx context.Context, authIndex string) error
+	// passDone closes when the running check ends. wanted is a check that requests wait for
+	// and that has not started, wantedFor the accounts they need. See waiting.go.
+	passDone, wanted chan struct{}
+	wantedFor        map[string]bool
+	wantCh           chan struct{}
+	passFailedAt     time.Time
 	// overrides are the manual routing rules, kept in their own state file so they
 	// survive a restart whatever the configured policy says.
 	overrides []Override
@@ -112,6 +129,10 @@ func NewController(mgmt *ManagementClient, settings PolicySettings, stateDir str
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	// Go's monotonic clock stands still while the computer sleeps. Ages and pauses have to
+	// follow the wall clock, or a reading from last night looks a minute old.
+	clock := nowFn
+	nowFn = func() time.Time { return clock().Round(0) }
 	if log == nil {
 		log = slog.Default()
 	}
@@ -140,6 +161,7 @@ func NewController(mgmt *ManagementClient, settings PolicySettings, stateDir str
 		runtime:     make(map[string]*accountRuntimeState),
 		histSorted:  true,
 		wakeCh:      make(chan struct{}, 1),
+		wantCh:      make(chan struct{}, 1),
 	}
 	c.settingsRev = hashSettings(settings)
 	c.snapshot = PoolSnapshot{
@@ -234,50 +256,24 @@ func (c *Controller) Run(ctx context.Context) {
 	if c.mgmt == nil {
 		return
 	}
-	// Initial pass shortly after startup.
-	_ = c.RunPass(ctx, false)
-
-	for {
-		c.mu.Lock()
-		interval := time.Duration(c.settings.IntervalSeconds) * time.Second
-		if interval < 30*time.Second {
-			interval = 30 * time.Second
-		}
-		nextAt := c.nowFn().Add(interval)
-		c.snapshot.Health.NextScheduledAt = nextAt.UTC().Format(time.RFC3339)
-		c.mu.Unlock()
-
-		// A manual rule that ends before the next check is lifted when it ends, not later.
-		wait := interval
-		if end := c.nextOverrideEnd(); !end.IsZero() {
-			if until := end.Sub(c.nowFn()) + time.Second; until < wait {
-				wait = max(until, time.Second)
-			}
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-			_ = c.RunPass(ctx, false)
-		case <-c.wakeCh:
-			timer.Stop()
-			c.mu.Lock()
-			bypass := c.forceRefresh
-			c.forceRefresh = false
-			c.mu.Unlock()
-			_ = c.RunPass(ctx, bypass)
+	var next time.Time
+	// The first check runs shortly after startup.
+	for kind := checkScheduled; ctx.Err() == nil; kind = c.awaitNextCheck(ctx, &next) {
+		_ = c.collect(ctx, kind)
+		if kind != checkOverdue {
+			next = time.Time{}
 		}
 	}
 }
 
 // RequestRefresh triggers one coordinated collection pass subject to the 60s
-// rate limit, respecting per-account backoffs.
+// rate limit. It lifts the pauses Conduit chose itself after a failed check, and
+// never one that the provider asked for.
 func (c *Controller) RequestRefresh() (accepted bool, nextAllowed time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.nowFn()
+	c.followClockLocked(now)
 	if c.inFlight {
 		return false, now.Add(5 * time.Second)
 	}
@@ -308,6 +304,7 @@ func (c *Controller) RecheckAccount(name string) (status int, nextAllowed time.T
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.nowFn()
+	c.followClockLocked(now)
 	found, resolveErr := c.snapshot.FindActiveAccount(name)
 	if resolveErr != nil {
 		return 404, time.Time{}, resolveErr
@@ -321,7 +318,7 @@ func (c *Controller) RecheckAccount(name string) (status int, nextAllowed time.T
 	}
 	t := now
 	rt.LastRecheckAt = &t
-	rt.PausedUntil = nil
+	rt.PausedUntil, rt.PausedAt = nil, nil
 	c.persistRuntimeLocked()
 	select {
 	case c.wakeCh <- struct{}{}:
@@ -334,30 +331,62 @@ func (c *Controller) RecheckAccount(name string) (status int, nextAllowed time.T
 // finishes. A later membership change can cancel publication of the snapshot,
 // but the replacement pass must still respect an unchanged account's backoff.
 func (rt *accountRuntimeState) recordUsageFailure(err error, receipt time.Time) {
-	rt.FailureCount++
 	var rlErr *RateLimitedError
 	var lrErr *LoginRejectedError
+	var down *UnavailableError
 	rt.LoginRejected = errors.As(err, &lrErr)
-	rt.RateLimited = errors.As(err, &rlErr) && rlErr.Status == 429
+	limited := errors.As(err, &rlErr)
+	unavailable := errors.As(err, &down)
+	rt.RateLimited = limited && rlErr.Status == 429
+	rt.Transient = limited || unavailable && !down.Unrenewed
+	rt.OldWindow = errors.Is(err, errOldWindow)
 	rt.LastError = err.Error()
-	base := time.Minute
-	if rt.LoginRejected || rt.RateLimited {
-		base = 10 * time.Minute
+	if !unavailable || !down.Unreached {
+		rt.FailureCount++
+	}
+	var pause time.Duration
+	switch {
+	case unavailable && down.Unreached:
+		pause = checkSpacing
+	case unavailable && down.Unrenewed:
+		pause = min(expBackoff(time.Minute, rt.FailureCount), maxShortPause)
+	case rt.OldWindow:
+		pause = min(expBackoff(checkSpacing, rt.FailureCount), maxShortPause)
+	case rt.LoginRejected || rt.RateLimited:
+		pause = expBackoff(10*time.Minute, rt.FailureCount)
+	default:
+		pause = expBackoff(time.Minute, rt.FailureCount)
 	}
 	if rt.LoginRejected {
 		rt.LastUsage, rt.LastUsageAt = nil, nil
 	}
-	pause := expBackoff(base, rt.FailureCount)
-	if rlErr != nil {
+	rt.RetryAt = nil
+	if limited && rlErr.RetryAfter > 0 {
+		at := receipt.Add(min(rlErr.RetryAfter, maxBackoff))
+		rt.RetryAt = &at
 		pause = max(pause, rlErr.RetryAfter)
 	}
 	until := receipt.Add(min(pause, maxBackoff))
-	rt.PausedUntil = &until
+	rt.PausedUntil, rt.PausedAt = &until, &receipt
+}
+
+// trusted reports whether the last good reading still counts after a failed check: nothing
+// was said against the account, and the reading is neither too old nor from a window that
+// has ended. Accounts that could spend credits are held to more, see creditRisk.
+func (rt *accountRuntimeState) trusted(now time.Time) bool {
+	return rt.Transient && !rt.LoginRejected && freshReading(rt.LastUsageAt, now) && !expiredUsage(rt.LastUsage, now.UnixMilli())
 }
 
 // RunPass executes one complete usage collection, burn-order ranking, and
 // CLIProxyAPI reconciliation pass.
 func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
+	if bypassReuse {
+		return c.collect(ctx, checkFresh)
+	}
+	return c.collect(ctx, checkScheduled)
+}
+
+func (c *Controller) collect(ctx context.Context, kind checkKind) error {
 	if c.mgmt == nil {
 		return nil
 	}
@@ -368,6 +397,13 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 	}
 	c.inFlight = true
 	c.invalidated = nil
+	// Requests that wait for a check from here on join this one.
+	c.passDone, c.wanted = c.wanted, nil
+	if c.passDone == nil {
+		c.passDone = make(chan struct{})
+	}
+	wantedFor := c.wantedFor
+	c.wantedFor = nil
 	embedded := c.embedded
 	now := c.nowFn()
 	c.snapshot.Health.InFlight = true
@@ -384,6 +420,8 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		if c.initialCheck != nil {
 			c.initialOnce.Do(func() { close(c.initialCheck) })
 		}
+		close(c.passDone)
+		c.passDone = nil
 		c.mu.Unlock()
 	}()
 
@@ -406,6 +444,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 
 	type passFetchPlan struct {
 		scope             quotaScope
+		trusted           bool
 		paused            bool
 		canReuse          bool
 		needUsage         bool
@@ -440,11 +479,11 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			rt.scope = scope
 		}
 		lastUsage, lastUsageAt, previousCredits := rt.LastUsage, rt.LastUsageAt, rt.ResetCredits
-		paused := rt.PausedUntil != nil && rt.PausedUntil.After(now)
-		canReuse := !bypassReuse && !paused && !rt.LoginRejected && rt.LastError == "" &&
-			freshReading(lastUsageAt, now) && now.Sub(*lastUsageAt) < ReuseSampleMaxAge && !expiredUsage(lastUsage, now.UnixMilli())
+		paused := rt.pausedFor(kind, now)
+		canReuse := !paused && !rt.LoginRejected && rt.LastError == "" && rt.reusable(kind, wantedFor[cred.Name], now)
 		plans[i] = passFetchPlan{
 			scope:             scope,
+			trusted:           rt.trusted(now),
 			paused:            paused,
 			canReuse:          canReuse,
 			needUsage:         !canReuse && !paused,
@@ -476,7 +515,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		}
 		res := passFetchResult{models: models, modelsErr: mErr}
 		if plans[i].needUsage {
-			u, uErr := c.mgmt.Usage(ctx, cred)
+			u, uErr := c.readUsage(ctx, cred)
 			// A local shutdown is not a provider failure. Do not persist a
 			// synthetic retry pause for this account or any remaining ones.
 			if ctx.Err() != nil {
@@ -487,7 +526,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				uErr = errors.New("empty usage response")
 			}
 			if uErr == nil && expiredUsage(u, now.UnixMilli()) {
-				uErr = errors.New("usage window has already reset")
+				uErr = errOldWindow
 			}
 			if uErr != nil {
 				c.mu.Lock()
@@ -575,7 +614,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 
 		var usage *Usage
 		var usageAt *time.Time
-		var errText string
+		var errText, checkErr string
 		var loginRejected bool
 
 		switch {
@@ -596,7 +635,12 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				usageAt = plan.lastUsageAt
 				reusedFlags[cred.Name] = true
 				rateLimFlags[cred.Name] = plan.prevRateLimited
-				errText = plan.prevErr
+				if plan.trusted {
+					checkErr = plan.prevErr
+					resetCredits[cred.Name] = plan.previousCredits
+				} else {
+					errText = plan.prevErr
+				}
 			} else {
 				staleFlags[cred.Name] = true
 				rateLimFlags[cred.Name] = plan.prevRateLimited
@@ -619,8 +663,12 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				rt.FailureCount = 0
 				rt.LoginRejected = false
 				rt.RateLimited = false
+				rt.Transient = false
+				rt.OldWindow = false
 				rt.LastError = ""
 				rt.PausedUntil = nil
+				rt.PausedAt = nil
+				rt.RetryAt = nil
 				usage = u
 				usageAt = &t
 				resetCredits[cred.Name] = res.resetCredits
@@ -632,11 +680,16 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 				loginRejected = rt.LoginRejected
 				rateLimFlags[cred.Name] = rt.RateLimited
 				errText = uErr.Error()
-				// Carry forward recent reading up to 30m for transient failures.
+				// Carry forward recent reading up to 30m for transient failures. Routing goes on
+				// with it where the failure says nothing about the account.
 				if !loginRejected && rt.LastUsage != nil && freshReading(rt.LastUsageAt, now) {
 					usage = rt.LastUsage
 					usageAt = rt.LastUsageAt
 					reusedFlags[cred.Name] = true
+					if rt.trusted(now) {
+						checkErr, errText = errText, ""
+						resetCredits[cred.Name] = plan.previousCredits
+					}
 				} else if !loginRejected {
 					staleFlags[cred.Name] = true
 				}
@@ -666,6 +719,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			Usage:         usage,
 			UsageAt:       usageAt,
 			Error:         errText,
+			CheckError:    checkErr,
 			LoginRejected: loginRejected,
 		})
 	}
@@ -771,6 +825,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 			Stale:            staleFlags[in.Name],
 			Reused:           reusedFlags[in.Name],
 			Error:            in.Error,
+			CheckError:       in.CheckError,
 			LoginRejected:    in.LoginRejected,
 			RateLimited:      rateLimFlags[in.Name],
 			PausedUntil:      pausedStr,
@@ -827,6 +882,7 @@ func (c *Controller) RunPass(ctx context.Context, bypassReuse bool) error {
 		ArchivedAccounts: c.archivesLocked(creds),
 	}
 	c.snapshotAt = now
+	c.passFailedAt = time.Time{}
 	// An account may have been replaced while a usage request was in flight.
 	for name, removed := range c.invalidated {
 		if removed {
@@ -1056,6 +1112,7 @@ func (c *Controller) recordPassFailure(now time.Time, err error) {
 	c.snapshot.Health.LastCompletedAt = now.UTC().Format(time.RFC3339)
 	c.snapshot.Health.Error = err.Error()
 	c.snapshot.Health.Stale = true
+	c.passFailedAt = now
 	for i := range c.snapshot.Accounts {
 		c.snapshot.Accounts[i].Stale = true
 	}
@@ -1284,7 +1341,8 @@ func (c *Controller) loadStateLocked() error {
 			}
 			rt.LoginRejected = a.LoginRejected
 			rt.RateLimited = a.RateLimited
-			rt.LastError = a.Error
+			rt.LastError = cmp.Or(a.Error, a.CheckError)
+			rt.Transient = a.Error == "" && a.CheckError != ""
 			if len(a.Models) > 0 {
 				rt.KnownModels = mergeModelLists(rt.KnownModels, a.Models)
 			}
@@ -1409,6 +1467,7 @@ func inputsOf(accounts []AccountStatus) []AccountInput {
 			Usage:         usage,
 			UsageAt:       usageAt,
 			Error:         a.Error,
+			CheckError:    a.CheckError,
 			LoginRejected: a.LoginRejected,
 		})
 	}
@@ -1432,19 +1491,6 @@ func (c *Controller) liveOverrides(now time.Time) []Override {
 		}
 	}
 	return out
-}
-
-// nextOverrideEnd is when the soonest manual rule ends, or the zero time if none does.
-func (c *Controller) nextOverrideEnd() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var soonest time.Time
-	for _, o := range c.overrides {
-		if until, err := time.Parse(time.RFC3339, o.Until); err == nil && (soonest.IsZero() || until.Before(soonest)) {
-			soonest = until
-		}
-	}
-	return soonest
 }
 
 func (c *Controller) persistStateLocked() {

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"time"
 
@@ -26,6 +28,19 @@ func readUsage(base string) (usageReply, bool) {
 	}
 	usage, err := readAccounts(base, raw)
 	return usage, err == nil
+}
+
+// directServer names the server that takes this model without an account, or "" when
+// accounts decide.
+func directServer(base, model string) string {
+	raw, err := controlGET(base, "/api/v1/readiness?"+url.Values{"model": {model}}.Encode())
+	var reply struct {
+		Upstream string `json:"upstream"`
+	}
+	if err != nil || json.Unmarshal(raw, &reply) != nil {
+		return ""
+	}
+	return reply.Upstream
 }
 
 func writeExplain(w io.Writer, m pool.ModelAvailability, cooling string, usage usageReply, colour bool) {
@@ -82,7 +97,7 @@ func writeExplain(w io.Writer, m pool.ModelAvailability, cooling string, usage u
 		t.write(w, colour)
 	}
 	if len(m.Alternatives) > 0 {
-		fmt.Fprintf(w, "Can run instead: %s\n", strings.Join(m.Alternatives, ", "))
+		fmt.Fprintf(w, "Can run instead: %s\n", printable(strings.Join(m.Alternatives, ", ")))
 	}
 }
 
@@ -97,6 +112,8 @@ func (v *accountView) whyModel(d pool.ModelAccountDecision, now time.Time) strin
 	switch {
 	case d.Eligible && d.CreditOnly:
 		return "By spending credits"
+	case d.Eligible && v.CheckError != "":
+		return strings.TrimSuffix(oldReading(v.AccountStatus, now), ".")
 	case d.Eligible && v.state == "Resting":
 		return "Near the end of its 5-hour window, so the others go first"
 	case d.Eligible && v.plan != nil && v.plan.ResetsAt != nil:
@@ -119,6 +136,8 @@ func (v *accountView) whyModel(d pool.ModelAccountDecision, now time.Time) strin
 		return back("Allowance used up")
 	case d.ReasonCode == "model-excluded" && v.state == "Held back", d.ReasonCode == "usage-reading-stale", d.ReasonCode == "usage-read-failed", d.ReasonCode == "route-unknown":
 		return strings.TrimSuffix(heldReason(v.AccountStatus, v.plan != nil || hasReading(v.AccountStatus, now), now), ".")
+	case d.ReasonCode == "model-excluded" && creditStop(v.AccountStatus):
+		return strings.TrimSuffix(creditStopReason(v.AccountStatus), ".")
 	case d.State == pool.StateCredits:
 		return "Allowance used up, and this model may not spend credits"
 	case d.ResetsAt != nil && v.Usage != nil:

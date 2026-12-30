@@ -15,6 +15,8 @@ test("a request that got no answer says which side ended it, and whether it may 
   }
   assert.equal(cause("failed", "upstream", 502, "upstream_websocket_not_sent"), "The provider's connection closed before the request was sent, so it never ran.");
   assert.equal(cause("failed", "upstream", 500), "The provider returned an error.");
+  assert.equal(cause("failed", "rate-limit", 429), "The provider limited the rate, and no other account could take over.");
+  assert.equal(requestCause({ status: "failed", reason: "rate-limit", httpStatus: 429, attempts: 1, recovery: "requested" }), "The provider limited the rate before it answered, and another account can take over.");
   assert.equal(cause("success", "none", 200), "");
 });
 
@@ -33,6 +35,7 @@ test("a refusal names the client's rules only when they were the reason", () => 
   }
   assert.equal(stoppedByRules(refusal(409, "history")), false);
   for (const record of [refusal(403), refusal(429), refusal(429, "requests"), refusal(429, "cooldown"), refusal(503, "maintenance")]) assert.ok(stoppedByRules(record), record.reason);
+  assert.equal(requestCause({ ...refusal(503, "maintenance"), errorCode: "usage_check_pending" }), "Conduit was waiting for a usage check of the accounts that could take it.");
   // What reached a provider was not stopped here.
   assert.equal(stoppedByRules({ ...refusal(403), status: "failed", attempts: 1 }), false);
 });

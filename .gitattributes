@@ -1,0 +1,2 @@
+# Windows would otherwise check files out with other line endings than the ones released.
+* text=auto eol=lf

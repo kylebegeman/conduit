@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/kylebegeman/conduit/internal/jsonscan"
+	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -35,6 +36,20 @@ type Turn struct {
 	attempts, failovers           int
 	routes                        []telemetry.RouteAttempt
 	current                       *attempt
+	awaiting                      time.Duration
+}
+
+// Route is what the pool needs to know to find an account for this turn.
+func (t *Turn) Route() pool.Route {
+	return pool.Route{Model: t.Model, Provider: t.Provider, Account: t.Pinned, Preserve: t.Preserve}
+}
+
+// AwaitsReading reports whether the turn was refused only because the usage of its accounts
+// has to be read again, and how long that takes at least. Nothing was sent.
+func (t *Turn) AwaitsReading() (retry time.Duration, waiting bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.awaiting, t.awaiting > 0 && t.attempts == 0
 }
 
 func currentTurn(ctx context.Context) *Turn {
@@ -130,9 +145,55 @@ func (e *Engine) PickAuth(ctx context.Context, r pluginapi.SchedulerPickRequest)
 		}
 	}
 	if best == "" {
+		// A window can end between admission and this moment.
+		if retry, waiting := e.accounts.Load().AwaitsReading(t.Route(), now); waiting {
+			t.mu.Lock()
+			t.awaiting = retry
+			t.mu.Unlock()
+			return pluginapi.SchedulerPickResponse{Handled: true, Reject: true, RejectHTTPStatus: http.StatusServiceUnavailable, RejectCode: "usage_check_pending",
+				RejectReason: "Waiting for a usage check", RejectRetryAfterSeconds: int((retry + time.Second - 1) / time.Second)}, true, nil
+		}
 		return pluginapi.SchedulerPickResponse{Handled: true, Reject: true, RejectHTTPStatus: 403, RejectCode: "policy_denied", RejectReason: "No eligible account for this request"}, true, nil
 	}
 	return pluginapi.SchedulerPickResponse{Handled: true, AuthID: best}, true, nil
+}
+
+// another reports whether an account other than the one that failed could take
+// this turn now, by the same rules that PickAuth applies to a new request.
+func (e *Engine) another(t *Turn, failed string) bool {
+	free := &Turn{Model: t.Model, Provider: t.Provider, Preserve: t.Preserve, Check: t.Check}
+	now := time.Now()
+	for _, a := range e.manager.List() {
+		if a.ID != failed && auth.IsAuthAvailableForModel(a, t.Model, now) && e.takes(free, a) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) takes(free *Turn, a *auth.Auth) bool {
+	if !cliproxy.GlobalModelRegistry().ClientSupportsModel(a.ID, free.Model) {
+		return false
+	}
+	_, _, ok := e.eligible(free, a)
+	return ok
+}
+
+// MustMove reports whether the account that a conversation is tied to cannot take the next
+// turn now, while another one can. The gateway asks before it reserves or sends anything.
+func (e *Engine) MustMove(t *Turn) bool {
+	if t.Pinned == "" {
+		return false
+	}
+	free := &Turn{Model: t.Model, Provider: t.Provider, Preserve: t.Preserve, Check: func() bool { return true }}
+	if a, ok := e.manager.GetByID(t.Pinned); ok {
+		now := time.Now()
+		// A token that ran out is renewed with the turn, and is no reason to move.
+		if e.manager.IsAuthAvailableForLazyCatalogDiscovery(a, t.Model, now) && e.takes(free, a) {
+			return false
+		}
+	}
+	return e.another(free, t.Pinned)
 }
 
 // Tier normalizes exactly the billing options accepted at the gateway.
@@ -340,6 +401,7 @@ func (e *Engine) authorize(ctx context.Context, a *auth.Auth, r *executor.Reques
 	if next == nil {
 		return nil, &executor.RequestTerminatedError{HTTPStatus: http.StatusBadGateway}
 	}
+	next.engine = e
 	next.servedBy(a.Index)
 	return next, nil
 }

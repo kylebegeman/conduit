@@ -34,6 +34,7 @@ type AccountInput struct {
 	Usage         *Usage
 	UsageAt       *time.Time
 	Error         string
+	CheckError    string // a failed check that leaves the reading in use
 	LoginRejected bool
 }
 
@@ -111,6 +112,49 @@ func canSpendCodexCredits(c *CreditInfo) bool {
 	return true
 }
 
+// drawsCredits reports whether work goes on with paid credits once the allowance is used up.
+func drawsCredits(u *Usage) bool {
+	switch {
+	case u == nil:
+		return false
+	case u.Provider == ProviderCodex:
+		return canSpendCodexCredits(u.Credits)
+	case u.Provider == ProviderClaude:
+		return u.ExtraUsageEnabled == nil || *u.ExtraUsageEnabled
+	}
+	return false
+}
+
+// nearlyUsed reports whether a limit over this model, or over any without one, has reached
+// a percentage and has something left.
+func nearlyUsed(u *Usage, model string, from float64) bool {
+	near := func(used float64) bool { return used >= from && used < FullPercent }
+	if u.Session != nil && near(u.Session.UsedPercent) || u.Weekly != nil && near(u.Weekly.UsedPercent) {
+		return true
+	}
+	return u.Provider == ProviderClaude && slices.ContainsFunc(u.Scoped, func(s ScopedLimit) bool {
+		return near(s.UsedPercent) && (model == "" || claudeScopeMatches(model, s.Model))
+	})
+}
+
+// nearCredits reports whether an account could be spending credits before the next check.
+func nearCredits(u *Usage) bool {
+	return drawsCredits(u) && nearlyUsed(u, "", CreditWatchPercent)
+}
+
+// watchLapsed reports whether an account that is watched for credits has not been read for so
+// long that its reading says nothing about credits any more. A provider that hangs does that.
+func (p *preparedAccount) watchLapsed(nowMs int64) bool {
+	return nearCredits(p.acct.Usage) && nowMs-p.usageAtMs > 2*CreditWatchMaxAge.Milliseconds()
+}
+
+// creditRisk reports whether an account with allowance left could spend credits before
+// Conduit notices: it is about to use the allowance up, or the last check failed and nobody
+// knows how much is left. Work that may not spend credits stays off it until then.
+func creditRisk(u *Usage, checkFailed bool, model string) bool {
+	return drawsCredits(u) && (checkFailed || nearlyUsed(u, model, CreditStopPercent))
+}
+
 // Decide computes burn-order priorities and model exclusions across all pooled
 // accounts, grouped independently by provider.
 func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []Decision {
@@ -122,7 +166,7 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 		if a.Usage != nil && (a.UsageAt != nil && !freshReading(a.UsageAt, now) || expiredUsage(a.Usage, nowMs)) {
 			a.Usage = nil
 			if a.Error == "" {
-				a.Error = "usage reading stale"
+				a.Error = cmp.Or(a.CheckError, "usage reading stale")
 			}
 		}
 		byName[a.Name] = a
@@ -168,13 +212,26 @@ func Decide(accounts []AccountInput, settings PolicySettings, now time.Time) []D
 			}
 			label := allowanceLabel(a.Usage)
 			reason := fmt.Sprintf("%s%s %s", prefix, label, formatResetDelta(primaryResetMs(a), nowMs))
+			// Between checks the allowance can end and credits take over. Models that may not
+			// spend them stop before that.
+			excluded := []string{}
+			if a.Provider == ProviderCodex && creditRisk(a.Usage, a.CheckError != "", "") {
+				excluded = CreditExclusions(effectiveCatalog(a), settings.CodexCreditModels)
+			}
+			if len(excluded) > 0 {
+				why := "allowance nearly used up"
+				if a.CheckError != "" {
+					why = "last usage check failed"
+				}
+				reason = why + ", and this account has credits that not every model may spend; " + reason
+			}
 			out = append(out, Decision{
 				Name:           a.Name,
 				Provider:       a.Provider,
 				Email:          a.Email,
 				State:          StateReady,
 				Priority:       priorityReady - min(idx, 49),
-				ExcludedModels: []string{},
+				ExcludedModels: excluded,
 				Reason:         reason,
 			})
 		}
@@ -850,7 +907,7 @@ func (idx *availabilityIndex) creditPreserveBlocked(modelKey string, now time.Ti
 		return false, 0
 	}
 	prov, ok := idx.modelProv[modelKey]
-	if !ok || prov != ProviderCodex {
+	if !ok || prov != ProviderCodex && prov != ProviderClaude {
 		return false, 0
 	}
 	accts := idx.byProvider[prov]
@@ -861,11 +918,11 @@ func (idx *availabilityIndex) creditPreserveBlocked(modelKey string, now time.Ti
 	for _, p := range accts {
 		dec := evaluatePreparedAccount(p, modelKey, nowMs, nil)
 		if dec.Eligible {
-			if !dec.CreditOnly {
+			if !dec.CreditOnly && !dec.creditRisk {
 				return false, 0
 			}
 			blocked = true
-		} else if dec.unconfirmed() && p.supportsModel(modelKey) {
+		} else if prov == ProviderCodex && dec.unconfirmed() && p.supportsModel(modelKey) {
 			blocked = true
 		}
 		if dec.ResetsAt != nil && *dec.ResetsAt > nowMs && (!hasReset || *dec.ResetsAt < earliestReset) {
@@ -959,7 +1016,10 @@ func evaluateAccount(p *preparedAccount, modelID string, nowMs int64, readingAge
 		for _, scope := range u.Scoped {
 			if (scope.UsedPercent >= FullPercent || resetPassed(scope.ResetsAt, nowMs)) && claudeScopeMatches(modelID, scope.Model) {
 				dec.ResetsAt = scope.ResetsAt
-				dec.ReasonCode, dec.Explanation = "model-excluded", "Claude scoped allowance exhausted or awaiting a fresh reading"
+				dec.ReasonCode, dec.Explanation = "model-excluded", "Claude scoped allowance exhausted"
+				if resetPassed(scope.ResetsAt, nowMs) {
+					dec.ReasonCode, dec.Explanation = "usage-reading-stale", "Claude scoped allowance reset needs a fresh reading"
+				}
 				return dec
 			}
 		}
@@ -972,6 +1032,8 @@ func evaluateAccount(p *preparedAccount, modelID string, nowMs int64, readingAge
 			dec.ResetsAt = earlierReset(dec.ResetsAt, u.Session.ResetsAt)
 		}
 	}
+
+	dec.creditRisk = a.State == StateReady && (creditRisk(u, a.CheckError != "", modelID) || p.watchLapsed(nowMs))
 
 	// Check both current decision exclusions (including manual pauses/sidelines) and
 	// last-applied upstream exclusions so neither a pending pause nor a failed

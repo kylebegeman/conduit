@@ -12,9 +12,13 @@ import (
 	"github.com/kylebegeman/conduit/internal/pool"
 )
 
-func directLoopback(r *http.Request) bool {
+func loopbackPeer(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
+	return err == nil && net.ParseIP(host).IsLoopback()
+}
+
+func directLoopback(r *http.Request) bool {
+	if !loopbackPeer(r) {
 		return false
 	}
 	for h := range r.Header {
