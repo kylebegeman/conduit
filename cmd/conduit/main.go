@@ -819,7 +819,7 @@ func initClientKeyRef(dir string) string {
 			if err = writeExclusiveSnapshot(keyFile, []byte(k+"\n")); err != nil {
 				fatalf("save client key: %v", err)
 			}
-		} else if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		} else if statErr != nil || !info.Mode().IsRegular() || !statefile.Private(info) {
 			fatalf("client.key must be a private regular file")
 		}
 		if _, err := secrets.Resolve(ctx, "file:"+keyFile); err != nil {

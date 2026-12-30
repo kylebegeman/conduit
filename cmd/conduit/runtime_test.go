@@ -24,22 +24,6 @@ import (
 	"github.com/kylebegeman/conduit/internal/config"
 )
 
-// Run the real command dispatcher in a child with a private HOME. CI repeats
-// this test with the release-shaped executable instead of the Go test binary.
-func TestCommandProcess(t *testing.T) {
-	if os.Getenv("CONDUIT_TEST_CHILD") != "1" {
-		return
-	}
-	for i, arg := range os.Args {
-		if arg == "--" {
-			os.Args = append([]string{"conduit"}, os.Args[i+1:]...)
-			main()
-			os.Exit(0)
-		}
-	}
-	t.Fatal("missing command")
-}
-
 func TestGatewayRuntime(t *testing.T) {
 	root := t.TempDir()
 	var release sync.Once
@@ -345,17 +329,6 @@ func TestDemoOccupiedPort(t *testing.T) {
 	if err == nil || !bytes.Contains(out, []byte("--control-addr")) || bytes.Contains(out, []byte("dashboard listening")) {
 		t.Fatalf("expected a clear bind failure without a dashboard URL: %v: %s", err, out)
 	}
-}
-
-func initCommand(t *testing.T, dir string, args ...string) *exec.Cmd {
-	t.Helper()
-	home := t.TempDir()
-	argv := []string{"-test.run=^TestCommandProcess$", "--", "init", "--state-dir", dir}
-	cmd := exec.Command(os.Args[0], append(argv, args...)...)
-	// An empty managed credentials directory prevents native store access
-	// and makes any attempt to provision a key fall back to client.key.
-	cmd.Env = []string{"HOME=" + home, "CREDENTIALS_DIRECTORY=" + home, "CONDUIT_TEST_CHILD=1", "GORACE=atexit_sleep_ms=0"}
-	return cmd
 }
 
 func TestInitRejectsInvalidArgumentsBeforeCreatingState(t *testing.T) {

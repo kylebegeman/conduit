@@ -378,6 +378,8 @@ func TestLayoutSavesKeepWhatTheyLeaveOut(t *testing.T) {
 
 func TestPathsAreShownOnThisComputerOnly(t *testing.T) {
 	folder := filepath.Join(t.TempDir(), "someone")
+	quoted, _ := json.Marshal(folder) // JSON doubles the backslashes of a Windows path
+	shown := strings.Trim(string(quoted), `"`)
 	s := NewServer(ServerOptions{Demo: true, Command: folder + "/conduit", UI: ui.NewManager(folder + "/ui")})
 	for remote, want := range map[string]bool{here: true, elsewhere: false} {
 		for path, body := range map[string]string{"/api/dashboard": "", "/api/ui/config": "", "/api/ui/config?save": `{"layout":{}}`} {
@@ -387,7 +389,7 @@ func TestPathsAreShownOnThisComputerOnly(t *testing.T) {
 			r.Header.Set("X-Conduit-CSRF", s.csrfToken)
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, r)
-			if got := strings.Contains(w.Body.String(), folder); w.Code != 200 || got != want {
+			if got := strings.Contains(w.Body.String(), shown); w.Code != 200 || got != want {
 				t.Errorf("%s %s from %s: %d, and a path is shown: %v", method, path, remote, w.Code, got)
 			}
 		}
