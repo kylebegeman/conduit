@@ -32,14 +32,14 @@ Only stable Git tags carry the `v` prefix. The beta and nightly examples target 
 
 If publication stops partway through, compare the uploaded files with the original `conduit-stable` artifact. Retry only the failed job using that artifact within seven days. The release action skips existing assets. If the original artifact has expired or the files differ, stop and prepare a new patch so checksums always describe one build.
 
-The [release workflow](../.github/workflows/release.yml) filters numeric tags. [CI](../.github/workflows/ci.yml) checks the exact tag against the dashboard version, compares the built CLI with the expected beta, tests it and packages the release with a linker stamp. Only the publishing jobs can write releases or packages. GHCR receives `ghcr.io/kylebegeman/conduit` tags `X.Y.Z`, `X.Y` and `latest` for Linux amd64 and arm64. Pin a version or digest for a repeatable rollout.
+The [release workflow](../.github/workflows/release.yml) filters numeric tags. [CI](../.github/workflows/ci.yml) checks the exact tag against the dashboard version, compares the built CLI with the expected beta, tests it and packages the release with a linker stamp. The same tests run on macOS and Windows, and a release waits for all three systems. Only the publishing jobs can write releases or packages. Before it creates the release, the publish job attests the archives and `checksums.txt`. GHCR receives `ghcr.io/kylebegeman/conduit` tags `X.Y.Z`, `X.Y` and `latest` for Linux amd64 and arm64. Pin a version or digest for a repeatable rollout.
 
 ## Check the build locally
 
 Use the [contributor setup](../CONTRIBUTING.md#set-up-a-local-checkout). With Node.js 24, preview both names without building archives, creating a tag or contacting GitHub. The variables below apply to a single command each.
 
 ```sh
-node --test scripts/version.test.mjs
+node --test scripts/*.test.mjs
 core=$(node -p "require('./web/package.json').version")
 GITHUB_REF="refs/tags/v$core" node scripts/version.mjs stable
 GITHUB_REF=refs/heads/main GITHUB_SHA="$(git rev-parse HEAD)" \
@@ -55,9 +55,13 @@ GITHUB_REF="refs/tags/v$core" scripts/package.sh stable
 (cd dist && shasum -a 256 -c checksums.txt)
 ```
 
-Expect `conduit_VERSION_OS_ARCH.tar.gz` for macOS (`darwin`) and Linux on amd64 and arm64, and a ZIP with `conduit.exe` for Windows amd64. Each contains a versioned directory, executable, licenses and guides, including [alerts](alerts.md). The packager checks the native executable's version on supported hosts. Verify a downloaded archive against a trusted checksum before extracting. For `conduit upgrade`, supply the SHA-256 of the **extracted executable**. See [upgrades and rollback](./upgrades.md).
+Expect `conduit_VERSION_OS_ARCH.tar.gz` for macOS (`darwin`) and Linux on amd64 and arm64, and a ZIP with `conduit.exe` for Windows amd64. Each contains a versioned directory, executable, licenses and guides, including [alerts](alerts.md). The packager checks the native executable's version on supported hosts. It rewrites links to files outside the archive to GitHub URLs at the release tag, and stops if a link leads nowhere. Verify a downloaded archive before extracting. For `conduit upgrade`, supply the SHA-256 of the **extracted executable**. See [upgrades and rollback](./upgrades.md).
 
 Check `THIRD-PARTY-NOTICES.txt` in the archive and under `/licenses/` in the container. The [dashboard build](../web/notices.mjs) embeds notices for the fonts, icons, components and React packages. The [packaging script](../scripts/notices.sh) adds Go and the modules used for each target. When changing dependencies, review the notices and include any additional attribution the new material requires.
+
+## Watch for security advisories
+
+The [advisories workflow](../.github/workflows/advisories.yml) runs every Monday, or by hand. It checks Go with govulncheck, the dashboard's production packages and CLIProxyAPI's published advisories, which the public Go database does not carry. Run the last check locally with `node scripts/advisories.mjs`. When it fails, read the advisory, move the engine to a fixed version and release a patch. A Go security release also needs a new version in `go.mod` and a patch release.
 
 ## Enable nightlies later
 

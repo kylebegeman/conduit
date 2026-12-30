@@ -69,6 +69,8 @@ If you only need provider sign-in and API translation, you can [run CLIProxyAPI 
 2. Extract it into a new folder. Open a terminal in the folder containing `conduit` or `conduit.exe`.
 3. Run `./conduit --version` or `.\conduit.exe --version` in PowerShell. Check that it matches your download.
 
+**Windows has had less use than macOS and Linux.** The gateway and dashboard are the same program. Starting at login, `conduit upgrade`, the system secret store, `key --copy` and opening the browser by itself are not available there.
+
 **On a Mac, the first run can be blocked.** The macOS builds have no Apple developer signature and are not notarized. macOS then says that Apple could not verify `conduit` is free of malware, or that its developer cannot be verified. Once the checksum matches, run `xattr -d com.apple.quarantine ./conduit` in that folder, or choose **System Settings → Privacy & Security → Open Anyway**. Then start it again.
 
 > [!NOTE]
@@ -235,6 +237,8 @@ Skip initialization and point the gateway directly at an OpenAI-compatible serve
 
 Without a configuration, `./conduit` alone does the same for Ollama at that address. Subscriptions and a dashboard start with `./conduit setup`.
 
+If you used the Ollama preset first and want subscriptions now, stop Conduit, run `./conduit init --preset t3-code --force` and then `./conduit setup`. Your old configuration is kept as a backup. Tools then need a client key.
+
 The [container image](https://github.com/kylebegeman/conduit/pkgs/container/conduit) supports Linux on amd64 and arm64. It runs the gateway alone unless you mount a configuration. This example reaches Ollama on the same computer through Docker Desktop. Set `CONDUIT_API_KEY` to a long random value first.
 
 ```sh
@@ -357,11 +361,11 @@ What if no attempt succeeds? A final upstream **429** or **503** puts that exact
 
 Suppose a local build runner summarizes failed tests. You want it to leave room for your editor and stop when its allowance is gone.
 
-1. Add a [client](./docs/operations.md#separate-tools-and-devices) named `build-summary` under `clients` in `config.yaml`. Give it its own key, one model and only the `chat` route. Run `./conduit reload` before connecting the runner.
+1. Add a [client](./docs/operations.md#separate-tools-and-devices) named `build-summary` under `clients` in `config.yaml`. Give it one model, only the `chat` route and a key such as `file:~/.config/conduit/keys/build-summary`. Run `./conduit rotate-key build-summary --apply` to create that key and load the change.
 2. In **Settings → Clients**, set concurrency to **1**, daily requests to **10** and **Paid credits → Never spend** (`credits: preserve`). Reserve interactive slots for your editor. Choose **Show changes**, review them, then **Save**.
 3. Before sending a redacted error summary, run `./conduit preflight MODEL --client build-summary --json` on the gateway host. Replace `MODEL` with the allowed model ID. Skip the summary if the command fails or the data is stale. A successful check does not reserve capacity.
 
-After ten admitted requests, Conduit refuses the next one locally. Daily request and token budgets reset at midnight UTC. You can also cap output per request. For two devices that should **share** a budget, use two [individually revocable device keys](./docs/operations.md#rotate-or-revoke) under one client.
+**Never spend** acts on the last usage check, so a turn that is already running can still finish on credits. After ten admitted requests, Conduit refuses the next one locally. Daily request and token budgets reset at midnight UTC. You can also cap output per request. For two devices that should **share** a budget, use two [individually revocable device keys](./docs/operations.md#rotate-or-revoke) under one client.
 
 ### Alerts and webhooks
 
@@ -380,6 +384,9 @@ Start with `./conduit doctor` and `./conduit status` for a configured gateway. F
 | Symptom | What to check |
 | --- | --- |
 | The dashboard opens but my tool cannot connect | Demo mode has no gateway. For a live setup, check `./conduit models` and point the tool at port 8317. |
+| Conduit says a port is in use | Another Conduit or CLIProxyAPI may have it. Stop that program or change the setting the message names. |
+| 503 with `usage_check_pending` | Conduit is reading usage after a reset or after your computer slept. Retry after a few seconds. |
+| A long answer fails after a minute | Set `timeouts.response_header: 10m` in `config.yaml` and restart. Configurations from v0.3.5 or older say `60s`. |
 | macOS will not open `conduit` | [Allow the download](#get-conduit) once its checksum matches. |
 | The gateway works but there is no dashboard | Without a config, Conduit starts a simple gateway and says so in the terminal. Stop it and run `./conduit setup` to get a dashboard. An explicit `--upstream` or `CONDUIT_UPSTREAM_URL` skips automatic YAML loading. Use `serve --config /path/to/config.yaml` to select the file explicitly. |
 | 401 or 403 | Check the client key, allowed models and routes. A refusal with zero attempts happened locally. A 403 after an attempt can indicate missing provider access. |

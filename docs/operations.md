@@ -39,6 +39,10 @@ The gateway defaults to loopback port 8317. The control API and dashboard use 83
 
 CLI diagnostics omit private URL paths, credentials and raw error pages. For `conduit dashboard` and `conduit run`, use HTTP or HTTPS addresses without embedded credentials. The gateway base for `conduit run` can include a path but must omit the query and fragment. Commands report HTTP failures and applicable retry waits. A response over 4 MiB fails the command instead of producing partial output.
 
+One state directory serves one running Conduit. A second `conduit serve` on the same directory stops with a message and changes nothing. To run two, give each its own `state_dir` and ports. The empty file `state/serve.lock` belongs to this check and never needs deleting.
+
+A gateway on loopback that needs no key refuses host names it does not know with HTTP 403, so that a web page cannot reach it under a name of its own. IP addresses, `localhost`, `host.docker.internal` and the hosts in `listeners.local.cors.allowed_origins` work. For a tunnel or reverse proxy, set `listeners.local.require_auth: true` instead. A gateway that needs a key accepts any host name. If other devices can reach a gateway that needs no key, Conduit logs a warning at startup.
+
 Keep both ports private. The local dashboard and control API have no login by default. Other software on the host can change routing. The engine can refresh tokens and model catalogs in the background, and Conduit checks usage on a schedule. If the host sleeps, clients lose access.
 
 For managed upstream binaries, Conduit logs start, stop and exit events. It discards the child process output because provider diagnostics can contain private data.
@@ -131,9 +135,9 @@ console.log(choices[0].message.content)
 
 ## Separate tools and devices
 
-On Unix, use mode `0700` for the embedded account directory and any subdirectories. Use `0600` for account JSON files and `file:` secrets. The service user must own `state_dir` and its `state` subdirectory. Remove group and world write permissions on both. Keep `state` as a real directory inside `state_dir`. Keep saved client policies, accounting, pool state, cooldowns, notifications, telemetry and alerts in regular, owner-only files owned by the service user, with no extra links. Unreadable client policies, accounting files or pool state stop startup so Conduit cannot silently remove a pause or spending restriction. Fix file ownership and permissions before restarting. Keep the ledger and journal intact. Conduit checks that the service user owns credential files and rejects group or world access, symbolic links and extra hard links on Unix. Run `conduit doctor` to check the account directory before starting the engine.
+On Unix, use mode `0700` for the embedded account directory and any subdirectories. Use `0600` for account JSON files and `file:` secrets. The service user must own `state_dir` and its `state` subdirectory. Remove group and world write permissions on both. Keep `state` as a real directory inside `state_dir`. Keep saved client policies, accounting, pool state, cooldowns, notifications, telemetry and alerts in regular, owner-only files owned by the service user, with no extra links. Unreadable client policies, accounting files or pool state stop startup so Conduit cannot silently remove a pause or spending restriction. Fix file ownership and permissions before restarting. Keep the ledger and journal intact. The one exception is a clock that ran ahead and is now right: if Conduit says that the clock is behind the last day it counted, stop it, move both `state/ledger.json` and `state/ledger.journal` out of the state directory and start again. Counts then start from zero. Conduit checks that the service user owns credential files and rejects group or world access, symbolic links and extra hard links on Unix. Run `conduit doctor` to check the account directory before starting the engine.
 
-The following is an example for a new installation. Replace the example model IDs with exact names from your available catalog. Provision separate keys using a secret manager. File references must point to private files. The service must be able to resolve every reference.
+The following is an example for a new installation. Replace the example model IDs with exact names from your available catalog. File references must point to private files, and the service must be able to resolve every reference. To create a key file, add the client with an absolute path or one starting with `~/`, then run `conduit rotate-key app --apply`. It writes a random 64-character key with mode `0600`. Conduit warns about client keys shorter than 16 characters.
 
 ```yaml
 version: 1
@@ -215,6 +219,8 @@ The first command checks the target without writing. The second generates a new 
 
 `conduit reload` reads the YAML file used at startup. For a custom control port, use `conduit reload --url http://127.0.0.1:18318`. On Unix the service also accepts SIGHUP. The HTTP endpoint requires direct loopback access, the primary writable listener and a CSRF token. A failed validation leaves the previous runtime configuration active.
 
+Conduit does not start or reload with a name it does not know under `clients`, `listeners`, `resources` or `pool_controller`, because a misspelled limit would otherwise be missing without a word. The message gives the line and the closest valid name, for example `Line 55: unknown setting "route" in clients.build-summary. Did you mean routes?` Unknown names elsewhere are ignored with a warning in the log. `conduit doctor` lists both. If the file is not valid YAML, correct the line it names. `conduit init --preset NAME --force` replaces the whole file and keeps the old one beside it as `config.yaml.DATE.bak`. That copy can contain keys, so keep it private.
+
 Client permissions, credentials, resources and model routes can change live. Listener changes, engine configuration, upstream credentials, notification preferences, timeouts and state paths require a restart. Existing dispatched streams can finish. New turns and retries recheck authorization. A changed profile may require reconnecting. A reload preserves the existing accounting ledger.
 
 Supply each JSON field only once in control requests and client policy files. Conduit rejects repeated fields, including case variants, before applying changes.
@@ -229,7 +235,9 @@ Use an ID from `conduit accounts list` with `conduit pin <account> --for 1h` or 
 
 **Adding `--credits` to a pin permits credit spending across models**, subject to client policy. Use `credits: preserve` to block credit-only routes. Review provider billing settings separately. Client budgets cannot guarantee a cap on charges.
 
-- A client setting such as `provider_pins: {"gpt-*": "codex/"}` restricts matching models to that provider. An unavailable account or stale reading can prevent dispatch.
+**`credits: preserve` acts on the last usage check.** Conduit reads an account that could spend credits every 60 seconds once a window passes 90%, and stops using it at 98% for clients that may not spend. After a failed check it stops such an account for them until a check works. A turn that is already running can still finish on credits. The same applies to Claude accounts whose paid extra usage is on or unknown.
+
+- A client setting such as `provider_pins: {"gpt-*": "codex/"}` restricts matching models to that provider. An unavailable account can prevent dispatch. If only a fresh reading is missing, the request waits up to five seconds for a usage check.
 - Each embedded HTTP request or Responses WebSocket turn gets one admission. Retries recheck live policy. Conduit reserves estimated tokens before dispatch and reconciles completed usage. Missing usage, cancellations and interruptions retain a conservative charge. Daily budgets reset at midnight UTC.
 - A complete embedded Responses WebSocket turn of 16 MiB or larger after compression switches that connection to streaming HTTP. Conduit holds up to 128 MiB of reconstructed history in memory for the next turn. If earlier history is unavailable, start a new conversation with the complete transcript.
 
@@ -257,17 +265,18 @@ Only file-backed accounts archived by this installation appear in the archive. C
 
 ## Protected dashboard access
 
-Keep the default control listener local. The following additional listener belongs under `listeners` in the same YAML file.
+Keep the default control listener local. Add the following listener under `listeners` in the same YAML file, beside `local` and `control`. Conduit refuses to start if it stands at the top level.
 
 ```yaml
-additional_controls:
-  - addr: "127.0.0.1:9443"
-    allowed_origins: ["https://dashboard.example.org"]
-    basic_auth_key: "file:~/.config/conduit/keys/dashboard"
-    read_only: true
-    tls:
-      cert_file: "~/.config/conduit/tls/dashboard.crt"
-      key_file: "~/.config/conduit/tls/dashboard.key"
+listeners:
+  additional_controls:
+    - addr: "127.0.0.1:9443"
+      allowed_origins: ["https://dashboard.example.org"]
+      basic_auth_key: "file:~/.config/conduit/keys/dashboard"
+      read_only: true
+      tls:
+        cert_file: "~/.config/conduit/tls/dashboard.crt"
+        key_file: "~/.config/conduit/tls/dashboard.key"
 ```
 
 Use the username `conduit` and a separate, high-entropy password of at least 16 bytes. Basic authentication outside loopback requires TLS. Alternatively, configure `cloudflare_access` with your HTTPS `team_origin`, application `audience` and optional `allowed_subjects`. Send one Access assertion of at most 64 KiB. If the assertion header is absent, Conduit accepts a single `CF_Authorization` cookie. Restrict direct origin access and protect the connection to the origin. Each additional listener requires authentication. Read-only access still exposes account and traffic metadata. It rejects all mutations, including account management and settings writes. On a read-only dashboard, refresh reads cached usage. The theme and the drawing chosen there stay in that browser and change nothing on the gateway. Keep administrative access private. Never forward the primary control listener publicly.
@@ -298,10 +307,12 @@ Start with `conduit traffic --limit 500` to see the entire retained window. The 
 | Result | What to check |
 | --- | --- |
 | Refused, HTTP 403, no upstream attempt | Conduit blocked the turn locally. Open the request in **Traffic** to see whether it would still be refused. Check the client’s routes and model permissions in **Settings > Clients**, then run `conduit explain <model>` to check eligible accounts and pins. |
+| Refused, HTTP 503, `usage_check_pending` | Conduit has no usable reading yet, for example just after a limit reset or after the computer slept. It is checking. Nothing was sent or charged. Retry after the time in `Retry-After`. |
+| Refused, HTTP 503, `accounting_unavailable` | Conduit cannot save its request counts, or the clock is behind the last day it counted while a client has a daily limit. Run `conduit doctor`. After a full disk it recovers by itself within a few seconds of having space again. |
 | Failed, HTTP 403 after an attempt | Check authorization for that provider account and model. |
 | Failed, HTTP 429 or 503 after an attempt | The provider reported a limit or temporary overload. Check `Retry-After` and the exact model ID in **Models**. |
 | Refused, HTTP 429, reason `cooldown` | The gateway is waiting for a prior limit or overload to clear. This turn made zero inference attempts. Other 429 refusals can indicate client budgets or credit policy. |
-| Failed, HTTP 502 or a timeout | The provider may have accepted the work. Check the conversation and any tool results before resubmitting, even when a retry time is present. |
+| Failed, HTTP 502 or a timeout | The provider may have accepted the work. If the answer took too long to start, raise `timeouts.response_header`. Check the conversation and any tool results before resubmitting, even when a retry time is present. |
 | Aborted, `interrupted` | The client requested a stop. Check for partial work before starting another turn. |
 | Failed, `upstream_websocket_expired` | The provider reported that the connection reached its time limit. Check for partial output and completed tool calls before continuing on a fresh connection. |
 | Failed, `upstream_websocket_lost` | The connection ended with an uncertain outcome. Check for completed work before retrying. |
@@ -310,13 +321,17 @@ An explicit provider refusal can allow the embedded engine to try another eligib
 
 A final upstream HTTP 429 or 503 pauses the exact model ID across accounts. Conduit accepts a single `Retry-After` in seconds or HTTP-date format and uses `cooldowns.default` (30 seconds by default) when the hint is missing or invalid. The gateway limits model holds to one second through 15 minutes and keeps the later deadline if requests overlap. `Retry-After` rounds up to whole seconds. `X-Conduit-Cooldown-Until` gives the UTC deadline. A 502 alone creates no model hold. For Gemini, a local cooldown carries numeric `error.code` 429 and `error.status` of `RESOURCE_EXHAUSTED`. A gateway transport failure carries 502 and `UNAVAILABLE`.
 
-Quota checks use a separate per-account pause. For HTTP 429, 502 and 503, Conduit honors a single valid `Retry-After` from the management API or the provider response. The longer of the requested wait and local backoff applies, up to 24 hours. Only 429 marks the account as rate limited.
+`timeouts.response_header` is how long an upstream may take to start its answer, 10 minutes by default. An answer that is not streamed only starts once it is complete, and a local model may load first. Configurations written by v0.3.5 or older can still say `60s`. `conduit doctor` points that out. Set `10m` and restart. Without a configuration file, use `CONDUIT_TIMEOUT_SEC`. Connecting has its own short limits.
+
+Conduit checks usage on the interval you set, 180 seconds by default, two seconds after a known limit reset and when the computer wakes. After a network failure, a server error or a 429 from the usage endpoint, it goes on with the last good reading until that is 30 minutes old. The dashboard and `conduit explain` say so. A rejected sign-in, an answer Conduit does not understand and a window that has ended still take the account out.
+
+Quota checks use a separate per-account pause: 30 seconds when the provider could not be reached, from one minute for a server error and from ten minutes for a 429 or a rejected sign-in, growing when it repeats. For HTTP 429 and any 5xx, Conduit honors a single valid `Retry-After` from the management API or the provider response. The longer of the requested wait and local backoff applies, up to 24 hours. **Check usage** lifts a pause Conduit chose itself, at most once a minute, and never one the provider asked for. Only 429 marks the account as rate limited.
 
 **Models** and `conduit explain <model>` separate the gateway hold from individual accounts’ quota resets. Live `conduit preflight <model> --client personal` reports the remaining wait and exits with status 2 during a cooldown. JSON output includes `retryAfterSeconds` and `cooldownUntil`. An offline snapshot only reflects captured pool capacity. A model recovery watch checks the hold on each collection pass and can fire once both the hold and account restrictions clear.
 
 Open the request in **Traffic** or run `conduit traffic --status failed`. Look for an error code alongside the HTTP status. A response can start with HTTP 200 and finish incomplete. `max_output_tokens` means the answer hit its output limit. Reduce the batch or adjust the output budget before trying again. `client_disconnected` means the caller went away. Check its deadline. A missing status means the gateway observed no HTTP response for that turn.
 
-For an embedded Responses WebSocket, `previous_response_not_found` asks the client to send a fresh `response.create` with the complete input and no previous ID. Conduit issues this signal only for unavailable history or an explicit refusal before streaming starts. The client owns the retry. The replacement goes through the normal policy and budget checks. A replacement on the same connection keeps the account and reports whether recovery succeeded. A new connection appears as an independent request.
+For an embedded Responses WebSocket, `previous_response_not_found` asks the client to send a fresh `response.create` with the complete input and no previous ID. Conduit issues this signal only for unavailable history or an explicit refusal before streaming starts. The client owns the retry. The replacement goes through the normal policy and budget checks. Conduit also sends it when an account's limit refuses a follow-up with HTTP 429 before the response starts and another account can take over. Otherwise, a replacement on the same connection keeps the account. Traffic reports whether recovery succeeded. A new connection appears as an independent request.
 
 To avoid the [60-minute connection limit](https://developers.openai.com/api/docs/guides/error-codes#websocket-mode-errors), Conduit retires an embedded Codex WebSocket before the next turn once it reaches 55 minutes. The service log records `responses_socket_rotated`. A complete request goes straight to a new connection. An incremental request gets `previous_response_not_found` with zero provider attempts and no budget charge. Conduit lets an active turn finish, so a long generation can still cross the provider limit. An explicit connection expiry does not put the model into cooldown.
 
@@ -379,6 +394,7 @@ Test with local fixtures, including redaction and unavailable capacity.
 
 Run `conduit help` for the command list and `conduit <command> --help` for options. A command run with `--json` also answers an error as JSON: `{"error": "..."}` on standard output, with exit code 1. `conduit preflight` uses exit code 2 when a request would not go through. A mistyped option is reported as text, with exit code 2. For dashboard settings and keyboard navigation, see the [frontend guide](../web/AGENT_GUIDE.md).
 
+- `GET /healthz` reports `ok: false` while Conduit is stopping or cannot count requests. `accounting` is then `unsaved` or `clock_behind`. Under a host name the gateway does not know, the reply holds only `ok`.
 - The gateway serves `/v1/models`, `/v1/responses` over HTTP and WebSocket, `/v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens` and Gemini `/v1beta/models/*` routes.
 - The [control API](../internal/ops/server.go) exposes `health`, `availability`, `usage`, `readiness`, `service-tier`, `watches` and `overrides` under `/api/v1/`. For routing changes, send the `csrfToken` from `GET /api/dashboard` as the `X-Conduit-CSRF` header on `POST /api/v1/overrides`.
 - Read display names with `GET /api/providers` and archived accounts with `GET /api/accounts/archived`. The dashboard includes optional `pool.providerNames` and `pool.archivedAccounts`. Usage, availability and offline snapshots cover the active pool.
@@ -391,7 +407,7 @@ Follow the [offline migration guide](migration.md) and [upgrade and rollback gui
 For local source verification, use Node 24, the Go toolchain in `go.mod` and a Chromium installation for Playwright. Each browser test starts an isolated demo of its own, with temporary files. To use a Chromium you already have, set `CONDUIT_TEST_CHROMIUM` to its path and leave out the `playwright install` line.
 
 ```sh
-node --test scripts/version.test.mjs
+node --test scripts/*.test.mjs
 npm --prefix web ci --ignore-scripts
 npm --prefix web test
 npm --prefix web run build
