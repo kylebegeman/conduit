@@ -189,8 +189,7 @@ func (e *Engine) MustMove(t *Turn) bool {
 	if a, ok := e.manager.GetByID(t.Pinned); ok {
 		now := time.Now()
 		// A token that ran out is renewed with the turn, and is no reason to move.
-		until, expires := a.AccessTokenExpirationTime()
-		if (auth.IsAuthAvailableForModel(a, t.Model, now) || expires && !until.After(now)) && e.takes(free, a) {
+		if e.manager.IsAuthAvailableForLazyCatalogDiscovery(a, t.Model, now) && e.takes(free, a) {
 			return false
 		}
 	}

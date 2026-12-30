@@ -90,9 +90,12 @@ func TestAConversationLeavesAnAccountThatCannotGoOn(t *testing.T) {
 	}
 
 	// The answer to a usage check, by account. Account a resets first, so it is used first.
-	usage := func(percent int, resets time.Duration, credits string) string {
+	usageUntil := func(percent int, reset time.Time, credits string) string {
 		return fmt.Sprintf(`{"status_code":200,"body":{"plan_type":"free","rate_limit":{"allowed":%t,"primary_window":{"used_percent":%d,"limit_window_seconds":18000,"reset_at":%d}}%s}}`,
-			percent < 100, percent, time.Now().Add(resets).Unix(), credits)
+			percent < 100, percent, reset.Unix(), credits)
+	}
+	usage := func(percent int, resets time.Duration, credits string) string {
+		return usageUntil(percent, time.Now().Add(resets), credits)
 	}
 	const credits = `,"credits":{"has_credits":true,"unlimited":false,"balance":"50"}`
 	const unreadable = `{"status_code":429,"header":{"Retry-After":["660"]}}`
@@ -120,12 +123,15 @@ func TestAConversationLeavesAnAccountThatCannotGoOn(t *testing.T) {
 		name        string
 		first, then string // what the provider says about account a
 		second      string // and about account b, in the end
+		ends        bool   // the window of account a ends between the turns
 		moves       bool
 		status      int
 	}{
 		{name: "used up", then: usage(100, time.Hour, ""), moves: true},
 		{name: "stops before credits", first: usage(50, time.Hour, credits), then: usage(98, time.Hour, credits), moves: true},
-		{name: "no usable reading", first: usage(50, 1500*time.Millisecond, ""), then: unreadable, moves: true},
+		{name: "no usable reading", ends: true, then: unreadable, moves: true},
+		// The next reading is a second or two away, and the account has all of its allowance back.
+		{name: "window has just ended", ends: true, then: usage(1, 5*time.Hour, "")},
 		{name: "nobody else", then: usage(100, time.Hour, ""), second: usage(100, 5*time.Hour, ""), status: 403},
 		{name: "still fine", then: usage(97, time.Hour, credits)},
 	} {
@@ -140,14 +146,19 @@ func TestAConversationLeavesAnAccountThatCannotGoOn(t *testing.T) {
 			if tc.second == "" {
 				tc.second = spare
 			}
-			if tc.name == "no usable reading" {
-				tc.first = usage(50, 2*time.Second, "") // The cases before took their time.
+			ended := time.Now().Add(3 * time.Second).Truncate(time.Second)
+			if tc.ends {
+				tc.first = usageUntil(50, ended, "")
 			}
 			set(tc.first, spare)
 			c := pool.NewController(pool.NewManagementClient(mgmt.URL, "fixture", mgmt.Client()), pool.DefaultPolicySettings(), t.TempDir(), false, nil, nil)
 			e.BindPool(c)
-			if err := c.RunPass(t.Context(), true); err != nil {
-				t.Fatal(err)
+			collecting, stop := context.WithCancel(t.Context())
+			stopped := make(chan struct{})
+			go func() { defer close(stopped); c.Run(collecting) }()
+			defer func() { stop(); <-stopped }()
+			if !c.WaitForInitialCheck(t.Context()) {
+				t.Fatal("no first reading")
 			}
 			fc := &config.FileConfig{
 				StateDir:  t.TempDir(),
@@ -180,12 +191,14 @@ func TestAConversationLeavesAnAccountThatCannotGoOn(t *testing.T) {
 			}
 			awaitRecords(t, traffic, 1)
 
-			if tc.then == unreadable {
-				time.Sleep(2100 * time.Millisecond) // until the window of account a has ended
-			}
 			set(tc.then, tc.second)
-			if err := c.RunPass(t.Context(), true); err != nil {
-				t.Fatal(err)
+			if tc.ends {
+				time.Sleep(time.Until(ended) + 100*time.Millisecond)
+			}
+			if !tc.ends || tc.moves {
+				if err := c.RunPass(t.Context(), true); err != nil {
+					t.Fatal(err)
+				}
 			}
 			spent := func() policy.ClientCounter {
 				_, _, ledger := pm.Snapshot()
@@ -231,8 +244,59 @@ func TestAConversationLeavesAnAccountThatCannotGoOn(t *testing.T) {
 				t.Errorf("a turn that was never sent cost %d tokens", after.Tokens-before.Tokens)
 			}
 			for len(p.sent) > 0 {
-				<-p.sent
+				if to := <-p.sent; to != "a.json" {
+					t.Errorf("sent to %s", to)
+				}
 			}
 		})
 	}
+
+	// The engine hears of a limit or a rejected sign-in before the next reading does.
+	t.Run("what the engine knows", func(t *testing.T) {
+		answers.Store([]string{usage(50, time.Hour, ""), usage(10, 5*time.Hour, "")})
+		c := pool.NewController(pool.NewManagementClient(mgmt.URL, "fixture", mgmt.Client()), pool.DefaultPolicySettings(), t.TempDir(), false, nil, nil)
+		e.BindPool(c)
+		if err := c.RunPass(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+		m := e.FixtureManager()
+		check := func(what, id string, want bool) {
+			t.Helper()
+			if got := e.MustMove(&engine.Turn{Model: model, Pinned: id}); got != want {
+				t.Errorf("%s: must move %t", what, got)
+			}
+		}
+		token := func(id string, left time.Duration, refresh string) {
+			t.Helper()
+			if _, _, err := m.Modify(auth.WithSkipPersist(t.Context()), id, 0, func(a *auth.Auth) error {
+				a.Metadata["expired"], a.Metadata["refresh_token"] = time.Now().Add(left).Format(time.RFC3339), refresh
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hour := time.Hour
+		check("fine", "a.json", false)
+		token("a.json", -time.Minute, "")
+		check("token ran out", "a.json", false)
+		m.MarkResult(t.Context(), auth.Result{AuthID: "a.json", Provider: "codex", Model: model, Error: &auth.Error{HTTPStatus: 429, Message: "usage_limit_reached"}, RetryAfter: &hour})
+		check("limit reached, and token ran out", "a.json", true)
+		token("a.json", time.Hour, "")
+		check("limit reached", "a.json", true)
+		m.MarkResult(t.Context(), auth.Result{AuthID: "a.json", Provider: "codex", Model: model, Success: true, CompletedResponse: true})
+		check("fine again", "a.json", false)
+
+		e.UseFileFixture(&renewalRefused{})
+		token("b.json", -time.Minute, "synthetic")
+		b, _ := m.GetByID("b.json")
+		m.RefreshAfterUnauthorized(t.Context(), b, &auth.Error{HTTPStatus: 401}, false)
+		check("signed out", "b.json", true)
+	})
+}
+
+type renewalRefused struct{ auth.ProviderExecutor }
+
+func (*renewalRefused) Identifier() string { return "codex" }
+func (*renewalRefused) Refresh(context.Context, *auth.Auth) (*auth.Auth, error) {
+	return nil, &auth.Error{HTTPStatus: 401, Message: "token_revoked"}
 }

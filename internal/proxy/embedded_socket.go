@@ -323,21 +323,20 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	var unread time.Duration
 	move := false
 	if held, _, _, _ := s.cooldowns.Active(model); ready && !held {
+		after, waiting := s.pool.WaitForReading(ctx, turn.Route())
 		move = s.mustMove != nil && s.mustMove(turn)
 		if move && recovering {
 			// This one brings the whole conversation, so any account will do.
 			move, turn.Pinned, c.account = false, "", ""
+			after, waiting = s.pool.WaitForReading(ctx, turn.Route())
 		}
-		if !move {
-			if after, waiting := s.pool.WaitForReading(ctx, turn.Route()); waiting {
-				unread = after
-				// Another account may have become free, or may be readable sooner.
-				move = s.mustMove != nil && rec.Continuation && !recovering && s.mustMove(turn)
-				free := turn.Route()
-				free.Account = ""
-				if sooner, waiting := s.pool.AwaitsReading(free, s.cooldowns.nowFn()); waiting {
-					unread = min(unread, sooner)
-				}
+		if waiting && !move {
+			unread = after
+			// Another account may be readable sooner.
+			free := turn.Route()
+			free.Account = ""
+			if sooner, waiting := s.pool.AwaitsReading(free, s.cooldowns.nowFn()); waiting {
+				unread = min(unread, sooner)
 			}
 		}
 	}

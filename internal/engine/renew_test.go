@@ -52,6 +52,8 @@ func TestAnExpiredTokenIsRenewedBeforeUsageIsRead(t *testing.T) {
 		{"put off", "claude", -time.Hour, "synthetic", context.Canceled, 1, true},
 		{"put off", "codex", -time.Hour, "synthetic", context.Canceled, 1, true},
 		{"turned down", "claude", -time.Hour, "synthetic", &auth.Error{HTTPStatus: 401, Message: "invalid_grant"}, 1, false},
+		// Claude's answer for a revoked sign-in. The SDK does not ask again, so usage has to.
+		{"revoked", "claude", -time.Hour, "synthetic", errors.New(`token refresh failed with status 400: {"error": "invalid_grant", "error_description": "Refresh token not found or invalid"}`), 1, false},
 		{"cannot be renewed", "codex", -time.Hour, "", nil, 0, false},
 		{"renewed by the check itself", "antigravity", -time.Hour, "synthetic", nil, 0, false},
 	} {

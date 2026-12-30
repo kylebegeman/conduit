@@ -89,7 +89,7 @@ func (e *Engine) renewed(ctx context.Context, a *auth.Auth) error {
 	}
 	// Without a way to renew it, or after a clear no, the provider's answer decides.
 	latest, ok := e.manager.GetByID(a.ID)
-	if !ok || latest.RequiresSignIn || latest.HasValidAccessToken(time.Now()) {
+	if !ok || latest.RequiresSignIn || auth.HasUnauthorizedAuthFailure(latest) || latest.HasValidAccessToken(time.Now()) {
 		return nil
 	}
 	if latest.RefreshError != nil {
