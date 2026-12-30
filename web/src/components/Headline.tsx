@@ -8,7 +8,7 @@ const DOT = { ok: "ok", warn: "warn", danger: "danger", unknown: undefined } as 
 
 /** The page's answer in a sentence, with the one thing to do about it. The words come from headline.ts. */
 export function Headline() {
-  const { data, headline, checking, checkUsage, route, openConnect, openSettings, openModel, setTab, reload } = useConduitData();
+  const { data, headline, lostSoon, checking, checkUsage, route, openConnect, openSettings, openModel, openAccount, setTab, reload } = useConduitData();
   const [busy, setBusy] = useState(false);
   const run = async (action: HeadlineAction) => {
     switch (action.do) {
@@ -29,7 +29,9 @@ export function Headline() {
   return (
     <section className="cd-headline" aria-labelledby="cd-headline">
       <h1 id="cd-headline"><StatusDot tone={DOT[headline.tone]} />{headline.title}</h1>
-      {headline.detail ? <p>{headline.detail}</p> : null}
+      {headline.detail || lostSoon ? (
+        <p>{headline.detail}{lostSoon ? <>{" "}<button type="button" className="cd-link" onClick={() => openAccount(lostSoon.cell.account.id)}>{lostSoon.says}</button></> : null}</p>
+      ) : null}
       {(action && !(data.readOnly && needsWriting)) || data.alertCount > 0 ? (
         <div className="cd-headline-do">
           {action && !(data.readOnly && needsWriting) ? (

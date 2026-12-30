@@ -435,7 +435,7 @@ The switch in the page changes this device only. Settings changes the shared def
 A small dial, the name, its place in line, and on the right the week's figure over the smaller limits. The whole row opens the account. A pinned account has a pin before its name. A last line says "Nobody takes over from Primary" when there is only one account.
 
 ### River (signature)
-Time runs left to right: the last 48 hours, a line at Now, then seven days. The account in use burns down along the floor, the others wait above it, and each comes back full at its reset. Hatching is what a reset will throw away. A pale red span is time when nobody can take requests, and a pale amber one is time that runs on paid credits. The key lists those two only when the drawing has them. The axis says "Week left" at its left end, and the pooled figure stands in the past, beside Now.
+Time runs left to right: the last 48 hours, a line at Now, then seven days. The account in use burns down along the floor, the others wait above it, and each comes back full at its reset. A banked reset that Conduit is going to use does the same earlier, and its label says "refilled" instead of "resets". Hatching is what a reset will throw away. A pale red span is time when nobody can take requests, and a pale amber one is time that runs on paid credits. The key lists those two only when the drawing has them. The axis says "Week left" at its left end, and the pooled figure stands in the past, beside Now.
 
 Each river says who goes first, who takes over and whether it lasts. Pointing reads any moment; pressing a shape opens its account. Names go inside a shape only where there is room. The same facts are a list for assistive technology.
 
@@ -443,8 +443,9 @@ Forecast adds a Pace control from 0 to 4 times the recent pace. Provider discs a
 
 ### Lanes, lists and Coming up
 - **Lanes** draw the next five hours, one ember shape per account. The one in use falls to where its window lands. The others stay flat, because Conduit sends them nothing until their turn. A short ink mark with "Full" stands where a window resets.
-- **Goes unused** and **Banked resets** lead with their figure: the share a reset throws away, over a hatched bar, and how many resets are banked, beside when the next one expires.
-- **Coming up** puts the week's resets on one axis with provider dots, names and times. Close resets share a label. A short accent tick marks a weekly reset and an ember tick a return from a rest.
+- **Goes unused** and **Banked resets** lead with their figure: the share a reset throws away, over a hatched bar, and how many resets are banked, beside when the next one expires. The first to be lost stands first, and past six accounts the list folds to five.
+- **Using a banked reset** cannot be undone, so it takes two presses. Its row says what becomes of the reset: when Conduit uses it, why it would leave it alone, or what to do by hand. "Use one now" is a link behind those words. It opens a question in their place: how much comes back, when the week then resets, that there is no way back, and in amber what speaks for waiting. "Use it" and "Cancel" follow. The account panel has the same control, and says what the last one did. While automatic use is off, one line offers to turn it on and names whoever would be refilled at once.
+- **Coming up** puts the week's resets on one axis with provider dots, names and times. A banked one says "refilled". Close resets share a label. A short accent tick marks a weekly reset and an ember tick a return from a rest.
 
 ### Steering
 Each provider with more than one account has a menu that names what is in force: "Automatic" or "Only Studio, in 1h". It offers Automatic or one account, for 1 hour, 4 hours, until its weekly reset, or with no end. A pin in force takes a soft accent fill, so the way back is where the change was made. Every change shows a message with Undo for 8 seconds. If a rule leaves a provider with nobody, the message warns and stays.
@@ -453,7 +454,7 @@ Each provider with more than one account has a menu that names what is in force:
 One panel, 460px wide, for an account, a model, a request or a sign-in. It starts under the header and leaves the page usable. Escape and Back close it, and focus returns to what opened it. Its sections are parted by hairlines.
 
 ### Headline and figures
-A dot, a sentence, one line of detail, and one button when there is something to do. The worst news comes first. Each figure is a button to the page that explains it, and "likely to go unused" appears only when it applies.
+A dot, a sentence, one line of detail, and one button when there is something to do. The worst news comes first. While Conduit may not use banked resets by itself, one that is worth using and expires within two days ends the detail, as a link to its account. Each figure is a button to the page that explains it, and "likely to go unused" appears only when it applies.
 
 ### Header and navigation
 The mark and name, the pages, then search, the reading's age, the theme and Settings. The current page has a soft neutral fill. The age is also the button that checks usage. Search opens with Command K or Ctrl K, and the chosen result is the one Enter runs.
@@ -474,7 +475,7 @@ Fields are paper with a strong neutral edge, 12px corners and 36px height. On fo
 Rows are ruled, never striped or boxed. Heads stay under the header and sit on a strong hairline. The name is the row's link and its target covers the row. Minor columns leave first as the table narrows.
 
 ### Settings
-A page with its sections down the side, or in a select below 860px. Rows hold a title, a sentence and one control. Appearance saves as it changes. Routing and client rules wait in a draft: a save bar floats at the foot with Discard and Save, and can show what would change first.
+A page with its sections down the side, or in a select below 860px. Rows hold a title, a sentence and one control. Appearance saves as it changes. Routing and client rules wait in a draft: a save bar floats at the foot with Discard and Save, and can show what would change first. It says without being asked whose banked reset saving would use at once.
 
 ### First visit
 The page as it will be, with every gauge as two dashed rings and a Sign in button inside. Below it, three steps say what happens next. After the first account, the page helps connect a tool and waits for the first request.
@@ -495,14 +496,14 @@ The page as it will be, with every gauge as two dashed rings and a Sign in butto
 
 ### Accessibility
 - Text neutrals reach at least 4.5:1 on the page. Gauge, bar and cell fills reach 3:1 against their track, and the no-reading outline reaches 3:1 on the page.
-- Focus is a 2px accent outline, 1px off the control, following its shape. A skip link comes first. When a pressed control changes, moves or goes, focus passes to whatever took its place (`web/src/focus.ts`), never to the top of the page.
+- Focus is a 2px accent outline, 1px off the control, following its shape. A skip link comes first. When a pressed control changes, moves or goes, focus passes to whatever took its place (`web/src/focus.ts`), never to the top of the page. A question that opens in place takes focus and is read out. Escape takes it back.
 - At 860px and under, page buttons, fields and header tools are 44px. View segments and color swatches are 40px.
 - Every drawing has its facts in words, in rows or in a hidden list. State is never color alone.
 - Forced colors keep each fill with system colors. Tracks become outlines, so empty never looks full.
 - Only a change of condition is announced, never the passing minutes.
 
 ### Words
-One thing has one name everywhere: first in line, in use, next, resting, paused, set aside, held back, used up, on credits, signed out, left, resets. "In use" means the account answered within the last 15 minutes; otherwise it is "First in line". A resting account has 10% or less of its 5-hour window left. Estimates name an hour with "around". A reset is on the clock and names the minute.
+One thing has one name everywhere: first in line, in use, next, resting, paused, set aside, held back, used up, on credits, signed out, left, resets, banked reset. An account "resets" by itself and is "refilled" by a banked reset. "In use" means the account answered within the last 15 minutes; otherwise it is "First in line". A resting account has 10% or less of its 5-hour window left. Estimates name an hour with "around". A reset is on the clock and names the minute, and so does a banked one that is planned. One that waits for an account to run out is an estimate.
 
 ## Do's and Don'ts
 
@@ -514,6 +515,7 @@ One thing has one name everywhere: first in line, in use, next, resting, paused,
 - **Do** keep every gauge, bar and cell fill at 3:1 against its track, checked in all accents and both themes.
 - **Do** open detail in the side panel, and keep the page behind it usable.
 - **Do** offer Undo after a routing change, and say so when a rule leaves a provider with nobody.
+- **Do** ask first, in place and in numbers, before a banked reset is used, and never offer Undo for it.
 - **Do** write the answer as a sentence, with the one thing to do about it.
 - **Do** check one provider, two, four, a pool of forty and a first visit, at 1440px, 820px and 390px.
 

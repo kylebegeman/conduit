@@ -11,7 +11,7 @@ The page suggests a few rules, and **Add** saves one as it stands. The one for c
 3. Under **Codex account**, choose **Whichever is pinned** to follow the pin, or select a specific account to keep watching it after routing changes.
 4. Leave **Notify this computer** on to get a message on the gateway host. Choose **Save rule**.
 
-An alert fires on the first fresh balance at or below the threshold, including zero. An unlimited or unknown balance does not trigger it. Credits can stay the same when the week resets, so a low balance stays low until the balance itself rises. Add a **Week was reset** rule to hear about the week separately. Conduit never spends a banked reset or changes routing because of an alert.
+An alert fires on the first fresh balance at or below the threshold, including zero. An unlimited or unknown balance does not trigger it. Credits can stay the same when the week resets, so a low balance stays low until the balance itself rises. Add a **Week was reset** rule to hear about the week separately. An alert never uses a banked reset and never changes routing. Whether Conduit [uses banked resets by itself](operations.md#banked-resets) is a setting of its own, and every reset it used appears in **Activity**.
 
 The dashboard shows an active count. Select it to review the affected accounts. **History** shows the opening reading, recoveries, tests and delivery results. **Week was reset** happens once and is never over, so it has no recovery. Use **Pause** to stop a rule and cancel queued attempts. When you resume it, it looks at the current readings again.
 
@@ -25,7 +25,7 @@ The dashboard shows an active count. Select it to review the affected accounts. 
 | Week used or 5-hour window used | The percentage used of that window is at or above the threshold |
 | Banked reset available | A Codex account has at least one banked reset |
 | Banked reset expires soon | A banked Codex reset expires within the selected number of hours. Conduit asks for the expiry dates at most every ten minutes and trusts them for 30 minutes, as long as the number of banked resets stays the same. |
-| Week was reset | The week's use fell by at least 50 percentage points between the last two readings. Conduit cannot tell a banked reset you spent from a week that reset on its own date. |
+| Week was reset | The week's use fell by at least 50 percentage points between the last two readings. That can be a banked reset or the week's own date, and the alert does not say which. |
 | Account cannot be used | The account is signed out, the provider no longer accepts its sign-in, or the server behind it says it cannot be used |
 | Provider has nobody left | No account of a provider can take requests, not even on credits |
 | Readings are out of date | The last usage check failed, or the last one that worked is more than 30 minutes old |
@@ -37,7 +37,7 @@ Rules track each matching account or provider separately. A missing or old readi
 
 ## Deliver notifications
 
-Dashboard history is always on for saved rules. A desktop notification is one fixed sentence that can appear on a locked screen. It says what happened and at which provider, for example “No Codex account can take requests.” or “A Claude account cannot be used right now.” The message for a recovery says what is over, for example “Codex can take requests again.” Notifications never contain the name of an account, a rule or a model, or a balance. The dashboard shows those. Desktop notifications use the logged-in macOS or Linux session on the gateway machine. Allow notifications from the system sender and make sure `osascript` or `notify-send` is available. A delivered status means the system accepted the command. The separate [desktop monitor](operations.md#read-quota-and-traffic-evidence) keeps its own setting and uses the same sentences.
+Dashboard history is always on for saved rules. A desktop notification is one fixed sentence that can appear on a locked screen. It says what happened and at which provider, for example “No Codex account can take requests.” or “A Claude account cannot be used right now.” The message for a recovery says what is over, for example “Codex can take requests again.” Notifications never contain the name of an account, a rule or a model, or a balance. The dashboard shows those. Desktop notifications use the logged-in macOS or Linux session on the gateway machine. Allow notifications from the system sender and make sure `osascript` or `notify-send` is available. A delivered status means the system accepted the command. The separate [desktop monitor](operations.md#read-quota-and-traffic-evidence) keeps its own setting and uses the same sentences. It also tells you when Conduit used a banked reset by itself.
 
 Under **Webhooks**, add a public HTTPS receiver and a unique random signing secret of 16 to 256 bytes. Save the secret on the receiver too. The dashboard subsequently shows the host only. Leave the URL and secret empty when renaming a destination. Supply a secret when replacing the URL. Select **Test** and check **History**, then select that destination in a rule. Tests are limited to one per destination every ten seconds. Demo mode simulates delivery entirely in memory.
 

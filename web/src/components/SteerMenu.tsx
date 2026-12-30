@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { bankedFirst } from "../banked";
 import { accountShortName, formatPercent, formatUntil } from "../format";
 import { Icon, SegmentedControl, Switch } from "../iris/react";
 import { isBlocked, type PoolCell, type ProviderPool } from "../model";
@@ -57,7 +58,7 @@ function Choices({ pool, pinned, close }: { pool: ProviderPool; pinned: PoolCell
           onClick={async () => { if (pinned) await route({ op: "unpin", provider: pool.provider }); close(); }}
         >
           <Icon name="arrow-down-up" size={18} />
-          <span><strong>Automatic</strong><small>The account that resets soonest goes first</small></span>
+          <span><strong>Automatic</strong><small>The account that resets soonest goes first{pool.cells.some((cell) => bankedFirst(cell.account, cell.weeklyResetAt)) ? ", by itself or with a banked reset" : ""}</small></span>
           {!pinned ? <Icon name="check" size={16} /> : null}
         </button>
         {choices.map((cell) => (

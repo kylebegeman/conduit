@@ -75,6 +75,8 @@ func causeSentence(c pool.Change, short func(string) string) string {
 		return from + " is cooling down" + until + "."
 	case pool.CauseSooner:
 		return short(c.Account) + " resets sooner, " + localTime(c.Until) + ", so it goes first."
+	case pool.CauseBanked:
+		return "A banked reset refills " + short(c.Account) + " " + localTime(c.Until) + ", so it goes first."
 	}
 	return ""
 }

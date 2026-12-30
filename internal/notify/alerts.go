@@ -101,6 +101,16 @@ func (m *memory) observe(snap pool.PoolSnapshot, watches []pool.ModelWatch, now 
 }
 
 func (a *account) observe(status pool.AccountStatus, at, now time.Time, send sendNotice) {
+	var used time.Time
+	if last := status.LastReset; last != nil && last.Automatic {
+		used, _ = time.Parse(time.RFC3339, last.At)
+	}
+	switch {
+	case !recent(used, now):
+		a.Reset = 0
+	case a.Reset != used.UnixMilli() && send(usedReset(status.Provider)):
+		a.Reset = used.UnixMilli()
+	}
 	if status.LoginRejected || status.State == pool.StateSignedOut {
 		a.Login = a.Login || send(signInAgain(status.Provider))
 		return // Sign-out cannot establish that usage or billing has recovered.

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { accountShortName, accountTitle, formatAbout, formatPercent, formatUntil, formatWhen, plural } from "../format";
-import { handover, nextInLine, nextWords, placeOf, type Handover } from "../line";
+import { byTheClock, handover, nextInLine, nextWords, placeOf, type Handover } from "../line";
 import { RESTING_PERCENT, type PoolCell, type ProviderPool } from "../model";
 import { useConduit } from "../store";
 import { labelsThatFit, NOW, useWidth } from "./axis";
@@ -54,7 +54,7 @@ function ProviderLanes({ pool, x, ticks, folds }: { pool: ProviderPool; x: (at: 
 }
 
 /** What the clock decides is said to the minute, and what depends on use only to the hour. */
-const when = ({ at, why }: Handover, now: number) => why === "reset" || why === "order" ? formatWhen(at, now) : `around ${formatAbout(at, now)}`;
+const when = ({ at, why }: Handover, now: number) => byTheClock(why) ? formatWhen(at, now) : `around ${formatAbout(at, now)}`;
 
 /** How one window plays out: its outline as time and what is left, and the same in words. */
 function useWindow(cell: PoolCell, pool: ProviderPool): { points: [at: number, left: number][]; says: [string, string, ("warn" | "danger")?] } | null {

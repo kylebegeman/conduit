@@ -31,7 +31,7 @@ type Change struct {
 	// From is the account that stepped back, or the last one to stop, and Cause is why.
 	From  string
 	Cause Cause
-	// Until is when Cause ends. With CauseSooner it is when Account resets.
+	// Until is when Cause ends. With CauseSooner and CauseBanked it is when Account resets.
 	Until string
 	// Resets is when the allowance of an account that is used up or on credits resets, and
 	// Period how long that allowance lasts: "week", "month", or empty when it has no name.
@@ -56,6 +56,8 @@ const (
 	CauseCooling     Cause = "cooling"
 	// CauseSooner: nothing stopped it. The account that took over resets first.
 	CauseSooner Cause = "sooner"
+	// CauseBanked: the same, by a banked reset that Conduit uses on it first.
+	CauseBanked Cause = "banked"
 )
 
 // CreditModels says which models of an account may spend its credits.
@@ -243,7 +245,11 @@ func steppedBack(from, to AccountStatus, now time.Time) (Cause, string) {
 		}
 		return CauseNearlyFull, isoTime(sessionWindow(was).ResetsAt)
 	}
-	if first := primaryResetMs(is); first < primaryResetMs(was) {
+	last, _ := lostAtMs(was, from.ResetPlan)
+	if first, banked := lostAtMs(is, to.ResetPlan); first < last {
+		if banked {
+			return CauseBanked, isoTime(&first)
+		}
 		return CauseSooner, isoTime(&first)
 	}
 	return "", ""

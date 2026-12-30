@@ -44,6 +44,8 @@ change. Local runners and direct browser access are secondary use cases.
   banked resets. A reading can be unknown or stale, and unknown is never shown as zero.
 - Burn order: soonest-expiring weekly allowance first, nearly full 5-hour windows held
   back, credits protected by model allowlists, Claude paid extra usage fail-closed.
+- Banked Codex resets, used on request. Automatic use is off by default. When it is on,
+  Conduit uses a reset before it expires, unless that would cost more than it gives.
 - Model availability with a per-account explanation of why a model can or cannot run.
 - A forecast that plays the week forward by the routing rules: who takes over when, how
   much faster a provider could go, and what a reset will throw away.

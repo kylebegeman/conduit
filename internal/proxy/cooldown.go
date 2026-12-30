@@ -2,7 +2,9 @@ package proxy
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -103,6 +105,25 @@ func (t *CooldownTracker) record(model string, now time.Time, dur time.Duration,
 	t.saveLocked()
 	return int(math.Ceil(dur.Seconds())), until
 }
+
+// Release ends the rate-limit holds of models that can run again before the time their
+// provider named, because the limit itself was reset. Other holds keep theirs.
+func (t *CooldownTracker) Release(models []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	released := false
+	for _, model := range models {
+		if e, ok := t.entries[model]; ok && e.Reason == holdReason(http.StatusTooManyRequests) {
+			delete(t.entries, model)
+			released = true
+		}
+	}
+	if released {
+		t.saveLocked()
+	}
+}
+
+func holdReason(status int) string { return fmt.Sprintf("Upstream returned HTTP %d", status) }
 
 // ActiveCount returns the number of non-expired cooldown entries for health checks.
 func (t *CooldownTracker) ActiveCount() int {

@@ -21,12 +21,12 @@ func weekOfUse(n int, start, now time.Time) *Usage {
 	}
 	switch n % 4 {
 	case 0:
-		return &Usage{Provider: ProviderClaude, Session: &UsageWindow{session, ends(300, minutes)}, Weekly: &UsageWindow{week, ends(10080, minutes)}, Scoped: []ScopedLimit{{"Fable", week / 2, nil}}}
+		return &Usage{Provider: ProviderClaude, Session: &UsageWindow{UsedPercent: session, ResetsAt: ends(300, minutes)}, Weekly: &UsageWindow{UsedPercent: week, ResetsAt: ends(10080, minutes)}, Scoped: []ScopedLimit{{"Fable", week / 2, nil}}}
 	case 1:
 		// This one stops naming its window for an hour after each reset.
-		u := &Usage{Provider: ProviderCodex, Weekly: &UsageWindow{week, ends(10080, minutes)}}
+		u := &Usage{Provider: ProviderCodex, Weekly: &UsageWindow{UsedPercent: week, ResetsAt: ends(10080, minutes)}}
 		if minutes%300 >= 60 {
-			u.Session = &UsageWindow{session, ends(300, minutes)}
+			u.Session = &UsageWindow{UsedPercent: session, ResetsAt: ends(300, minutes)}
 		}
 		return u
 	case 2:

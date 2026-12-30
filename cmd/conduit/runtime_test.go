@@ -53,15 +53,7 @@ func TestGatewayRuntime(t *testing.T) {
 	}))
 	defer server.Close()
 	defer unblock()
-	var listeners []net.Listener
-	for range 4 {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		listeners = append(listeners, l)
-	}
-	gw, restricted, local, monitor := listeners[0].Addr().String(), listeners[1].Addr().String(), listeners[2].Addr().String(), listeners[3].Addr().String()
+	gw, restricted, local, monitor := freeAddress(t), freeAddress(t), freeAddress(t), freeAddress(t)
 	keyFile := filepath.Join(root, "laptop.key")
 	if err := os.WriteFile(keyFile, []byte("fixture-device"), 0600); err != nil {
 		t.Fatal(err)
@@ -118,9 +110,6 @@ clients:
 	if err != nil || !bytes.Contains(line, []byte("http://"+gw+"/v1")) ||
 		!bytes.Contains(line, []byte(`"--device","laptop"`)) || bytes.Contains(line, []byte("fixture-")) {
 		t.Fatalf("T3 setup failed: %v, %q", err, line)
-	}
-	for _, l := range listeners {
-		l.Close()
 	}
 	running := cmd("serve", "--config", configPath, "--drain-seconds", "2")
 	var logs bytes.Buffer
@@ -269,12 +258,7 @@ func TestOccupiedControlPortReleasesGatewayBeforeStartingProviders(t *testing.T)
 		t.Fatal(err)
 	}
 	defer control.Close()
-	local, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := local.Addr().String()
-	local.Close()
+	addr := freeAddress(t)
 	cfg := config.FileConfig{StateDir: t.TempDir(), Upstreams: map[string]config.UpstreamConfig{"fixture": {Kind: "openai", URL: "http://127.0.0.1:1", Managed: true, Binary: filepath.Join(t.TempDir(), "missing")}}}
 	cfg.Listeners.Local.Addr = addr
 	cfg.Listeners.Control.Addr = control.Addr().String()
@@ -497,12 +481,7 @@ func TestPrivateCLIEndpointsStayOutOfDiagnostics(t *testing.T) {
 // Each way of failing to reach Conduit has its own sentence, and none of them
 // repeats the private parts of the address.
 func TestUnreachableAndSwappedAddresses(t *testing.T) {
-	closed, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	nobody := "http://" + closed.Addr().String()
-	closed.Close()
+	nobody := "http://" + nobody
 	dashboard := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			io.WriteString(w, `{"service":"conduit"}`)
@@ -521,6 +500,15 @@ func TestUnreachableAndSwappedAddresses(t *testing.T) {
 	defer gateway.Close()
 	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "<html>") }))
 	defer page.Close()
+	// A Conduit from before the update answers what it does not know with its page.
+	older := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/health" {
+			io.WriteString(w, `{"service":"conduit"}`)
+			return
+		}
+		io.WriteString(w, "<!doctype html>")
+	}))
+	defer older.Close()
 	for _, tc := range []struct {
 		target string
 		args   []string
@@ -534,6 +522,8 @@ func TestUnreachableAndSwappedAddresses(t *testing.T) {
 		{gateway.URL, []string{"reload"}, []string{gateway.URL + " is the gateway address"}},
 		{page.URL, []string{"status"}, []string{"not as Conduit"}},
 		{page.URL, []string{"models"}, []string{"not with a list of models"}},
+		{older.URL, []string{"resets"}, []string{"the Conduit running at " + older.URL + " is older than this command", "conduit service restart"}},
+		{older.URL, []string{"resets", "auto", "on"}, []string{"the Conduit running at " + older.URL + " is older than this command", "conduit service restart"}},
 	} {
 		base := strings.Replace(tc.target, "://", "://fixture:fixture-private@", 1)
 		cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-test.run=^TestCommandProcess$", "--"}, tc.args...)...)
@@ -585,15 +575,7 @@ func TestCLILaunchDestinations(t *testing.T) {
 // Setup is one command for a first run, and harmless to run again.
 func TestSetupStartsOnceAndThenOnlyPointsAtTheDashboard(t *testing.T) {
 	root := t.TempDir()
-	var addrs []string
-	for range 2 {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		addrs = append(addrs, l.Addr().String())
-		l.Close()
-	}
+	addrs := []string{freeAddress(t), freeAddress(t)}
 	path := filepath.Join(root, "config.yaml")
 	text := fmt.Sprintf("version: 1\nstate_dir: %q\nlisteners:\n  local: {addr: %q}\n  control: {addr: %q, dashboard: true}\nupstreams:\n  pool: {kind: cliproxyapi, url: \"http://127.0.0.1:1/v1\", management_key: fixture, pool_controller: {enabled: true}}\n", root, addrs[0], addrs[1])
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {

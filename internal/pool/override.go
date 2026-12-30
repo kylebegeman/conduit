@@ -47,6 +47,9 @@ type ManualRule struct {
 	Until        string `json:"until,omitempty"`
 }
 
+// parked reports whether a rule keeps an account out of the line.
+func (r *ManualRule) parked() bool { return r != nil && r.Kind != "pinned" }
+
 // Expired reports whether the rule's end has passed.
 func (o Override) Expired(now time.Time) bool {
 	if strings.TrimSpace(o.Until) == "" {
@@ -143,25 +146,34 @@ func ApplyOverrides(decisions []Decision, overrides []Override, now time.Time) [
 					d.Reason = "pinned; on credits with every model allowed"
 					continue
 				}
-				// So does the stop before the allowance runs out.
+				// So does the stop before the allowance runs out, and nothing is used up then.
 				if pin.AllowCredits && d.Provider == ProviderCodex && d.State == StateReady {
-					d.ExcludedModels = []string{}
+					d.ExcludedModels, d.ResetPlan = []string{}, d.ResetPlan.atItsTime()
 				}
 				d.Reason = "pinned; " + d.Reason
 				continue
 			}
-			d.Manual = &ManualRule{Kind: "sidelined", By: pin.Account, Until: pin.Until}
+			d.Manual, d.ResetPlan = &ManualRule{Kind: "sidelined", By: pin.Account, Until: pin.Until}, d.ResetPlan.atItsTime()
 			d.ExcludedModels = []string{"*"}
 			d.Reason = fmt.Sprintf("set aside while %s is pinned; %s", strings.TrimSuffix(pin.Account, ".json"), d.Reason)
 			continue
 		}
 		if rule, ok := paused[d.Name]; ok {
-			d.Manual = &ManualRule{Kind: "paused", Until: rule.Until}
+			d.Manual, d.ResetPlan = &ManualRule{Kind: "paused", Until: rule.Until}, d.ResetPlan.atItsTime()
 			d.ExcludedModels = []string{"*"}
 			d.Reason = "paused by you; " + d.Reason
 		}
 	}
 	return out
+}
+
+// ManualRules is how some rules bear on each account, by name.
+func ManualRules(accounts []AccountStatus, rules []Override, now time.Time) map[string]*ManualRule {
+	manual := make(map[string]*ManualRule, len(accounts))
+	for _, d := range ApplyOverrides(DecisionsOf(accounts), rules, now) {
+		manual[d.Name] = d.Manual
+	}
+	return manual
 }
 
 // DecisionsOf reads back the decision each account currently carries, so the manual
@@ -177,6 +189,7 @@ func DecisionsOf(accounts []AccountStatus) []Decision {
 			Priority:       a.Priority,
 			ExcludedModels: a.ExcludedModels,
 			Reason:         a.Reason,
+			ResetPlan:      a.ResetPlan,
 		})
 	}
 	return out

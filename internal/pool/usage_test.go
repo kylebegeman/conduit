@@ -84,7 +84,7 @@ func TestQuotaMalformedEvidence(t *testing.T) {
 			`{"rate_limit":{"limit_reached":true},"credits":{"unlimited":null}}`,
 			`{"rate_limit":{"limit_reached":true},"credits":{"has_credits":"true"}}`,
 			`{"rate_limit":{"limit_reached":true},"credits":{"overage_limit_reached":1}}`,
-			`{"rate_limit":{"allowed":true},"rate_limit_reset_credits":{"applicable_available_count":1.5,"available_count":3}}`,
+			`{"rate_limit":{"allowed":true},"rate_limit_reset_credits":{"applicable_available_count":3,"available_count":1.5}}`,
 			`{"rate_limit":{"allowed":true},"rate_limit_reset_credits":{"available_count":-1}}`,
 		}},
 		{"google", ParseAntigravityUsage, []string{

@@ -32,7 +32,7 @@ func permitted(r *http.Request) bool {
 		switch route {
 		case "GET /v8/management/credentials", "GET /v8/management/credentials/models",
 			"DELETE /v8/management/credentials", "PATCH /v8/management/credentials/fields", "PATCH /v8/management/credentials/status",
-			"POST /v8/management/requests/api-call", "GET /v8/management/oauth/auth-url",
+			"POST /v8/management/requests/api-call", "POST /v8/management/routing/cooldown/reset", "GET /v8/management/oauth/auth-url",
 			"GET /v8/management/oauth/status", "POST /v8/management/oauth/callback",
 			"DELETE /v8/management/oauth/session":
 			return true

@@ -28,7 +28,7 @@ export const SETTINGS_META: SettingsMeta[] = [
   {
     id: "routing", label: "Routing and spending", icon: "arrow-down-up", description: "What Conduit may spend, and how often it checks",
     finds: [
-      ["Codex credits", "paid", "money", "spend", "billing", "allow"], ["Claude extra usage", "paid", "billing", "overage", "held back"], ["How often to check usage", "interval", "poll", "refresh"],
+      ["Codex credits", "paid", "money", "spend", "billing", "allow"], ["Use banked resets before they expire", "banked", "reset", "codex", "expiry", "automatic"], ["Claude extra usage", "paid", "billing", "overage", "held back"], ["How often to check usage", "interval", "poll", "refresh"],
       ["Notice before allowance is lost", "expire", "reset", "unused", "notify"], ["Pins and pauses", "manual", "automatic", "rules"], ["Dry run", "preview"],
     ],
   },

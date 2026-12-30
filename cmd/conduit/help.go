@@ -39,6 +39,8 @@ var helpGroups = []struct {
 		{"pause <account> [--for 2h]", "Take one account out"},
 		{"resume <account>", "Bring a paused account back"},
 		{"auto [provider]", "Remove every pin and pause"},
+		{"resets [use <account>]", "List banked resets, or use one now"},
+		{"resets auto on|off [--before 1h]", "Let Conduit use them before they expire"},
 		{"accounts [list|rename|archive|...]", "List, rename, archive, restore or remove accounts"},
 		{"providers [list|rename|reset]", "Change how providers are named"},
 	}},
@@ -61,7 +63,7 @@ var helpGroups = []struct {
 
 // commandNames are the words main dispatches on, for suggesting the closest one.
 var commandNames = []string{
-	"setup", "serve", "init", "doctor", "status", "burn", "explain", "preflight", "pin", "unpin", "pause", "resume", "auto",
+	"setup", "serve", "init", "doctor", "status", "burn", "explain", "preflight", "pin", "unpin", "pause", "resume", "auto", "resets",
 	"clients", "traffic", "watch", "accounts", "providers", "archive", "restore", "login", "migrate", "upgrade", "rollback",
 	"reload", "rotate-key", "key", "t3-code", "snapshot", "replay", "models", "dashboard", "run", "service", "version", "help",
 }

@@ -134,8 +134,17 @@ func doCLIRequest(req *http.Request, timeout time.Duration) ([]byte, int, error)
 	status := resp.StatusCode
 	if status < 200 || status >= 300 {
 		message := fmt.Sprintf("HTTP %d", status)
-		reading := req.Method == http.MethodGet
-		if !reading && status >= 400 && status < 500 || reading && (status == 401 || status == 403 || status == 502) {
+		reading, resets := req.Method == http.MethodGet, strings.HasSuffix(req.URL.Path, resetsPath)
+		if !reading && status == http.StatusPreconditionRequired {
+			// It names accounts, and there can be dozens. The caller needs those names, and prints
+			// none of the rest.
+			const limit = 64 << 10
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			if err == nil && len(raw) <= limit && serverMessage(bytes.NewReader(raw)) != "" {
+				return raw, status, nil
+			}
+		} else if !reading && status >= 400 && (status < 500 || resets) || reading && (status == 401 || status == 403 || status == 502) {
+			// One that uses a banked reset also says what became of it when the provider did not answer.
 			if detail := serverMessage(resp.Body); detail != "" && reading {
 				message += ": " + detail
 			} else if detail != "" {
@@ -166,11 +175,11 @@ func doCLIRequest(req *http.Request, timeout time.Duration) ([]byte, int, error)
 // serverMessage is the explanation Conduit gave with a refusal: a sentence from the control
 // API, or an object with one from the gateway. Anything else is not Conduit's to repeat.
 func serverMessage(body io.Reader) string {
-	raw, err := io.ReadAll(io.LimitReader(body, 4097))
+	raw, err := io.ReadAll(io.LimitReader(body, 64<<10+1))
 	var reply struct {
 		Error json.RawMessage `json:"error"`
 	}
-	if err != nil || len(raw) > 4096 || json.Unmarshal(raw, &reply) != nil {
+	if err != nil || len(raw) > 64<<10 || json.Unmarshal(raw, &reply) != nil {
 		return ""
 	}
 	var text string
@@ -181,7 +190,7 @@ func serverMessage(body io.Reader) string {
 		_ = json.Unmarshal(reply.Error, &detail)
 		text = detail.Message
 	}
-	if text = strings.TrimSpace(text); printable(text) != text {
+	if text = strings.TrimSpace(text); len(text) > 4096 || printable(text) != text {
 		return ""
 	}
 	return text
@@ -192,6 +201,11 @@ func doControlMutation(method, origin, path string, payload any) ([]byte, int, e
 	if err != nil {
 		return nil, 0, err
 	}
+	return sendControlMutation(method, origin+path, csrf, payload, 15*time.Second)
+}
+
+// sendControlMutation makes the change itself. After an error here it may have been made.
+func sendControlMutation(method, targetURL, csrf string, payload any, timeout time.Duration) ([]byte, int, error) {
 	var body io.Reader
 	if payload != nil {
 		b, err := json.Marshal(payload)
@@ -200,7 +214,7 @@ func doControlMutation(method, origin, path string, payload any) ([]byte, int, e
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, origin+path, body)
+	req, err := http.NewRequest(method, targetURL, body)
 	if err != nil {
 		return nil, 0, errors.New("invalid control URL")
 	}
@@ -208,7 +222,7 @@ func doControlMutation(method, origin, path string, payload any) ([]byte, int, e
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("X-Conduit-CSRF", csrf)
-	return doCLIRequest(req, 15*time.Second)
+	return doCLIRequest(req, timeout)
 }
 
 func extractAPIError(raw []byte) string {

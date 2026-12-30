@@ -1,4 +1,4 @@
-import type { Forecast, ResetAdvice } from "./capacity";
+import type { Forecast } from "./capacity";
 import type { AccountStatus, ArchivedAccount, CooldownInfo, ModelAvailability, Provider, ProviderNames, RequestRecord } from "./types";
 
 export type Tone = "ok" | "warn" | "danger" | "accent";
@@ -305,18 +305,5 @@ export function forecastResult(row: Forecast, now: number): string {
       if (row.exhaustsAt === null) return "Lasts until reset";
       if (row.exhaustsAt <= now) return "May be exhausted. Check usage";
       return `Around ${formatWhen(row.exhaustsAt, now)}`;
-  }
-}
-
-export function resetAdviceText(advice: ResetAdvice, now: number): string {
-  const time = formatWhen(advice.at, now);
-  switch (advice.action) {
-    case "refresh": return "Check usage to confirm what is left and how many are banked.";
-    case "verify": return "Confirm the balance and expiry with Codex before using a reset.";
-    case "use": return `The week is used up until ${time}. Use one now if work is waiting.`;
-    case "consider": return `At the recent pace, the week is used up around ${time}. Check again then, before using one.`;
-    case "review-expiry": return "Decide before it expires. That is before the week resets by itself.";
-    case "save": return `Save a reset if work can wait. The week resets by itself at ${time}.`;
-    case "hold": return `Hold for now. The week resets by itself at ${time}, and there is no reliable pace yet.`;
   }
 }

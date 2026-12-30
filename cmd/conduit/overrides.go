@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -44,6 +43,7 @@ func runOverride(op string, args []string) {
 	fs := flag.NewFlagSet(op, flag.ExitOnError)
 	ctrl := endpointFlag(fs, "control", defaultControlURL(), "Dashboard address")
 	asJSON := jsonFlag(fs, "Output raw JSON")
+	yes := fs.Bool("yes", false, "Do not ask, even if this uses a banked reset at once")
 	credits := new(bool)
 	lasts := new(time.Duration)
 	untilReset := new(bool)
@@ -86,6 +86,13 @@ func runOverride(op string, args []string) {
 	} else if *lasts > 0 {
 		body["minutes"] = int((*lasts + time.Minute - 1) / time.Minute)
 	}
+	if *yes {
+		body["named"] = []string{"*"}
+	}
+	exact := "conduit " + map[bool]string{true: "auto", false: op}[op == "clear"]
+	for _, arg := range args {
+		exact += " " + shellWord(printable(arg))
+	}
 
 	origin := strings.TrimRight(*ctrl, "/")
 	// A pin or a pause can leave models with nobody to run them. Only the difference says so.
@@ -94,7 +101,8 @@ func runOverride(op string, args []string) {
 	if limits {
 		before = modelsNow(origin)
 	}
-	out, status, err := doControlMutation(http.MethodPost, origin, "/api/v1/overrides", body)
+	// Whoever comes back into line used up can be refilled at once by a banked reset.
+	out, status, err := mutateAsking(origin, "/api/v1/overrides", body, *asJSON, "Do it? [y/N] ", exact+" --yes")
 	if err != nil {
 		fatalf("%v", err)
 	}
@@ -256,7 +264,7 @@ func writeOverrides(w io.Writer, op, target string, result overrideResult, usage
 		}
 		ends := "when you undo it"
 		if until, err := time.Parse(time.RFC3339, o.Until); err == nil {
-			ends = fmt.Sprintf("%s, %s", inTime(until, now), clock(until, now))
+			ends = moment(until, now)
 		}
 		t.add(notes, cell{text: rule}, cell{text: clip(title(o.Account), 40)}, cell{text: ends}, cell{text: asTyped(undo)})
 	}

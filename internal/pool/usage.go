@@ -151,7 +151,7 @@ func ParseCodexUsage(raw []byte) (*Usage, error) {
 		if *target != nil {
 			return nil, errors.New("ambiguous Codex usage windows")
 		}
-		window := &UsageWindow{UsedPercent: used}
+		window := &UsageWindow{UsedPercent: used, PeriodSeconds: seconds}
 		if w.Reset != nil {
 			ms, err := w.Reset.Int64()
 			if err != nil || ms <= 0 {
@@ -189,9 +189,11 @@ func ParseCodexUsage(raw []byte) (*Usage, error) {
 		}
 		u.Credits = c
 	}
-	count := body.Resets.Applicable
+	// OpenAI documents the plain count as the one that holds. The other has read zero on
+	// accounts whose resets worked, and would hide them until they had expired.
+	count := body.Resets.Available
 	if count == nil {
-		count = body.Resets.Available
+		count = body.Resets.Applicable
 	}
 	// A partial usage response cannot confirm that a banked reset was spent.
 	u.ResetCountUnknown = count == nil

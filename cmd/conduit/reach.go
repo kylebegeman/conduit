@@ -69,6 +69,10 @@ func controlGET(base, path string) ([]byte, error) {
 		return nil, fmt.Errorf("%s answered %s", bareOrigin(base), extractAPIError(raw))
 	}
 	if !json.Valid(raw) {
+		// The dashboard answers a path it does not know with its page.
+		if answersJSON(base + "/api/v1/health") {
+			return nil, fmt.Errorf("the Conduit running at %s is older than this command and does not know it. Restart it in its own window, or with conduit service restart", bareOrigin(base))
+		}
 		return nil, fmt.Errorf("%s answered, but not as Conduit. This command needs the dashboard address, normally http://127.0.0.1:8318", bareOrigin(base))
 	}
 	return raw, nil

@@ -1,8 +1,10 @@
 import { useState } from "react";
-import { accountShortName, formatRange, formatWhen, plural } from "../format";
+import { fullAgain } from "../ahead";
+import { accountShortName, formatAbout, formatRange, formatWhen, plural } from "../format";
 import { likelyUnused } from "../headline";
 import { gatherMarks, gatherMoments, restEnds, type Moment } from "../line";
 import type { PoolCell } from "../model";
+import { refillTime } from "../outlook";
 import { useConduit } from "../store";
 import type { Provider } from "../types";
 import { labelsThatFit, NOW, useWidth } from "./axis";
@@ -16,9 +18,9 @@ const LABEL = 128;
 const LISTED = 640;
 const OPENING = 4;
 
-interface Coming { cell: PoolCell; at: number; provider: Provider; back: boolean }
+interface Coming { cell: PoolCell; at: number; provider: Provider; back: boolean; banked?: "planned" | "early" }
 
-/** When more arrives: every weekly reset of the coming week, and accounts coming back from a rest. */
+/** When more arrives: every reset of the coming week, by itself or a banked one, and accounts coming back from a rest. */
 export function ResetStrip() {
   const { pools, scope, now, ahead, setTab, openAccount } = useConduit();
   const [width, frame] = useWidth(1200);
@@ -28,7 +30,8 @@ export function ResetStrip() {
     if (scope && pool.provider !== scope) continue;
     for (const cell of pool.cells) {
       if (cell.tone === "blocked") continue;
-      if (cell.weeklyResetAt && cell.weeklyResetAt > now && cell.weeklyResetAt < now + 7 * DAY) coming.push({ cell, at: cell.weeklyResetAt, provider: pool.provider, back: false });
+      const next = fullAgain(cell, ahead.get(pool.provider), now);
+      if (next && next.at < now + 7 * DAY) coming.push({ cell, ...next, provider: pool.provider, back: false });
       const rested = cell.weeklyLeft ? restEnds(cell, now) : null;
       if (rested && rested < now + 7 * DAY) coming.push({ cell, at: rested, provider: pool.provider, back: true });
     }
@@ -49,9 +52,12 @@ export function ResetStrip() {
   const tell = (group: readonly Moment<Coming>[]) => {
     const items = group.flatMap((moment) => moment.items);
     const lost = Math.max(...items.map((item) => item.back ? 0 : unused.get(item.cell.account.id) ?? 0));
+    const [first] = items as [Coming];
+    // The time a banked reset is planned for is on the clock. One that waits for an account to run out is not.
+    const when = items.every((item) => item.at === first.at) ? refillTime({ from: first.at, banked: first.banked }, now) : formatRange(group[0]!.at, group.at(-1)!.at, now);
     return {
       who: items.length < 3 ? [...new Set(items.map((item) => accountShortName(item.cell.account)))].join(", ") : plural(items.length, "account"),
-      when: formatRange(group[0]!.at, group.at(-1)!.at, now),
+      when, what: first.back ? "back" : items.every((item) => item.banked) ? "refilled" : "",
       lost: lost ? `${items.length === 1 ? "" : "up to "}${Math.round(lost)}% unused` : "",
       providers: [...new Set(items.map((item) => item.provider))],
       go: () => items.length === 1 ? openAccount(items[0]!.cell.account.id) : setTab("resets"),
@@ -68,7 +74,7 @@ export function ResetStrip() {
         {listed ? null : (
           <ul>
             {place(moments, x, (LABEL / width) * 100).map(({ left, items: group, flip }) => {
-              const { who, when, lost, providers, go } = tell(group);
+              const { who, when, what, lost, providers, go } = tell(group);
               const back = group[0]!.back;
               return (
                 // Near the end of the axis a label opens to the left, so it never leaves the page.
@@ -76,7 +82,7 @@ export function ResetStrip() {
                   <button type="button" onClick={go}>
                     {discs(providers)}
                     <strong>{who}</strong>
-                    <small>{back ? `back ${when}` : when}</small>
+                    <small>{what} {when}</small>
                     {lost ? <small className="cd-coming-lost">{lost}</small> : null}
                   </button>
                 </li>
@@ -92,14 +98,14 @@ export function ResetStrip() {
         <>
           <ol className="cd-moments">
             {(folds && !open ? moments.slice(0, OPENING) : moments).map((moment) => {
-              const { who, lost, providers, go } = tell([moment]);
+              const { who, lost, providers, go } = tell([moment]), { banked } = moment.items[0]!;
               return (
                 <li key={`${moment.back}:${moment.at}`}>
                   <button type="button" onClick={go}>
-                    <span className="cd-num">{formatWhen(moment.at, now)}</span>
+                    <span className="cd-num">{banked === "early" ? formatAbout(moment.at, now) : formatWhen(moment.at, now)}</span>
                     {discs(providers)}
                     <strong>{who}</strong>
-                    <small>{moment.back ? "back from a rest" : lost}</small>
+                    <small>{moment.back ? "back from a rest" : [banked === "early" ? "around then" : "", banked ? "by a banked reset" : "", lost].filter(Boolean).join(", ")}</small>
                   </button>
                 </li>
               );

@@ -205,10 +205,10 @@ func TestQuotaCodexBankedResetMetadata(t *testing.T) {
 		strings.Contains(a.ResetCredits.Error, "private-marker") || a.ResetCredits.NextExpiresAt != "" || a.ResetCredits.NextCreditID != "" {
 		t.Fatalf("workspace change with failed metadata = %+v, %+v", a, a.ResetCredits)
 	}
-	usage = strings.Replace(usage, `"applicable_available_count": 2`, `"applicable_available_count": 0`, 1)
+	usage = strings.Replace(usage, `"available_count": 2`, `"available_count": 0`, 1)
 	a = quotaPass(t, c, true)
 	if a.Usage.BankedResets != 0 || a.ResetCredits == nil || a.ResetCredits.AvailableCount != 0 || a.ResetCredits.Error != "" || len(reads) != 3 {
-		t.Fatalf("zero applicable count = %+v", a.ResetCredits)
+		t.Fatalf("zero count = %+v", a.ResetCredits)
 	}
 	if _, err := c.mgmt.ResetCredits(t.Context(), Credential{Provider: ProviderClaude, AuthIndex: "test-index"}, now); err == nil {
 		t.Fatal("non-Codex credit request permitted")
@@ -279,7 +279,7 @@ func TestQuotaBankedResetsStayKnownBetweenReads(t *testing.T) {
 	}
 	down = true
 	now = now.Add(3 * time.Minute)
-	usage = strings.Replace(usage, `"applicable_available_count": 2`, `"applicable_available_count": 1`, 1)
+	usage = strings.Replace(usage, `"available_count": 2`, `"available_count": 1`, 1)
 	if quotaPass(t, c, true); known() {
 		t.Error("kept the old expiry for a changed count")
 	}

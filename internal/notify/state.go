@@ -36,6 +36,7 @@ type incident struct {
 
 type account struct {
 	Login bool     `json:"login,omitempty"`
+	Reset int64    `json:"reset,omitempty"` // When the last banked reset that was told about was used.
 	Usage incident `json:"usage"`
 	Paid  incident `json:"paid"`
 }

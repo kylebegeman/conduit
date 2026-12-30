@@ -16,7 +16,7 @@ const (
 	resetGrace    = 2 * time.Second  // from a reset until the provider is asked about it
 	readingWait   = 5 * time.Second  // how long a request waits, as at startup
 	// Timers stand still while the computer sleeps, so look at the clock this often.
-	clockTick = 30 * time.Second
+	clockTick = 20 * time.Second
 )
 
 var errOldWindow = errors.New("usage window has already reset")
@@ -28,6 +28,7 @@ const (
 	checkFresh                      // reads everything
 	checkManual                     // as checkFresh, and lifts the pauses Conduit chose itself
 	checkOverdue                    // reads only what cannot wait for the schedule
+	checkResets                     // reads only the accounts whose banked resets need it, see runResets
 )
 
 // pausedFor reports whether a failed check still keeps this one from reading the account.
@@ -82,7 +83,7 @@ func (rt *accountRuntimeState) reusable(kind checkKind, wanted bool, now time.Ti
 	switch kind {
 	case checkScheduled:
 		return age < ReuseSampleMaxAge
-	case checkOverdue:
+	case checkOverdue, checkResets:
 		return !(wanted && age >= checkSpacing) && !(nearCredits(rt.LastUsage) && age >= CreditWatchMaxAge)
 	}
 	return false
@@ -163,7 +164,7 @@ func (c *Controller) awaitNextCheck(ctx context.Context, scheduled *time.Time) c
 		c.snapshot.Health.NextScheduledAt = due.UTC().Format(time.RFC3339)
 		c.mu.Unlock()
 
-		timer := time.NewTimer(min(max(due.Sub(now), time.Second), clockTick))
+		timer := time.NewTimer(min(max(due.Sub(now), time.Second), c.wallCheck))
 		select {
 		case <-ctx.Done():
 			timer.Stop()

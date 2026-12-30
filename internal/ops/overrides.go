@@ -33,6 +33,8 @@ type overrideRequest struct {
 	// reset. With neither, the rule stays until it is turned off.
 	Minutes    int  `json:"minutes"`
 	UntilReset bool `json:"untilReset"`
+	// Named are the accounts whose banked reset is known to be used at once, or "*".
+	Named []string `json:"named"`
 }
 
 func (s *Server) currentOverrides() []pool.Override {
@@ -240,6 +242,9 @@ func (s *Server) handleOverridesPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.rulesRefillUntold(w, accounts, next, req.Named) {
+		return
+	}
 	if err := s.storeOverrides(current, next); err != nil {
 		status := http.StatusInternalServerError
 		if err == pool.ErrOverridesChanged {
@@ -264,5 +269,6 @@ func overlayOverrides(accounts []pool.AccountStatus, overrides []pool.Override, 
 		accounts[i].ExcludedModels = d.ExcludedModels
 		accounts[i].Reason = d.Reason
 		accounts[i].Manual = d.Manual
+		accounts[i].ResetPlan = d.ResetPlan
 	}
 }

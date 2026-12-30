@@ -127,7 +127,8 @@ func (c *Controller) invalidateLocked(name string) {
 		c.invalidated[name] = false
 	}
 	if rt := c.runtime[name]; rt != nil {
-		*rt = accountRuntimeState{}
+		// A new sign-in is usually the same account, and a reset it used a moment ago still counts.
+		*rt = accountRuntimeState{owner: rt.owner, freed: rt.freed, held: rt.held}
 	}
 	for i := range c.snapshot.Accounts {
 		a := &c.snapshot.Accounts[i]
@@ -139,6 +140,6 @@ func (c *Controller) invalidateLocked(name string) {
 
 func clearReading(a *AccountStatus) {
 	a.Stale = true
-	a.Usage, a.UsageAt, a.Applied, a.ResetCredits = nil, nil, nil, nil
+	a.Usage, a.UsageAt, a.Applied, a.ResetCredits, a.ResetPlan = nil, nil, nil, nil, nil
 	a.Models = nil
 }

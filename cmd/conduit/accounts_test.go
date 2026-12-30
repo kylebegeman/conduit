@@ -79,7 +79,7 @@ func TestAccountCommands(t *testing.T) {
 		t.Fatal("cooldown changed an unrelated model")
 	}
 	// Scripts read exactly what the server sent, whatever the text form says.
-	for path, args := range map[string][]string{"/api/v1/health": {"status", "--json"}, "/api/v1/usage": {"burn", "--used", "--json"}} {
+	for path, args := range map[string][]string{"/api/v1/health": {"status", "--json"}, "/api/v1/usage": {"burn", "--used", "--json"}, resetsPath: {"resets", "--json"}} {
 		fixed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != path {
 				t.Errorf("%v also read %s", args, r.URL.Path)
@@ -147,6 +147,24 @@ func TestAccountCommands(t *testing.T) {
 	run(true, "restore", "codex-pro.json")
 	if !strings.Contains(run(true, "accounts", "list"), "Work") || !strings.Contains(run(true, "accounts", "archived", "--json"), `"accounts":[]`) {
 		t.Fatal("restore did not preserve account name")
+	}
+	// Using a reset takes a yes and names the very one, so the same command cannot use another.
+	const exact = "conduit resets use codex-promax.json --reset rc-4-1 --yes"
+	if out := run(false, "resets", "use", "Pro Max"); !strings.Contains(out, "54% of the week comes back") || !strings.Contains(out, exact) {
+		t.Fatalf("no numbers, or no command: %s", out)
+	}
+	if out := run(true, strings.Fields(exact)[1:]...); !strings.Contains(out, "A banked reset refilled Codex · Pro Max. 54% of the week came back, and a new week has begun.") {
+		t.Fatalf("not used: %s", out)
+	}
+	if out := run(false, strings.Fields(exact)[1:]...); !strings.Contains(out, `has no banked reset "rc-4-1". It has rc-4-2`) {
+		t.Fatalf("used twice: %s", out)
+	}
+	run(true, "resets", "auto", "on", "--before", "1d")
+	if out := run(true, "resets"); !strings.Contains(out, "Uses it in ") && !strings.Contains(out, "Leaves it: ") || !strings.Contains(out, "The last one was used just now on Codex · Pro Max, by hand.") {
+		t.Fatalf("no plan, or no trace of the last one: %s", out)
+	}
+	if out := run(true, "resets", "auto", "off"); !strings.Contains(out, "The time is kept for later: 24 hours before the end.") {
+		t.Fatalf("the time was lost: %s", out)
 	}
 	run(true, "providers", "reset", "codex")
 	if strings.Contains(run(true, "providers", "--json"), "Team models") {

@@ -25,6 +25,14 @@ function outlook(accounts, paces = {}, extra = {}) {
   return { pools, rates, runs, scene, week: (basis, most) => weekWords(runs[0], scene, basis, most), summary: (basis, pace) => forecastSummary(runs, scene, basis, pace) };
 }
 
+test("an account that is stopped before its credits does not last the week", () => {
+  const stopped = account("Solo", { week: 98 });
+  stopped.usage.weekly.fullSince = hours(-1);
+  const { verdict, tone } = outlook([stopped], { codex: 0.2 }).week();
+  assert.match(verdict, /^Runs out /);
+  assert.notEqual(tone, "ok");
+});
+
 test("beside each drawing: who goes first, who follows, and whether it lasts", () => {
   const front = account("Front"), behind = account("Behind", { priority: 99, resets: 90 });
   const lasts = outlook([front, behind], { codex: 0.5 }).week({}, 1.87);
@@ -115,4 +123,19 @@ test("what a pin would mean is said before it is set", () => {
   assert.equal(aloneWords(quiet.pools[0], quiet.pools[0].cells[1], quiet.rates, now), "");
   const solo = outlook([front], { codex: 1 });
   assert.equal(aloneWords(solo.pools[0], solo.pools[0].cells[0], solo.rates, now), "");
+});
+
+test("a banked reset is named where it refills an account, by its time or around it", () => {
+  const plan = (at, why = "expiring") => ({ resetPlan: { id: "rc", why, at: new Date(hours(at)).toISOString(), expiresAt: new Date(hours(at) + 300_000).toISOString() } });
+  const planned = outlook([account("Front", { resets: 140, ...plan(10) }), account("Behind", { priority: 99, resets: 160, week: 10 })], { codex: 0.5 });
+  assert.match(planned.week().who, /^Front goes first\. Behind takes over .+:\d\d [AP]M\.$/);
+  const [refilled, takes] = turnWords(planned.runs[0], now);
+  assert.match(refilled, /^A banked reset refills Front .+:\d\d [AP]M\.$/);
+  assert.match(takes, /^Behind takes over /);
+  // Refilled once it is used up, which is an estimate and names the hour.
+  const early = outlook([account("Solo", { resets: 60, ...plan(50) })], { codex: 5 });
+  assert.match(turnWords(early.runs[0], now)[0], /^A banked reset refills Solo around [^:]+ [AP]M\.$/);
+  // Used up this minute. It is about to be full again, and nobody can promise when.
+  const { who, verdict } = outlook([account("Solo", { ...GONE, resets: 60, ...plan(0, "used-up") })], { codex: 1 }).week();
+  assert.deepEqual([who, verdict], ["Conduit is about to refill Solo with a banked reset.", "Out for now"]);
 });

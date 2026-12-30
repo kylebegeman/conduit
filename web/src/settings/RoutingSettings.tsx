@@ -1,7 +1,10 @@
 import { useState } from "react";
-import { previewPolicy, RevisionConflict, savePolicy } from "../api";
+import { NeedsYes, previewPolicy, RevisionConflict, savePolicy } from "../api";
+import { leadLabel, LEADS } from "../banked";
+import { refilledAtOnce } from "../components/BankedReset";
 import { runs } from "../connection";
 import { accountState, accountTitle, formatWhen, plural } from "../format";
+import { words } from "../headline";
 import { Button, ChangeBar, Icon, SegmentedControl, Select, SettingsRow, SettingsSection, Switch } from "../iris/react";
 import { accountLabel, findAccount } from "../model";
 import { useConduit } from "../store";
@@ -14,7 +17,7 @@ const LONGEST = 25 * 60;
 
 /** The rules behind the burn order. Nothing here is saved until Save is pressed. */
 export function RoutingSettings() {
-  const { data, scenario, notify, reload, overrides, route, now } = useConduit();
+  const { data, pools, scenario, notify, reload, overrides, route, now } = useConduit();
   const editor = useDraft(data.pool.settings, data.pool.settingsRevision);
   const { draft, dirty, conflict } = editor;
   const [rawCredits, setRawCredits] = useState<string>();
@@ -22,17 +25,21 @@ export function RoutingSettings() {
   const [chosen, setChosen] = useState(false);
   const [preview, setPreview] = useState<PolicyPreview | null>(null);
   const [busy, setBusy] = useState<"preview" | "save" | null>(null);
+  /** Whom saving would refill at once besides those the page knows of. Conduit has the last word. */
+  const [told, setTold] = useState<readonly string[]>([]);
   useUnsavedChanges(dirty, busy === "save");
 
   const patch = (change: Partial<PolicySettings>) => {
     editor.change({ ...draft, ...change });
     setPreview(null);
+    setTold([]);
   };
   const discard = () => {
     editor.discard();
     setRawCredits(undefined);
     setChosen(false);
     setPreview(null);
+    setTold([]);
   };
 
   async function run(kind: "preview" | "save") {
@@ -42,12 +49,16 @@ export function RoutingSettings() {
       if (kind === "preview") {
         setPreview(await previewPolicy(data.csrfToken, draft, scenario));
       } else {
-        await savePolicy(data.csrfToken, draft, editor.revision, scenario);
+        await savePolicy(data.csrfToken, draft, editor.revision, refilled, scenario);
         await reload();
         discard();
         notify({ message: "The rules are saved", tone: "ok" });
       }
     } catch (cause) {
+      if (cause instanceof NeedsYes) {
+        setTold(cause.accounts); // The bar names them now, and the next press on Save says that this is known.
+        return;
+      }
       if (cause instanceof RevisionConflict) {
         editor.reject();
         await reload();
@@ -67,16 +78,21 @@ export function RoutingSettings() {
   const seconds = draft.intervalSeconds;
   // What is saved and what is being chosen stay in the list, wherever they came from.
   const times = [...new Set([30, 60, 120, 180, 300, 600, 900, data.pool.settings.intervalSeconds, seconds])].sort((a, b) => a - b);
+  const leads = [...new Set([...LEADS, data.pool.settings.bankedResetLeadMinutes, draft.bankedResetLeadMinutes])].sort((a, b) => a - b);
+  const codex = data.pool.accounts.some((account) => account.provider === "codex");
   const known = data.availability.filter((model) => model.provider === "codex").map((model) => model.id);
   const every = draft.codexCreditModels.includes("*");
   const mode = every ? "every" : draft.codexCreditModels.length || chosen ? "some" : "none";
   const others = draft.codexCreditModels.filter((model) => model !== "*" && !known.includes(model));
   const spend = (models: string[]) => patch({ codexCreditModels: [...new Set(models)] });
+  // Whose banked reset Conduit would use as soon as this is saved. Nothing takes that back, so nobody has to ask for it.
+  const already = refilledAtOnce(pools, data.pool.settings, now);
+  const refilled = [...new Set([...refilledAtOnce(pools, draft, now).filter((name) => !already.includes(name)), ...told])];
   return (
     <>
       <fieldset disabled={data.readOnly || !!busy} className="cd-draft">
         <SettingsSection title="Paid usage" description="Conduit uses what your subscriptions include. It pays for nothing unless you allow it here.">
-          {data.pool.accounts.some((account) => account.provider === "codex") || draft.codexCreditModels.length ? (
+          {codex || draft.codexCreditModels.length ? (
             <SettingsRow title="Codex credits" description="What may spend them once a Codex account's allowance is used up."
               control={<SegmentedControl label="Models that may spend Codex credits" fit="content" value={mode}
                 options={[{ value: "none", label: "Nothing" }, { value: "some", label: "Some models" }, { value: "every", label: "Every model" }]}
@@ -100,7 +116,20 @@ export function RoutingSettings() {
             control={<Switch label="Skip Claude accounts that could bill extra" checked={draft.claudeRequireExtraUsageDisabled} onCheckedChange={(claudeRequireExtraUsageDisabled) => patch({ claudeRequireExtraUsageDisabled })} />} />
         </SettingsSection>
 
-        <SettingsSection title="Pins and pauses" description="Conduit orders accounts by itself: the one that resets soonest goes first. A pin or a pause overrules that for a while."
+        {codex ? (
+          <SettingsSection title="Banked resets" description="OpenAI gives Codex accounts resets to use at any time until they expire. Using one fills the account and begins a new week.">
+            <SettingsRow title="Use them before they expire" description="Conduit uses each one shortly before it expires, or earlier once the week is used up and waiting would give back less. That cannot be undone. The computer Conduit runs on has to be awake at the time."
+              control={<Switch label="Use banked resets before they expire" checked={draft.useBankedResets} onCheckedChange={(useBankedResets) => patch({ useBankedResets })} />} />
+            {draft.useBankedResets ? (
+              <SettingsRow title="How long before" description="Choose a longer time if that computer sleeps."
+                control={<Select label="How long before a banked reset expires" className="cd-bare-select" value={String(draft.bankedResetLeadMinutes)} onChange={(value) => patch({ bankedResetLeadMinutes: Number(value) })}
+                  options={leads.map((value) => ({ value: String(value), label: leadLabel(value) }))} />} />
+            ) : null}
+            <p className="cd-settings-note">Claude and Grok resets are used on their own pages.</p>
+          </SettingsSection>
+        ) : null}
+
+        <SettingsSection title="Pins and pauses" description={`Conduit orders accounts by itself: the one that resets soonest goes first${codex && draft.useBankedResets ? ", by its own date or with a banked reset" : ""}. A pin or a pause overrules that for a while.`}
           action={overrides.length > 1 ? <Button variant="outline" size="sm" onClick={() => void route({ op: "clear" })}>Back to automatic for all</Button> : undefined}>
           {overrides.length ? overrides.map((rule) => {
             const account = findAccount(data, rule.account);
@@ -133,16 +162,17 @@ export function RoutingSettings() {
               </p>
             ) : null}
           </SettingsRow>
-          {embedded ? null : <SettingsRow title="Dry run" description="Work out the order without applying it to the external pool."
+          {embedded && !data.pool.settings.dryRun ? null : <SettingsRow title="Dry run" description={embedded ? "While this is on, Conduit uses no banked reset. It changes nothing else here, so you can turn it off." : "Work out the order without applying it to the external pool, and use no banked reset."}
             control={<Switch label="Dry run" checked={draft.dryRun} onCheckedChange={(dryRun) => patch({ dryRun })} />} />}
         </SettingsSection>
       </fieldset>
 
       {dirty ? (
         <div className="cd-savebar">
-          {preview && !conflict ? (
+          {(preview || refilled.length) && !conflict ? (
             <div role="status" className="cd-preview">
-              {preview.changes.length === 0 ? <p>The order stays as it is.</p> : (
+              {refilled.length ? <p><strong>{words(refilled.map((name) => accountLabel(data, name)))}</strong> would be refilled at once. That uses {refilled.length === 1 ? "a banked reset" : "banked resets"} and cannot be undone.</p> : null}
+              {!preview ? null : preview.changes.length === 0 ? <p>The order stays as it is.</p> : (
                 <>
                   <p><strong>{plural(preview.changes.length, "account")} would change</strong></p>
                   <ul>{preview.changes.map((change) => (
