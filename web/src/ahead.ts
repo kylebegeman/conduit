@@ -119,16 +119,16 @@ function runnersOf(pool: ProviderPool, rates: Rates, now: number, pace: number):
     const own = cell.burning ? null : ownHold(cell, now);
     const ends = own ? holdEnds(own, rates.nextCheckAt, now) ?? Infinity : 0;
     const out = (until: number) => anyInPlay ? until : Math.max(until, ruleEnds);
-    const plan = planOf(cell);
+    const plan = planOf(cell), spentSince = cell.account.usage?.weekly?.fullSince;
     return [{
-      cell, index, left: cell.weeklyLeft, resetsAt: cell.weeklyResetAt && cell.weeklyResetAt > now ? cell.weeklyResetAt : Infinity,
+      cell, index, left: spentSince ? 0 : cell.weeklyLeft, resetsAt: cell.weeklyResetAt && cell.weeklyResetAt > now ? cell.weeklyResetAt : Infinity,
       period: cell.plan?.kind === "monthly" ? MONTH : (plan && cell.plan?.periodSeconds ? cell.plan.periodSeconds * 1000 : WEEK_MS),
       joined: !cell.parked || !anyInPlay, joinsAt: ruleEnds,
       outUntil: out(ends),
       restsUntil: cell.nearlyFull ? cell.restsUntil ?? Infinity : 0,
       leads: cell.burning, five: cell.burning ? fiveOf(cell, rates.forecasts, now, pace) : null, renewedAt: -1, stretch: null,
       banked: plan ? endsOf(cell, plan) : [], lead: rates.lead ?? leadOf(plan),
-      emptySince: cell.weeklyLeft > 0 ? Infinity : cell.account.usage?.weekly?.fullSince || now,
+      emptySince: spentSince || (cell.weeklyLeft > 0 ? Infinity : now),
       outAnyway: out(own && LIMITS.includes(own.kind) ? 0 : ends),
     }];
   });
@@ -178,7 +178,7 @@ function play(runners: Runner[], perMs: number, now: number, until: number): Pic
     runner.stretch = null;
   };
   const weekOf = ({ left, resetsAt, period, emptySince }: Runner) =>
-    ({ used: left > 1e-6 ? 100 - left : 100, resetsAt: resetsAt < Infinity ? resetsAt : null, period, fullSince: Math.min(emptySince, at) });
+    ({ used: left > 1e-6 ? 100 - left : 100, resetsAt: resetsAt < Infinity ? resetsAt : null, period, fullSince: emptySince <= at ? emptySince : undefined });
   /** When what an account has left is gone: at its own reset, or before that at a banked one, if that will be used. */
   const lostAt = (runner: Runner) => Math.min(runner.resetsAt, runner.banked.length ? refilledBy(weekOf(runner), runner.banked[0]!, runner.lead, at) : Infinity);
   /** The gateway's own order among accounts that can run. */

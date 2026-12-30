@@ -341,7 +341,8 @@ func (c *Controller) readForReset(ctx context.Context, name string, cred Credent
 		return read, nil
 	}
 	c.mu.Lock()
-	c.ensureRuntimeLocked(name).PausedUntil = nil // The provider answers again.
+	rt := c.ensureRuntimeLocked(name)
+	rt.PausedUntil, rt.PausedAt, rt.RetryAt = nil, nil, nil // The provider answers again.
 	c.noteFullLocked(name, u, read.at)
 	c.mu.Unlock()
 	read.usage = u
@@ -617,7 +618,16 @@ func (info *ResetCreditsInfo) holds(id string) bool {
 // noteFullLocked says since when the allowance of a new reading has been used up. The reading
 // itself only says that it is, and how long it lasted decides what a banked reset is worth.
 func (c *Controller) noteFullLocked(name string, u *Usage, now time.Time) {
-	if u == nil || u.Provider != ProviderCodex || u.Weekly == nil || u.Weekly.UsedPercent < FullPercent || u.Weekly.ResetsAt == nil {
+	if u == nil || u.Provider != ProviderCodex || u.Weekly == nil || u.Weekly.ResetsAt == nil {
+		return
+	}
+	// Where credits would take over, Conduit stops a little before the end, see creditRisk. The
+	// account sits as idle from then on as one with nothing left.
+	full := FullPercent
+	if drawsCredits(u) && !slices.Contains(c.settings.CodexCreditModels, "*") {
+		full = CreditStopPercent
+	}
+	if u.Weekly.UsedPercent < full {
 		return
 	}
 	// The date of one and the same week can differ by a little from reading to reading.
@@ -633,7 +643,7 @@ func (c *Controller) noteFullLocked(name string, u *Usage, now time.Time) {
 	}
 	for _, points := range c.historySegmentsLocked(now.Add(-historyRetention).UnixMilli()) {
 		for i := range points {
-			if p := &points[i]; p.Account == name && p.WeeklyUsed != nil && *p.WeeklyUsed >= FullPercent && same(p.WeeklyRst) {
+			if p := &points[i]; p.Account == name && p.WeeklyUsed != nil && *p.WeeklyUsed >= full && same(p.WeeklyRst) {
 				u.Weekly.FullSince = min(u.Weekly.FullSince, p.At)
 			}
 		}
@@ -657,7 +667,7 @@ func (c *Controller) runResets(ctx context.Context) {
 			looked = now
 			looking.Store(true)
 			work.Go(func() {
-				_ = c.runPass(ctx, passFocused)
+				_ = c.collect(ctx, checkResets)
 				looking.Store(false)
 				c.lookAgain()
 			})

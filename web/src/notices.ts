@@ -15,7 +15,7 @@ export function checkResult(data: DashboardPayload, before: string | undefined, 
   if (!data.demo && health.lastCompletedAt === before) {
     return STILL_RUNNING;
   }
-  const out = accounts.filter(isBlocked), failed = accounts.filter((account) => account.error && !isBlocked(account));
+  const out = accounts.filter(isBlocked), failed = accounts.filter((account) => (account.error || account.checkError) && !isBlocked(account));
   if (!health.error && !failed.length && !out.length) {
     return { message: accounts.length === 1 ? "Your account was read" : accounts.length === 2 ? "Both accounts were read" : `All ${accounts.length} accounts were read`, tone: "ok", duration: 3000 };
   }
@@ -27,6 +27,7 @@ export function checkResult(data: DashboardPayload, before: string | undefined, 
     said.push(...new Set(failed.map((account) => whyFailed(account, providerLabel(account.provider, providerNames)))));
     const again = Math.min(...failed.map((account) => Date.parse(account.pausedUntil ?? "") || Infinity));
     if (again > now && again < Infinity) said.push(`The next try is at ${formatWhen(again, now)}.`);
+    if (failed.every((account) => account.checkError)) said.push("Requests go on with the last reading until it is 30 minutes old.");
   } else if (health.error) {
     const next = nextCheckOf(health);
     said.push(`The check did not finish.${next && next > now ? ` The next one is at ${formatWhen(next, now)}.` : ""}`);
@@ -41,7 +42,7 @@ export function signInResult(data: DashboardPayload, id: string, before: string 
   if (!account) return { message: "The account is no longer in the pool", tone: "warn", duration: 6000 };
   const name = accountTitle(account), provider = providerLabel(account.provider, data.pool.providerNames);
   if (isBlocked(account)) return { message: `${name} is still signed out`, description: `${provider} turned the sign-in down again. Sign in again to use the account.`, tone: "warn", duration: 9000 };
-  if (account.error) return { message: `${name} could not be read`, description: whyFailed(account, provider), tone: "warn", duration: 9000 };
+  if (account.error || account.checkError) return { message: `${name} could not be read`, description: whyFailed(account, provider), tone: "warn", duration: 9000 };
   return { message: `${name} works again`, tone: "ok", duration: 5000 };
 }
 

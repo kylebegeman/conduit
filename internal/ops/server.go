@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -195,7 +196,12 @@ func NewServer(opts ServerOptions) *Server {
 				return
 			}
 			if err := opts.Reload(r.Context()); err != nil {
-				writeJSON(w, http.StatusConflict, map[string]any{"error": "reload refused. Check configuration and service logs. Listener, upstream and runtime changes require a restart."})
+				message := "reload refused. Check configuration and service logs. Listener, upstream and runtime changes require a restart."
+				var mistake *config.FileError
+				if errors.As(err, &mistake) {
+					message = "reload refused. The running configuration is unchanged. " + mistake.Error()
+				}
+				writeJSON(w, http.StatusConflict, map[string]any{"error": message})
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"reloaded": true})
@@ -484,6 +490,7 @@ func demoAccountInputs(accounts []pool.AccountStatus) []pool.AccountInput {
 			UsageAt:       uAt,
 			ResetCredits:  a.ResetCredits,
 			Error:         a.Error,
+			CheckError:    a.CheckError,
 			LoginRejected: a.LoginRejected,
 		})
 	}
@@ -509,6 +516,14 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSONCompressed(w, r, http.StatusOK, s.pool.Snapshot())
 }
 
+// accounting reports whether requests can be counted, as one of the policy.Accounting states.
+func (s *Server) accounting() string {
+	if s.demo || s.policies == nil {
+		return policy.AccountingOK
+	}
+	return s.policies.AccountingState()
+}
+
 func (s *Server) handleV1Health(w http.ResponseWriter, r *http.Request) {
 	nowISO := s.nowFn().UTC().Format(time.RFC3339)
 	if s.demo {
@@ -522,6 +537,7 @@ func (s *Server) handleV1Health(w http.ResponseWriter, r *http.Request) {
 				"activeRequests":  3,
 				"activeCooldowns": len(d.Cooldowns),
 				"draining":        false,
+				"accounting":      s.accounting(),
 			},
 			"pool": d.Pool.Health,
 		})
@@ -551,6 +567,7 @@ func (s *Server) handleV1Health(w http.ResponseWriter, r *http.Request) {
 			"activeRequests":  activeReqs,
 			"activeCooldowns": activeCD,
 			"draining":        draining,
+			"accounting":      s.accounting(),
 		},
 		"pool": poolHealth,
 	})
@@ -741,6 +758,7 @@ type dashboardResponse struct {
 	ClientPolicy   policy.MutablePoliciesFile `json:"clientPolicy"`
 	ClientRev      string                     `json:"clientRev"`
 	Ledger         policy.LedgerSnapshot      `json:"ledger"`
+	Accounting     string                     `json:"accounting"`
 	// Served maps an account's authIndex to when it last answered a request.
 	Served map[string]string `json:"served"`
 	// Unanswered counts today's requests in the traffic log that failed or were refused.
@@ -774,6 +792,7 @@ type dashboardLiveHeader struct {
 	ClientPolicy   policy.MutablePoliciesFile `json:"clientPolicy"`
 	ClientRev      string                     `json:"clientRev"`
 	Ledger         policy.LedgerSnapshot      `json:"ledger"`
+	Accounting     string                     `json:"accounting"`
 	// Served maps an account's authIndex to when it last answered a request.
 	Served map[string]string `json:"served"`
 	// Unanswered counts today's requests in the traffic log that failed or were refused.
@@ -855,6 +874,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			ClientPolicy: d.ClientPols,
 			ClientRev:    d.ClientRev,
 			Ledger:       d.ClientLedger,
+			Accounting:   s.accounting(),
 			Served:       telemetry.LastServedIn(d.Traffic),
 			Unanswered:   telemetry.UnansweredIn(d.Traffic, d.ClientLedger.Day),
 			Activity:     d.Activity,
@@ -957,6 +977,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		ClientPolicy:   clientPols,
 		ClientRev:      clientRev,
 		Ledger:         ledger,
+		Accounting:     s.accounting(),
 		Served:         served,
 		Unanswered:     unanswered,
 		Activity:       activity,
@@ -1167,6 +1188,7 @@ func (s *Server) handleAnonymizedSnapshot(w http.ResponseWriter, r *http.Request
 			"stale":            a.Stale,
 			"loginRejected":    a.LoginRejected,
 			"error":            failure(a.Error),
+			"checkError":       failure(a.CheckError),
 		})
 	}
 	writeJSONCompressed(w, r, http.StatusOK, map[string]any{

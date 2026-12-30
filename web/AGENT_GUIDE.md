@@ -125,7 +125,8 @@ web/
     views/                One file per drawing: Dials, Bars, Cells, Timeline, Table
     tabs/                 One file per page, listed in tabs/index.ts and tabs/meta.ts
     panel/                What opens beside the page: account, model, request, sign-in
-    connect/              Signing in, the first visit, and setting up a tool
+    connect/              Signing in, the first visit, and setting up a tool. The rules in
+                          providers.ts are repeated in cmd/conduit/rules.go; a Go test compares them
     settings/             One file per section, listed in settings/index.ts and settings/meta.ts
     styles/               index.css sets the layers; theme.css holds the tokens; then one file
                           per area: shell, pool, pages, panel, settings, start

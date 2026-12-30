@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -894,12 +896,32 @@ type Manager struct {
 	ledgerJCount        int
 	ledgerFlushing      bool
 	ledgerErr           error
+	ledgerFailedAt      time.Time
 	ledgerFlushCond     *sync.Cond
+	ledgerWrite         func(*os.File, []byte) (int, error) // Replaced only to test a full disk.
+	log                 *slog.Logger
 	policiesPath        string
 	configured          MutablePoliciesFile
+	shortKeys           []ShortKey
 	revision            string
 	nowFn               func() time.Time
 	draining            atomic.Bool
+}
+
+// ShortKey names a client or device whose key is short enough to guess.
+type ShortKey struct{ Client, Device string }
+
+// ShortKeys lists the keys worth replacing, by name only.
+func (m *Manager) ShortKeys() []ShortKey {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.shortKeys)
+}
+
+func (m *Manager) noteShortKey(key, client, device string) {
+	if secrets.Short(key) {
+		m.shortKeys = append(m.shortKeys, ShortKey{client, device})
+	}
 }
 
 // NewManager initializes the client policy manager from FileConfig, loading any
@@ -915,6 +937,8 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 		maxConcurrent:       fc.Resources.MaxConcurrent,
 		interactiveReserved: fc.Resources.InteractiveReserved,
 		nowFn:               nowFn,
+		log:                 slog.New(slog.DiscardHandler),
+		ledgerWrite:         (*os.File).Write,
 		ledgerDayNum:        utcDayNumber(initNow),
 		ledger: LedgerSnapshot{
 			Version: 1,
@@ -976,6 +1000,7 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 			seenDigests[digest] = name
 			cl.KeyDigest = digest
 			cl.HasKey = true
+			m.noteShortKey(rawKey, name, "")
 		}
 		if len(cc.DeviceKeys) > 0 {
 			cl.deviceKeys = make(map[string][32]byte, len(cc.DeviceKeys))
@@ -991,6 +1016,7 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 			}
 			seenDigests[digest] = name
 			cl.deviceKeys[device] = digest
+			m.noteShortKey(key, name, device)
 		}
 		cl.compile()
 		m.clients[name] = cl
@@ -1162,7 +1188,7 @@ func (client *Client) TokenReserve(bodyBytes int) int64 {
 func (m *Manager) ClientReadiness(name string) (*Client, *RefusalError) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if refusal := m.checkAvailabilityLocked(m.nowFn()); refusal != nil {
+	if refusal := m.checkAvailabilityLocked(); refusal != nil {
 		return nil, refusal
 	}
 	var cl *Client

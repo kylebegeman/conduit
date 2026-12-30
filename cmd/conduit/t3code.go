@@ -24,8 +24,11 @@ func runT3Code(args []string) {
 		fatalf("usage: conduit t3-code [--client NAME] [--device NAME] [--config PATH] [--copy]")
 	}
 	fc, err := config.LoadFile(*path)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		fatalf("t3-code: could not load gateway configuration. Check --config or run conduit init")
+	}
+	if err != nil {
+		fatalf("t3-code: could not load gateway configuration. See what to correct with conduit doctor")
 	}
 	binary, err := os.Executable()
 	if err != nil {

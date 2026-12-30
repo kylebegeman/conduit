@@ -43,6 +43,14 @@ export function buildHeadline(
       detail: `${read ? `This is the last reading, from ${read}. ` : ""}Start it with ${runs(data.command)} serve, or run ${runs(data.command)} doctor to see what is wrong.`,
     };
   }
+  if (data.accounting === "unsaved" || data.accounting === "clock_behind") {
+    return {
+      tone: "danger", title: "Conduit is refusing every request",
+      detail: `${data.accounting === "unsaved"
+        ? "It cannot save its request counts. Check that the disk has free space. It goes on by itself once it can save again."
+        : "The clock of its computer is behind the last day it counted, and a client has a daily limit."} Run ${runs(data.command)} doctor for details.`,
+    };
+  }
   if (accounts.length === 0) return withoutAccounts(data, archivedAccounts?.length ?? 0, holds.size);
 
   const stopped = pools.flatMap((pool) => {
@@ -209,7 +217,8 @@ function troubleHeadline(trouble: Trouble, mine: readonly Stopped[], now: number
     case "held":
       return {
         tone: "warn", title: `${who} ${many ? "are" : "is"} held back`,
-        detail: pool.provider !== "claude" ? `Conduit cannot confirm what ${pool.cells.length > 1 ? "these accounts" : "this account"} may run.`
+        detail: pool.provider === "codex" ? "Conduit stops before the allowance runs out, so that no paid credits are spent."
+          : pool.provider !== "claude" ? `Conduit cannot confirm what ${pool.cells.length > 1 ? "these accounts" : "this account"} may run.`
           : pool.cells.some((cell) => cell.account.usage?.extraUsageEnabled === true) ? "Paid extra usage is on, and your rules keep Conduit from spending it."
           : "Conduit cannot confirm that paid extra usage is off.",
         action: { do: "settings", label: "Review spending", section: "routing" },

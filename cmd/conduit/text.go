@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/kylebegeman/conduit/internal/spelling"
 )
 
 // Words, numbers and tables shared by every command that prints for a person.
@@ -175,40 +177,13 @@ func closest(word string, options []string) string {
 	word = strings.ToLower(strings.TrimSpace(word))
 	best, bestDistance := "", 3
 	for _, option := range options {
-		d := editDistance(word, strings.ToLower(option))
+		d := spelling.Distance(word, strings.ToLower(option))
 		// A short word has to be nearly right: "zz" is not "run".
 		if d < bestDistance && d*2 < max(len(word), len(option)) {
 			best, bestDistance = option, d
 		}
 	}
 	return best
-}
-
-// editDistance counts inserted, removed, changed and swapped letters.
-func editDistance(a, b string) int {
-	x, y := []rune(a), []rune(b)
-	rows := make([][]int, len(x)+1)
-	for i := range rows {
-		rows[i] = make([]int, len(y)+1)
-		rows[i][0] = i
-	}
-	for j := range rows[0] {
-		rows[0][j] = j
-	}
-	for i := 1; i <= len(x); i++ {
-		for j := 1; j <= len(y); j++ {
-			cost := 1
-			if x[i-1] == y[j-1] {
-				cost = 0
-			}
-			d := min(rows[i-1][j]+1, rows[i][j-1]+1, rows[i-1][j-1]+cost)
-			if i > 1 && j > 1 && x[i-1] == y[j-2] && x[i-2] == y[j-1] {
-				d = min(d, rows[i-2][j-2]+1)
-			}
-			rows[i][j] = d
-		}
-	}
-	return rows[len(x)][len(y)]
 }
 
 // --- colour ---
@@ -273,6 +248,9 @@ type table struct {
 func (t *table) add(notes []string, cells ...cell) {
 	for i := range cells {
 		cells[i].text = printable(cells[i].text)
+	}
+	for i := range notes {
+		notes[i] = printable(notes[i])
 	}
 	t.rows = append(t.rows, tableRow{cells: cells, notes: notes})
 }

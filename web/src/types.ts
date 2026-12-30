@@ -114,7 +114,10 @@ export interface AccountStatus {
   usageAt: string | null;
   stale: boolean;
   reused: boolean;
+  /** A usage check that failed and keeps the account out. */
   error?: string;
+  /** One that failed while the last reading still counts, so requests go on. */
+  checkError?: string;
   loginRejected?: boolean;
   websockets?: boolean;
   resetCredits?: ResetCreditsInfo | null;
@@ -456,6 +459,8 @@ export interface DashboardPayload {
   clientPolicy: MutablePoliciesFile;
   clientRev: string;
   ledger: LedgerSnapshot;
+  /** "unsaved" or "clock_behind" while Conduit cannot count requests and refuses them all. Absent on older servers. */
+  accounting?: string;
   /** When each account last answered a request, by authIndex. Absent on older servers. */
   served?: Record<string, string>;
   /** Requests of the ledger's day that Conduit refused or a provider failed. */

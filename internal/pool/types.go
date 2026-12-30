@@ -141,7 +141,9 @@ type AppliedPolicy struct {
 }
 
 // AccountStatus combines an account's latest usage observation, burn-order
-// decision, and applied state.
+// decision, and applied state. Error is a failed usage check that keeps the account out.
+// CheckError is one that does not: routing goes on with the last good reading until that
+// is StaleUsageMaxAge old.
 type AccountStatus struct {
 	ID               string            `json:"id"`
 	Name             string            `json:"name"`
@@ -161,6 +163,7 @@ type AccountStatus struct {
 	Stale            bool              `json:"stale"`
 	Reused           bool              `json:"reused"`
 	Error            string            `json:"error,omitempty"`
+	CheckError       string            `json:"checkError,omitempty"`
 	LoginRejected    bool              `json:"loginRejected,omitempty"`
 	RateLimited      bool              `json:"rateLimited,omitempty"`
 	PausedUntil      *string           `json:"pausedUntil,omitempty"`
@@ -282,6 +285,9 @@ type ModelAccountDecision struct {
 	Explanation  string       `json:"explanation"`
 	ResetsAt     *int64       `json:"resetsAt"`
 	ReadingAgeMs *int64       `json:"readingAgeMs,omitempty"`
+	// creditRisk keeps clients that may not spend credits off an account that still has
+	// allowance, see the function of the same name.
+	creditRisk bool
 }
 
 // ModelAvailability summarizes pool-wide eligibility for a single model.
@@ -332,4 +338,11 @@ const (
 	FutureClockSkewMax = 60 * time.Second
 	SessionNearlyFull  = 90.0
 	FullPercent        = 100.0
+
+	// Between two checks nobody sees a window fill up. An account that could go on with paid
+	// credits is read this often once one is nearly full, and is stopped this early where
+	// credits may not be spent.
+	CreditWatchPercent = 90.0
+	CreditWatchMaxAge  = 60 * time.Second
+	CreditStopPercent  = 98.0
 )

@@ -123,7 +123,7 @@ func buildUpstreamClient(upstream *url.URL, timeouts config.TimeoutsConfig, cust
 	} else {
 		respHeaderTimeout := timeouts.ResponseHeader.Duration
 		if respHeaderTimeout <= 0 {
-			respHeaderTimeout = 60 * time.Second
+			respHeaderTimeout = config.DefaultResponseHeader
 		}
 		tr := &http.Transport{
 			Proxy: http.ProxyFromEnvironment,
@@ -138,7 +138,8 @@ func buildUpstreamClient(upstream *url.URL, timeouts config.TimeoutsConfig, cust
 			TLSHandshakeTimeout:   10 * time.Second,
 			ExpectContinueTimeout: 1 * time.Second,
 			// Crucial: NO http.Client.Timeout so long SSE turns are never killed
-			// mid-stream. ResponseHeaderTimeout guards stalled upstream headers;
+			// mid-stream. ResponseHeaderTimeout guards stalled upstream headers,
+			// after the short limits above have dealt with a dead upstream;
 			// stream reads are bounded separately by StreamIdle.
 			ResponseHeaderTimeout: respHeaderTimeout,
 		}

@@ -80,7 +80,7 @@ type resetWindow struct {
 	used     float64 // percent
 	resetsAt time.Time
 	period   time.Duration
-	full     time.Time // Since when nothing is left.
+	full     time.Time // Since when nothing is left that Conduit may use.
 }
 
 // judgedBy finds that allowance: the week, or the month on the smallest plan. The 5-hour window
@@ -132,6 +132,9 @@ func (w resetWindow) gain(now time.Time) float64 {
 	return w.used/FullPercent - w.passed(now)
 }
 
+// spent reports whether the account is used up. One with credits is a little before the end.
+func (w resetWindow) spent() bool { return w.used >= FullPercent || !w.full.IsZero() }
+
 // passed is the share of its time that is over.
 func (w resetWindow) passed(at time.Time) float64 {
 	if w.resetsAt.IsZero() {
@@ -155,7 +158,7 @@ func (w resetWindow) gainBy(at, now time.Time) float64 {
 // that goes on being used as fast as this week. Each goes when the account has run out again, or
 // at its last moment if that comes first.
 func worthNow(w resetWindow, lasts []time.Time, now time.Time) bool {
-	if w.used < FullPercent || !w.resetsAt.After(now) || len(lasts) == 0 {
+	if !w.spent() || !w.resetsAt.After(now) || len(lasts) == 0 {
 		return false
 	}
 	if !w.resetsAt.Before(lasts[0]) {

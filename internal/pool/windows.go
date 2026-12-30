@@ -36,6 +36,31 @@ func expiredUsage(u *Usage, nowMs int64) bool {
 		u.Weekly != nil && resetPassed(u.Weekly.ResetsAt, nowMs)
 }
 
+// nextReset is the first window of this reading to end after a moment, over every model.
+func nextReset(u *Usage, afterMs int64) *int64 {
+	if u == nil {
+		return nil
+	}
+	var next *int64
+	add := func(reset *int64) {
+		if reset != nil && *reset > afterMs {
+			next = earlierReset(next, reset)
+		}
+	}
+	for _, w := range []*UsageWindow{u.Session, u.Weekly} {
+		if w != nil {
+			add(w.ResetsAt)
+		}
+	}
+	for i := range u.Windows {
+		add(u.Windows[i].ResetsAt)
+	}
+	for i := range u.Scoped {
+		add(u.Scoped[i].ResetsAt)
+	}
+	return next
+}
+
 func freshReading(at *time.Time, now time.Time) bool {
 	return at != nil && !at.After(now) && now.Sub(*at) <= StaleUsageMaxAge
 }

@@ -37,12 +37,14 @@ var geminiPathRe = regexp.MustCompile(`^/v1beta/models/(gemini-[a-zA-Z0-9._-]{1,
 
 // GatewayOptions configures a full multi-upstream, multi-client Conduit proxy listener.
 type GatewayOptions struct {
-	Config              *config.FileConfig
-	Router              *router.Router
-	Policies            *policy.Manager
-	Cooldowns           *CooldownTracker
-	Telemetry           *telemetry.Store
-	Pool                *pool.Controller
+	Config    *config.FileConfig
+	Router    *router.Router
+	Policies  *policy.Manager
+	Cooldowns *CooldownTracker
+	Telemetry *telemetry.Store
+	Pool      *pool.Controller
+	// MustMove says when a conversation has to leave its account, see engine.MustMove.
+	MustMove            func(*engine.Turn) bool
 	Logger              *slog.Logger
 	AllowedOrigins      []string
 	AllowPrivateNetwork *bool
@@ -60,6 +62,7 @@ type Server struct {
 	policies        *policy.Manager
 	telemetry       *telemetry.Store
 	pool            *pool.Controller
+	mustMove        func(*engine.Turn) bool
 	client          *http.Client // primary upstream client (retained for compatibility & tests)
 	cors            CORSConfig
 	cooldowns       *CooldownTracker
@@ -67,6 +70,8 @@ type Server struct {
 	handler         http.Handler
 	requireAuthFlag bool
 	restricted      bool
+	loopback        bool
+	hosts           hostNames
 	maxBodyBytes    int64
 }
 
@@ -130,12 +135,15 @@ func NewGateway(opts GatewayOptions) (*Server, error) {
 		policies:        opts.Policies,
 		telemetry:       opts.Telemetry,
 		pool:            opts.Pool,
+		mustMove:        opts.MustMove,
 		client:          defaultClient,
 		cors:            NewCORSConfigWithOptions(opts.AllowedOrigins, opts.AllowPrivateNetwork),
 		cooldowns:       cooldowns,
 		log:             logger,
 		requireAuthFlag: opts.RequireAuth,
 		restricted:      opts.Restricted,
+		loopback:        opts.Config.Listeners.Local.IsLoopback(),
+		hosts:           newHostNames(opts.Config.Listeners.Local.Addr, opts.AllowedOrigins),
 		maxBodyBytes:    maxBody,
 	}
 
@@ -178,7 +186,7 @@ func NewGateway(opts GatewayOptions) (*Server, error) {
 	}))
 	mux.HandleFunc("POST /v1beta/models/{spec}", s.withAuth("gemini", s.handleGemini))
 
-	s.handler = s.cors.Wrap(s.logMiddleware(mux))
+	s.handler = s.cors.Wrap(s.logMiddleware(s.guardHost(mux)))
 	return s, nil
 }
 
@@ -375,7 +383,19 @@ func (s *Server) logRequest(r *http.Request, status int, duration time.Duration,
 	)
 }
 
-func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	draining, accounting, activeReqs := false, policy.AccountingOK, 0
+	if s.policies != nil {
+		draining = s.policies.IsDraining()
+		accounting = s.policies.AccountingState()
+		activeReqs = s.policies.ActiveRequests()
+	}
+	ok := !draining && accounting == policy.AccountingOK
+	if s.hosts.foreign(r.Host) {
+		// Enough for a probe behind a proxy or tunnel, and nothing about the setup.
+		writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
+		return
+	}
 	upstreamHost := ""
 	if def := s.router.Default(); def != nil {
 		upstreamHost = def.OriginLabel()
@@ -388,30 +408,21 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 			"origin": up.OriginLabel(),
 		})
 	}
-	activeReqs := 0
-	draining := false
-	authRequired := s.requireAuthFlag
-	if s.policies != nil {
-		activeReqs = s.policies.ActiveRequests()
-		draining = s.policies.IsDraining()
-		if s.policies.RequiresCredential() || s.restricted {
-			authRequired = true
-		}
-	}
 	serviceName := "conduit"
 	if s.fc != nil && s.fc.Compat.SwitchboardAPI {
 		serviceName = "switchboard"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":              !draining,
+		"ok":              ok,
 		"service":         serviceName,
 		"version":         Version,
 		"upstreamHost":    upstreamHost,
 		"upstreams":       upstreams,
-		"authRequired":    authRequired,
+		"authRequired":    s.requiresKey(),
 		"activeCooldowns": s.cooldowns.ActiveCount(),
 		"activeRequests":  activeReqs,
 		"draining":        draining,
+		"accounting":      accounting,
 	})
 }
 
@@ -508,8 +519,14 @@ func ownerFromModelID(id string) string {
 	}
 }
 
+// A catalog is quick to read. One silent server must not hold back the models
+// of the others for as long as an answer may take.
+const catalogTimeout = time.Minute
+
 func (s *Server) addUpstreamModels(r *http.Request, up *router.Upstream, client *policy.Client, seen map[string]modelEntry) error {
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, up.V1URL("/models"), nil)
+	ctx, cancel := context.WithTimeout(r.Context(), catalogTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, up.V1URL("/models"), nil)
 	if err != nil {
 		return errors.New("Could not construct the upstream model discovery request.")
 	}
@@ -708,6 +725,26 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		return
 	}
 
+	// A reading that ran out is no reason to refuse. Get a new one, and say so if that takes
+	// longer than a request can wait.
+	if turn != nil {
+		retry, waiting := s.pool.WaitForReading(r.Context(), turn.Route())
+		if r.Context().Err() != nil {
+			return
+		}
+		if waiting {
+			s.recordTelemetry(telemetry.RequestRecord{
+				StartedAt: start.UTC().Format(time.RFC3339), CompletedAt: time.Now().UTC().Format(time.RFC3339),
+				LatencyMs: time.Since(start).Milliseconds(), Client: clientName, Device: device, ThreadKey: threadKey,
+				Method: r.Method, Route: registeredRouteLabel(r), Transport: "http", Model: modelKey,
+				Status: "refused", HTTPStatus: http.StatusServiceUnavailable, Reason: "maintenance", ErrorCode: usageCheckPending,
+			})
+			headers := http.Header{"Retry-After": {strconv.Itoa(retrySeconds(retry))}}
+			writeHTTPFailure(w, http.StatusServiceUnavailable, headers, routeName, usageCheckPending, "")
+			return
+		}
+	}
+
 	// Enforce client credits="preserve" fail-closed against credit-only pooled models.
 	if blocked, retrySec := s.creditPreserveBlocked(client, modelKey, up); blocked {
 		s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, http.StatusTooManyRequests, "policy")
@@ -795,14 +832,21 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		if rec.Status == "aborted" {
 			return
 		}
-		writeLocalError(w, routeName, http.StatusBadGateway, "upstream_unreachable", unreachableMessage(up, err))
+		writeLocalError(w, routeName, http.StatusBadGateway, "upstream_unreachable", s.unreachableMessage(up, err))
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	received := s.cooldowns.nowFn()
 	retryHint := responseRetryDelay(resp, turn, received)
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+	// The accounts are waiting, and not the model. Nothing was sent to a provider.
+	unread := false
+	if turn != nil && resp.StatusCode == http.StatusServiceUnavailable {
+		if retry, waiting := turn.AwaitsReading(); waiting {
+			retryHint, unread = retry, true
+		}
+	}
+	if !unread && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
 		retrySec, until := s.recordCooldown(modelKey, up.Name, resp.StatusCode, received, retryHint)
 		w.Header().Set("Retry-After", strconv.Itoa(retrySec))
 		w.Header().Set("X-Conduit-Cooldown-Until", until.UTC().Format(time.RFC3339Nano))
@@ -837,6 +881,9 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	var outcome eventResult
 	if embeddedError {
 		rec.ErrorCode = httpFailureCode(resp.StatusCode, routeName, resp.Body)
+		if unread {
+			rec.ErrorCode = usageCheckPending
+		}
 		writeHTTPFailure(w, resp.StatusCode, w.Header(), routeName, rec.ErrorCode, signedOutMessage(resp.StatusCode, modelKey))
 	} else {
 		w.WriteHeader(resp.StatusCode)
@@ -891,7 +938,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		}}
 	}
 	if lease != nil {
-		settleUsage(lease, usage, rec.Status == "success")
+		settleTurn(lease, usage, &rec)
 		lease = nil
 	}
 	if rec.Attempts > 0 && (turn != nil || routeName == "responses" || routeName == "chat") {
@@ -1397,7 +1444,7 @@ func registeredRouteLabel(r *http.Request) string {
 
 // unreachableMessage separates a server that was never reached, where nothing can
 // have run, from one that went silent after the request was sent.
-func unreachableMessage(up *router.Upstream, err error) string {
+func (s *Server) unreachableMessage(up *router.Upstream, err error) string {
 	name := up.Name
 	if up.Embedded {
 		name = "The provider"
@@ -1410,7 +1457,12 @@ func unreachableMessage(up *router.Upstream, err error) string {
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		return name + " took too long to respond. Check for completed work before retrying."
+		message := name + " took too long to respond. Check for completed work before retrying."
+		// A slow handshake is a timeout too, and waiting longer does not help it.
+		if strings.Contains(err.Error(), "awaiting response headers") {
+			message += " To wait longer, raise " + s.setting("timeouts.response_header", "CONDUIT_TIMEOUT_SEC") + "."
+		}
+		return message
 	}
 	return name + " did not respond. Check for completed work before retrying."
 }

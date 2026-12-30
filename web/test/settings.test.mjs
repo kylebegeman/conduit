@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { automateResets, checkConnection, fetchDashboard, fetchLimitsHistory, fetchTraffic, NeedsYes, redeemReset, requestRefresh, RevisionConflict, saveClients, savePolicy, Unanswered } from "../src/api.ts";
-import { asTyped, canConnectT3, endpoint, loginCommand, t3LaunchArgs } from "../src/connection.ts";
+import { asTyped, canConnectT3, endpoint, loginCommand, poolCommand, t3LaunchArgs } from "../src/connection.ts";
 import { clientDiff, draftConflict, editDraft, modelText, nextDay, usedUp } from "../src/settings/drafts.ts";
 
 const policy = {
@@ -131,6 +131,9 @@ test("a rejected or invalid connection check cannot report success", async (t) =
 
 test("login recipes use the configured control listener and a routable host", () => {
   assert.equal(loginCommand("codex", endpoint("127.0.0.1:8318")), "conduit login codex");
+  // Without --force, init leaves the configuration that has no pool in place.
+  assert.equal(poolCommand(), "conduit init --preset t3-code --force");
+  assert.equal(poolCommand("/Applications/My Tools/conduit"), '"/Applications/My Tools/conduit" init --preset t3-code --force');
   const said = "Sign in again from the dashboard, or run conduit login codex.";
   assert.equal(asTyped(said), said);
   assert.equal(asTyped(said, "/Users/me/New $1 folder/conduit"), 'Sign in again from the dashboard, or run "/Users/me/New $1 folder/conduit" login codex.');

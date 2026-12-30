@@ -143,7 +143,7 @@ func TestOutputLimitAndClientCancellationAreDistinct(t *testing.T) {
 	}
 	srv.telemetry = telemetry.NewStore(t.TempDir())
 	send := func(ctx context.Context) *httptest.ResponseRecorder {
-		r := httptest.NewRequestWithContext(ctx, "POST", "/v1/responses", strings.NewReader(`{"model":"test","input":"private"}`))
+		r := httptest.NewRequestWithContext(ctx, "POST", "http://localhost/v1/responses", strings.NewReader(`{"model":"test","input":"private"}`))
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, r)

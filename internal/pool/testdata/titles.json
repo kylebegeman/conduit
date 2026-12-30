@@ -6,7 +6,7 @@
     {"name": "codex-kim@example.test-plus.json", "provider": "codex", "email": "kim@example.test", "title": "Codex · kim@example.test-plus"},
     {"name": "claude-11111111-lee@example.test.json", "provider": "claude", "email": "lee@example.test", "title": "claude-11111111-lee@example.test"},
     {"name": "claude-22222222-lee@example.test.json", "provider": "claude", "email": "lee@example.test", "title": "claude-22222222-lee@example.test"},
-    {"name": "antigravity-5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef.json", "provider": "antigravity", "email": "pat@example.test", "title": "Google · pat"},
+    {"name": "antigravity-1111111111111111111111111111111111111111111111111111111111111111.json", "provider": "antigravity", "email": "pat@example.test", "title": "Google · pat"},
     {"name": "antigravity-0000000000000000000000000000000000000000000000000000000000000000.json", "provider": "antigravity", "title": "antigravity-0000000000000000000000000000000000000000000000000000000000000000"},
     {"name": "xai-robin@example.test-0123456789abcdef.json", "provider": "xai", "email": "robin@example.test", "title": "xAI · robin"},
     {"name": "claude-studio.json", "provider": "claude", "email": "sam@work.test", "title": "claude-studio"},

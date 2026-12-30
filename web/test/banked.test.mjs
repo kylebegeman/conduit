@@ -42,6 +42,9 @@ test("the rule is the gateway's: a reset has to give back more than it takes awa
   assert.equal(atOnce(100, 3 * DAY, 4 * DAY), true, "it would expire a day into the next week");
   assert.equal(atOnce(100, HOUR, DAY), false, "the week resets in an hour");
   assert.equal(atOnce(99, 4 * DAY, 2 * DAY), false, "not used up");
+  // One with credits stops before the end. The gateway says so, and nothing else does.
+  const stopped = (fullSince) => paysAtOnce({ ...week(98, 4 * DAY), fullSince }, now, [now + 2 * DAY]);
+  assert.deepEqual([stopped(now - HOUR), stopped(undefined), stopped(0)], [true, false, false]);
   // With weeks to go it gives back as much later. That is a tie, and no rounding may decide it.
   for (let resets = 17 * HOUR; resets < WEEK; resets += 7 * HOUR + 1) assert.equal(atOnce(100, resets, 20 * DAY), false, `${resets}`);
   // One keeps for the next time the account runs out. For three there is no such time.

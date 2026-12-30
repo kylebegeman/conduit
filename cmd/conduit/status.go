@@ -207,6 +207,9 @@ func poolViews(accounts []pool.AccountStatus, names pool.ProviderNames, now time
 		title := accountTitle(titles, a)
 		v := accountView{AccountStatus: a, title: title, short: shortTitle(title, a.Provider, names), onPlan: onPlan[a.Name], onCredits: onCredits[a.Name]}
 		tiers[a.Name] = v.classify(names, titles, now)
+		if a.CheckError != "" && tiers[a.Name] <= tierWaiting {
+			v.notes = append(v.notes, oldReading(a, now))
+		}
 		groups[a.Provider] = append(groups[a.Provider], v)
 	}
 	ids := make([]pool.Provider, 0, len(groups))
@@ -352,6 +355,9 @@ func (v *accountView) classify(names pool.ProviderNames, titles map[string]strin
 		if pinned {
 			v.state = "Pinned"
 		}
+		if creditStop(*a) {
+			note("Some models are held back, so that no credits are spent.")
+		}
 		for _, s := range a.Usage.Scoped {
 			if s.UsedPercent >= pool.FullPercent && s.ResetsAt != nil && !passed(s.ResetsAt, now) {
 				note("%s limit used up, back %s.", s.Model, ahead(s.ResetsAt, now))
@@ -444,6 +450,29 @@ func placeByReset(a pool.AccountStatus, now time.Time) string {
 	return "Goes by its banked reset, which Conduit uses by " + clock(at, now) + "."
 }
 
+// oldReading says that the last check failed and how old the reading in use is.
+func oldReading(a pool.AccountStatus, now time.Time) string {
+	if a.UsageAt != nil {
+		if at, err := time.Parse(time.RFC3339, *a.UsageAt); err == nil {
+			return "The last usage check failed. Conduit goes on with the reading from " + ago(at, now) + "."
+		}
+	}
+	return "The last usage check failed."
+}
+
+// creditStop reports whether models were stopped on an account that still has allowance,
+// so that they cannot run on into its credits.
+func creditStop(a pool.AccountStatus) bool {
+	return a.Provider == pool.ProviderCodex && a.State == pool.StateReady && len(a.ExcludedModels) > 0 && (a.Manual == nil || a.Manual.Kind == "pinned")
+}
+
+func creditStopReason(a pool.AccountStatus) string {
+	if a.CheckError != "" {
+		return "The last usage check failed, and it waits for the next one so that no credits are spent."
+	}
+	return "Its allowance is nearly used up, and it stops here so that no credits are spent."
+}
+
 // heldReason names the safety rule that keeps an account out.
 func heldReason(a pool.AccountStatus, reading bool, now time.Time) string {
 	switch {
@@ -467,6 +496,8 @@ func heldReason(a pool.AccountStatus, reading bool, now time.Time) string {
 		return "Conduit could not read its list of models."
 	case a.ApplyError != "":
 		return "The last routing change did not reach it."
+	case creditStop(a):
+		return creditStopReason(a)
 	case extraUsageGuard(a) && *a.Usage.ExtraUsageEnabled:
 		return "Paid extra usage is on. Turn it off in your Claude settings to use this account."
 	case a.Provider == pool.ProviderClaude && slices.Contains(a.ExcludedModels, "*"):
@@ -668,9 +699,10 @@ func actions(views []providerView) []string {
 type healthReply struct {
 	EvaluatedAt string `json:"evaluatedAt"`
 	Gateway     struct {
-		ActiveRequests  int  `json:"activeRequests"`
-		ActiveCooldowns int  `json:"activeCooldowns"`
-		Draining        bool `json:"draining"`
+		ActiveRequests  int    `json:"activeRequests"`
+		ActiveCooldowns int    `json:"activeCooldowns"`
+		Draining        bool   `json:"draining"`
+		Accounting      string `json:"accounting"`
 	} `json:"gateway"`
 	Pool pool.PoolHealth `json:"pool"`
 }
@@ -751,6 +783,10 @@ func writeStatus(w io.Writer, health healthReply, usage usageReply, holds []prox
 		for _, line := range needs {
 			fmt.Fprintln(w, asTyped(line))
 		}
+	}
+
+	if message, _ := accountingCheck(health.Gateway.Accounting, ""); message != "" {
+		fmt.Fprintf(w, "\n%s.\n", asTyped(message+". Run conduit doctor to see what to do"))
 	}
 
 	var last []string

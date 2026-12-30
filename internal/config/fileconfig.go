@@ -32,7 +32,7 @@ func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 		// converting integer seconds, including very large YAML values.
 		raw = fmt.Sprintf("%ds", seconds)
 	} else if err := value.Decode(&raw); err != nil {
-		return errors.New("duration must be a Go duration string or integer seconds")
+		return durationError(value)
 	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -41,10 +41,15 @@ func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 	}
 	parsed, err := time.ParseDuration(raw)
 	if err != nil {
-		return fmt.Errorf("invalid duration %q: %w", raw, err)
+		return durationError(value)
 	}
 	d.Duration = parsed
 	return nil
+}
+
+// A type error keeps the line number and lets the decoder go on to the next mistake.
+func durationError(value *yaml.Node) error {
+	return &yaml.TypeError{Errors: []string{fmt.Sprintf("line %d: duration must be a Go duration string or integer seconds", value.Line)}}
 }
 
 func (d Duration) MarshalYAML() (any, error) {
@@ -67,6 +72,8 @@ type FileConfig struct {
 
 	// Runtime-only metadata (never serialized).
 	ConfigPath string `yaml:"-" json:"-"`
+	// Unknown lists the names in the file that Conduit ignored.
+	Unknown []UnknownSetting `yaml:"-" json:"-"`
 }
 
 type NotificationsConfig struct {
@@ -232,6 +239,16 @@ type CompatConfig struct {
 	SwitchboardAPI bool `yaml:"switchboard_api,omitempty" json:"switchboardApi,omitempty"`
 }
 
+// HasPool reports whether subscriptions can be connected to this gateway.
+func (fc *FileConfig) HasPool() bool {
+	for _, up := range fc.Upstreams {
+		if up.PoolController != nil && up.PoolController.Enabled && (up.Embedded || up.ManagementKey != "") {
+			return true
+		}
+	}
+	return false
+}
+
 // DefaultStateDir returns the external live state directory (~/.config/conduit or CONDUIT_STATE_DIR).
 func DefaultStateDir() string {
 	if env := strings.TrimSpace(os.Getenv("CONDUIT_STATE_DIR")); env != "" {
@@ -272,7 +289,8 @@ func ExpandPath(p string) string {
 	return trimmed
 }
 
-// LoadFile reads, applies defaults to, and validates a YAML FileConfig.
+// LoadFile reads, applies defaults to, and validates a YAML FileConfig. It ignores names it
+// does not know and lists them in Unknown. A gateway uses LoadForServing instead.
 func LoadFile(path string) (*FileConfig, error) {
 	resolved := ExpandPath(path)
 	raw, err := os.ReadFile(resolved)
@@ -281,15 +299,19 @@ func LoadFile(path string) (*FileConfig, error) {
 	}
 	var cfg FileConfig
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
-		// YAML type and duration errors may include the original scalar.
-		return nil, fmt.Errorf("parse config %q: check YAML syntax and field types", resolved)
+		return nil, &FileError{fmt.Sprintf("parse config %q: %s", resolved, parseProblem(raw, err))}
 	}
 	cfg.ConfigPath = resolved
+	cfg.Unknown = unknownSettings(raw)
 	if strings.TrimSpace(cfg.StateDir) == "" {
 		cfg.StateDir = DefaultStateDir()
 	}
 	cfg.ApplyDefaults()
 	if err := cfg.Validate(); err != nil {
+		if len(cfg.Unknown) > 0 {
+			// The setting that is missing is often there under a mistyped name.
+			err = fmt.Errorf("%w. %s", err, listUnknown(cfg.Unknown))
+		}
 		return nil, err
 	}
 	return &cfg, nil
@@ -396,7 +418,7 @@ func (fc *FileConfig) ApplyDefaults() {
 		}
 	}
 	if fc.Timeouts.ResponseHeader.Duration <= 0 {
-		fc.Timeouts.ResponseHeader.Duration = 60 * time.Second
+		fc.Timeouts.ResponseHeader.Duration = DefaultResponseHeader
 	}
 	if fc.Timeouts.StreamIdle.Duration <= 0 {
 		fc.Timeouts.StreamIdle.Duration = 15 * time.Minute
@@ -676,3 +698,4 @@ func localOnly(addr string) bool {
 }
 
 func (c ControlListenerConfig) IsLoopback() bool { return localOnly(c.Addr) }
+func (c LocalListenerConfig) IsLoopback() bool   { return localOnly(c.Addr) }

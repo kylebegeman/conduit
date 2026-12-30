@@ -177,8 +177,8 @@ export type SignInStart = {
   authUrl?: string;
   /** For a provider that asks for a code instead of sending the browser back. */
   userCode?: string;
-  /** How the sign-in returns: by itself, by pasting the address, with a code, or pretended. */
-  callback: "automatic" | "paste" | "device" | "demo";
+  /** A local receiver can finish in the same tab or while this tab stays open behind a proxy. */
+  callback: "automatic" | "new-tab" | "paste" | "device" | "demo";
   /** How many seconds the provider waits for the person. */
   lasts?: number;
 };

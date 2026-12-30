@@ -63,8 +63,12 @@ export const isLow = (cell: PoolCell) => cell.weeklyLeft !== null && cell.weekly
 
 /** Where an account stands, with a word of warning where it has little left. */
 export function standing(cell: PoolCell, pool: ProviderPool, scene: Scene): Pick<Place, "text" | "tone" | "why" | "standing"> {
-  const place = placeOf(cell, pool, scene);
+  let place = placeOf(cell, pool, scene);
   const calm = !place.tone || place.tone === "accent";
+  if (cell.account.checkError && calm) {
+    const read = formatAgo(cell.account.usageAt!, scene.now);
+    place = { ...place, text: `${place.text}, old reading`, tone: "warn", why: `${place.why} The last usage check failed, so this goes by the reading from ${read}.` };
+  }
   return isLow(cell) && calm ? { ...place, text: `Low. ${place.text}`, tone: "warn" } : place;
 }
 
@@ -191,6 +195,11 @@ function held(cell: PoolCell, pool: ProviderPool, { kind, until }: Hold, { now, 
 function heldReason({ account }: PoolCell): string {
   if (account.provider === "claude" && account.usage?.extraUsageEnabled === true) {
     return "Paid extra usage is on for this account, and your rules keep Conduit from spending it.";
+  }
+  if (account.provider === "codex") {
+    return account.checkError
+      ? "The last usage check failed, and this account has paid credits that your rules keep Conduit from spending. It gets requests again after a check that works."
+      : "Its allowance is nearly used up. It stops here, because your rules keep Conduit from spending its paid credits.";
   }
   return account.provider === "claude"
     ? "Conduit cannot confirm that paid extra usage is off, so it does not use this account."

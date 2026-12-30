@@ -24,22 +24,6 @@ import (
 	"github.com/kylebegeman/conduit/internal/config"
 )
 
-// Run the real command dispatcher in a child with a private HOME. CI repeats
-// this test with the release-shaped executable instead of the Go test binary.
-func TestCommandProcess(t *testing.T) {
-	if os.Getenv("CONDUIT_TEST_CHILD") != "1" {
-		return
-	}
-	for i, arg := range os.Args {
-		if arg == "--" {
-			os.Args = append([]string{"conduit"}, os.Args[i+1:]...)
-			main()
-			os.Exit(0)
-		}
-	}
-	t.Fatal("missing command")
-}
-
 func TestGatewayRuntime(t *testing.T) {
 	root := t.TempDir()
 	var release sync.Once
@@ -297,7 +281,7 @@ func TestOccupiedControlPortReleasesGatewayBeforeStartingProviders(t *testing.T)
 	cfg.ApplyDefaults()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err = serveGateway(ctx, &cfg, config.FileConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil || !strings.Contains(err.Error(), control.Addr().String()) {
+	if err = serveGateway(ctx, &cfg, config.FileConfig{}, slog.New(slog.DiscardHandler), func() { t.Error("said it was ready") }); err == nil || !strings.Contains(err.Error(), control.Addr().String()) {
 		t.Fatalf("expected occupied control port before managed startup: %v", err)
 	}
 	retry, err := net.Listen("tcp", addr)
@@ -347,17 +331,6 @@ func TestDemoOccupiedPort(t *testing.T) {
 	}
 }
 
-func initCommand(t *testing.T, dir string, args ...string) *exec.Cmd {
-	t.Helper()
-	home := t.TempDir()
-	argv := []string{"-test.run=^TestCommandProcess$", "--", "init", "--state-dir", dir}
-	cmd := exec.Command(os.Args[0], append(argv, args...)...)
-	// An empty managed credentials directory prevents native store access
-	// and makes any attempt to provision a key fall back to client.key.
-	cmd.Env = []string{"HOME=" + home, "CREDENTIALS_DIRECTORY=" + home, "CONDUIT_TEST_CHILD=1", "GORACE=atexit_sleep_ms=0"}
-	return cmd
-}
-
 func TestInitRejectsInvalidArgumentsBeforeCreatingState(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -395,12 +368,15 @@ func TestInitLocalSkipsClientKey(t *testing.T) {
 	if bytes.Contains(out, []byte("conduit key")) || bytes.Contains(out, []byte("secret store")) {
 		t.Errorf("unexpected key instructions: %s", out)
 	}
-	cfg, err := config.LoadFile(filepath.Join(dir, "config.yaml"))
-	if err != nil {
-		t.Fatal(err)
+	cfg, err := config.LoadForServing(filepath.Join(dir, "config.yaml"))
+	if err != nil || len(cfg.Unknown) != 0 {
+		t.Fatal(err, cfg)
 	}
 	if cfg.Upstreams["ollama"].Kind != "ollama" || cfg.Listeners.Local.RequireAuth || len(cfg.Clients) != 0 {
 		t.Error("expected local Ollama configuration without client authentication")
+	}
+	if message, _ := waitCheck(cfg.Timeouts.ResponseHeader.Duration); message != "" {
+		t.Errorf("doctor complains about a new configuration: %s", message)
 	}
 
 	// Even an unusable fallback key must be irrelevant when reinitializing.
@@ -417,13 +393,16 @@ func TestInitDefaultsToT3Code(t *testing.T) {
 	if out, err := initCommand(t, dir).CombinedOutput(); err != nil {
 		t.Fatalf("init: %v: %s", err, out)
 	}
-	cfg, err := config.LoadFile(filepath.Join(dir, "config.yaml"))
-	if err != nil {
-		t.Fatal(err)
+	cfg, err := config.LoadForServing(filepath.Join(dir, "config.yaml"))
+	if err != nil || len(cfg.Unknown) != 0 {
+		t.Fatal(err, cfg)
 	}
 	keyPath := filepath.Join(dir, "client.key")
 	if !cfg.Upstreams["cliproxy"].Embedded || !cfg.Listeners.Local.RequireAuth || cfg.Clients["personal"].Key != "file:"+keyPath {
 		t.Error("expected authenticated embedded gateway with a personal client key")
+	}
+	if message, _ := waitCheck(cfg.Timeouts.ResponseHeader.Duration); message != "" {
+		t.Errorf("doctor complains about a new configuration: %s", message)
 	}
 	if info, err := os.Stat(keyPath); err != nil || info.Mode().Perm() != 0600 {
 		t.Error("expected a private fallback key")
@@ -627,7 +606,7 @@ func TestSetupStartsOnceAndThenOnlyPointsAtTheDashboard(t *testing.T) {
 		l.Close()
 	}
 	path := filepath.Join(root, "config.yaml")
-	text := fmt.Sprintf("version: 1\nstate_dir: %q\nlisteners:\n  local: {addr: %q}\n  control: {addr: %q, dashboard: true}\nupstreams:\n  local: {kind: openai, url: \"http://127.0.0.1:1/v1\"}\n", root, addrs[0], addrs[1])
+	text := fmt.Sprintf("version: 1\nstate_dir: %q\nlisteners:\n  local: {addr: %q}\n  control: {addr: %q, dashboard: true}\nupstreams:\n  pool: {kind: cliproxyapi, url: \"http://127.0.0.1:1/v1\", management_key: fixture, pool_controller: {enabled: true}}\n", root, addrs[0], addrs[1])
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}

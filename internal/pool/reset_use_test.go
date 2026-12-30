@@ -40,6 +40,7 @@ type resetWorld struct {
 	lag        bool     // The usage goes on showing the old figure.
 	shown      []string // Resets that the list goes on naming after their use.
 	uncounted  bool     // The usage names no count.
+	credits    bool     // There are credits to go on with.
 	miscounted int      // It counts so many more than there are.
 	empty      bool     // The list is empty for a moment, whatever the count says.
 	held       bool     // The SDK does not end its holds.
@@ -168,6 +169,9 @@ func (w *resetWorld) RoundTrip(r *http.Request) (*http.Response, error) {
 			count = ""
 		}
 		body := fmt.Sprintf(`{"plan_type":"pro","rate_limit":{"allowed":%v,"primary_window":{"used_percent":%v,"limit_window_seconds":604800,"reset_at":%d}}%s}`, w.used < 100, w.used, w.resets.Unix(), count)
+		if w.credits {
+			body = strings.TrimSuffix(body, "}") + `,"credits":` + someCredits + `}`
+		}
 		hook(&w.onUsage)
 		if w.dark != 0 {
 			return upstream(w.dark, "")
@@ -275,7 +279,7 @@ func (w *resetWorld) tend() AccountStatus {
 	w.c.useDueResets(w.t.Context())
 	w.later(time.Second)
 	if w.c.wantsReading(w.clock()) {
-		if err := w.c.runPass(w.t.Context(), passFocused); err != nil {
+		if err := w.c.collect(w.t.Context(), checkResets); err != nil {
 			w.t.Fatal(err)
 		}
 	}
@@ -810,7 +814,7 @@ func TestResetDuringACheck(t *testing.T) {
 	if _, _, err := w.c.UseReset(t.Context(), "one", "first"); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.c.runPass(t.Context(), passFocused); err != nil { // Does not wait for the slow one.
+	if err := w.c.collect(t.Context(), checkResets); err != nil { // Does not wait for the slow one.
 		t.Fatal(err)
 	}
 	close(used)
@@ -1128,5 +1132,57 @@ func TestCodexResetList(t *testing.T) {
 	cred, other := Credential{Name: "one.json"}, Credential{Name: "two.json"}
 	if one := resetRequestID(cred, "first"); one != resetRequestID(cred, "first") || one == resetRequestID(cred, "second") || one == resetRequestID(other, "first") || !requestUUID.MatchString(one) {
 		t.Errorf("request ID %s", one)
+	}
+}
+
+// An account with credits stops at 98 percent, so that nothing is spent unnoticed. From then on
+// it sits idle, and its reset is as good as for one with nothing left.
+func TestAnAccountThatStopsBeforeItsCreditsIsUsedUp(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		used    float64
+		credits bool
+		models  []string // May spend credits.
+		goes    bool
+	}{
+		{"stopped", 98, true, nil, true},
+		{"stopped for all but one model", 98, true, []string{"model-a"}, true},
+		{"not yet", 97, true, nil, false},
+		{"goes on with credits", 98, true, []string{"*"}, false},
+		{"no credits, goes on to the end", 98, false, nil, false},
+		{"nothing left", 100, false, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// It would expire two days before the week begins again by itself.
+			w := newResetWorld(t, tc.used, 4*day, banked("first", 2*day))
+			w.credits, w.c.settings.CodexCreditModels = tc.credits, tc.models
+			a := w.read()
+			if goes := a.ResetPlan.Due(w.clock()); goes != tc.goes || goes != (a.Usage.Weekly.FullSince != 0) {
+				t.Fatalf("plan %+v, used up since %d", a.ResetPlan, a.Usage.Weekly.FullSince)
+			}
+			w.c.useDueResets(t.Context())
+			if tc.goes {
+				w.asked(tc.name, "first")
+			} else {
+				w.asked(tc.name)
+			}
+		})
+	}
+	// A request that waits for a reading gets it from a check for the resets as well.
+	w := newResetWorld(t, 40, 5*day, banked("first", 9*day))
+	w.check()
+	w.later(time.Hour)
+	reads := w.reads
+	w.c.mu.Lock()
+	w.c.wanted, w.c.wantedFor = make(chan struct{}), map[string]bool{"one.json": true}
+	heard := w.c.wanted
+	w.c.mu.Unlock()
+	if err := w.c.collect(t.Context(), checkResets); err != nil || w.reads != reads+1 {
+		t.Errorf("read %d times, %v", w.reads-reads, err)
+	}
+	select {
+	case <-heard:
+	default:
+		t.Error("nobody told the request")
 	}
 }

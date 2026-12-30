@@ -40,8 +40,20 @@ func TestEnvSecondsRejectOverflow(t *testing.T) {
 	t.Setenv("CONDUIT_COOLDOWN_DEFAULT_SEC", "9223372037")
 	t.Setenv("CONDUIT_TIMEOUT_SEC", "18446744075")
 	cfg := LoadFromEnv()
-	if cfg.DefaultCooldown != 30*time.Second || cfg.RequestTimeout != 300*time.Second {
+	if cfg.DefaultCooldown != 30*time.Second || cfg.RequestTimeout != DefaultResponseHeader {
 		t.Fatalf("overflowed durations: %v, %v", cfg.DefaultCooldown, cfg.RequestTimeout)
+	}
+}
+
+// A model may think, or load, for minutes before the first byte.
+func TestAnswersMayTakeTenMinutesToStart(t *testing.T) {
+	t.Setenv("CONDUIT_TIMEOUT_SEC", "")
+	fc := &FileConfig{}
+	fc.ApplyDefaults()
+	for name, wait := range map[string]time.Duration{"file": fc.Timeouts.ResponseHeader.Duration, "environment": LoadFromEnv().RequestTimeout} {
+		if wait != 10*time.Minute {
+			t.Errorf("%s: %s", name, wait)
+		}
 	}
 }
 

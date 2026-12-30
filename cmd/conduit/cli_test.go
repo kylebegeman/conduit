@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestWriteExclusiveSnapshotRefusesOverwriteAndSets0600(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 mode, got %o", info.Mode().Perm())
 	}
 	if err := writeExclusiveSnapshot(path, []byte(`{"version":2}`)); err == nil {
@@ -92,6 +93,7 @@ func TestTrafficTableDiagnostics(t *testing.T) {
 			RouteAttempts: []telemetry.RouteAttempt{{Account: "one", Status: "failed", Reason: "rate-limit", HTTPStatus: 429}, {Account: "two", Status: "success"}},
 		},
 		{Status: "success", HTTPStatus: 200, Upstream: "ollama"},
+		{Status: "failed", HTTPStatus: 429, Reason: "rate-limit", Attempts: 1, Account: "one", ErrorCode: "rate_limit_exceeded", Continuation: true, Recovery: "requested"},
 	}, usage, false)
 	contains(t, "traffic", out.String(),
 		"- failed 42 ms Unknown The provider returned an error (previous_response_not_found). Continued an earlier response. Conduit asked the client to send the full conversation again.",
@@ -100,7 +102,8 @@ func TestTrafficTableDiagnostics(t *testing.T) {
 		"- aborted 0 ms ?/0 The tool stopped it before the answer was complete (interrupted).",
 		"Unknown failed 0 ms 0/? The provider refused the sign-in (HTTP 403).",
 		"Codex · Pro #2 success 2.6 s Unknown Codex · Pro Max was rate limited, then Codex · Pro #2 answered.",
-		"ollama success 0 ms Unknown")
+		"ollama success 0 ms Unknown",
+		"Codex · Pro Max failed 0 ms Unknown The provider limited the rate before it answered, and another account can take over (HTTP 429, rate_limit_exceeded). Continued an earlier response. Conduit asked the client to send the full conversation again.")
 }
 
 // The dashboard has the same test (web/test/words.test.mjs), so the two keep telling one story.
@@ -125,12 +128,14 @@ func TestTrafficSaysWhichSideEndedARequest(t *testing.T) {
 		{"refused", "authentication", 401, "", "Conduit does not know the client key, or the request had none"},
 		{"refused", "policy", 404, "", "The client's rules do not allow it"},
 		{"refused", "policy", 403, "permission_denied", "No account could take it, or the client's rules do not allow it"},
+		{"refused", "policy", 409, "previous_response_not_found", "The conversation's account could not go on, and another account can take over"},
 		{"refused", "policy", 101, "", "Conduit refused it, most likely because of the client's rules"},
 		{"refused", "policy", 429, "", "Only credits could have run it, and the client may not spend them"},
 		{"refused", "policy", 400, "", "Conduit could not make sense of the request"},
 		{"refused", "policy", 413, "", "The request was too large"},
 		{"refused", "history", 409, "previous_response_not_found", "Conduit no longer had the start of this conversation"},
 		{"refused", "maintenance", 503, "pool_starting", "Conduit had just started, and had not read its accounts yet"},
+		{"refused", "maintenance", 503, "usage_check_pending", "Conduit was waiting for a usage check of the accounts that could take it"},
 		{"refused", "maintenance", 503, "", "Conduit was finishing its last requests before a restart"},
 		{"refused", "something-new", 418, "", "something-new"},
 		{"failed", "none", 0, "", ""},

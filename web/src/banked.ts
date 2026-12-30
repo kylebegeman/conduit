@@ -29,7 +29,7 @@ export interface Refill {
   resetsAt: number | null;
   /** From one reset to the next. */
   period: number;
-  /** Since when nothing is left of it. */
+  /** Since when nothing is left of it that Conduit may use. An account with credits stops a little before the end. */
   fullSince?: number;
   /** The 5-hour window is nearly used up as well, and full again with the week. */
   five?: boolean;
@@ -47,6 +47,9 @@ export function refillOf(usage: Usage | null): Refill | null {
 }
 
 type Judged = Pick<Refill, "used" | "resetsAt" | "period" | "fullSince">;
+
+/** Whether the account is used up. The gateway decides that, and says since when. */
+const spent = ({ used, fullSince }: Judged): boolean => used >= 100 || !!fullSince;
 
 const passedOf = ({ resetsAt, period }: Judged, at: number): number => resetsAt ? Math.min(Math.max(1 - (resetsAt - at) / period, 0), 1) : 0;
 
@@ -86,8 +89,8 @@ export const paysByItself = (refill: Judged, at: number, ends: number): boolean 
  * as fast as this week. lasts are their last moments, the first in front.
  */
 export function paysAtOnce(refill: Judged, at: number, lasts: readonly number[]): boolean {
-  const { used, resetsAt, period, fullSince } = refill;
-  if (used < 100 || !resetsAt || resetsAt <= at || !lasts.length) return false;
+  const { resetsAt, period, fullSince } = refill;
+  if (!spent(refill) || !resetsAt || resetsAt <= at || !lasts.length) return false;
   if (resetsAt >= lasts[0]!) return true; // The account would only sit idle until then.
   const took = Math.min(fullSince || at, at) - (resetsAt - period); // How long this allowance lasted.
   if (took <= 0) return false;
@@ -165,7 +168,7 @@ export function bankedResetAdvice(account: AccountStatus, now: number, weekly?: 
   if (!validPercent(refill.used) || !refill.resetsAt || refill.resetsAt <= now) return { ...known, action: "refresh" };
   const ends = known.expiresAt ?? Infinity;
   if (Math.max(refill.used, usage?.session?.usedPercent ?? 0) <= TAKEN_ABOVE && ends - now > LAST_DAYS) return { ...known, action: "early" };
-  if (refill.used >= 100) return { ...known, action: paysAtOnce(refill, now, known.ends) ? "use" : "save" };
+  if (spent(refill)) return { ...known, action: paysAtOnce(refill, now, known.ends) ? "use" : "save" };
   // Nobody comes back for the very last minutes.
   if (ends - now <= HOUR && paysOff(refill, now)) return { ...known, action: "use" };
   if (runsOut !== null && runsOut < Math.min(refill.resetsAt, ends) && paysAtOnce({ ...refill, used: 100, fullSince: runsOut }, runsOut, known.ends)) {
@@ -221,7 +224,7 @@ export function resetAdviceText({ action, refill, expiresAt, runsOut }: ResetAdv
     case "settling": return "One was used a short while ago, and OpenAI does not show it yet. Conduit looks again with each usage check.";
     case "nothing": return "Nothing is used yet, so there is nothing to refill.";
     case "early": return `Keep it for now. OpenAI takes one once more than ${TAKEN_ABOVE}% is used${expiresAt ? ", or in its last 48 hours" : ""}.`;
-    case "use": return refill && refill.used < 100 ? "This is the last hour to use it."
+    case "use": return refill && !spent(refill) ? "This is the last hour to use it."
       : `The ${span} is used up until ${formatWhen(refill?.resetsAt, now)}, and waiting would give back less.`;
     case "save": return `The ${span} is used up, and ${itself}. This one keeps, so use it only if work cannot wait.`;
     case "consider": return `At the recent pace the ${span} is used up around ${formatAbout(runsOut!, now)}. That is the time to use one.`;

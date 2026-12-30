@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,7 @@ func TestErrorsNameTheCauseAndTheRemedy(t *testing.T) {
 	}
 	ask := func(srv http.Handler, path, key, body string) (*httptest.ResponseRecorder, reply) {
 		t.Helper()
-		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r := httptest.NewRequest("POST", "http://localhost"+path, strings.NewReader(body))
 		if key != "" {
 			r.Header.Set("Authorization", "Bearer "+key)
 		}
@@ -87,6 +88,48 @@ func TestErrorsNameTheCauseAndTheRemedy(t *testing.T) {
 		}
 	}
 }
+
+// Waiting longer is only advice for an answer that is late, not for a dead server.
+func TestLateAnswerNamesTheSettingThatWaitsLonger(t *testing.T) {
+	release := make(chan struct{})
+	late := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer late.Close()
+	defer close(release)
+	for path, setting := range map[string]string{"": "CONDUIT_TIMEOUT_SEC", "/fixture/config.yaml": "timeouts.response_header in config.yaml"} {
+		fc := config.FromSimpleConfig(config.Config{ListenAddr: "127.0.0.1:0", UpstreamURL: late.URL + "/v1", RequestTimeout: 50 * time.Millisecond})
+		fc.ConfigPath = path
+		rtr, err := router.New(t.Context(), fc, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewGateway(GatewayOptions{Config: fc, Router: rtr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/v1/chat/completions", strings.NewReader(`{"model":"local"}`)))
+		var got struct {
+			Error struct{ Type, Message string }
+		}
+		want := "The model server took too long to respond. Check for completed work before retrying. To wait longer, raise " + setting + "."
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 502 || got.Error.Type != "upstream_unreachable" || got.Error.Message != want {
+			t.Errorf("%d %s, want %q", w.Code, w.Body, want)
+		}
+	}
+	srv := &Server{fc: &config.FileConfig{}}
+	if got := srv.unreachableMessage(&router.Upstream{Name: "ollama"}, handshakeTimeout{}); strings.Contains(got, "raise") {
+		t.Errorf("a failed handshake got %q", got)
+	}
+	if got := srv.unreachableMessage(&router.Upstream{Name: "pool", Embedded: true}, errors.New("net/http: secret-provider-marker")); strings.Contains(got, "secret") {
+		t.Errorf("provider text in %q", got)
+	}
+}
+
+type handshakeTimeout struct{}
+
+func (handshakeTimeout) Error() string   { return "net/http: TLS handshake timeout" }
+func (handshakeTimeout) Timeout() bool   { return true }
+func (handshakeTimeout) Temporary() bool { return true }
 
 // A request no connected account could ever take is refused before anything is sent. Codex
 // asks over a WebSocket, where the engine's own refusal reads as a lost connection.
@@ -201,7 +244,7 @@ func TestGatewayRootPointsAtTheDashboard(t *testing.T) {
 			}
 			get := func(method, path string) *httptest.ResponseRecorder {
 				w := httptest.NewRecorder()
-				srv.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+				srv.ServeHTTP(w, httptest.NewRequest(method, "http://localhost"+path, nil))
 				return w
 			}
 			root, other := get("GET", "/"), get("GET", "/nothing-here")

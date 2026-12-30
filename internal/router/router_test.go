@@ -2,7 +2,9 @@ package router
 
 import (
 	"context"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/kylebegeman/conduit/internal/config"
 )
@@ -52,6 +54,27 @@ func TestMultiUpstreamRoutingAndURLBuilders(t *testing.T) {
 	}
 	if got := u2.RootURL("/healthz"); got != "http://127.0.0.1:11434/healthz" {
 		t.Fatalf("ollama RootURL = %q", got)
+	}
+}
+
+// A slow answer gets ten minutes. A server that never finishes connecting does not.
+func TestWaitForAnAnswerIsNotTheWaitToConnect(t *testing.T) {
+	r, err := New(t.Context(), &config.FileConfig{Upstreams: map[string]config.UpstreamConfig{"ollama": {Kind: "ollama", URL: "http://127.0.0.1:1/v1"}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, _ := r.Get("ollama")
+	tr := up.Client.Transport.(*http.Transport)
+	if tr.ResponseHeaderTimeout != 10*time.Minute || tr.TLSHandshakeTimeout <= 0 || tr.TLSHandshakeTimeout > 10*time.Second || tr.DialContext == nil {
+		t.Fatalf("answer %s, handshake %s", tr.ResponseHeaderTimeout, tr.TLSHandshakeTimeout)
+	}
+	start := time.Now()
+	if resp, err := up.Client.Get("http://127.0.0.1:1/v1/models"); err == nil {
+		resp.Body.Close()
+		t.Fatal("reached a server that is not there")
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("a dead server took %s", took)
 	}
 }
 

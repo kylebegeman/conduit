@@ -136,7 +136,8 @@ export function stopOf(pool: ProviderPool, now: number, nextCheckAt?: number | n
 }
 
 /** Why the last usage check failed. The gateway's own notes are written for logs. */
-export function whyFailed({ error = "", rateLimited }: Pick<AccountStatus, "error" | "rateLimited">, provider: string): string {
+export function whyFailed({ rateLimited, ...account }: Pick<AccountStatus, "error" | "checkError" | "rateLimited">, provider: string): string {
+  const error = account.error || account.checkError || "";
   if (rateLimited) return `${provider} asked Conduit to wait before it reads the usage again.`;
   const status = /upstream HTTP (\d{3})/.exec(error)?.[1];
   if (status) return `${provider} answered the usage check with HTTP ${status}.`;

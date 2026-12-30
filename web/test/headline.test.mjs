@@ -37,6 +37,16 @@ test("old readings say that routing has stopped, never that it goes on", () => {
   assert.equal(say({ offline: true }).title, "Conduit is not answering");
 });
 
+test("requests that cannot be counted are refused, and that comes before any account", () => {
+  const data = (accounting) => ({ accounting, command: "conduit", pool: { accounts: [], health: {}, providerNames: {} }, cooldowns: [], upstreams: [], availability: [] });
+  const say = (accounting) => buildHeadline(data(accounting), [], { now });
+  assert.equal(say("unsaved").title, "Conduit is refusing every request");
+  assert.match(say("unsaved").detail, /free space.*conduit doctor/);
+  assert.match(say("clock_behind").detail, /clock/);
+  assert.equal(say("ok").title, say(undefined).title);
+  assert.notEqual(say("ok").title, say("unsaved").title);
+});
+
 test("a reading that is only a few minutes old is never called too old", () => {
   // Its 5-hour window has reset since, and the gateway waits for the next reading.
   const lapsed = account("claude", "Studio", { stale: true, usageAt: new Date(now - 120_000).toISOString(), usage: { provider: "claude", weekly: { usedPercent: 40, resetsAt: hours(30) }, session: { usedPercent: 80, resetsAt: now - 60_000 } } });

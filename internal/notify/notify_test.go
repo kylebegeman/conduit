@@ -170,6 +170,9 @@ func checkPrivacy(t *testing.T, m *monitor, f *fake) {
 	if strings.Contains(string(data)+f.log.String(), private) {
 		t.Fatal("private input reached notification state or logs")
 	}
+	if runtime.GOOS == "windows" {
+		return // Windows uses ACLs instead of POSIX permission bits.
+	}
 	for path, mode := range map[string]os.FileMode{m.path: 0o600, filepath.Dir(m.path): 0o700} {
 		if stat, err := os.Stat(path); err != nil || stat.Mode().Perm() != mode {
 			t.Fatalf("expected mode %o on %s, got %v, %v", mode, path, stat, err)

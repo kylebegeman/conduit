@@ -302,7 +302,7 @@ function Facts({ cell, pool }: { cell: PoolCell; pool: ProviderPool }) {
       <DescriptionList>
         {line && line.of > 1 ? <><dt>Place in line</dt><dd>{line.position} of {line.of}</dd></> : null}
         <dt>Last answered</dt><dd>{served ? formatAgo(served, now) : "Not in the recent traffic"}</dd>
-        <dt>Last read</dt><dd>{account.usageAt ? formatAgo(account.usageAt, now) : "Not yet"}{account.error && !isBlocked(account) ? `. ${whyFailed(account, pool.label)}` : ""}</dd>
+        <dt>Last read</dt><dd>{account.usageAt ? formatAgo(account.usageAt, now) : "Not yet"}{(account.error || account.checkError) && !isBlocked(account) ? `. ${whyFailed(account, pool.label)}` : ""}</dd>
         {credits && (credits.hasCredits || credits.balance) ? (
           <><dt>Credits</dt><dd>{credits.unlimited ? "Unlimited" : credits.balance !== null ? `${formatCount(Math.round(credits.balance))} left` : "Available"}{credits.overageLimitReached ? ". The spending limit is reached" : ""}</dd></>
         ) : null}

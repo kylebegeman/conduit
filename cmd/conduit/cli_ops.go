@@ -24,7 +24,6 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
-	"unicode"
 
 	"github.com/kylebegeman/conduit/internal/config"
 	"github.com/kylebegeman/conduit/internal/policy"
@@ -135,23 +134,21 @@ func doCLIRequest(req *http.Request, timeout time.Duration) ([]byte, int, error)
 	status := resp.StatusCode
 	if status < 200 || status >= 300 {
 		message := fmt.Sprintf("HTTP %d", status)
-		// Only control mutations return human-readable validation errors. One that uses a banked
-		// reset also says what became of it when the provider did not answer.
-		if req.Method != http.MethodGet && status >= 400 && (status < 500 || strings.HasSuffix(req.URL.Path, resetsPath)) {
-			var detail struct {
-				Error string `json:"error"`
+		reading, resets := req.Method == http.MethodGet, strings.HasSuffix(req.URL.Path, resetsPath)
+		if !reading && status == http.StatusPreconditionRequired {
+			// It names accounts, and there can be dozens. The caller needs those names, and prints
+			// none of the rest.
+			const limit = 64 << 10
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			if err == nil && len(raw) <= limit && serverMessage(bytes.NewReader(raw)) != "" {
+				return raw, status, nil
 			}
-			limit := 4096
-			if status == http.StatusPreconditionRequired {
-				limit = 64 << 10 // It names accounts, and there can be dozens.
-			}
-			raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
-			if err == nil && len(raw) <= limit && json.Unmarshal(raw, &detail) == nil &&
-				strings.TrimSpace(detail.Error) != "" && strings.IndexFunc(detail.Error, unicode.IsControl) < 0 {
-				if status == http.StatusPreconditionRequired {
-					return raw, status, nil // The caller needs those names, and prints none of the rest.
-				}
-				message = detail.Error
+		} else if !reading && status >= 400 && (status < 500 || resets) || reading && (status == 401 || status == 403 || status == 502) {
+			// One that uses a banked reset also says what became of it when the provider did not answer.
+			if detail := serverMessage(resp.Body); detail != "" && reading {
+				message += ": " + detail
+			} else if detail != "" {
+				message = detail
 			}
 		}
 		if status == 429 || status >= 500 {
@@ -173,6 +170,30 @@ func doCLIRequest(req *http.Request, timeout time.Duration) ([]byte, int, error)
 		return nil, status, errors.New("server response exceeds 4 MiB")
 	}
 	return raw, status, nil
+}
+
+// serverMessage is the explanation Conduit gave with a refusal: a sentence from the control
+// API, or an object with one from the gateway. Anything else is not Conduit's to repeat.
+func serverMessage(body io.Reader) string {
+	raw, err := io.ReadAll(io.LimitReader(body, 64<<10+1))
+	var reply struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if err != nil || len(raw) > 64<<10 || json.Unmarshal(raw, &reply) != nil {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(reply.Error, &text) != nil {
+		var detail struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(reply.Error, &detail)
+		text = detail.Message
+	}
+	if text = strings.TrimSpace(text); len(text) > 4096 || printable(text) != text {
+		return ""
+	}
+	return text
 }
 
 func doControlMutation(method, origin, path string, payload any) ([]byte, int, error) {
@@ -597,6 +618,9 @@ func requestCause(r telemetry.RequestRecord) string {
 		case http.StatusRequestTimeout:
 			return "The request did not arrive in time"
 		case http.StatusConflict:
+			if r.ErrorCode == "previous_response_not_found" {
+				return "The conversation's account could not go on, and another account can take over"
+			}
 			return "It came while another answer was running, or without the whole conversation it belongs to"
 		case http.StatusRequestEntityTooLarge:
 			return "The request was too large"
@@ -617,8 +641,11 @@ func requestCause(r telemetry.RequestRecord) string {
 	case "cooldown":
 		return "The model was cooling down"
 	case "maintenance":
-		if r.ErrorCode == "pool_starting" {
+		switch r.ErrorCode {
+		case "pool_starting":
 			return "Conduit had just started, and had not read its accounts yet"
+		case "usage_check_pending":
+			return "Conduit was waiting for a usage check of the accounts that could take it"
 		}
 		return "Conduit was finishing its last requests before a restart"
 	case "authentication":
@@ -629,6 +656,9 @@ func requestCause(r telemetry.RequestRecord) string {
 	case "history":
 		return "Conduit no longer had the start of this conversation"
 	case "rate-limit":
+		if r.Recovery == "requested" {
+			return "The provider limited the rate before it answered, and another account can take over"
+		}
 		return "The provider limited the rate, and no other account could take over"
 	case "upstream":
 		if r.HTTPStatus == http.StatusBadGateway {
@@ -832,6 +862,8 @@ func writePreflight(w io.Writer, res preflightResult, now time.Time, colour bool
 		why = "Conduit has no fresh usage reading for its accounts."
 	case strings.HasPrefix(res.ReasonCode, "pool_"):
 		why = "No account can take it now. See each one: conduit explain " + shellWord(res.Model)
+	case res.ReasonCode == "credits_preserve" && !res.CreditOnly:
+		why = "It could go on to spend credits, and this client may not."
 	case res.ReasonCode == "credits_preserve":
 		why = "It can run only by spending credits, and this client may not."
 	case res.ReasonCode == "model_not_found":
@@ -841,7 +873,7 @@ func writePreflight(w io.Writer, res preflightResult, now time.Time, colour bool
 	}
 	fmt.Fprintln(w, strings.TrimSpace(fmt.Sprintf("%s is %s. %s", target, state, asTyped(why))))
 	if len(res.Alternatives) > 0 {
-		fmt.Fprintf(w, "Can run instead: %s\n", strings.Join(res.Alternatives, ", "))
+		fmt.Fprintf(w, "Can run instead: %s\n", printable(strings.Join(res.Alternatives, ", ")))
 	}
 }
 
@@ -1064,7 +1096,11 @@ func runLogin(args []string) {
 		fatalf("%v", err)
 	}
 	if status >= 300 {
-		fatalf("%s", extractAPIError(out))
+		message := extractAPIError(out)
+		if message == "account management is not configured" {
+			fatalf("this Conduit has no subscription pool, so there is no account to sign in to. %s", poolAdvice())
+		}
+		fatalf("%s", message)
 	}
 	var started struct {
 		AuthURL  string `json:"authUrl"`
@@ -1083,23 +1119,18 @@ func runLogin(args []string) {
 		// The SDK's web UI forwarder binds every interface. Receive the
 		// browser redirect on this machine's loopback interface instead.
 		u, _ := url.Parse(redirect)
-		ln, err := net.Listen("tcp4", "127.0.0.1:"+u.Port())
+		srv, err := pool.ServeLogin(net.Listen, u.Port(), pool.LoginCallbackHandler(redirect, started.State, func(callbackURL string) bool {
+			return submit(started.State, callbackURL)
+		}))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "Local callback port unavailable. Paste the redirected URL here to finish sign-in.")
 		} else {
-			srv := &http.Server{
-				Handler: pool.LoginCallbackHandler(redirect, started.State, func(callbackURL string) bool {
-					return submit(started.State, callbackURL)
-				}),
-				ReadHeaderTimeout: 5 * time.Second,
-				IdleTimeout:       5 * time.Second,
-				MaxHeaderBytes:    16 << 10,
-			}
 			defer srv.Close()
-			go func() { _ = srv.Serve(ln) }()
 		}
 	}
 
+	rule := providerRules[pool.Provider(provider)]
+	fmt.Printf("%s\n%s: %s\n\n", rule.text, rule.from, rule.link)
 	fmt.Printf("Open this URL to sign in with %s:\n  %s\n", provider, started.AuthURL)
 	if started.UserCode != "" {
 		fmt.Printf("Device code: %s\n", started.UserCode)
@@ -1444,7 +1475,7 @@ func runReplay(args []string) {
 	for _, d := range comp.Decisions {
 		excl := "none"
 		if len(d.ExcludedModels) > 0 {
-			excl = strings.Join(d.ExcludedModels, ",")
+			excl = printable(strings.Join(d.ExcludedModels, ","))
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\tP%d\t%s\t%s\n", d.Provider, d.Name, d.State, d.Priority, excl, d.Reason)
 	}

@@ -600,7 +600,7 @@ func TestFocusedPassLeavesTheOthersAsTheyAre(t *testing.T) {
 	focused := func() AccountStatus {
 		w.later(time.Second)
 		w.c.wantsReading(w.clock())
-		if err := w.c.runPass(t.Context(), passFocused); err != nil {
+		if err := w.c.collect(t.Context(), checkResets); err != nil {
 			t.Fatal(err)
 		}
 		return w.account()

@@ -3,8 +3,8 @@ import { CopyLine } from "../components/CopyLine";
 import { MiniDial } from "../components/Gauge";
 import { ProviderDisc } from "../components/Identity";
 import { NameForm } from "../components/NameForm";
-import { endpoint, loginCommand, runs } from "../connection";
-import { RULES } from "../connect/providers";
+import { endpoint, loginCommand, poolCommand, runs } from "../connection";
+import { ENGINE, RULES } from "../connect/providers";
 import { safeLink, useSignIn, type Attempt, type Phase } from "../connect/useSignIn";
 import { accountTitle, formatPercent, PROVIDER_ORDER, providerLabel } from "../format";
 import { whyFailed } from "../hold";
@@ -32,7 +32,7 @@ export default function ConnectPanel() {
   if (!data.demo && !data.pool.health.enabled) {
     return (
       <SidePanel title="Add account" resetKey="no-pool">
-        <p className="cd-say">This Conduit has no subscription pool. Its requests go straight to {data.upstreams.map((up) => up.name).join(", ") || "its servers"}. Run <code className="cd-code">{runs(data.command)} init</code> to set up a pool.</p>
+        <p className="cd-say">This Conduit has no subscription pool. Its requests go straight to {data.upstreams.map((up) => up.name).join(", ") || "its servers"}. To use subscriptions, stop Conduit, run <code className="cd-code">{poolCommand(data.command)}</code>, then <code className="cd-code">{runs(data.command)} setup</code>. The old config.yaml is kept as a backup.</p>
       </SidePanel>
     );
   }
@@ -72,17 +72,19 @@ function Choose({ pick }: { pick: (provider: Provider) => void }) {
 function Before({ provider, name, start, other }: { provider: Provider; name: string; start: () => void; other: () => void }) {
   const { data } = useConduit();
   const { rule, link, from } = RULES[provider];
+  const builtIn = data.demo || data.upstreams.some((up) => up.origin === "embedded");
   return (
     <>
       <section>
         <p className="cd-say">{data.demo
           ? "This is the demo. Nothing is sent to a provider, and the account that appears is made up."
-          : `Your browser goes to ${name}, and comes back here once you have signed in. Conduit keeps the sign-in on this computer.`}</p>
+          : `Sign in on ${name}'s page. Conduit will confirm the account here and save the sign-in on the computer running Conduit.`}</p>
         <div className="cd-panel-do cd-standing"><Button variant="primary" onClick={start}>Continue to {name}</Button><Button onClick={other}>Another provider</Button></div>
       </section>
       <section>
         <h3>Before you do</h3>
         <p className="cd-say cd-rule">{rule} <a href={link} target="_blank" rel="noreferrer">{from}</a></p>
+        {builtIn ? <p className="cd-say cd-subtle">{ENGINE}</p> : null}
         <p className="cd-say">Only connect accounts you may use this way.</p>
       </section>
       <Terminal provider={provider} />
@@ -133,11 +135,16 @@ function Waiting({ attempt, name, finish, cancel, handing, trouble }: {
             <p className="cd-usercode"><strong>{attempt.userCode}</strong><Button size="sm" variant="outline" onClick={() => void copy(attempt.userCode ?? "", "the code")}><Icon name="copy" size={14} />Copy</Button></p>
             <div className="cd-panel-do">{page ? <a className="iris-btn iris-primary" href={page} target="_blank" rel="noreferrer">Open {name}'s page</a> : null}<Button onClick={cancel}>Cancel</Button></div>
           </>
+        ) : attempt.callback === "new-tab" ? (
+          <>
+            <p className="cd-say">Sign in to {name} in the new tab. On the computer running Conduit, this tab updates automatically.</p>
+            <div className="cd-panel-do cd-standing">{page ? <a className="iris-btn iris-primary" href={page} target="_blank" rel="noreferrer">Open {name}'s page</a> : null}<Button onClick={cancel}>Cancel</Button></div>
+          </>
         ) : attempt.callback === "paste" ? (
           <>
             <ol className="cd-steps">
-              <li><p>Open {name}'s page and sign in.</p>{page ? <a className="iris-btn iris-primary" href={page} target="_blank" rel="noreferrer">Open {name}'s page</a> : null}</li>
-              <li><p>Your browser ends on a page that cannot open. That is expected: copy its whole address and paste it here.</p>{paste}</li>
+              <li><p>Keep this tab open. Sign in to {name} in the new tab, then return here.</p>{page ? <a className="iris-btn iris-primary" href={page} target="_blank" rel="noreferrer">Open {name}'s page</a> : null}</li>
+              <li><p>If localhost refuses to connect, copy the full address from the error page and paste it only here. It contains a one-time code.</p>{paste}</li>
             </ol>
             <Button onClick={cancel}>Cancel</Button>
           </>
@@ -148,11 +155,11 @@ function Waiting({ attempt, name, finish, cancel, handing, trouble }: {
           </>
         )}
       </section>
-      {attempt.callback === "automatic" ? (
+      {attempt.callback === "automatic" || attempt.callback === "new-tab" ? (
         <section>
           <details>
-            <summary>It did not bring you back?</summary>
-            <p className="cd-say">Copy the whole address of the page your browser stopped on, and paste it here.</p>
+            <summary>{attempt.callback === "new-tab" ? "Did localhost refuse to connect?" : "It did not bring you back?"}</summary>
+            <p className="cd-say">Copy the full address from the localhost page and paste it only here. It contains a one-time code.</p>
             {paste}
           </details>
         </section>

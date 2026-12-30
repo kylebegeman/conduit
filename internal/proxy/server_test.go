@@ -39,7 +39,7 @@ func TestAccessLogUsesRegisteredRoute(t *testing.T) {
 	} {
 		logs.Reset()
 		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path+"?note=sample-query-value", nil))
+		srv.ServeHTTP(rec, httptest.NewRequest(tc.method, "http://localhost"+tc.path+"?note=sample-query-value", nil))
 		if rec.Code != tc.status {
 			t.Fatalf("response status = %d, want %d", rec.Code, tc.status)
 		}
@@ -334,7 +334,7 @@ func TestModelDiscoveryDistinguishesAnEmptyCatalogFromFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			rec := httptest.NewRecorder()
-			srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+			srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://localhost/v1/models", nil))
 			if rec.Code != tc.want {
 				t.Fatalf("model discovery = %d %s, want %d", rec.Code, rec.Body.String(), tc.want)
 			}
@@ -466,7 +466,7 @@ func TestModelDiscoveryPreservesConfiguredBasicAuthOnRelativeRedirect(t *testing
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://localhost/v1/models", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "fixture-model") {
 		t.Fatalf("redirected discovery returned HTTP %d, body %s", rec.Code, rec.Body.String())
 	}
@@ -523,7 +523,7 @@ func TestOversizedRequestStoppedBeforeDispatch(t *testing.T) {
 	}
 	for _, length := range []int64{-1, 1025} {
 		body := bytes.NewReader(make([]byte, 1025))
-		req := httptest.NewRequest("POST", "/v1/responses", body)
+		req := httptest.NewRequest("POST", "http://localhost/v1/responses", body)
 		req.ContentLength = length
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
@@ -548,7 +548,7 @@ func TestInferenceRedirectStopsAfterOneDispatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			w := httptest.NewRecorder()
-			srv.ServeHTTP(w, httptest.NewRequest("POST", "/v1beta/models/gemini-fixture:generateContent", strings.NewReader(`{"contents":[]}`)))
+			srv.ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/v1beta/models/gemini-fixture:generateContent", strings.NewReader(`{"contents":[]}`)))
 			if calls.Load() != 1 || w.Code != 502 || w.Header().Get("Location") != "" || !strings.Contains(w.Body.String(), "Check for completed work") {
 				t.Fatalf("redirect yielded %d requests and HTTP %d, want one request and an ambiguous failure", calls.Load(), w.Code)
 			}

@@ -83,7 +83,7 @@ func (c *Controller) dispatch(name, index, provider, model string, preserve bool
 		return
 	}
 	d := evaluateAccount(p, model, now.UnixMilli(), nil, registered || p.supportsModel(model))
-	if !d.Eligible || preserve && d.CreditOnly {
+	if !d.Eligible || preserve && (d.CreditOnly || d.creditRisk) {
 		return
 	}
 	return d.Priority, a.Usage.Plan, true

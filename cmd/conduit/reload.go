@@ -22,13 +22,14 @@ func configReloader(original config.FileConfig, mgr *policy.Manager, routes *rou
 	return func(ctx context.Context) error {
 		mu.Lock()
 		defer mu.Unlock()
-		fc, err := config.LoadFile(original.ConfigPath)
+		fc, err := config.LoadForServing(original.ConfigPath)
 		if err != nil {
-			logger.Warn("reload rejected: invalid configuration")
+			logger.Warn("reload rejected: invalid configuration. The running configuration is unchanged", "err", err)
 			return err
 		}
 		immutable := *fc
 		immutable.Clients, immutable.Resources, immutable.Routes = original.Clients, original.Resources, original.Routes
+		immutable.Unknown = original.Unknown
 		if !reflect.DeepEqual(immutable, original) {
 			logger.Warn("reload rejected: settings outside clients, resources and routes require restart")
 			return errors.New("restart required")
@@ -38,8 +39,17 @@ func configReloader(original config.FileConfig, mgr *policy.Manager, routes *rou
 			return err
 		}
 		routes.ReplaceRoutes(fc.Routes)
+		warnUnknown(logger, fc)
+		warnShortKeys(logger, mgr)
 		logger.Info("reloaded client profiles and routes", "clients", len(fc.Clients))
 		return nil
+	}
+}
+
+// warnUnknown names the settings that a configuration has and Conduit ignores.
+func warnUnknown(logger *slog.Logger, fc *config.FileConfig) {
+	for _, u := range fc.Unknown {
+		logger.Warn("config file has a setting Conduit does not know. It is ignored", "path", fc.ConfigPath, "problem", u.String())
 	}
 }
 

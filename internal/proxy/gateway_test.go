@@ -236,9 +236,13 @@ func TestMultiClientWebSocketClaudeGeminiAndTelemetry(t *testing.T) {
 	_ = wsConn.Close(websocket.StatusNormalClosure, "ok")
 
 	// 7. Telemetry captured token usage, device, and hashed thread without raw thread ID
+	// A record is written after the client has its answer.
+	for deadline := time.Now().Add(5 * time.Second); len(tel.Records()) < 7 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
 	recs := tel.Records()
-	if len(recs) < 4 {
-		t.Fatalf("expected >=4 telemetry records, got %d", len(recs))
+	if len(recs) != 7 {
+		t.Fatalf("expected 7 telemetry records, got %d", len(recs))
 	}
 	foundPinned := false
 	foundDevice := false

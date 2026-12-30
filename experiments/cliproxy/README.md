@@ -1,7 +1,7 @@
 # Embedding CLIProxyAPI in Conduit
 
 Conduit embeds [CLIProxyAPI v8.1.35](https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.35)
-(`fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d`) with a [temporary Claude fork](#temporary-claude-fork).
+(`fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d`) with a [small Claude fork](#claude-fork).
 The [gateway integration](../../internal/engine)
 is part of the root Go module. New subscription presets use this path.
 This [separate test module](go.mod) preserves the original comparison with a
@@ -78,7 +78,7 @@ protocol on the listener. Keep this service on a trusted computer.
 Conduit starts one engine per process, disables external SDK configuration
 reload and applies current account policy directly at selection and dispatch.
 
-## Temporary Claude fork
+## Claude fork
 
 Both Go modules require v8.1.35 and replace it with
 [`kylebegeman/CLIProxyAPI` on `conduit-claude-5-6`](https://github.com/kylebegeman/CLIProxyAPI/tree/conduit-claude-5-6)
@@ -102,9 +102,14 @@ Go pseudo-version `v8.1.36-0.20261221221952-5d28c0f89207`. The branch carries th
   With the catalog present, the SDK normalizes enabled and disabled thinking
   to adaptive before binding.
 
-**Switch both modules to an unmodified upstream tag once
-CLIProxyAPI#9248 and CLIProxyAPI#9252 are in a tagged release and models#120
-has merged.** Remove both replacements, tidy both modules and run the checks
+**Status on 29 December 2026.** CLIProxyAPI#9248 and models#120 merged on
+22 December. CLIProxyAPI#9252 was closed without merging on 28 December, so
+model discovery stays a Conduit patch until upstream offers an equivalent.
+The first two changes can come from upstream at the next engine upgrade. That
+upgrade rebases the discovery change onto a newer tag and needs the full audit below.
+
+To return to an unmodified upstream tag, first replace discovery or accept
+losing it. Then remove both replacements, tidy both modules and run the checks
 below, including the [Claude gateway regression](../../internal/engine/claude_test.go).
 For rollback, restore both module pins and the matching adapter from the prior
 v8.1.23 build together.

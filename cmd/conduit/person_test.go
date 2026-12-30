@@ -183,6 +183,10 @@ func TestLoginEndsWithAnAnswer(t *testing.T) {
 					t.Errorf("missing %q in\n%s", want, out)
 				}
 			}
+			before, _, _ := strings.Cut(string(out), "https://example.test/device")
+			if want := "xAI's subscription allowance covers its own apps. API use is billed separately.\nxAI's limits: https://docs.grok.com/x-subscription/usage-limits\n"; !strings.HasPrefix(before, want) {
+				t.Errorf("the provider's rule does not come before the sign-in address:\n%s", out)
+			}
 		})
 	}
 }

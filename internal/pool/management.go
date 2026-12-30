@@ -40,6 +40,19 @@ func (e *RateLimitedError) Error() string {
 	return "usage: upstream HTTP 429 (rate limited)"
 }
 
+// UnavailableError is a failed read that is no evidence against the account: the network,
+// the engine or the provider was not working.
+type UnavailableError struct {
+	detail string
+	// Unreached means that no answer came back, so there is nobody to back off from.
+	Unreached bool
+	// Unrenewed means that the sign-in ran out and could not be renewed. That can be the
+	// network as well as the sign-in, so an old reading does not stand in for it.
+	Unrenewed bool
+}
+
+func (e *UnavailableError) Error() string { return e.detail }
+
 // LoginRejectedError signals an upstream 401/403 requiring re-login.
 type LoginRejectedError struct {
 	Provider Provider
@@ -142,7 +155,7 @@ func (m *ManagementClient) doJSONWithLoginID(ctx context.Context, method, path s
 			return nil, ctx.Err()
 		}
 		// url.Error would include the full private management URL and query.
-		return nil, errors.New("management request failed")
+		return nil, &UnavailableError{detail: "management request failed", Unreached: true}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	// The management endpoint itself can ask us to wait before it has
@@ -159,13 +172,26 @@ func (m *ManagementClient) doJSONWithLoginID(ctx context.Context, method, path s
 			return nil, ctx.Err()
 		}
 		// Reader errors can include private transport and provider details.
-		return nil, errors.New("could not read management response")
+		return nil, &UnavailableError{detail: "could not read management response"}
 	}
 	if len(raw) > maxMgmtRespBytes {
 		return nil, fmt.Errorf("%s %s: response too large", method, strings.Split(path, "?")[0])
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("%s %s: HTTP %d", method, strings.Split(path, "?")[0], resp.StatusCode)
+		detail := fmt.Sprintf("%s %s: HTTP %d", method, strings.Split(path, "?")[0], resp.StatusCode)
+		if path == "/requests/api-call" {
+			// The engine's own words for a request that got no answer, and for a sign-in it
+			// could not renew first. They are compared, never shown.
+			var engine struct{ Error string }
+			_ = json.Unmarshal(raw, &engine)
+			switch {
+			case resp.StatusCode >= 500:
+				return nil, &UnavailableError{detail: detail, Unreached: engine.Error == "request failed"}
+			case resp.StatusCode == http.StatusBadRequest && engine.Error == "auth token refresh failed":
+				return nil, &UnavailableError{detail: detail, Unrenewed: true}
+			}
+		}
+		return nil, errors.New(detail)
 	}
 	return raw, nil
 }
@@ -437,6 +463,9 @@ func (m *ManagementClient) apiCall(ctx context.Context, cred Credential, method,
 	if reply.status == 429 || reply.retry > 0 {
 		return nil, &RateLimitedError{RetryAfter: reply.retry, Status: reply.status}
 	}
+	if reply.status >= 500 {
+		return nil, &UnavailableError{detail: fmt.Sprintf("usage: upstream HTTP %d", reply.status)}
+	}
 	if reply.status != 200 {
 		return nil, fmt.Errorf("usage: upstream HTTP %d", reply.status)
 	}
@@ -482,7 +511,7 @@ func (m *ManagementClient) send(ctx context.Context, cred Credential, method, ta
 }
 
 func transientUsageStatus(status int) bool {
-	return status == http.StatusTooManyRequests || status == http.StatusBadGateway || status == http.StatusServiceUnavailable
+	return status == http.StatusTooManyRequests || status >= 500 && status <= 599
 }
 
 func extractRetryAfter(headers map[string]any) time.Duration {

@@ -94,6 +94,12 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 			cooling[cd.Model] = cd
 		}
 	}
+	direct := "" // the server that takes this model without an account
+	if qModel != "" && !s.demo && s.router != nil {
+		if up, err := s.router.Resolve(qModel); err == nil && !up.Pooled {
+			direct = up.Name
+		}
+	}
 	var matched *pool.ModelAvailability
 	reply := func(ready bool, reasonCode, explanation string, creditOnly bool, extra map[string]any) {
 		payload := map[string]any{
@@ -111,6 +117,9 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 		}
 		if matched != nil && len(matched.Alternatives) > 0 {
 			payload["alternatives"] = matched.Alternatives
+		}
+		if direct != "" {
+			payload["upstream"] = direct
 		}
 		for k, v := range extra {
 			payload[k] = v
@@ -197,6 +206,14 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 		}
 		return true
 	}
+	// Allowance that could end before Conduit notices is not for a client without credits.
+	couldSpend := func(id string) bool {
+		if !preserveCredits || s.demo || s.pool == nil {
+			return false
+		}
+		blocked, _ := s.pool.CreditPreserveBlocked(id, now)
+		return blocked
+	}
 	var models []pool.ModelAvailability
 	if qModel != "" {
 		var candidate pool.ModelAvailability
@@ -232,6 +249,10 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 	if matched != nil {
 		switch matched.State {
 		case "available":
+			if couldSpend(matched.ID) {
+				reply(false, "credits_preserve", "The next request could draw on paid credits, and this client may not spend them.", false, nil)
+				return
+			}
 			reply(true, "ready", matched.Reason, false, nil)
 			return
 		case "restricted":
@@ -266,7 +287,7 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 			if _, held := cooling[m.ID]; held {
 				continue
 			}
-			if m.State == "available" {
+			if m.State == "available" && !couldSpend(m.ID) {
 				reply(true, "ready", fmt.Sprintf("%s has eligible capacity.", label), false, nil)
 				return
 			}

@@ -54,12 +54,16 @@ type persistedRuntimeState struct {
 	Resets map[string]*resetBank `json:"resets,omitempty"`
 }
 
+// RetryAt is the part of the pause the provider asked for, and empty when it asked for none.
+// Files from before 0.3.6 and imported ones leave it out. Then all of it counts as asked for.
 type persistedAccountMemory struct {
 	FailureCount  int            `json:"failureCount,omitempty"`
 	LoginRejected bool           `json:"loginRejected,omitempty"`
 	RateLimited   bool           `json:"rateLimited,omitempty"`
 	LastError     string         `json:"lastError,omitempty"`
 	PausedUntil   string         `json:"pausedUntil,omitempty"`
+	RetryAt       *string        `json:"retryAt,omitempty"`
+	PausedAt      string         `json:"pausedAt,omitempty"`
 	LastRecheckAt string         `json:"lastRecheckAt,omitempty"`
 	KnownModels   []string       `json:"knownModels,omitempty"`
 	Applied       *AppliedPolicy `json:"applied,omitempty"`
@@ -187,6 +191,7 @@ func Replay(snap ReplaySnapshot, candidate *PolicySettings, evalTime *time.Time)
 			UsageAt:       uAt,
 			ResetCredits:  a.ResetCredits,
 			Error:         errText,
+			CheckError:    a.CheckError,
 			LoginRejected: a.LoginRejected,
 		})
 
@@ -342,7 +347,17 @@ func (c *Controller) loadDurableExtensionsLocked() error {
 		if entry.PausedUntil != "" {
 			if t, err := time.Parse(time.RFC3339, entry.PausedUntil); err == nil {
 				rt.PausedUntil = &t
+				rt.RetryAt = &t
 			}
+		}
+		if entry.RetryAt != nil {
+			rt.RetryAt = nil
+			if t, err := time.Parse(time.RFC3339, *entry.RetryAt); err == nil {
+				rt.RetryAt = &t
+			}
+		}
+		if t, err := time.Parse(time.RFC3339, entry.PausedAt); err == nil && rt.PausedUntil != nil {
+			rt.PausedAt = &t
 		}
 		if entry.LastRecheckAt != "" {
 			if t, err := time.Parse(time.RFC3339, entry.LastRecheckAt); err == nil {
@@ -433,6 +448,13 @@ func (c *Controller) saveRuntimeLocked() error {
 		}
 		if rt.PausedUntil != nil {
 			entry.PausedUntil = rt.PausedUntil.UTC().Format(time.RFC3339Nano)
+			entry.RetryAt = new("")
+			if rt.RetryAt != nil {
+				*entry.RetryAt = rt.RetryAt.UTC().Format(time.RFC3339Nano)
+			}
+			if rt.PausedAt != nil {
+				entry.PausedAt = rt.PausedAt.UTC().Format(time.RFC3339Nano)
+			}
 		}
 		if rt.LastRecheckAt != nil {
 			entry.LastRecheckAt = rt.LastRecheckAt.UTC().Format(time.RFC3339Nano)
