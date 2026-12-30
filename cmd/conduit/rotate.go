@@ -51,8 +51,8 @@ func runRotateKey(args []string) {
 		return
 	}
 	if creating {
-		fmt.Printf("Created a random key for %s. Only you can read its file. To copy it: %s\n",
-			args[0], asTyped(clientCommand(fc, "conduit key --client", args[0], *device)+" --copy"))
+		fmt.Printf("Created a random key for %s. Only you can read its file. To see it: %s\n",
+			args[0], asTyped(clientCommand(fc, "conduit key --client", args[0], *device)))
 	}
 	if *url == "" {
 		*url = defaultControlURL()

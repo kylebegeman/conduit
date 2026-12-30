@@ -1450,7 +1450,7 @@ func runReplay(args []string) {
 	for _, d := range comp.Decisions {
 		excl := "none"
 		if len(d.ExcludedModels) > 0 {
-			excl = strings.Join(d.ExcludedModels, ",")
+			excl = printable(strings.Join(d.ExcludedModels, ","))
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\tP%d\t%s\t%s\n", d.Provider, d.Name, d.State, d.Priority, excl, d.Reason)
 	}

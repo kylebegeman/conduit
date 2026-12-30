@@ -194,7 +194,7 @@ clients:
 	if err != nil {
 		t.Fatalf("create: %v %s", err, out)
 	}
-	hasAll(t, "create", out, "Created a random key for build. Only you can read its file. To copy it: conduit key --client build --copy", "Conduit has reloaded and accepts it now.")
+	hasAll(t, "create", out, "Created a random key for build. Only you can read its file. To see it: conduit key --client build", "Conduit has reloaded and accepts it now.")
 	raw, err := os.ReadFile(key)
 	info, statErr := os.Lstat(key)
 	if err != nil || statErr != nil || info.Mode().Perm() != 0600 || !regexp.MustCompile(`^[0-9a-f]{64}\n$`).Match(raw) || bytes.Contains(out, bytes.TrimSpace(raw)) {
