@@ -398,8 +398,9 @@ func (m *Manager) writeRecord(f *os.File, data []byte) error {
 	if _, err = m.ledgerWrite(f, data); err == nil {
 		err = f.Sync()
 	}
-	if err != nil {
-		_ = f.Truncate(info.Size())
+	if err != nil && f.Truncate(info.Size()) != nil {
+		// Windows cannot shorten a file through a handle opened for appending.
+		_ = os.Truncate(f.Name(), info.Size())
 	}
 	return errors.Join(err, f.Close())
 }

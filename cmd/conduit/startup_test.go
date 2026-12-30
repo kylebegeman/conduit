@@ -325,7 +325,7 @@ func TestStartWarnsWhenOtherDevicesNeedNoKey(t *testing.T) {
 	}{
 		{"loopback", "127.0.0.1", nil, false},
 		{"every address", "0.0.0.0", nil, true},
-		{"every address with a key", "0.0.0.0", []string{"CONDUIT_API_KEY=fixture"}, false},
+		{"every address with a key", "0.0.0.0", []string{"CONDUIT_API_KEY=fixture-key-of-a-usual-length"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.host != "127.0.0.1" && runtime.GOOS != "linux" {

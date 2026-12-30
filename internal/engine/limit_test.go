@@ -132,8 +132,17 @@ func limitFixture(t *testing.T) (keys []sdk.CodexKey, elsewhere sdk.OpenAICompat
 func checkLimits(t *testing.T, base string, seen <-chan limitTurn, traffic *telemetry.Store, cooldowns *proxy.CooldownTracker) {
 	for _, tc := range limitCases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			wait := 10 * time.Second
+			if tc.large {
+				wait = time.Minute // 17 MiB, with the race detector, on a small machine
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), wait)
 			defer cancel()
+			defer func() {
+				for t.Failed() && len(seen) > 0 {
+					<-seen // The next case counts its own.
+				}
+			}()
 			model, before := limitModel(tc.name), len(traffic.Records())
 			ws := dialSocket(t, base, "limit-key", "")
 			initial := "initial"
