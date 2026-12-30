@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -255,8 +256,9 @@ func TestUseThatCannotBeWrittenDown(t *testing.T) {
 		w := newResetWorld(t, tc.used, 6*day, banked("first", tc.ends))
 		w.start(t.TempDir())
 		w.read()
-		state := filepath.Join(w.c.stateDir, "state")
-		if err := os.Chmod(state, 0o500); err != nil { // Stands for a full disk.
+		// Stands for a full disk. Something in the way of the file does that on every system.
+		file := filepath.Join(w.c.stateDir, "state", "pool-runtime.json")
+		if err := errors.Join(os.Remove(file), os.MkdirAll(filepath.Join(file, "x"), 0o700)); err != nil {
 			t.Fatal(err)
 		}
 		w.c.useDueResets(t.Context())
@@ -264,7 +266,7 @@ func TestUseThatCannotBeWrittenDown(t *testing.T) {
 		if !strings.Contains(w.log.String(), "could not be written down") {
 			t.Errorf("%s: nobody is told: %s", name, w.log.String())
 		}
-		if err := os.Chmod(state, 0o700); err != nil {
+		if err := os.RemoveAll(file); err != nil {
 			t.Fatal(err)
 		}
 		w.later(resetRetry)
