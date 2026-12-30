@@ -26,11 +26,11 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Check version rules
+      - name: Check version rules and release scripts
         env:
           CHANNEL: ${{ inputs.channel }}
         run: |
-          node --test scripts/version.test.mjs
+          node --test scripts/*.test.mjs
           node scripts/version.mjs "${CHANNEL:-source}"
       - name: Build dashboard
         run: |
@@ -75,3 +75,43 @@ jobs:
           retention-days: 7
           overwrite: ${{ inputs.channel == 'nightly' }}
           compression-level: 0
+
+  # The other systems a release ships for. A release waits for every job in this file.
+  platforms:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build dashboard
+        run: |
+          npm --prefix web ci --ignore-scripts
+          npm --prefix web run build
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test -count=1 ./...
+      - name: Build and start the program
+        env:
+          CONDUIT_TEST_BINARY: ${{ github.workspace }}/bin/conduit${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          go build -trimpath -ldflags="-s -w" -o "$CONDUIT_TEST_BINARY" ./cmd/conduit
+          test "$("$CONDUIT_TEST_BINARY" --version)" = "conduit $(node scripts/version.mjs source)"
+          go test -count=1 -v -run '^TestDemoServesTheDashboardAndStops$' ./cmd/conduit
