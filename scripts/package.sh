@@ -9,6 +9,8 @@ fi
 version=$(node scripts/version.mjs "$1")
 : "${version:?Cannot package an empty version}"
 host="$(go env GOHOSTOS)/$(go env GOHOSTARCH)"
+# The guides link to the files that stay behind. A nightly has no tag to link to.
+if [[ $1 == stable ]]; then ref="v$version"; else ref=$GITHUB_SHA; fi
 
 # Start empty. Never overwrite a previous build or include its files in the manifest.
 mkdir dist
@@ -30,6 +32,7 @@ for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; d
   cp LICENSE LICENSE-CLIProxyAPI README.md CONTRIBUTING.md SECURITY.md "$stage/"
   cp docs/{alerts,migration,upgrades,operations,releases}.md "$stage/docs/"
   cp docs/media/{wordmark.svg,allowance.gif,forecast-light.png,failover-dark.png,failover-light.png} "$stage/docs/media/"
+  node scripts/links.mjs "$stage" "$ref"
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" sh scripts/notices.sh > "$stage/THIRD-PARTY-NOTICES.txt"
   if [[ $os == windows ]]; then
     archive="$name.zip"

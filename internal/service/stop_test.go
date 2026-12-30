@@ -17,7 +17,7 @@ func TestStopAndRestart(t *testing.T) {
 	for _, platform := range []string{"darwin", "linux"} {
 		t.Run(platform, func(t *testing.T) {
 			home := t.TempDir()
-			t.Setenv("HOME", home)
+			setHome(t, home)
 			definition := filepath.Join(home, ".config", "systemd", "user", LinuxUnit)
 			if platform == "darwin" {
 				definition = filepath.Join(home, "Library", "LaunchAgents", DarwinLabel+".plist")
@@ -97,7 +97,7 @@ func TestStopReportsUnconfirmedLaunchAgentRemoval(t *testing.T) {
 
 func TestUninstallRequiresConfirmedLaunchAgentRemoval(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	path := filepath.Join(home, "Library", "LaunchAgents", DarwinLabel+".plist")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
@@ -142,7 +142,7 @@ func TestUninstallRequiresConfirmedLaunchAgentRemoval(t *testing.T) {
 
 func TestLaunchAgentInstallChecksLabelBeforeBootstrap(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	var calls []string
 	var loaded bool
 	run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
@@ -203,7 +203,7 @@ func TestStopErrors(t *testing.T) {
 func TestUninstallKeepsDefinitionOnStopFailure(t *testing.T) {
 	for _, platform := range []string{"darwin", "linux"} {
 		home := t.TempDir()
-		t.Setenv("HOME", home)
+		setHome(t, home)
 		path := filepath.Join(home, ".config", "systemd", "user", LinuxUnit)
 		if platform == "darwin" {
 			path = filepath.Join(home, "Library", "LaunchAgents", DarwinLabel+".plist")
@@ -232,7 +232,7 @@ func TestUninstallKeepsDefinitionOnStopFailure(t *testing.T) {
 
 func TestInstallSystemdActivatesReplacement(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	path := filepath.Join(home, ".config", "systemd", "user", LinuxUnit)
 	want := []string{"systemctl --user daemon-reload", "systemctl --user enable conduit.service", "systemctl --user restart conduit.service"}
 	for _, failAt := range []int{0, 1, 2, 3} {

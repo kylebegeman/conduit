@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/kylebegeman/conduit/internal/config"
@@ -30,14 +31,17 @@ func TestRotateDevicePrivateFile(t *testing.T) {
 	if b, _ := os.ReadFile(key); len(bytes.TrimSpace(b)) != 64 {
 		t.Fatal("missing new key")
 	}
-	if st, _ := os.Stat(key); st.Mode().Perm() != 0600 {
-		t.Fatal("incorrect file permissions")
-	}
 	c.DeviceKeys["desktop"] = "file:" + key
 	if rotate(true) == nil {
 		t.Fatal("rotated shared key")
 	}
 	delete(c.DeviceKeys, "desktop")
+	if runtime.GOOS == "windows" {
+		return // Windows uses ACLs instead of POSIX permission bits and link counts.
+	}
+	if st, _ := os.Stat(key); st.Mode().Perm() != 0600 {
+		t.Fatal("incorrect file permissions")
+	}
 	if err := os.Link(key, key+".other"); err != nil {
 		t.Fatal(err)
 	}
