@@ -242,6 +242,35 @@ func TestExplainReasons(t *testing.T) {
 	contains(t, "signed out", explain("attention", "claude-opus-5-5"), "- Backup No Signed out")
 }
 
+// Requests go on after a failed check. Nobody should have to guess on what reading.
+func TestAFailedCheckIsSaidWhereTheAccountGoesOn(t *testing.T) {
+	explain := func(a pool.AccountStatus) string {
+		var out strings.Builder
+		for _, m := range pool.ComputeAvailability([]pool.AccountStatus{a}, fixtureNow) {
+			writeExplain(&out, m, "", reply(a), false)
+		}
+		return out.String()
+	}
+	read := fixtureNow.Add(-12 * time.Minute).Format(time.RFC3339)
+	old := codexAccount("Old", 100, pool.StateReady, 10, 20)
+	old.CheckError, old.UsageAt = "usage: upstream HTTP 503", &read
+	contains(t, "explain", explain(old), "gpt-6-astra can run now, on 1 account.", "1 Old Yes The last usage check failed. Conduit goes on with the reading from 12m ago")
+	contains(t, "burn", burnText(reply(old), false), "1 Old Ready 90% 80% in 18h The last usage check failed. Conduit goes on with the reading from 12m ago.")
+
+	// An account with credits does not go on, where none may be spent.
+	balance := 50.0
+	held := old
+	held.Usage = &pool.Usage{Provider: pool.ProviderCodex, Weekly: old.Usage.Weekly, Credits: &pool.CreditInfo{HasCredits: true, Balance: &balance}}
+	held.ExcludedModels = []string{"*"}
+	contains(t, "held", explain(held), "- Old No The last usage check failed, and it waits for the next one so that no credits are spent")
+	contains(t, "held burn", burnText(reply(held), false), "- Old Held back", "The last usage check failed, and it waits for the next one so that no credits are spent.")
+	near := codexAccount("Near", 100, pool.StateReady, 10, 98)
+	near.Usage.Credits, near.ExcludedModels = held.Usage.Credits, []string{"gpt-6-astra"}
+	contains(t, "near", explain(near), "- Near No Its allowance is nearly used up, and it stops here so that no credits are spent")
+	near.Models = []string{"gpt-6-astra", "gpt-6-luna"}
+	contains(t, "some", burnText(reply(near), false), "1 Near Ready 90% 2% in 18h Some models are held back, so that no credits are spent.")
+}
+
 func TestPreflightWords(t *testing.T) {
 	for want, res := range map[string]preflightResult{
 		"m is ready. 2 accounts can take it now.":          {Model: "m", Ready: true, ReasonCode: "ready", Detail: &pool.ModelAvailability{EligibleCount: 2}},
@@ -251,6 +280,7 @@ func TestPreflightWords(t *testing.T) {
 		"m is not ready. No account can take it now. See each one: conduit explain m":             {Model: "m", ReasonCode: "pool_unavailable"},
 		"m is not ready. Daily UTC request budget exhausted for client \"app\".":                  {Model: "m", ReasonCode: "requests_budget", Explanation: "Daily UTC request budget exhausted for client \"app\"."},
 		"m is not ready. It can run only by spending credits, and this client may not.":           {Model: "m", ReasonCode: "credits_preserve", CreditOnly: true},
+		"m is not ready. It could go on to spend credits, and this client may not.":               {Model: "m", ReasonCode: "credits_preserve"},
 		"m is not ready. It is cooling down after a rate limit (HTTP 429). Try again in 30s, at ": {Model: "m", ReasonCode: "cooldown", RetryAfterSeconds: 30, Explanation: "Model m is cooling down (Upstream returned HTTP 429)."},
 	} {
 		var out strings.Builder

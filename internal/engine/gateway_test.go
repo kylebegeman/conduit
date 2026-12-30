@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -142,6 +143,12 @@ func TestEmbeddedGateway(t *testing.T) {
 	if err != nil || len(catalog) == 0 || slices.Contains(catalog, "gpt-6.3-astra") {
 		t.Fatalf("unexpected Free catalog: %v %v", catalog, err)
 	}
+	// The rejecting proxy keeps this check from reaching anybody. The pool has to see that
+	// in the SDK's own answer, or it would back off from a provider that was never asked.
+	var down *pool.UnavailableError
+	if _, err := e.Management.Usage(t.Context(), accounts[1]); !errors.As(err, &down) || !down.Unreached {
+		t.Fatalf("usage check without a network: %v", err)
+	}
 	configFile := &config.FileConfig{
 		StateDir:  t.TempDir(),
 		Upstreams: map[string]config.UpstreamConfig{"pool": {Kind: "cliproxyapi", Embedded: true, PoolController: &config.PoolControllerConfig{Enabled: true}}},
@@ -250,6 +257,16 @@ func TestEmbeddedGateway(t *testing.T) {
 	t.Run("previews", func(t *testing.T) { checkPreviews(t, front.URL, seen) })
 	t.Run("file-account", func(t *testing.T) {
 		checkFileAccount(t, e, front.URL, accounts[1], catalog, pm, traffic, rt, configFile.Routes)
+	})
+	t.Run("ended-window", func(t *testing.T) {
+		model := ""
+		for _, id := range catalog {
+			if strings.HasPrefix(id, "gpt-") && id != "gpt-5.4" {
+				model = id
+				break
+			}
+		}
+		checkEndedWindow(t, e, accounts[1], model)
 	})
 	t.Run("claude", func(t *testing.T) {
 		claude.check(t, e, front.URL, traffic)

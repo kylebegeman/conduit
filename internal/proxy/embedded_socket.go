@@ -267,7 +267,7 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 			switch {
 			case message != "":
 				detail["message"] = message
-			case code != poolStarting:
+			case code != poolStarting && code != usageCheckPending:
 				detail["type"] = code
 			}
 			_ = c.local.Write(ctx, websocket.MessageText, socketError(status, detail, retry, until))
@@ -314,11 +314,22 @@ func (c *conversation) process(ctx context.Context, frame []byte, idle *time.Tim
 	if up, err := s.router.Resolve(model); err != nil || up != c.up {
 		return refuse(403, "route_changed", "policy")
 	}
+	// Same-socket replacements keep the previous account. Ordinary
+	// self-contained resets can select an eligible alternate.
+	if rec.Continuation || recovering {
+		turn.Pinned = c.account
+	}
 	ready := s.pool.WaitForInitialCheck(ctx)
+	var unread time.Duration
+	if held, _, _, _ := s.cooldowns.Active(model); ready && !held {
+		if after, waiting := s.pool.WaitForReading(ctx, turn.Route()); waiting {
+			unread = after
+		}
+	}
 	if ctx.Err() != nil {
 		return false
 	}
-	// An interrupt may have arrived while the first collection was running.
+	// An interrupt may have arrived while a collection was running.
 	// Honor it before reserving a turn or sending anything to the provider.
 pending:
 	for {
@@ -354,6 +365,10 @@ pending:
 	if active, seconds, deadline, _ := s.cooldowns.Active(model); active {
 		retry, until = seconds, deadline
 		return refuse(429, "cooldown", "cooldown")
+	}
+	if unread > 0 {
+		rec.ErrorCode, retry = usageCheckPending, retrySeconds(unread)
+		return refuse(503, usageCheckPending, "maintenance")
 	}
 	if blocked, seconds := s.creditPreserveBlocked(c.client, model, c.up); blocked {
 		retry = seconds
@@ -391,11 +406,6 @@ pending:
 	}
 	if err != nil {
 		return refuse(409, "replay_required", "policy")
-	}
-	// Same-socket replacements keep the previous account. Ordinary
-	// self-contained resets can select an eligible alternate.
-	if rec.Continuation || recovering {
-		turn.Pinned = c.account
 	}
 	lease, refusal := s.policies.Admit(c.client, c.client.TokenReserve(len(payload)+originalSize-len(body)))
 	if refusal != nil {
@@ -528,7 +538,11 @@ pending:
 						rec.Status, rec.Reason = "aborted", "aborted"
 					}
 				}
-				s.eventCooldown(model, c.up.Name, result)
+				if _, waiting := turn.AwaitsReading(); waiting && result.status == http.StatusServiceUnavailable {
+					rec.ErrorCode = usageCheckPending
+				} else {
+					s.eventCooldown(model, c.up.Name, result)
+				}
 			}
 			var env struct {
 				Type       string

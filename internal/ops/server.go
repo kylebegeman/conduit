@@ -461,6 +461,7 @@ func demoAccountInputs(accounts []pool.AccountStatus) []pool.AccountInput {
 			Usage:         usage,
 			UsageAt:       uAt,
 			Error:         a.Error,
+			CheckError:    a.CheckError,
 			LoginRejected: a.LoginRejected,
 		})
 	}
@@ -1141,6 +1142,7 @@ func (s *Server) handleAnonymizedSnapshot(w http.ResponseWriter, r *http.Request
 			"stale":            a.Stale,
 			"loginRejected":    a.LoginRejected,
 			"error":            failure(a.Error),
+			"checkError":       failure(a.CheckError),
 		})
 	}
 	writeJSONCompressed(w, r, http.StatusOK, map[string]any{

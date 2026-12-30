@@ -37,8 +37,9 @@ func (s *Server) compatPool(w http.ResponseWriter, r *http.Request, availability
 				at, _ = time.Parse(time.RFC3339, *a.UsageAt)
 			}
 			stale := a.Stale || a.Usage == nil || at.IsZero() || now.Sub(at) > pool.StaleUsageMaxAge || at.After(now)
-			reading := map[string]any{"id": a.ID, "email": a.Email, "provider": a.Provider, "usage": a.Usage, "usageAt": a.UsageAt, "stale": stale, "reused": a.Reused && a.Error != "", "resetCredits": a.ResetCredits}
-			if a.Error != "" {
+			failed := a.Error != "" || a.CheckError != ""
+			reading := map[string]any{"id": a.ID, "email": a.Email, "provider": a.Provider, "usage": a.Usage, "usageAt": a.UsageAt, "stale": stale, "reused": a.Reused && failed, "resetCredits": a.ResetCredits}
+			if failed {
 				reading["error"] = "usage-unavailable"
 			}
 			accounts = append(accounts, reading)

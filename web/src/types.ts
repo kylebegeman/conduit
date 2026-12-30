@@ -76,7 +76,10 @@ export interface AccountStatus {
   usageAt: string | null;
   stale: boolean;
   reused: boolean;
+  /** A usage check that failed and keeps the account out. */
   error?: string;
+  /** One that failed while the last reading still counts, so requests go on. */
+  checkError?: string;
   loginRejected?: boolean;
   websockets?: boolean;
   resetCredits?: ResetCreditsInfo | null;

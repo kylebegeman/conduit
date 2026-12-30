@@ -45,6 +45,21 @@ test("little left is said wherever an account stands, also while it rests", () =
   assert.deepEqual(pool.cells.map((cell) => standing(cell, pool, { now }).text), ["First in line", "Low. Resting, back in 1h", "Low. Next in line"]);
 });
 
+test("an account that goes on after a failed check says how old its reading is", () => {
+  const usageAt = new Date(now - 12 * 60_000).toISOString();
+  const pool = poolOf(account("First", { checkError: "usage: upstream HTTP 503", usageAt }), account("Second", { priority: 99 }));
+  const [first, second] = pool.cells.map((cell) => standing(cell, pool, { now }));
+  assert.deepEqual([first.text, first.tone], ["First in line, old reading", "warn"]);
+  assert.match(first.why, /The last usage check failed, so this goes by the reading from 12m ago\.$/);
+  assert.equal(second.text, "Next in line");
+});
+
+test("an account that stops before its credits says so", () => {
+  const why = (patch) => { const pool = poolOf(account("Paid", { week: 98, excludedModels: ["*"], ...patch })); return placeOf(pool.cells[0], pool, { now }).why; };
+  assert.match(why({}), /^Its allowance is nearly used up\. It stops here, because your rules keep Conduit from spending its paid credits\.$/);
+  assert.match(why({ week: 50, checkError: "usage: upstream HTTP 503" }), /^The last usage check failed, and this account has paid credits/);
+});
+
 test("a rule the reader set is told in their own terms and never as a problem", () => {
   const until = new Date(hours(1)).toISOString();
   const pool = poolOf(

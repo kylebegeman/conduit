@@ -33,6 +33,7 @@ test("a refusal names the client's rules only when they were the reason", () => 
   }
   assert.equal(stoppedByRules(refusal(409, "history")), false);
   for (const record of [refusal(403), refusal(429), refusal(429, "requests"), refusal(429, "cooldown"), refusal(503, "maintenance")]) assert.ok(stoppedByRules(record), record.reason);
+  assert.equal(requestCause({ ...refusal(503, "maintenance"), errorCode: "usage_check_pending" }), "Conduit was waiting for a usage check of the accounts that could take it.");
   // What reached a provider was not stopped here.
   assert.equal(stoppedByRules({ ...refusal(403), status: "failed", attempts: 1 }), false);
 });

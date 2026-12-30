@@ -131,6 +131,7 @@ func TestTrafficSaysWhichSideEndedARequest(t *testing.T) {
 		{"refused", "policy", 413, "", "The request was too large"},
 		{"refused", "history", 409, "previous_response_not_found", "Conduit no longer had the start of this conversation"},
 		{"refused", "maintenance", 503, "pool_starting", "Conduit had just started, and had not read its accounts yet"},
+		{"refused", "maintenance", 503, "usage_check_pending", "Conduit was waiting for a usage check of the accounts that could take it"},
 		{"refused", "maintenance", 503, "", "Conduit was finishing its last requests before a restart"},
 		{"refused", "something-new", 418, "", "something-new"},
 		{"failed", "none", 0, "", ""},

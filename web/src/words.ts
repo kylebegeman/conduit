@@ -120,7 +120,8 @@ export function requestCause(record: RequestRecord): string {
     case "requests": return "The client had used its requests for the day.";
     case "tokens": return "The client had used its tokens for the day.";
     case "cooldown": return "The model was cooling down.";
-    case "maintenance": return record.errorCode === "pool_starting" ? "Conduit had just started, and had not read its accounts yet." : "Conduit was finishing its last requests before a restart.";
+    case "maintenance": return record.errorCode === "pool_starting" ? "Conduit had just started, and had not read its accounts yet."
+      : record.errorCode === "usage_check_pending" ? "Conduit was waiting for a usage check of the accounts that could take it." : "Conduit was finishing its last requests before a restart.";
     case "authentication": return record.status === "refused" ? "Conduit does not know the client key, or the request had none." : "The provider refused the sign-in.";
     case "history": return "Conduit no longer had the start of this conversation.";
     case "rate-limit": return "The provider limited the rate, and no other account could take over.";

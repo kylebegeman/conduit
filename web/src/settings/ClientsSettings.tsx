@@ -204,6 +204,7 @@ export function ClientsSettings() {
                           ]}
                           onChange={(credits) => patchClient(client.name, { credits })}
                         />
+                        <span className="iris-help">Never spend acts on the last usage check. A turn that is already running can still finish on credits.</span>
                       </div>
                       <div>
                         <span className="iris-label">At once</span>

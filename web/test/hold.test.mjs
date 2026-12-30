@@ -124,4 +124,9 @@ test("why a check failed is said for people, not for logs", () => {
   assert.equal(why("usage window has already reset"), "Claude has not started the new window yet.");
   assert.equal(why("api-call failed"), "Conduit could not read Claude's usage.");
   assert.equal(why("something else broke"), "Something else broke.");
+  assert.equal(whyFailed({ checkError: "usage: upstream HTTP 503" }, "Claude"), "Claude answered the usage check with HTTP 503.");
+});
+
+test("an account that goes on after a failed check is not held", () => {
+  assert.equal(holding({ checkError: "usage: upstream HTTP 503", pausedUntil: iso(0.5) }), null);
 });

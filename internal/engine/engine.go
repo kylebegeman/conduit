@@ -42,8 +42,55 @@ type Engine struct {
 
 func (e *Engine) BindPool(c *pool.Controller) {
 	c.EnableEmbeddedDispatch()
+	c.OnRenew(e.renew)
 	e.accounts.Store(c)
 }
+
+// renewalWait is how long a usage check waits for a new access token.
+var renewalWait = 15 * time.Second
+
+// renew replaces an access token that is known to have run out, by the rules the SDK uses
+// after a provider turned one down. The SDK also does this by itself, but up to half a
+// minute after the computer wakes, and a usage check may not wait that long. The other
+// providers' tokens are renewed as part of the check.
+func (e *Engine) renew(ctx context.Context, index string) error {
+	for _, a := range e.manager.List() {
+		if a.Index != index {
+			continue
+		}
+		if a.Provider != "claude" && a.Provider != "codex" || a.HasValidAccessToken(time.Now()) {
+			return nil
+		}
+		// A refresh token can work only once. Stop waiting when it takes too long, but never
+		// cancel: the answer that would be lost carries the next one.
+		done := make(chan error, 1)
+		go func() { done <- e.renewed(context.WithoutCancel(ctx), a) }()
+		timer := time.NewTimer(renewalWait)
+		defer timer.Stop()
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return errors.New("the sign-in is still being renewed")
+		}
+	}
+	return nil
+}
+
+func (e *Engine) renewed(ctx context.Context, a *auth.Auth) error {
+	if _, ok := e.manager.RefreshAfterUnauthorized(ctx, a, &auth.Error{HTTPStatus: http.StatusUnauthorized}, false); ok {
+		return nil
+	}
+	// Without a way to renew it, or after a clear no, the provider's answer decides.
+	latest, ok := e.manager.GetByID(a.ID)
+	if !ok || latest.RequiresSignIn || latest.RefreshError == nil || auth.IsTerminalCredentialRefresh(latest, latest.RefreshError) {
+		return nil
+	}
+	return latest.RefreshError
+}
+
 func (e *Engine) Client() *http.Client {
 	return &http.Client{Transport: transport{service: e}, CheckRedirect: noRedirect}
 }
