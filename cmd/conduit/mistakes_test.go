@@ -31,7 +31,7 @@ func writeFile(t *testing.T, path, text string, mode os.FileMode) {
 // doctorCommand points the checks at closed ports, and finds no service manager on its PATH.
 func doctorCommand(t *testing.T, home string, args ...string) *exec.Cmd {
 	t.Helper()
-	nobody := "http://" + freeAddress(t)
+	nobody := "http://" + nobody
 	return personCommand(t, home, []string{"PATH=" + home, "CONDUIT_URL=" + nobody, "CONDUIT_CONTROL_URL=" + nobody}, append([]string{"doctor"}, args...)...)
 }
 
@@ -211,7 +211,7 @@ clients:
 func TestCreatingAKeyBeforeTheFirstStart(t *testing.T) {
 	home := t.TempDir()
 	key := filepath.Join(home, "build.key")
-	nobody := []string{"CONDUIT_CONTROL_URL=http://" + freeAddress(t)}
+	nobody := []string{"CONDUIT_CONTROL_URL=http://" + nobody}
 	config := func(more string) {
 		writeFile(t, filepath.Join(home, "config.yaml"), fmt.Sprintf("%sclients:\n  build: {key: \"file:%s\"}\n%s", fixtureUpstream, key, more), 0600)
 	}
@@ -322,7 +322,7 @@ func TestASetupWithoutAPoolSaysHowToGetOne(t *testing.T) {
 		"  bad":         "line 4 is not valid YAML",
 	} {
 		writeFile(t, filepath.Join(home, "config.yaml"), setup+more, 0600)
-		out, err = personCommand(t, home, []string{"CONDUIT_CONTROL_URL=http://" + freeAddress(t)}, "setup", "--no-browser").CombinedOutput()
+		out, err = personCommand(t, home, []string{"CONDUIT_CONTROL_URL=http://" + nobody}, "setup", "--no-browser").CombinedOutput()
 		if err == nil || bytes.Contains(out, []byte("Starting Conduit")) || bytes.Contains(out, []byte("conduit init")) {
 			t.Errorf("%v %s", err, out)
 		}

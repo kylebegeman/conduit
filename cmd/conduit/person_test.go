@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,14 +34,28 @@ func personCommand(t *testing.T, home string, env []string, args ...string) *exe
 	return cmd
 }
 
+// nobody is an address where nothing answers. A port that was free a moment ago is not one: the
+// tests of other packages run at the same time, and the system may give it to them.
+const nobody = "127.0.0.1:1"
+
+var givenAddresses sync.Map
+
+// freeAddress is one to listen on. It stays below the ports that the system hands out by
+// itself, for the same reason.
 func freeAddress(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 100 {
+		addr := fmt.Sprintf("127.0.0.1:%d", 20000+rand.IntN(12000))
+		if _, given := givenAddresses.LoadOrStore(addr, true); given {
+			continue
+		}
+		if l, err := net.Listen("tcp", addr); err == nil {
+			l.Close()
+			return addr
+		}
 	}
-	defer l.Close()
-	return l.Addr().String()
+	t.Fatal("no free port")
+	return ""
 }
 
 func TestErrorsAreJSONWhenAnswersAre(t *testing.T) {
@@ -55,7 +71,7 @@ func TestErrorsAreJSONWhenAnswersAre(t *testing.T) {
 		}
 	}))
 	defer stub.Close()
-	home, nobody := t.TempDir(), "http://"+freeAddress(t)
+	home, nobody := t.TempDir(), "http://"+nobody
 	for _, tc := range []struct{ base, args, want string }{
 		{stub.URL, "pause nosuch", "no account matches"},
 		{stub.URL, "explain nosuch", "conduit models"},
