@@ -297,7 +297,7 @@ func TestOccupiedControlPortReleasesGatewayBeforeStartingProviders(t *testing.T)
 	cfg.ApplyDefaults()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err = serveGateway(ctx, &cfg, config.FileConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil || !strings.Contains(err.Error(), control.Addr().String()) {
+	if err = serveGateway(ctx, &cfg, config.FileConfig{}, slog.New(slog.DiscardHandler), func() { t.Error("said it was ready") }); err == nil || !strings.Contains(err.Error(), control.Addr().String()) {
 		t.Fatalf("expected occupied control port before managed startup: %v", err)
 	}
 	retry, err := net.Listen("tcp", addr)

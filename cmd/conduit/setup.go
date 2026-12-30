@@ -56,9 +56,6 @@ func runSetup(args []string) {
 		show()
 		return
 	}
-	if err == nil {
-		writeStarting(out, fc)
-	}
 	go func() {
 		for range 100 {
 			if answersJSON(dashboard + "/api/v1/health") {
@@ -68,7 +65,7 @@ func runSetup(args []string) {
 			time.Sleep(200 * time.Millisecond)
 		}
 	}()
-	serve([]string{"--config", path}, false)
+	serve([]string{"--config", path}, out)
 }
 
 // writeStarting is what a person wants to know when Conduit starts in their terminal. The log

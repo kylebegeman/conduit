@@ -2,12 +2,14 @@ package policy
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,6 +17,21 @@ import (
 	"time"
 
 	"github.com/kylebegeman/conduit/internal/statefile"
+)
+
+// Whether requests can be counted, in the words health reports use. Conduit refuses every
+// request in any state but the first.
+const (
+	AccountingOK          = "ok"
+	AccountingUnsaved     = "unsaved"      // the last write to the state directory failed
+	AccountingClockBehind = "clock_behind" // the clock is before the last day that was counted
+)
+
+const (
+	// A failed write is tried again by the first request after ledgerRetryEvery, and every
+	// ledgerRetryTick without one.
+	ledgerRetryEvery = time.Second
+	ledgerRetryTick  = 3 * time.Second
 )
 
 type persistedLedger struct {
@@ -76,6 +93,7 @@ func decodeLedger(raw []byte) (persistedLedger, error) {
 // An unreadable file or invalid committed record must never reset a budget.
 func (m *Manager) loadLedger() error {
 	var latest persistedLedger
+	source := m.ledgerPath
 	base, err := statefile.Read(m.ledgerPath, 0)
 	if err == nil {
 		latest, err = decodeLedger(base)
@@ -117,7 +135,7 @@ func (m *Manager) loadLedger() error {
 			previous = entry.Seq
 			m.ledgerJCount++
 			if entry.Seq > latest.Seq {
-				latest = entry
+				latest, source = entry, m.ledgerJournalPath
 			}
 			repairTail = !complete
 		}
@@ -126,7 +144,17 @@ func (m *Manager) loadLedger() error {
 		return nil
 	}
 	if latest.Day > m.ledger.Day {
-		return errors.New("accounting ledger is ahead of the current UTC day")
+		// A clock rollback must not grant another copy of a daily budget. Without one there
+		// is nothing to protect, and requests count for the recorded day until it is over.
+		if m.hasDailyLimitLocked() {
+			return fmt.Errorf("%s has counts for %s, but this computer's clock says %s (UTC). Conduit does not start, because a client with a daily limit could get its budget a second time. If the clock is wrong, correct it. If it is right, move %s and %s out of %s and start again. The counts then start from zero",
+				source, latest.Day, m.ledger.Day, filepath.Base(m.ledgerPath), filepath.Base(m.ledgerJournalPath), filepath.Dir(m.ledgerPath))
+		}
+		day, err := time.Parse(time.DateOnly, latest.Day)
+		if err != nil {
+			return err
+		}
+		m.ledgerDayNum = utcDayNumber(day)
 	}
 	m.ledgerGen = latest.Seq
 	m.ledgerPersisted = latest.Seq
@@ -168,6 +196,81 @@ func (m *Manager) loadLedger() error {
 	return nil
 }
 
+// LogTo sets where the manager reports trouble with the saved counts. It says at once when
+// they are from a day this computer's clock has not reached.
+func (m *Manager) LogTo(log *slog.Logger) {
+	m.mu.Lock()
+	m.log = log
+	today, day, dir := m.nowFn(), m.ledger.Day, filepath.Dir(m.ledgerPath)
+	ahead := m.ledgerPath != "" && utcDayNumber(today) < m.ledgerDayNum
+	m.mu.Unlock()
+	if ahead {
+		log.Warn(fmt.Sprintf("The saved request counts are for %s, but this computer's clock says %s (UTC). If the clock is wrong, correct it. If it is right, requests count for %s until that day is over. To count from zero instead, stop Conduit and move ledger.json and ledger.journal out of %s.",
+			day, today.UTC().Format(time.DateOnly), day, dir), "path", m.ledgerPath)
+	}
+}
+
+// Run tries again to save the counts for as long as they cannot be saved, so Conduit recovers
+// even while no request comes in. It returns when ctx ends.
+func (m *Manager) Run(ctx context.Context) {
+	tick := time.NewTicker(ledgerRetryTick)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			m.mu.Lock()
+			m.recoverLedgerLocked()
+			m.mu.Unlock()
+		}
+	}
+}
+
+// AccountingState reports one of the Accounting constants.
+func (m *Manager) AccountingState() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case m.ledgerErr != nil:
+		return AccountingUnsaved
+	case m.clockBehindLocked(m.nowFn()):
+		return AccountingClockBehind
+	}
+	return AccountingOK
+}
+
+// clockBehindLocked reports a clock before the last day that was counted, while a client has a
+// daily limit that it could give out twice.
+func (m *Manager) clockBehindLocked(now time.Time) bool {
+	return utcDayNumber(now) < m.ledgerDayNum && m.hasDailyLimitLocked()
+}
+
+func (m *Manager) hasDailyLimitLocked() bool {
+	for _, client := range m.clients {
+		if client.RequestsPerDay > 0 || client.TokensPerDay > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// recoverLedgerLocked tries a full checkpoint after a failed write, however many requests are
+// waiting for one. Memory still holds every count, so one that succeeds makes the saved state
+// right again. Called with mu held, it drops the lock during I/O.
+func (m *Manager) recoverLedgerLocked() {
+	for m.ledgerErr != nil && m.ledgerFlushing {
+		m.ledgerFlushCond.Wait()
+	}
+	if m.ledgerErr == nil {
+		return
+	}
+	if since := m.nowFn().Sub(m.ledgerFailedAt); since >= 0 && since < ledgerRetryEvery {
+		return
+	}
+	_ = m.flushLedgerLocked(true)
+}
+
 // Flush checkpoints pending journal entries. A failed flush leaves the journal
 // intact and blocks dispatch until a checkpoint succeeds.
 func (m *Manager) Flush() {
@@ -203,15 +306,23 @@ func (m *Manager) flushLedgerLocked(checkpoint bool) error {
 	entry := persistedLedger{LedgerSnapshot: m.copyLedgerLocked(), Seq: m.ledgerGen}
 	compact := checkpoint || m.ledgerJCount >= compactEvery-1
 	create := m.ledgerJCount == 0
+	failing, log := m.ledgerErr != nil, m.log
 	m.mu.Unlock()
 
 	err := m.writeLedger(entry, compact, create)
+	if err != nil && !failing {
+		log.Error("cannot save the request counts, so new requests are refused. Conduit keeps trying", "path", m.ledgerPath, "err", err)
+	} else if err == nil && failing {
+		log.Info("the request counts are saved again, so requests are accepted", "path", m.ledgerPath)
+	}
 
 	m.mu.Lock()
 	m.ledgerFlushing = false
 	m.ledgerFlushCond.Broadcast()
 	m.ledgerErr = err
-	if err == nil {
+	if err != nil {
+		m.ledgerFailedAt = m.nowFn()
+	} else {
 		m.ledgerPersisted = entry.Seq
 		if compact {
 			m.ledgerJCount = 0
@@ -242,7 +353,10 @@ func (m *Manager) writeLedger(entry persistedLedger, checkpoint, create bool) er
 		if err != nil {
 			return err
 		}
-		if err := writeSyncClose(f, append(data, '\n')); err != nil {
+		if err := m.writeRecord(f, append(data, '\n')); err != nil {
+			if create {
+				_ = os.Remove(m.ledgerJournalPath) // An empty journal would stop the next start.
+			}
 			return err
 		}
 		if create {
@@ -259,7 +373,7 @@ func (m *Manager) writeLedger(entry persistedLedger, checkpoint, create bool) er
 		return err
 	}
 	defer os.Remove(f.Name())
-	if err := writeSyncClose(f, data); err != nil {
+	if err := m.writeRecord(f, data); err != nil {
 		return err
 	}
 	if err := os.Rename(f.Name(), m.ledgerPath); err != nil {
@@ -272,6 +386,22 @@ func (m *Manager) writeLedger(entry persistedLedger, checkpoint, create bool) er
 		return err
 	}
 	return syncDirectory(dir)
+}
+
+// writeRecord adds one record to f and closes it. Nothing in a record that failed was
+// acknowledged, so it takes back what a full disk let through: a scrap could stop the next start.
+func (m *Manager) writeRecord(f *os.File, data []byte) error {
+	info, err := f.Stat()
+	if err != nil {
+		return errors.Join(err, f.Close())
+	}
+	if _, err = m.ledgerWrite(f, data); err == nil {
+		err = f.Sync()
+	}
+	if err != nil {
+		_ = f.Truncate(info.Size())
+	}
+	return errors.Join(err, f.Close())
 }
 
 func writeSyncClose(f *os.File, data []byte) error {

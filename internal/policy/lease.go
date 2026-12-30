@@ -49,9 +49,14 @@ func (m *Manager) checkAvailabilityLocked(now time.Time) *RefusalError {
 			Message:    "Conduit is draining active requests for maintenance. Retry shortly.",
 		}
 	}
-	// A clock rollback must not grant another copy of yesterday's budget.
-	if m.ledgerErr != nil || utcDayNumber(now) < m.ledgerDayNum || m.ledgerGen >= math.MaxInt64 {
+	m.recoverLedgerLocked()
+	if m.ledgerErr != nil || m.ledgerGen >= math.MaxInt64 {
 		return accountingUnavailable()
+	}
+	if m.clockBehindLocked(now) {
+		refusal := accountingUnavailable()
+		refusal.Message = fmt.Sprintf("The clock where Conduit runs is behind %s, the last day it counted, so daily budgets cannot be checked. Correct that clock.", m.ledger.Day)
+		return refusal
 	}
 	m.rolloverDayLocked(now)
 	return nil
