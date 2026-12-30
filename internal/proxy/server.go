@@ -708,6 +708,26 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 		return
 	}
 
+	// A reading that ran out is no reason to refuse. Get a new one, and say so if that takes
+	// longer than a request can wait.
+	if turn != nil {
+		retry, waiting := s.pool.WaitForReading(r.Context(), turn.Route())
+		if r.Context().Err() != nil {
+			return
+		}
+		if waiting {
+			s.recordTelemetry(telemetry.RequestRecord{
+				StartedAt: start.UTC().Format(time.RFC3339), CompletedAt: time.Now().UTC().Format(time.RFC3339),
+				LatencyMs: time.Since(start).Milliseconds(), Client: clientName, Device: device, ThreadKey: threadKey,
+				Method: r.Method, Route: registeredRouteLabel(r), Transport: "http", Model: modelKey,
+				Status: "refused", HTTPStatus: http.StatusServiceUnavailable, Reason: "maintenance", ErrorCode: usageCheckPending,
+			})
+			headers := http.Header{"Retry-After": {strconv.Itoa(retrySeconds(retry))}}
+			writeHTTPFailure(w, http.StatusServiceUnavailable, headers, routeName, usageCheckPending, "")
+			return
+		}
+	}
+
 	// Enforce client credits="preserve" fail-closed against credit-only pooled models.
 	if blocked, retrySec := s.creditPreserveBlocked(client, modelKey, up); blocked {
 		s.recordRefusal(start, r, clientName, device, threadKey, "http", modelKey, http.StatusTooManyRequests, "policy")
@@ -802,7 +822,14 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 
 	received := s.cooldowns.nowFn()
 	retryHint := responseRetryDelay(resp, turn, received)
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+	// The accounts are waiting, and not the model. Nothing was sent to a provider.
+	unread := false
+	if turn != nil && resp.StatusCode == http.StatusServiceUnavailable {
+		if retry, waiting := turn.AwaitsReading(); waiting {
+			retryHint, unread = retry, true
+		}
+	}
+	if !unread && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
 		retrySec, until := s.recordCooldown(modelKey, up.Name, resp.StatusCode, received, retryHint)
 		w.Header().Set("Retry-After", strconv.Itoa(retrySec))
 		w.Header().Set("X-Conduit-Cooldown-Until", until.UTC().Format(time.RFC3339Nano))
@@ -837,6 +864,9 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, client *po
 	var outcome eventResult
 	if embeddedError {
 		rec.ErrorCode = httpFailureCode(resp.StatusCode, routeName, resp.Body)
+		if unread {
+			rec.ErrorCode = usageCheckPending
+		}
 		writeHTTPFailure(w, resp.StatusCode, w.Header(), routeName, rec.ErrorCode, signedOutMessage(resp.StatusCode, modelKey))
 	} else {
 		w.WriteHeader(resp.StatusCode)

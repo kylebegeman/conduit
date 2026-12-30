@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/kylebegeman/conduit/internal/jsonscan"
+	"github.com/kylebegeman/conduit/internal/pool"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -35,6 +36,20 @@ type Turn struct {
 	attempts, failovers           int
 	routes                        []telemetry.RouteAttempt
 	current                       *attempt
+	awaiting                      time.Duration
+}
+
+// Route is what the pool needs to know to find an account for this turn.
+func (t *Turn) Route() pool.Route {
+	return pool.Route{Model: t.Model, Provider: t.Provider, Account: t.Pinned, Preserve: t.Preserve}
+}
+
+// AwaitsReading reports whether the turn was refused only because the usage of its accounts
+// has to be read again, and how long that takes at least. Nothing was sent.
+func (t *Turn) AwaitsReading() (retry time.Duration, waiting bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.awaiting, t.awaiting > 0 && t.attempts == 0
 }
 
 func currentTurn(ctx context.Context) *Turn {
@@ -130,6 +145,14 @@ func (e *Engine) PickAuth(ctx context.Context, r pluginapi.SchedulerPickRequest)
 		}
 	}
 	if best == "" {
+		// A window can end between admission and this moment.
+		if retry, waiting := e.accounts.Load().AwaitsReading(t.Route(), now); waiting {
+			t.mu.Lock()
+			t.awaiting = retry
+			t.mu.Unlock()
+			return pluginapi.SchedulerPickResponse{Handled: true, Reject: true, RejectHTTPStatus: http.StatusServiceUnavailable, RejectCode: "usage_check_pending",
+				RejectReason: "Waiting for a usage check", RejectRetryAfterSeconds: int((retry + time.Second - 1) / time.Second)}, true, nil
+		}
 		return pluginapi.SchedulerPickResponse{Handled: true, Reject: true, RejectHTTPStatus: 403, RejectCode: "policy_denied", RejectReason: "No eligible account for this request"}, true, nil
 	}
 	return pluginapi.SchedulerPickResponse{Handled: true, AuthID: best}, true, nil

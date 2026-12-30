@@ -81,6 +81,7 @@ func modelProvider(model string) (name, id string) {
 const missingPrevious = "previous_response_not_found"
 const modelNotFound = "model_not_found"
 const poolStarting = "pool_starting"
+const usageCheckPending = "usage_check_pending"
 
 func specificFailure(status int, code string) string {
 	switch status {
@@ -237,6 +238,8 @@ func publicErrorFor(status, retry int, route, code string) map[string]any {
 	}
 	if status == http.StatusServiceUnavailable && code == poolStarting {
 		c.code, c.message = poolStarting, "The gateway is waiting for its initial account check. Try again shortly."
+	} else if status == http.StatusServiceUnavailable && code == usageCheckPending {
+		c.code, c.message = usageCheckPending, fmt.Sprintf("Conduit is waiting for a usage check of the accounts behind this model. Retry after %ds.", max(retry, 1))
 	} else if retry > 0 {
 		ambiguous := status == 408 || status >= 500 && status != 503 && status != 529
 		switch {

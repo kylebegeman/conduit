@@ -227,6 +227,8 @@ func (t *Turn) Finish(rec *telemetry.RequestRecord) (account, tier string) {
 	rec.RouteAttempts, t.routes = t.routes, nil
 	if rec.Attempts == 0 && rec.HTTPStatus == http.StatusForbidden {
 		rec.Status, rec.Reason = "refused", "policy"
+	} else if rec.Attempts == 0 && rec.HTTPStatus == http.StatusServiceUnavailable && t.awaiting > 0 {
+		rec.Status, rec.Reason = "refused", "maintenance"
 	}
 	for i := range rec.RouteAttempts {
 		rec.RouteAttempts[i].Upstream = rec.Upstream
