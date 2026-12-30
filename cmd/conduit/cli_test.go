@@ -92,6 +92,7 @@ func TestTrafficTableDiagnostics(t *testing.T) {
 			RouteAttempts: []telemetry.RouteAttempt{{Account: "one", Status: "failed", Reason: "rate-limit", HTTPStatus: 429}, {Account: "two", Status: "success"}},
 		},
 		{Status: "success", HTTPStatus: 200, Upstream: "ollama"},
+		{Status: "failed", HTTPStatus: 429, Reason: "rate-limit", Attempts: 1, Account: "one", ErrorCode: "rate_limit_exceeded", Continuation: true, Recovery: "requested"},
 	}, usage, false)
 	contains(t, "traffic", out.String(),
 		"- failed 42 ms Unknown The provider returned an error (previous_response_not_found). Continued an earlier response. Conduit asked the client to send the full conversation again.",
@@ -100,7 +101,8 @@ func TestTrafficTableDiagnostics(t *testing.T) {
 		"- aborted 0 ms ?/0 The tool stopped it before the answer was complete (interrupted).",
 		"Unknown failed 0 ms 0/? The provider refused the sign-in (HTTP 403).",
 		"Codex · Pro #2 success 2.6 s Unknown Codex · Pro Max was rate limited, then Codex · Pro #2 answered.",
-		"ollama success 0 ms Unknown")
+		"ollama success 0 ms Unknown",
+		"Codex · Pro Max failed 0 ms Unknown The provider limited the rate before it answered, and another account can take over (HTTP 429, rate_limit_exceeded). Continued an earlier response. Conduit asked the client to send the full conversation again.")
 }
 
 // The dashboard has the same test (web/test/words.test.mjs), so the two keep telling one story.

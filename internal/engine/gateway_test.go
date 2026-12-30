@@ -98,6 +98,7 @@ func TestEmbeddedGateway(t *testing.T) {
 	routes := newRouteFixture(t)
 	claude := newClaudeFixture(t)
 	codex, seen := codexFixture(t, "gpt-5.4")
+	limits, elsewhere, limitTurns := limitFixture(t)
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -123,8 +124,11 @@ func TestEmbeddedGateway(t *testing.T) {
 			Name: "fixture", BaseURL: backend.URL + "/v1", APIKeyEntries: []sdk.OpenAICompatibilityAPIKey{{APIKey: providerKey, ProxyURL: "direct"}},
 			Models: []sdk.OpenAICompatibilityModel{{Name: "fixture-model", Alias: "fixture-model"}},
 		}}
-		cfg.OpenAICompatibility = append(cfg.OpenAICompatibility, routes.config...)
-		cfg.CodexKey = codex
+		cfg.OpenAICompatibility = append(append(cfg.OpenAICompatibility, routes.config...), elsewhere)
+		cfg.CodexKey = append(codex, limits...)
+		if cfg.TLSHandshakeTimeoutSeconds <= 0 || cfg.TLSHandshakeTimeoutSeconds > 30 {
+			t.Errorf("a provider that never finishes TLS would hold a request for %ds", cfg.TLSHandshakeTimeoutSeconds)
+		}
 	}, claude.wrap)
 	if err != nil {
 		t.Fatal(err)
@@ -149,6 +153,7 @@ func TestEmbeddedGateway(t *testing.T) {
 			"previews":   {Key: "preview-key", AllowWebSockets: true, CompressToolImages: true, MaxBodyBytes: 128 << 20, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"interrupt":  {Key: "interrupt-key", AllowWebSockets: true, RequestsPerDay: 6, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"continuity": {Key: "recovery-key", AllowWebSockets: true, RequestsPerDay: 12, ProviderPins: map[string]string{"gpt-*": "codex/"}},
+			"limits":     {Key: "limit-key", AllowWebSockets: true, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"rotation":   {Key: "rotation-key", AllowWebSockets: true, RequestsPerDay: 5, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"caller":     {Key: callerKey, AllowThreadHeader: true, AllowWebSockets: true, MaxBodyBytes: 32 << 20, RequestsPerDay: 12, ProviderPins: map[string]string{"gpt-*": "codex/"}},
 			"remote":     {Key: "remote-key", AllowWebSockets: true, Interactive: true, AllowDeviceHeader: true, AllowThreadHeader: true, TokensPerDay: 100_000, ProviderPins: map[string]string{"*": "openai-compatible-sample/"}},
@@ -246,6 +251,7 @@ func TestEmbeddedGateway(t *testing.T) {
 			t.Fatalf("rotation charged an unsent turn: %+v", client)
 		}
 	})
+	t.Run("limits", func(t *testing.T) { checkLimits(t, front.URL, limitTurns, traffic, cooldowns) })
 	t.Run("routes", func(t *testing.T) { routes.check(t, front.URL, traffic, pm, cooldowns) })
 	t.Run("previews", func(t *testing.T) { checkPreviews(t, front.URL, seen) })
 	t.Run("file-account", func(t *testing.T) {

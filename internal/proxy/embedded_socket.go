@@ -506,6 +506,23 @@ pending:
 			cancel()
 			return c.interrupted(activeID)
 		case frame, ok := <-events:
+			if rec.Continuation && activeID == "" && !outputSeen && !interruptSent {
+				// An account can run out between turns. The provider refused
+				// this one before it started, so nothing can be paid twice.
+				const status = http.StatusTooManyRequests
+				limited, another := turn.Limited()
+				if limited && another {
+					rec.HTTPStatus, rec.Reason = status, telemetry.FailureReason(status)
+					rec.ErrorCode, rec.Recovery = classifyError(status).code, "requested"
+					c.requestFullInput(model)
+					c.account = "" // Let the replacement go to the next account.
+					return c.local.Write(ctx, websocket.MessageText, continuationError(409, nil, true)) == nil
+				}
+				// The engine may close the connection without a word.
+				if limited && !ok {
+					frame.data, ok = socketError(status, publicErrorFor(status, 0, "responses", ""), 0, time.Time{}), true
+				}
+			}
 			if !ok {
 				return c.lost(ctx, &rec, !useHTTP)
 			}
