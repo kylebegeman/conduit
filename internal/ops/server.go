@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -190,7 +191,12 @@ func NewServer(opts ServerOptions) *Server {
 				return
 			}
 			if err := opts.Reload(r.Context()); err != nil {
-				writeJSON(w, http.StatusConflict, map[string]any{"error": "reload refused. Check configuration and service logs. Listener, upstream and runtime changes require a restart."})
+				message := "reload refused. Check configuration and service logs. Listener, upstream and runtime changes require a restart."
+				var mistake *config.FileError
+				if errors.As(err, &mistake) {
+					message = "reload refused. The running configuration is unchanged. " + mistake.Error()
+				}
+				writeJSON(w, http.StatusConflict, map[string]any{"error": message})
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"reloaded": true})

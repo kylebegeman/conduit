@@ -182,6 +182,7 @@ func TestReadinessClientAwareAndCooldowns(t *testing.T) {
 		NowFn:     func() time.Time { return now },
 	})
 
+	server := "" // where the last model asked about goes without an account
 	check := func(query string) (bool, string) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8318/api/v1/readiness?"+query, nil)
@@ -193,10 +194,12 @@ func TestReadinessClientAwareAndCooldowns(t *testing.T) {
 		var resp struct {
 			Ready      bool   `json:"ready"`
 			ReasonCode string `json:"reasonCode"`
+			Upstream   string `json:"upstream"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatal(err)
 		}
+		server = resp.Upstream
 		return resp.Ready, resp.ReasonCode
 	}
 
@@ -243,6 +246,9 @@ func TestReadinessClientAwareAndCooldowns(t *testing.T) {
 	if ready, code := check("client=personal&model=gpt-5.4"); !ready || code != "ready" {
 		t.Fatalf("local route used exhausted pool %v %s", ready, code)
 	}
+	if server != "local" {
+		t.Fatalf("a model that needs no account goes to %q", server)
+	}
 	if ready, code := check("client=pinned&model=gpt-6-luna"); ready || code != "model_not_found" {
 		t.Fatalf("ignored embedded provider pin %v %s", ready, code)
 	}
@@ -252,6 +258,9 @@ func TestReadinessClientAwareAndCooldowns(t *testing.T) {
 	opsSrv.pool = pool.NewController(mgmt, pool.DefaultPolicySettings(), "", false, nil, func() time.Time { return now })
 	if ready, code := check("model=gpt-6-luna"); ready || code != "model_not_found" {
 		t.Fatalf("empty pool ready %v %s", ready, code)
+	}
+	if server != "" {
+		t.Fatalf("a pooled model goes straight to %q", server)
 	}
 	opsSrv.pool = ctrl
 

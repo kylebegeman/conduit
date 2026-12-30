@@ -387,6 +387,38 @@ describe("dashboard", { concurrency: 4 }, () => {
     await expect(heading(page, "Connect a tool", 2)).toHaveCount(0);
   });
 
+  check("a sign-in shows the provider's rule, and a gateway without a pool says how to get one", async ({ open, visit }) => {
+    const page = await open("scenario=empty", { phone: true });
+    let upstreams = [{ name: "pool", kind: "cliproxyapi", origin: "embedded" }], enabled = true;
+    await rewrite(page, "/api/dashboard", (data) => { data.demo = false; data.upstreams = upstreams; data.pool.health.enabled = enabled; });
+    const engine = "The built-in engine identifies itself to the provider as the provider's own app.";
+    for (const [provider, name, rule] of [
+      ["claude", "Claude", "Anthropic does not permit other apps to use Claude.ai sign-ins or plan allowances, and can enforce this without notice."],
+      ["codex", "Codex", "It does not cover pooling several."],
+      ["antigravity", "Google", "Google does not allow Antigravity sign-ins outside its own app."],
+      ["xai", "xAI", "API use is billed separately."],
+    ]) {
+      await visit(page, `scenario=empty&connect=${provider}`);
+      const signIn = dialog(page, `Sign in to ${name}`);
+      await expect(signIn).toContainText(rule);
+      await expect(signIn.getByText(engine)).toBeVisible();
+      await fits(page);
+    }
+    // An engine that runs outside Conduit speaks for itself.
+    upstreams = [{ name: "pool", kind: "cliproxyapi", origin: "http://127.0.0.1:8316" }];
+    await visit(page, "scenario=empty&connect=codex");
+    await expect(dialog(page, "Sign in to Codex")).toContainText("Before you do");
+    await expect(page.getByText(engine)).toHaveCount(0);
+
+    upstreams = [{ name: "ollama", kind: "ollama", origin: "http://127.0.0.1:11434" }];
+    enabled = false;
+    await visit(page, "scenario=empty&connect=codex");
+    const none = dialog(page, "Add account");
+    await expect(none).toContainText("Its requests go straight to ollama.");
+    await expect(none).toContainText(/init --preset t3-code --force, then .+ setup\. The old config\.yaml is kept as a backup\./);
+    await fits(page);
+  });
+
   check("a protected Claude dashboard stays open while localhost finishes sign-in", async ({ open, visit }) => {
     const page = await open("scenario=empty", { phone: true });
     await rewrite(page, "/api/dashboard", (data) => { data.demo = false; });

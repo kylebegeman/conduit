@@ -237,7 +237,7 @@ func writeOverrides(w io.Writer, op, target string, result overrideResult, usage
 		}
 	}
 	if stops != "" {
-		fmt.Fprintln(w, stops)
+		fmt.Fprintln(w, printable(stops))
 	}
 	if len(result.Overrides) == 0 {
 		return

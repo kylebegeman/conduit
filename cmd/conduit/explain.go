@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"time"
 
@@ -26,6 +28,19 @@ func readUsage(base string) (usageReply, bool) {
 	}
 	usage, err := readAccounts(base, raw)
 	return usage, err == nil
+}
+
+// directServer names the server that takes this model without an account, or "" when
+// accounts decide.
+func directServer(base, model string) string {
+	raw, err := controlGET(base, "/api/v1/readiness?"+url.Values{"model": {model}}.Encode())
+	var reply struct {
+		Upstream string `json:"upstream"`
+	}
+	if err != nil || json.Unmarshal(raw, &reply) != nil {
+		return ""
+	}
+	return reply.Upstream
 }
 
 func writeExplain(w io.Writer, m pool.ModelAvailability, cooling string, usage usageReply, colour bool) {
@@ -82,7 +97,7 @@ func writeExplain(w io.Writer, m pool.ModelAvailability, cooling string, usage u
 		t.write(w, colour)
 	}
 	if len(m.Alternatives) > 0 {
-		fmt.Fprintf(w, "Can run instead: %s\n", strings.Join(m.Alternatives, ", "))
+		fmt.Fprintf(w, "Can run instead: %s\n", printable(strings.Join(m.Alternatives, ", ")))
 	}
 }
 

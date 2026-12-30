@@ -84,25 +84,16 @@ func (r *signInReceivers) receive(redirect, state, next string, submit func(stri
 	if listen == nil {
 		listen = net.Listen
 	}
-	ln, err := listen("tcp4", "127.0.0.1:"+port)
+	srv, err := pool.ServeLogin(listen, port, pool.LoginCallbackPage(redirect, state, "Conduit", next, func(callbackURL string) bool {
+		if !submit(callbackURL) {
+			return false
+		}
+		// One redirect is all this port is for. Let the page it asked for finish first.
+		time.AfterFunc(2*time.Second, func() { r.release(state) })
+		return true
+	}))
 	if err != nil {
 		return false
-	}
-	// The provider redirects to localhost. Some browsers try only its IPv6 address.
-	// Keep IPv4 working on computers without IPv6. Never bind a wildcard address.
-	ln6, _ := listen("tcp6", "[::1]:"+port)
-	srv := &http.Server{
-		Handler: pool.LoginCallbackPage(redirect, state, "Conduit", next, func(callbackURL string) bool {
-			if !submit(callbackURL) {
-				return false
-			}
-			// One redirect is all this port is for. Let the page it asked for finish first.
-			time.AfterFunc(2*time.Second, func() { r.release(state) })
-			return true
-		}),
-		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       5 * time.Second,
-		MaxHeaderBytes:    16 << 10,
 	}
 	if r.open == nil {
 		r.open = make(map[string]*signInReceiver)
@@ -111,10 +102,6 @@ func (r *signInReceivers) receive(redirect, state, next string, submit func(stri
 		state: state,
 		srv:   srv,
 		timer: time.AfterFunc(signInWindow, func() { r.release(state) }),
-	}
-	go func() { _ = srv.Serve(ln) }()
-	if ln6 != nil {
-		go func() { _ = srv.Serve(ln6) }()
 	}
 	return true
 }

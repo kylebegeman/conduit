@@ -216,11 +216,12 @@ func serve(args []string, person io.Writer) {
 	var original config.FileConfig
 	var fc *config.FileConfig
 	if resolvedConfigPath != "" {
-		loaded, err := config.LoadFile(resolvedConfigPath)
+		loaded, err := config.LoadForServing(resolvedConfigPath)
 		if err != nil {
 			logger.Error("invalid config file", "path", resolvedConfigPath, "err", err)
 			os.Exit(1)
 		}
+		warnUnknown(logger, loaded)
 		fc = loaded
 		original = *loaded
 		if flagVisited(fs, "addr") {
@@ -319,9 +320,10 @@ func serveGateway(parent context.Context, fc *config.FileConfig, original config
 	}
 	polMgr, err := policy.NewManager(ctx, fc, nil)
 	if err != nil {
-		return fmt.Errorf("client policy initialization failed: %w", err)
+		return fmt.Errorf("client policy initialization failed: %w%s", err, missingKeyHint(fc))
 	}
 	polMgr.LogTo(logger)
+	warnShortKeys(logger, polMgr)
 	telStore := telemetry.NewStore(fc.StateDir)
 	var cdTracker *proxy.CooldownTracker
 	if fc.Cooldowns.PersistEnabled() && fc.StateDir != "" {
@@ -658,11 +660,32 @@ func writeStarterConfig(path string, data []byte, force bool) error {
 	return replacePrivateFile(path, info, data)
 }
 
+// backUpConfig keeps a private copy of the file that init --force is about to replace. The
+// original stays in place until then, so a service that restarts meanwhile still finds it.
+func backUpConfig(path string, now time.Time) (string, error) {
+	old, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	dated := path + "." + now.Format("2006-01-02-150405")
+	backup := dated + ".bak"
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(backup); err != nil {
+			break
+		}
+		backup = fmt.Sprintf("%s-%d.bak", dated, n)
+	}
+	return backup, writeExclusiveSnapshot(backup, old)
+}
+
 func runInit(args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	preset := fs.String("preset", "t3-code", "Starter preset: t3-code | local")
 	stateDir := fs.String("state-dir", config.DefaultStateDir(), "External state & configuration directory")
-	force := fs.Bool("force", false, "Overwrite existing config.yaml")
+	force := fs.Bool("force", false, "Replace an existing config.yaml, after keeping a dated backup of it")
 	_ = fs.Parse(args)
 	if fs.NArg() != 0 {
 		fatalf("init: unexpected positional arguments (use --preset t3-code or --preset local)")
@@ -673,7 +696,7 @@ func runInit(args []string) {
 
 	cfgPath, created := initConfig(*preset, *stateDir, *force)
 	if !created {
-		fmt.Printf("%s already exists and was left alone. To replace it, add --force.\n", cfgPath)
+		fmt.Printf("%s already exists and was left alone. To replace it, add --force. That keeps a backup.\n", cfgPath)
 		return
 	}
 	fmt.Printf("Created %s\n\n", cfgPath)
@@ -789,6 +812,13 @@ clients:
 `, dir, uiDir, keyRef)
 	}
 
+	if force {
+		if backup, err := backUpConfig(cfgPath, time.Now()); err != nil {
+			fatalf("back up config: %v", err)
+		} else if backup != "" {
+			fmt.Printf("Kept the old configuration as %s\n", backup)
+		}
+	}
 	if err := writeStarterConfig(cfgPath, []byte(yamlText), force); err != nil {
 		fatalf("write config: %v", err)
 	}
@@ -845,7 +875,7 @@ func initClientKeyRef(dir string) string {
 			if err = writeExclusiveSnapshot(keyFile, []byte(k+"\n")); err != nil {
 				fatalf("save client key: %v", err)
 			}
-		} else if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		} else if statErr != nil || !info.Mode().IsRegular() || !statefile.Private(info) {
 			fatalf("client.key must be a private regular file")
 		}
 		if _, err := secrets.Resolve(ctx, "file:"+keyFile); err != nil {
@@ -884,10 +914,21 @@ func runDoctor(args []string) {
 	}
 
 	fc, err := config.LoadFile(*cfgFlag)
-	if err != nil {
-		add("config", "warn", fmt.Sprintf("No valid config at %s (%v)", *cfgFlag, err), "Run: conduit init --preset t3-code")
+	if errors.Is(err, os.ErrNotExist) {
+		add("config", "warn", fmt.Sprintf("No config at %s", *cfgFlag), "Run: conduit init --preset t3-code")
+	} else if err != nil {
+		add("config", "error", sentence(err.Error()), "Conduit does not start with this file. Correct it, then run conduit doctor again")
 	} else {
-		add("config", "ok", fmt.Sprintf("Valid, with %s and %s", countOf(len(fc.Upstreams), "upstream"), countOf(len(fc.Clients), "client")), "")
+		if fc.CheckUnknown() == nil {
+			add("config", "ok", fmt.Sprintf("Valid, with %s and %s", countOf(len(fc.Upstreams), "upstream"), countOf(len(fc.Clients), "client")), "")
+		}
+		for _, u := range fc.Unknown {
+			if u.Restricts {
+				add("config", "error", u.String(), "Correct the name or remove it. Conduit does not start or reload with it, because a limit or a protection could be missing")
+			} else {
+				add("config", "warn", u.String(), "Correct the name or remove it. Conduit ignores it")
+			}
+		}
 		if message, repair := waitCheck(fc.Timeouts.ResponseHeader.Duration); message != "" {
 			add("timeouts", "warn", message, repair)
 		}
@@ -959,8 +1000,10 @@ func runDoctor(args []string) {
 		for _, name := range clientNames {
 			cl := fc.Clients[name]
 			if cl.Key != "" {
-				if _, err := secrets.Resolve(ctx, cl.Key); err != nil {
-					add("secret:client:"+name, "error", fmt.Sprintf("Could not read the key of client %q", name), secretRepair(cl.Key))
+				if secret, err := secrets.Resolve(ctx, cl.Key); err != nil {
+					add("secret:client:"+name, "error", fmt.Sprintf("Could not read the key of client %q", name), clientKeyRepair(fc, name, ""))
+				} else if secrets.Short(secret) {
+					add("secret:client:"+name, "warn", shortKey, shortKeyRepair(fc, name, ""))
 				} else {
 					add("secret:client:"+name, "ok", "Read its key", "")
 				}
@@ -968,7 +1011,9 @@ func runDoctor(args []string) {
 			for device, ref := range cl.DeviceKeys {
 				label := "secret:device:" + name + ":" + device
 				if secret, err := secrets.Resolve(ctx, ref); err != nil || secret == "" {
-					add(label, "error", "Could not read this device key", secretRepair(ref))
+					add(label, "error", "Could not read this device key", clientKeyRepair(fc, name, device))
+				} else if secrets.Short(secret) {
+					add(label, "warn", shortKey, shortKeyRepair(fc, name, device))
 				} else {
 					add(label, "ok", "Read its key", "")
 				}
@@ -1170,26 +1215,35 @@ func runExplain(args []string) {
 		holds[cd.Model] = cd
 	}
 	hold, cooling := holds[targetModel]
+	server := ""
+	if !cooling {
+		server = directServer(base, targetModel)
+	}
 	var m pool.ModelAvailability
 	for _, item := range resp.Models {
-		if item.ID == targetModel {
+		// A route can send a model to a server although an account offers it too.
+		if item.ID == targetModel && server == "" {
 			m = item
 			break
 		}
 	}
 	if m.ID == "" {
-		if !cooling {
+		if !cooling && server == "" {
 			ids := make([]string, 0, len(resp.Models))
 			for _, item := range resp.Models {
 				ids = append(ids, item.ID)
 			}
 			if match := closest(targetModel, ids); match != "" {
-				fatalf("no account offers a model called %q. Did you mean %s?", targetModel, match)
+				fatalf("no account offers a model called %q. Did you mean %s?", targetModel, printable(match))
 			}
 			fatalf("no account offers a model called %q. See the names with conduit models", targetModel)
 		}
 		// External routes can be held without a matching account catalog entry.
 		m.ID, m.Accounts = targetModel, []pool.ModelAccountDecision{}
+	}
+	if server != "" {
+		m.State, m.ReasonCode = "available", "no-account-needed"
+		m.Reason = fmt.Sprintf("%s goes straight to %s. It needs no account, so there are none to choose from.", m.ID, server)
 	}
 	if cooling {
 		m.State, m.ReasonCode = "unavailable", "cooldown"
@@ -1210,6 +1264,10 @@ func runExplain(args []string) {
 			CooldownUntil     string `json:"cooldownUntil,omitempty"`
 		}{m, hold.RetryAfterSec, hold.Until}, "", "  ")
 		fmt.Println(string(b))
+		return
+	}
+	if server != "" {
+		fmt.Println(printable(m.Reason))
 		return
 	}
 	usage, _ := readUsage(base)
@@ -1260,7 +1318,7 @@ func runModels(args []string) {
 		fatalf("%v", notModels(strings.TrimRight(*gw, "/")))
 	}
 	for _, m := range parsed.Data {
-		fmt.Printf("%-36s %s\n", m.ID, m.OwnedBy)
+		fmt.Printf("%-36s %s\n", printable(m.ID), printable(m.OwnedBy))
 	}
 	if len(parsed.Data) == 0 {
 		fmt.Println(asTyped(noModels(strings.TrimRight(*gw, "/"))))
@@ -1418,13 +1476,18 @@ func runService(args []string) {
 		if fs.NArg() != 0 {
 			fatalf("service install: unexpected positional argument. Use --config for a configuration file.")
 		}
-		cfg, err := config.LoadFile(*cfgFlag)
+		cfg, err := config.LoadForServing(*cfgFlag)
 		if errors.Is(err, os.ErrNotExist) {
 			fatalf("config file %s not found. Run `conduit init` first.", *cfgFlag)
 		}
 		if err != nil {
-			// YAML decoder errors can contain values from the configuration.
-			fatalf("service install: cannot read or validate config %q. Check the file and its permissions.", *cfgFlag)
+			// Only a FileError is known to leave out values from the configuration.
+			why := "Check the file and its permissions."
+			var mistake *config.FileError
+			if errors.As(err, &mistake) {
+				why = sentence(mistake.Error())
+			}
+			fatalf("service install: cannot read or validate config %q. %s", *cfgFlag, why)
 		}
 		exe, err := os.Executable()
 		if err != nil {

@@ -94,6 +94,12 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 			cooling[cd.Model] = cd
 		}
 	}
+	direct := "" // the server that takes this model without an account
+	if qModel != "" && !s.demo && s.router != nil {
+		if up, err := s.router.Resolve(qModel); err == nil && !up.Pooled {
+			direct = up.Name
+		}
+	}
 	var matched *pool.ModelAvailability
 	reply := func(ready bool, reasonCode, explanation string, creditOnly bool, extra map[string]any) {
 		payload := map[string]any{
@@ -111,6 +117,9 @@ func (s *Server) handleV1Readiness(w http.ResponseWriter, r *http.Request) {
 		}
 		if matched != nil && len(matched.Alternatives) > 0 {
 			payload["alternatives"] = matched.Alternatives
+		}
+		if direct != "" {
+			payload["upstream"] = direct
 		}
 		for k, v := range extra {
 			payload[k] = v

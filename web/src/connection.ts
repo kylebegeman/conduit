@@ -15,6 +15,9 @@ export function endpoint(address: string, protocol = "http:") {
 /** How to run Conduit, quoted for a shell when its path has spaces. */
 export const runs = (command = "conduit") => /\s/.test(command) ? `"${command}"` : command;
 
+/** Puts a configuration with a subscription pool in place of one without. The old file is kept. */
+export const poolCommand = (command = "conduit") => `${runs(command)} init --preset t3-code --force`;
+
 /** A sentence from the gateway, with the commands in it as they run on this computer. */
 export const asTyped = (text: string, command = "conduit") =>
   command === "conduit" ? text : text.replace(/\brun conduit (?=[a-z])/g, () => `run ${runs(command)} `);
