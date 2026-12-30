@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -894,7 +895,10 @@ type Manager struct {
 	ledgerJCount        int
 	ledgerFlushing      bool
 	ledgerErr           error
+	ledgerFailedAt      time.Time
 	ledgerFlushCond     *sync.Cond
+	ledgerWrite         func(*os.File, []byte) (int, error) // Replaced only to test a full disk.
+	log                 *slog.Logger
 	policiesPath        string
 	configured          MutablePoliciesFile
 	revision            string
@@ -915,6 +919,8 @@ func NewManager(ctx context.Context, fc *config.FileConfig, nowFn func() time.Ti
 		maxConcurrent:       fc.Resources.MaxConcurrent,
 		interactiveReserved: fc.Resources.InteractiveReserved,
 		nowFn:               nowFn,
+		log:                 slog.New(slog.DiscardHandler),
+		ledgerWrite:         (*os.File).Write,
 		ledgerDayNum:        utcDayNumber(initNow),
 		ledger: LedgerSnapshot{
 			Version: 1,

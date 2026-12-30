@@ -390,8 +390,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	}
 	activeReqs := 0
 	draining := false
+	accounting := policy.AccountingOK
 	authRequired := s.requireAuthFlag
 	if s.policies != nil {
+		accounting = s.policies.AccountingState()
 		activeReqs = s.policies.ActiveRequests()
 		draining = s.policies.IsDraining()
 		if s.policies.RequiresCredential() || s.restricted {
@@ -403,7 +405,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		serviceName = "switchboard"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":              !draining,
+		"ok":              !draining && accounting == policy.AccountingOK,
 		"service":         serviceName,
 		"version":         Version,
 		"upstreamHost":    upstreamHost,
@@ -412,6 +414,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"activeCooldowns": s.cooldowns.ActiveCount(),
 		"activeRequests":  activeReqs,
 		"draining":        draining,
+		"accounting":      accounting,
 	})
 }
 
