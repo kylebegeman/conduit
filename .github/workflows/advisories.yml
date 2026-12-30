@@ -1,0 +1,61 @@
+name: Advisories
+
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Scan what ships for each system
+        env:
+          CGO_ENABLED: "0"
+          GOTOOLCHAIN: local
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          # Go embeds the dashboard, and for a scan any file will do.
+          mkdir -p internal/ui/dist
+          touch internal/ui/dist/index.html
+          failed=0
+          for os in linux darwin windows; do
+            echo "$os"
+            GOOS=$os "$(go env GOPATH)/bin/govulncheck" ./... || failed=1
+          done
+          exit "$failed"
+
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Audit the packages in the dashboard
+        run: npm --prefix web audit --omit=dev
+
+  engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Compare the engine with its published advisories
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/advisories.mjs
