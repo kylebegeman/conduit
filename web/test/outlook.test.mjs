@@ -25,6 +25,14 @@ function outlook(accounts, paces = {}, extra = {}) {
   return { pools, rates, runs, scene, week: (basis, most) => weekWords(runs[0], scene, basis, most), summary: (basis, pace) => forecastSummary(runs, scene, basis, pace) };
 }
 
+test("an account that is stopped before its credits does not last the week", () => {
+  const stopped = account("Solo", { week: 98 });
+  stopped.usage.weekly.fullSince = hours(-1);
+  const { verdict, tone } = outlook([stopped], { codex: 0.2 }).week();
+  assert.match(verdict, /^Runs out /);
+  assert.notEqual(tone, "ok");
+});
+
 test("beside each drawing: who goes first, who follows, and whether it lasts", () => {
   const front = account("Front"), behind = account("Behind", { priority: 99, resets: 90 });
   const lasts = outlook([front, behind], { codex: 0.5 }).week({}, 1.87);

@@ -233,3 +233,33 @@ func TestResetWords(t *testing.T) {
 		t.Errorf("two = %q", ev.Title)
 	}
 }
+
+// Bringing a used up account back into line can refill it at once, so that is asked as well.
+func TestEndingARuleAsksBeforeItUsesOne(t *testing.T) {
+	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct{ begin, end map[string]any }{
+		"resume": {map[string]any{"op": "pause", "account": "Pro #2"}, map[string]any{"op": "resume", "account": "Pro #2"}},
+		"unpin":  {map[string]any{"op": "pin", "account": "Pro Max"}, map[string]any{"op": "unpin", "provider": "codex"}},
+		"clear":  {map[string]any{"op": "pin", "account": "Pro Max"}, map[string]any{"op": "clear"}},
+	} {
+		s := NewServer(ServerOptions{Demo: true, NowFn: func() time.Time { return now }})
+		const path = "/api/v1/overrides?scenario=credits"
+		if code, out := resetCall(t, s, "POST", path, tc.begin); code != 200 {
+			t.Fatalf("%s: begin = %d %v", name, code, out)
+		}
+		if code, out := resetCall(t, s, "POST", "/api/v1/resets?scenario=credits", map[string]any{"op": "automatic", "on": true}); code != 200 {
+			t.Fatalf("%s: out of line, and yet %d %v", name, code, out)
+		}
+		code, out := resetCall(t, s, "POST", path, tc.end)
+		if code != http.StatusPreconditionRequired || out["error"] != "This uses a banked reset on Codex · Pro #2 now, and that cannot be undone" {
+			t.Errorf("%s = %d %v", name, code, out)
+		}
+		if rules := s.currentOverrides(); len(rules) != 1 {
+			t.Errorf("%s: asked, and changed the rules to %v", name, rules)
+		}
+		tc.end["named"] = []string{"codex-pro.json"}
+		if code, out := resetCall(t, s, "POST", path, tc.end); code != 200 || len(s.currentOverrides()) != 0 {
+			t.Errorf("%s, having named it = %d %v", name, code, out)
+		}
+	}
+}

@@ -6,7 +6,7 @@ import { Button } from "../iris/react";
 import { planForecast } from "../line";
 import type { PoolCell, ProviderPool } from "../model";
 import { useConduitData } from "../store";
-import type { PolicySettings } from "../types";
+import type { AccountStatus, PolicySettings } from "../types";
 
 /** What is known about the banked resets of an account, or null where it has none. */
 export function useBankedAdvice(): (cell: PoolCell) => ResetAdvice | null {
@@ -68,11 +68,17 @@ export function BankedReset({ cell, advice }: { cell: PoolCell; advice: ResetAdv
   );
 }
 
+/** An account as it is once every model may spend its credits: it is not stopped before the end. */
+const goesOn = (account: AccountStatus): AccountStatus => {
+  const { usage } = account;
+  return usage?.weekly && usage.weekly.usedPercent < 100 ? { ...account, usage: { ...usage, weekly: { ...usage.weekly, fullSince: undefined } } } : account;
+};
+
 /** Whose banked reset Conduit would use right away under these settings, as far as the readings say. */
-export function refilledAtOnce(pools: readonly ProviderPool[], { useBankedResets, bankedResetLeadMinutes, dryRun }: PolicySettings, now: number): string[] {
+export function refilledAtOnce(pools: readonly ProviderPool[], { useBankedResets, bankedResetLeadMinutes, codexCreditModels, dryRun }: PolicySettings, now: number): string[] {
   if (!useBankedResets || dryRun) return [];
   return pools.flatMap(({ cells }) => cells).filter(({ account, parked }) => {
-    const advice = bankedResetAdvice(account, now);
+    const advice = bankedResetAdvice(codexCreditModels.includes("*") ? goesOn(account) : account, now);
     return advice && dueAtOnce(advice, bankedResetLeadMinutes * 60_000, now, parked);
   }).map(({ account }) => account.name);
 }

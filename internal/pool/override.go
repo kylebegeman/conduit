@@ -167,6 +167,15 @@ func ApplyOverrides(decisions []Decision, overrides []Override, now time.Time) [
 	return out
 }
 
+// ManualRules is how some rules bear on each account, by name.
+func ManualRules(accounts []AccountStatus, rules []Override, now time.Time) map[string]*ManualRule {
+	manual := make(map[string]*ManualRule, len(accounts))
+	for _, d := range ApplyOverrides(DecisionsOf(accounts), rules, now) {
+		manual[d.Name] = d.Manual
+	}
+	return manual
+}
+
 // DecisionsOf reads back the decision each account currently carries, so the manual
 // rules can be laid over a snapshot without collecting usage again.
 func DecisionsOf(accounts []AccountStatus) []Decision {

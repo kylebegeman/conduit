@@ -128,7 +128,9 @@ func countStop(u *Usage, models []string, spends bool, settings PolicySettings) 
 		return u
 	}
 	var since int64
-	if u.Weekly.UsedPercent >= FullPercent || drawsCredits(u) && !spends && len(CreditExclusions(models, settings.CodexCreditModels)) > 0 {
+	// While the models cannot be listed, nobody knows whether all of them may go on.
+	unsure := len(models) == 0 && len(settings.CodexCreditModels) > 0
+	if u.Weekly.UsedPercent >= FullPercent || drawsCredits(u) && !spends && !unsure && len(CreditExclusions(models, settings.CodexCreditModels)) > 0 {
 		since = u.Weekly.StopSince
 	}
 	if u.Weekly.FullSince == since {
@@ -251,10 +253,11 @@ func PlanReset(u *Usage, info *ResetCreditsInfo, settings PolicySettings, now ti
 	w, known := judgedBy(u)
 	// Until when each of them can wait: for its time, and once that has come for its last minutes.
 	// Its time also passes unused when the week is about to begin again by itself just then.
+	// An account that would sit idle for longer than that is another matter.
 	lasts := make([]time.Time, len(ends))
 	for i, end := range ends {
 		lasts[i] = end.Add(-lead)
-		if !lasts[i].After(now) || !w.resetsAt.Before(lasts[i]) && 1-w.passed(lasts[i]) < minEarlyGain {
+		if !lasts[i].After(now) || !w.resetsAt.Before(lasts[i]) && 1-w.passed(now) < minEarlyGain {
 			lasts[i] = end.Add(-min(lead, resetFinal))
 		}
 	}

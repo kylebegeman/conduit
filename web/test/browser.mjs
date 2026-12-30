@@ -915,6 +915,20 @@ describe("dashboard", { concurrency: 4 }, () => {
     await expect.poll(saved).toEqual([false, 90]);
   });
 
+  check("ending a rule that would use a banked reset at once asks first, and changes nothing until then", async ({ open, post, rules }) => {
+    await post("/api/v1/overrides?scenario=credits", { op: "pause", account: "codex-pro.json" });
+    await post("/api/v1/resets?scenario=credits", { op: "automatic", on: true, leadMinutes: 5 });
+    const page = await open("settings=routing&scenario=credits", { phone: true });
+    await button(page, "Resume").click();
+    const asks = notices(page).getByRole("article", { name: /^Nothing has changed yet/ });
+    await expect(asks).toContainText("This uses a banked reset on Codex · Pro #2 now, and that cannot be undone.");
+    assert.deepEqual(await rules(), ["pause codex-pro.json"]);
+    await capture(page, "rule-asks-phone");
+    await button(asks, "Go ahead").click();
+    await expect(notices(page).getByRole("article", { name: /^Codex · Pro #2 is back in line/ })).toBeVisible();
+    assert.deepEqual(await rules(), []);
+  });
+
   check("a banked reset about to be lost shows on Pool, and one press lets Conduit take care of it", async ({ open, get, post, visit }) => {
     const page = await open("scenario=many", { phone: true });
     const note = page.getByRole("button", { name: /^A banked reset on Stream expires in (29|30)h\.$/ }), offer = button(page, "Turn it on");

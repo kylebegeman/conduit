@@ -171,6 +171,8 @@ export interface OverrideRequest {
   minutes?: number;
   /** End the rule at the account's weekly reset. */
   untilReset?: boolean;
+  /** The accounts whose banked reset this uses at once, once somebody has said yes to that. */
+  named?: readonly string[];
 }
 
 export interface PolicySettings {

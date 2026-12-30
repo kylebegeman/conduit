@@ -1322,3 +1322,141 @@ func TestAUseInTheFutureHoldsNothingUp(t *testing.T) {
 	w.check()
 	w.asked("an hour later", "first", "second")
 }
+
+// Ending a rule can leave a used up account in line. Whoever does that is told before.
+func TestEndingARuleNamesWhoIsRefilled(t *testing.T) {
+	codex := func(kind OverrideKind, account string, credits bool) []Override {
+		return []Override{{Kind: kind, Account: account, Provider: ProviderCodex, AllowCredits: credits}}
+	}
+	for name, tc := range map[string]struct {
+		used         float64
+		credits      bool
+		before, then []Override
+		goes         bool
+	}{
+		"a pin with credits is removed": {98, true, codex(OverridePin, "one.json", true), nil, true},
+		"the pin may spend no more":     {98, true, codex(OverridePin, "one.json", true), codex(OverridePin, "one.json", false), true},
+		"a pause ends":                  {100, false, codex(OverridePause, "one.json", false), nil, true},
+		"a pause ends, with some left":  {60, false, codex(OverridePause, "one.json", false), nil, false},
+		"a pause begins":                {60, false, nil, codex(OverridePause, "one.json", false), false},
+		"a pin with credits begins":     {60, true, nil, codex(OverridePin, "one.json", true), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newResetWorld(t, tc.used, 4*day, banked("first", 2*day))
+			w.credits = tc.credits
+			if err := w.c.SetOverrides(tc.before); err != nil {
+				t.Fatal(err)
+			}
+			w.check()
+			w.asked("before")
+			named := w.c.RefilledByRules(tc.then)
+			if again := w.c.RefilledByRules(tc.before); len(again) != 0 {
+				t.Errorf("the rules in force refill %v", again)
+			}
+			if err := w.c.SetOverrides(tc.then); err != nil {
+				t.Fatal(err)
+			}
+			w.c.useDueResets(t.Context())
+			if len(named) > 0 != tc.goes || len(w.requests) > 0 != tc.goes {
+				t.Errorf("named %v, and used %v right after", named, w.requests)
+			}
+		})
+	}
+}
+
+// Two resets end one morning, twelve hours are allowed, and the computer sleeps in between. Ten
+// hours are an hour, whether it was awake or not, once OpenAI shows what the first one did.
+func TestASleepingComputerUsesBothInTheirTime(t *testing.T) {
+	for _, lag := range []bool{false, true} {
+		w := newResetWorld(t, 100, 5*day, banked("first", 12*time.Hour), banked("second", 12*time.Hour))
+		w.c.settings.BankedResetLeadMinutes = 12 * 60
+		awake := time.Hour
+		w.c.steady = func() time.Duration { return awake }
+		w.lag = lag
+		w.check()
+		w.asked("in the evening", "first")
+		w.later(45 * time.Minute)
+		awake += 45 * time.Minute
+		if !lag {
+			w.used = 29
+		}
+		w.check()
+		w.at(11*time.Hour + 30*time.Minute)
+		w.check()
+		awake += 10 * time.Minute
+		w.later(10 * time.Minute)
+		w.check()
+		if lag { // Nobody can tell yet whether the first one did anything.
+			w.asked("in the morning, with old figures", "first")
+		} else {
+			w.asked("in the morning", "first", "second")
+		}
+	}
+}
+
+// The count is lower than the list is long: one was used a moment ago, in OpenAI's own app.
+func TestCountBelowTheList(t *testing.T) {
+	w := newResetWorld(t, 100, 5*day, banked("first", 2*day), banked("second", 3*day))
+	w.miscounted = -1
+	w.check()
+	w.asked("on top of somebody else's")
+	w = newResetWorld(t, 80, 5*day, banked("first", 4*time.Minute), banked("second", 3*day))
+	w.miscounted = -1
+	w.check()
+	w.asked("in its last minutes", "first")
+}
+
+// Three resets end within half an hour, and the list is twelve minutes behind. Each is asked for
+// and told once, and none is held back for one that is over and done with.
+func TestAListThatLagsBehindTwoUses(t *testing.T) {
+	const ends, behind = 3 * time.Hour, 12 * time.Minute
+	w := newResetWorld(t, 80, 5*day, banked("first", ends), banked("second", ends), banked("third", ends+20*time.Minute))
+	w.c.settings.BankedResetLeadMinutes = 15
+	w.check()
+	used := map[string]time.Duration{}
+	for at := ends - 17*time.Minute; at < ends+20*time.Minute; at += time.Minute {
+		w.at(at)
+		w.used += 0.4 // The account is in use all the time.
+		w.banked = slices.DeleteFunc(slices.Clone(w.banked), func(b BankedReset) bool {
+			since, gone := used[b.ID]
+			return b.over(w.now) || gone && at-since > behind
+		})
+		have, before := slices.Clone(w.banked), len(w.requests)
+		w.check()
+		for _, id := range w.requests[before:] {
+			if _, again := used[id]; !again {
+				used[id], w.banked = at, have // The list has not heard of it.
+			}
+		}
+	}
+	w.asked("one after the other", "first", "second", "third")
+	w.told("each of them once", ResetWasUsed, ResetWasUsed, ResetWasUsed)
+
+	// The answer got lost and the list lags. The usage says that it worked.
+	w = newResetWorld(t, 100, 5*day, banked("first", 2*day))
+	w.lost, w.shown = true, []string{"first"}
+	w.check()
+	for range 4 {
+		w.later(2 * time.Minute)
+		w.check()
+	}
+	w.shown = nil
+	w.later(2 * time.Minute)
+	w.check()
+	w.told("used after all", ResetWasUsed)
+}
+
+// Somebody used the first of two that end together, and the list cannot be read.
+func TestAResetThatIsGoneDoesNotCostItsTwin(t *testing.T) {
+	w := newResetWorld(t, 30, 6*day, banked("first", 30*time.Minute), banked("second", 30*time.Minute))
+	w.read()
+	w.blind = true
+	w.banked = w.banked[1:]
+	for minutes := 24; minutes < 30; minutes++ {
+		w.at(time.Duration(minutes) * time.Minute)
+		w.check()
+	}
+	if len(w.requests) < 2 || w.requests[0] != "first" || w.requests[1] != "second" {
+		t.Errorf("asked for %v", w.requests)
+	}
+}

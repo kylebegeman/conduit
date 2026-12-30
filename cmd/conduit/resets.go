@@ -534,7 +534,7 @@ func resetEffect(a pool.AccountStatus, now time.Time) []string {
 		passed := 100 * (1 - float64(time.UnixMilli(*w.ResetsAt).Sub(now))/float64(span))
 		said = append(said, fmt.Sprintf("That gives back less than waiting would: %d%% of the %s is used and %d%% of it has passed. At this pace the rest lasts until the %s resets by itself.",
 			spent(w), name, 100-percentLeft(passed), name))
-	} else if w == week && spent(week) == 100 && w.ResetsAt != nil && canWait(a, now) {
+	} else if w == week && (spent(week) == 100 || week.FullSince > 0) && w.ResetsAt != nil && canWait(a, now) {
 		keeps := "this one does not expire"
 		if end, ok := firstEnd(a); ok {
 			keeps = "this one keeps until " + clock(end, now)
@@ -649,33 +649,7 @@ func autoResets(flags, rest []string) {
 	}
 	origin := strings.TrimRight(*ctrl, "/")
 	mustGET(origin, resetsPath) // An older Conduit says so here.
-	out, status, err := doControlMutation(http.MethodPost, origin, resetsPath, body)
-	if err == nil && status == http.StatusPreconditionRequired {
-		// This would use resets in the same second. Conduit names them, and wants to hear that somebody knows.
-		var asks struct {
-			Error  string `json:"error"`
-			AtOnce []struct {
-				Account string `json:"account"`
-			} `json:"atOnce"`
-		}
-		if json.Unmarshal(out, &asks) != nil || asks.Error == "" {
-			fatalf("could not read the reply from %s", bareOrigin(origin))
-		}
-		if *asJSON {
-			fatalf("%s. To do it, add --yes", asks.Error)
-		}
-		say(os.Stdout, sentence(asks.Error))
-		if !confirmed("Turn it on? [y/N] ", "nothing was changed", exact+controlArg(fs, *ctrl)+" --yes") {
-			fmt.Println("Nothing was changed.")
-			os.Exit(1)
-		}
-		named := []string{}
-		for _, a := range asks.AtOnce {
-			named = append(named, a.Account)
-		}
-		body["named"] = named
-		out, status, err = doControlMutation(http.MethodPost, origin, resetsPath, body)
-	}
+	out, status, err := mutateAsking(origin, resetsPath, body, *asJSON, "Turn it on? [y/N] ", exact+controlArg(fs, *ctrl)+" --yes")
 	if err != nil {
 		fatalf("%v", err)
 	}
@@ -690,6 +664,39 @@ func autoResets(flags, rest []string) {
 		fatalf("%s", extractAPIError(out))
 	}
 	writeAutomatic(os.Stdout, out)
+}
+
+// mutateAsking sends a change that can use banked resets in the same second. Then Conduit names
+// the accounts and changes nothing until it hears that somebody knows. exact is the command that
+// does it without a question.
+func mutateAsking(origin, path string, body map[string]any, asJSON bool, question, exact string) ([]byte, int, error) {
+	out, status, err := doControlMutation(http.MethodPost, origin, path, body)
+	if err != nil || status != http.StatusPreconditionRequired {
+		return out, status, err
+	}
+	var asks struct {
+		Error  string `json:"error"`
+		AtOnce []struct {
+			Account string `json:"account"`
+		} `json:"atOnce"`
+	}
+	if json.Unmarshal(out, &asks) != nil || asks.Error == "" {
+		fatalf("could not read the reply from %s", bareOrigin(origin))
+	}
+	if asJSON {
+		fatalf("%s. To do it, add --yes", asks.Error)
+	}
+	say(os.Stdout, sentence(asks.Error))
+	if !confirmed(question, "nothing was changed", exact) {
+		fmt.Println("Nothing was changed.")
+		os.Exit(1)
+	}
+	named := []string{}
+	for _, a := range asks.AtOnce {
+		named = append(named, a.Account)
+	}
+	body["named"] = named
+	return doControlMutation(http.MethodPost, origin, path, body)
 }
 
 // parseLead reads how long before its end a reset is used: 90m or 12h, and 1d or 2d as well.

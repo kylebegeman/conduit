@@ -56,7 +56,7 @@ export function weekWords(run: Ahead, scene: Scene, basis: Basis = {}, most = In
     else who += ` ${name(then.cell)} takes over ${byTheClock(turn.ends) ? formatWhen(then.from, now) : `around ${formatAbout(then.from, now)}`}.`;
   }
 
-  if (gap && gap.from > now && gap.from < week) {
+  if (gap && gap.from >= now && gap.from < week) {
     const about = `Runs out ${formatAbout(gap.from, now)}`;
     if (paysOn(pool, scene.creditModels)) return { who, verdict: `${about}, then on credits`, tone: "warn" };
     return { who, verdict: `${about}${gap.back ? `, for ${formatDuration(now + gap.to - gap.from, now)}` : ""}`, tone: gap.from - now < DAY ? "danger" : "warn" };

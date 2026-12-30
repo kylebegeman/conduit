@@ -54,6 +54,8 @@ type resetNote struct {
 	Open bool `json:"open,omitempty"`
 	// Named is set once OpenAI lists it again, so perhaps it was never used.
 	Named bool `json:"named,omitempty"`
+	// Own is set for one that Conduit used for certain.
+	Own bool `json:"own,omitempty"`
 
 	tick time.Duration // Since, by a clock that nobody can set. Zero after a restart.
 }
@@ -92,6 +94,11 @@ func (b *resetBank) noted(n resetNote, now time.Time) resetNote {
 	return n
 }
 
+// shown reports whether the last reading was taken after a note, and shows what it is about.
+func (b *resetBank) shown(n resetNote) bool {
+	return b.Read != nil && b.ReadAt.After(n.Since) && n.Shows(b.Read)
+}
+
 // quiet is how long ago that was. A clock that is set forward does not make it longer.
 func (b *resetBank) quiet(n resetNote, now time.Time) time.Duration {
 	quiet := now.Sub(n.Since)
@@ -126,8 +133,10 @@ func (b *resetBank) waits(id string, hurry bool, now time.Time) bool {
 		if n.ID == id || hurry && n.Named {
 			return false
 		}
-		// What is in a hurry goes by the clock on the wall alone: the computer may have slept.
-		return now.Sub(n.Since) < unseenSoon || !hurry && b.quiet(n, now) < unseenWait
+		// What is in a hurry goes by the clock on the wall alone: the computer may have slept. So
+		// does everything once a reading shows what the use did. There is nothing to wait for then.
+		quiet := now.Sub(n.Since)
+		return quiet < unseenSoon || !hurry && (quiet < unseenWait || !b.shown(n) && b.quiet(n, now) < unseenWait)
 	})
 }
 
@@ -323,8 +332,10 @@ func (c *Controller) useReset(ctx context.Context, query, id string, automatic b
 			c.takeBalanceLocked(a.Name, b, read.usage, read.balance, now)
 		}
 	case resetGone: // Somebody else was faster, perhaps. The next balance says so.
-		if b.since = now; !try.again {
-			b.note(try.use.ID).Open = false
+		b.since = now
+		b.Known = slices.DeleteFunc(slices.Clone(b.Known), func(r BankedReset) bool { return r.ID == try.use.ID })
+		if n := b.note(try.use.ID); !try.again {
+			n.Open, n.Named = false, true // It holds nothing up that is lost in minutes.
 		}
 	default:
 		// A clear no, but only to this request. An earlier one may have done it.
@@ -492,14 +503,29 @@ func (b *resetBank) lastMinutes(settings PolicySettings, now time.Time) bool {
 func finalMinutes(settings PolicySettings) time.Duration { return min(resetFinal, resetLead(settings)) }
 
 // RefilledAtOnce names the accounts whose banked reset would be used right away under other
-// settings than the saved ones. It asks what the loop goes by, and not what is published: that
-// leaves out what the last check could not confirm.
-func (c *Controller) RefilledAtOnce(settings PolicySettings) (names []string) {
+// settings than the saved ones.
+func (c *Controller) RefilledAtOnce(settings PolicySettings) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.refilledLockedUnder(settings, c.overrides)
+}
+
+// RefilledByRules is the same for other manual rules than the saved ones.
+func (c *Controller) RefilledByRules(rules []Override) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.refilledLockedUnder(c.settings, rules)
+}
+
+// refilledLockedUnder asks what the loop goes by, and not what is published: that leaves out
+// what the last check could not confirm.
+func (c *Controller) refilledLockedUnder(settings PolicySettings, rules []Override) (names []string) {
 	now, seen := c.nowFn(), map[*resetBank]bool{}
+	ruled, rulesNow := ManualRules(c.snapshot.Accounts, rules, now), ManualRules(c.snapshot.Accounts, c.overrides, now)
 	c.eachBankLocked(now, func(a AccountStatus, rt *accountRuntimeState, b *resetBank) {
-		goes := func(settings PolicySettings) bool {
+		goes := func(settings PolicySettings, manual *ManualRule) bool {
+			a := a
+			a.Manual = manual
 			u := rt.LastUsage
 			if u == nil || !freshReading(rt.LastUsageAt, now) || expiredUsage(u, now.UnixMilli()) {
 				u = b.remembered(now)
@@ -510,7 +536,7 @@ func (c *Controller) RefilledAtOnce(settings PolicySettings) (names []string) {
 			}
 			return plan.Due(now) && !b.settles(plan.ID, b.lastMinutes(settings, now), u, now)
 		}
-		if !seen[b] && goes(settings) && !goes(c.settings) {
+		if !seen[b] && goes(settings, ruled[a.Name]) && !goes(c.settings, rulesNow[a.Name]) {
 			seen[b], names = true, append(names, a.Name)
 		}
 	})
@@ -524,6 +550,7 @@ func (c *Controller) usedLocked(name string, b *resetBank, use ResetUse, now tim
 	}
 	b.Last = &use
 	c.refilledLocked(b, use, now)
+	b.note(use.ID).Own = true
 }
 
 // refilledLocked is what a use means for an account, whoever made it: the reset is gone, the
@@ -578,17 +605,18 @@ func (c *Controller) takeBalanceLocked(name string, b *resetBank, u *Usage, info
 		// A list can leave one out for a moment, so the usage has to agree, or some time to pass.
 		case !over && lacks(n.ID) && (n.Shows(u) || quiet >= unseenSoon), over && alone && n.Shows(u):
 			c.usedLocked(name, b, n.ResetUse, now)
-		case quiet >= unseenSoon && names(n.ID):
-			b.note(n.ID).Open = false // It never arrived.
+		case names(n.ID) && (quiet >= unseenWait || quiet >= unseenSoon && !n.Shows(u)):
+			b.note(n.ID).Open = false // It never arrived. A list can lag, so the usage has to agree.
 		}
 	}
 	for i := range b.Notes {
 		n := &b.Notes[i]
 		n.Named = n.Named || !n.Open && names(n.ID)
 	}
-	if listed && !info.whole && !u.ResetCountUnknown {
-		// The count is read a moment before the list. If it is higher, somebody may have used one
-		// just then. Nobody knows which, so this note has no name, and it stops nothing that hurries.
+	if listed && !u.ResetCountUnknown && (!info.whole || u.BankedResets < len(info.Resets)) {
+		// Count and list disagree, so somebody may have used one a moment ago, and one of the two
+		// does not show it yet. Nobody knows which, so this note has no name, and it stops nothing
+		// that hurries.
 		b.Notes = slices.DeleteFunc(b.Notes, func(n resetNote) bool { return n.ID == "" })
 		b.Notes = append(b.Notes, b.noted(resetNote{Named: true}, now))
 	}
@@ -629,11 +657,15 @@ func (c *Controller) takeBalanceLocked(name string, b *resetBank, u *Usage, info
 // unspent leaves out of a balance what Conduit has used within the hour, because a list can lag
 // behind. One that is still named after that is there after all.
 func (b *resetBank) unspent(info *ResetCreditsInfo) *ResetCreditsInfo {
-	if info == nil || b.Last == nil || !info.holds(b.Last.ID) || b.note(b.Last.ID) == nil {
+	used := func(r BankedReset) bool {
+		n := b.note(r.ID)
+		return n != nil && (n.Own || b.Last != nil && b.Last.ID == r.ID)
+	}
+	if info == nil || !slices.ContainsFunc(info.Resets, used) {
 		return info
 	}
 	left := *info
-	left.Resets = slices.DeleteFunc(slices.Clone(info.Resets), func(r BankedReset) bool { return r.ID == b.Last.ID })
+	left.Resets = slices.DeleteFunc(slices.Clone(info.Resets), used)
 	left.AvailableCount = min(info.AvailableCount, len(left.Resets))
 	left.nameFirst()
 	return &left

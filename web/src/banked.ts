@@ -68,10 +68,11 @@ function gainBy(refill: Judged, then: number, at: number): number {
 
 /**
  * Until when a reset can wait: for its time, and once that has come for its last minutes. Its time
- * also passes unused when the week is about to begin again by itself just then.
+ * also passes unused when the week is about to begin again by itself just then. An account that
+ * would sit idle for longer than that is another matter.
  */
 export function canWaitUntil(refill: Judged, ends: number, lead: number, at: number): number {
-  const time = ends - lead, open = refill.resetsAt !== null && refill.resetsAt >= time && 1 - passedOf(refill, time) < LEAST_GAIN;
+  const time = ends - lead, open = refill.resetsAt !== null && refill.resetsAt >= time && 1 - passedOf(refill, at) < LEAST_GAIN;
   return time > at && !open ? time : ends - Math.min(lead, LAST_MINUTES);
 }
 

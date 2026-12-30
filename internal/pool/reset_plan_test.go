@@ -335,3 +335,35 @@ func TestResetPlanLeavesTheLastHoursOfAWeekAlone(t *testing.T) {
 		}
 	}
 }
+
+// A week that is spent in two days, two days of lead, and a reset that ends shortly after the
+// week begins again. Kept, it would come back for a tenth of a week, after days of nothing.
+func TestResetPlanDoesNotLetAnAccountSitIdle(t *testing.T) {
+	for _, hours := range []int{48, 24, 12} {
+		lead := time.Duration(hours) * time.Hour
+		resets := 7*day - lead + 8*time.Hour
+		u := planUsage(100, resets)
+		u.Weekly.FullSince = quotaNow.UnixMilli()
+		if plan := PlanReset(u, bankedInfo(resets+lead-4*time.Hour), automatic(hours*60), quotaNow); plan.Why != ResetUsedUp || !plan.Due(quotaNow) {
+			t.Errorf("lead %s: %+v", lead, plan)
+		}
+	}
+}
+
+// While the models cannot be listed, nobody knows whether all of them may spend credits.
+func TestAnUnknownCatalogStopsNobody(t *testing.T) {
+	u := planUsage(98, 4*day)
+	balance := 50.0
+	u.Credits = &CreditInfo{HasCredits: true, Balance: &balance}
+	u.Weekly.StopSince = quotaNow.UnixMilli()
+	settings := automatic(5)
+	for _, tc := range []struct {
+		models, allowed []string
+		counts          bool
+	}{{nil, []string{"*"}, false}, {nil, []string{"model-*"}, false}, {nil, nil, true}, {[]string{"model-a"}, []string{"model-b"}, true}} {
+		settings.CodexCreditModels = tc.allowed
+		if full := countStop(u, tc.models, false, settings).Weekly.FullSince != 0; full != tc.counts {
+			t.Errorf("models %v, allowed %v: used up %t", tc.models, tc.allowed, full)
+		}
+	}
+}

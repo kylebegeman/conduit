@@ -59,6 +59,7 @@ test("the time of a reset passes unused when the week begins again just then", (
   const lead = 48 * HOUR, wait = (resets, ends) => canWaitUntil({ used: 100, resetsAt: now + resets, period: WEEK }, now + ends, lead, now) - now;
   assert.equal(wait(HOUR, 48.5 * HOUR), 48.5 * HOUR - 10 * MINUTE);
   assert.equal(wait(30 * HOUR, 50 * HOUR), 2 * HOUR, "a day would be lost");
+  assert.equal(wait(128 * HOUR, 172 * HOUR), 124 * HOUR, "it would sit idle for days, and come back for a tenth");
   assert.equal(wait(HOUR, 60 * HOUR), 12 * HOUR, "the week has begun by then");
 });
 

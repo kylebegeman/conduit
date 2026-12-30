@@ -205,7 +205,7 @@ func resetEvent(e pool.ResetEvent, title string) telemetry.ActivityEvent {
 	case e.Doubt == pool.DoubtLasts:
 		ev.Detail = "What was left would last until the week resets by itself. Using the reset would only have moved that date back."
 	case e.Doubt == pool.DoubtSettling:
-		ev.Detail = "Another one had been used shortly before, so there was nothing to refill."
+		ev.Detail = "Another one had been used shortly before, and OpenAI's figures did not show that yet."
 	default:
 		ev.Severity, ev.Detail = "warn", "Conduit could not use it in time."
 	}
@@ -255,20 +255,39 @@ func (s *Server) setAutomaticResets(w http.ResponseWriter, r *http.Request, req 
 }
 
 // refillsUntold stops a change of settings that would use banked resets in the same second,
-// unless whoever asks for it knows all of these accounts. Nothing can take that back, so the
-// page, the terminal and an agent all have to say that they know. It answers HTTP 428.
+// unless whoever asks for it knows all of these accounts.
 func (s *Server) refillsUntold(w http.ResponseWriter, snap pool.PoolSnapshot, settings pool.PolicySettings, named []string) bool {
-	var names []string
-	if s.demo {
-		now := s.nowFn()
-		for _, a := range snap.Accounts {
-			if a.ResetPlanWith(settings, now).Due(now) && !a.ResetPlanWith(snap.Settings, now).Due(now) {
-				names = append(names, a.Name)
-			}
-		}
-	} else {
-		names = s.pool.RefilledAtOnce(settings)
+	if !s.demo {
+		return askFirst(w, snap, s.pool.RefilledAtOnce(settings), named)
 	}
+	return askFirst(w, snap, demoRefills(snap, settings, s.currentOverrides(), s.nowFn()), named)
+}
+
+// rulesRefillUntold is the same for a change of the manual rules: a pin that is removed, or a
+// pause that ends, can leave an account used up and in line.
+func (s *Server) rulesRefillUntold(w http.ResponseWriter, snap pool.PoolSnapshot, rules []pool.Override, named []string) bool {
+	if !s.demo {
+		return askFirst(w, snap, s.pool.RefilledByRules(rules), named)
+	}
+	return askFirst(w, snap, demoRefills(snap, snap.Settings, rules, s.nowFn()), named)
+}
+
+func demoRefills(snap pool.PoolSnapshot, settings pool.PolicySettings, rules []pool.Override, now time.Time) (names []string) {
+	manual := pool.ManualRules(snap.Accounts, rules, now)
+	for _, a := range snap.Accounts {
+		next := a
+		next.Manual = manual[a.Name]
+		if next.ResetPlanWith(settings, now).Due(now) && !a.ResetPlanWith(snap.Settings, now).Due(now) {
+			names = append(names, a.Name)
+		}
+	}
+	return names
+}
+
+// askFirst answers HTTP 428 when a change would use banked resets that nobody has been told
+// about. Nothing can take that back, so the page, the terminal and an agent all have to say
+// that they know.
+func askFirst(w http.ResponseWriter, snap pool.PoolSnapshot, names, named []string) bool {
 	untold := slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(named, name) && !slices.Contains(named, "*") })
 	if !untold {
 		return false

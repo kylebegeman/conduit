@@ -230,6 +230,15 @@ func TestWhatAResetDoesToAnAccount(t *testing.T) {
 			t.Errorf("%s:\ngot\n%s\nwant\n%s", tc.a.DisplayName, strings.Join(got, "\n"), strings.Join(tc.wants, "\n"))
 		}
 	}
+	// One that is stopped before its credits can wait as well as one with nothing left.
+	for used, waits := range map[float64]bool{100: true, 98: true, 99: true} {
+		stopped := bankedAccount("Stopped", used, 10*day)
+		soon := fixtureNow.Add(54 * time.Minute).UnixMilli()
+		stopped.Usage.Weekly.ResetsAt, stopped.Usage.Weekly.FullSince = &soon, fixtureNow.Add(-day).UnixMilli()
+		if said := strings.Join(resetEffect(stopped, fixtureNow), " "); strings.Contains(said, "It can wait: the week resets by itself") != waits {
+			t.Errorf("at %v%%: %s", used, said)
+		}
+	}
 	// A trace of use is still something, and no reading is not the same as nothing used.
 	trace := bankedAccount("Trace", 0.3, 3*day)
 	contains(t, "a trace", strings.Join(resetEffect(trace, fixtureNow), " "), "1% of the week comes back")

@@ -585,3 +585,69 @@ func TestEveryFormOfResetsHasHelp(t *testing.T) {
 		}
 	}
 }
+
+// Ending a pin or a pause can use a banked reset in the same second. The terminal asks first.
+func TestEndingARuleAsksBeforeItUsesOne(t *testing.T) {
+	const warning = "This uses a banked reset on Codex · Work now, and that cannot be undone"
+	stub := func(t *testing.T) (base string, accepted func() string) {
+		var done lockedBuffer
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /api/dashboard":
+				io.WriteString(w, `{"csrfToken":"fixture"}`)
+			case "GET /api/v1/usage":
+				_ = json.NewEncoder(w).Encode(reply(bankedAccount("Work", 100, 38*time.Hour)))
+			case "POST /api/v1/overrides":
+				var body struct{ Named []string }
+				raw, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(raw, &body)
+				if named := strings.Join(body.Named, " "); named != "*" && named != "Work.json" {
+					w.WriteHeader(http.StatusPreconditionRequired)
+					io.WriteString(w, `{"error":"`+warning+`","atOnce":[{"account":"Work.json","title":"Codex · Work"}]}`)
+					return
+				}
+				fmt.Fprintf(&done, "%s\n", raw)
+				io.WriteString(w, `{"accepted":true,"changed":true,"overrides":[]}`)
+			default:
+				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL, done.String
+	}
+	for args, want := range map[string]struct{ says, accepted string }{
+		"unpin codex":       {"nothing was changed, because there is no terminal to ask in. If this is what you want: conduit unpin codex --yes", ""},
+		"auto":              {"If this is what you want: conduit auto --yes", ""},
+		"resume Work":       {warning + ".", ""},
+		"unpin --json":      {`{"error":"` + warning + `. To do it, add --yes"}`, ""},
+		"unpin codex --yes": {"Removed the Codex pin.", `{"named":["*"],"op":"unpin","provider":"codex"}` + "\n"},
+	} {
+		base, accepted := stub(t)
+		out, err := personCommand(t, t.TempDir(), []string{"CONDUIT_CONTROL_URL=" + base}, strings.Fields(args)...).CombinedOutput()
+		if (err == nil) != (want.accepted != "") || accepted() != want.accepted || !strings.Contains(strings.Join(strings.Fields(string(out)), " "), want.says) {
+			t.Errorf("%s: %v, accepted %q:\n%s", args, err, accepted(), out)
+		}
+	}
+	for answer, want := range map[string]string{"n\n": "", "y\n": `{"account":"Work","named":["Work.json"],"op":"resume"}` + "\n"} {
+		base, accepted := stub(t)
+		cmd := inTerminal(t, personCommand(t, t.TempDir(), []string{"CONDUIT_CONTROL_URL=" + base}, "resume", "Work"))
+		var out lockedBuffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		keys, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		for start := time.Now(); !strings.Contains(out.String(), "Do it? [y/N] "); time.Sleep(10 * time.Millisecond) {
+			if time.Since(start) > 15*time.Second {
+				t.Fatalf("never asked:\n%s", out.String())
+			}
+		}
+		_, _ = io.WriteString(keys, answer)
+		if err := cmd.Wait(); (err == nil) != (want != "") || accepted() != want {
+			t.Errorf("%q: %v, accepted %q:\n%s", answer, err, accepted(), out.String())
+		}
+	}
+}

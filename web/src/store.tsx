@@ -425,12 +425,24 @@ export function ConduitProvider({
         await load();
       }
     };
-    /** Puts back the rules that one provider had, or every provider that had some, whatever is in force there now. */
+    /**
+     * Puts back the rules that one provider had, or every provider that had some, whatever is in
+     * force there now. What was there comes first and the rest goes after that: with no rule in
+     * between, a used up account would be in line for a moment, and could be refilled by a banked reset.
+     */
     const restore = async (provider: Provider | undefined, before: readonly Override[]) => {
+      const same = (a: Override, b: Override) => a.kind === b.kind && a.account === b.account;
+      // A newer rule elsewhere stays.
+      const inForce = () => (latest.current?.overrides ?? []).filter((rule) => provider ? rule.provider === provider : before.some((other) => other.provider === rule.provider));
       try {
-        for (const one of provider ? [provider] : new Set(before.map((rule) => rule.provider))) await send({ op: "clear", provider: one });
-        const missed = await again(before);
-        const names = missed.map(({ account }) => accountTitle(findAccount(latest.current ?? data, account) ?? { name: account }));
+        await load();
+        const held = inForce();
+        const missed = await again(before.filter((rule) => !held.some((other) => same(rule, other) && !other.allowCredits === !rule.allowCredits && other.until === rule.until)));
+        await load();
+        for (const rule of inForce()) {
+          if (!before.some((other) => same(rule, other))) await send(rule.kind === "pin" ? { op: "unpin", provider: rule.provider } : { op: "resume", account: rule.account });
+        }
+        const names = missed.map(({ account }) => accountTitle(findAccount(latest.current ?? data, account) ?? findAccount(data, account) ?? { name: account }));
         notify(missed.length ? { message: `Could not put back the rule for ${words(names)}`, description: missed[0]!.why, tone: "danger" } : { message: "Put back as it was", tone: "ok", duration: 2500 });
       } catch (cause) {
         notify({ message: "Could not put it back", description: message(cause), tone: "danger" });
@@ -548,7 +560,7 @@ export function ConduitProvider({
           action: { label: "Undo", onAction: () => unarchive(account, rules) },
         });
       },
-      route: async (request) => {
+      route: async function steer(request) {
         if (data.readOnly) return false;
         const rules = latest.current?.overrides ?? [];
         const provider = request.provider ?? data.pool.accounts.find((a) => a.id === request.account || a.name === request.account)?.provider;
@@ -562,6 +574,14 @@ export function ConduitProvider({
           });
           return true;
         } catch (cause) {
+          if (cause instanceof api.NeedsYes) {
+            const { accounts } = cause;
+            notify({
+              message: "Nothing has changed yet", description: cause.message, tone: "warn", duration: null,
+              action: { label: "Go ahead", onAction: async () => { await steer({ ...request, named: accounts }); } },
+            });
+            return false;
+          }
           notify({
             message: "Could not change routing", description: message(cause), tone: "danger",
             action: { label: "Try again", onAction: async () => { await send(request); await load(); } },
