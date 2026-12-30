@@ -15,6 +15,8 @@ test("a request that got no answer says which side ended it, and whether it may 
   }
   assert.equal(cause("failed", "upstream", 502, "upstream_websocket_not_sent"), "The provider's connection closed before the request was sent, so it never ran.");
   assert.equal(cause("failed", "upstream", 500), "The provider returned an error.");
+  assert.equal(cause("failed", "rate-limit", 429), "The provider limited the rate, and no other account could take over.");
+  assert.equal(requestCause({ status: "failed", reason: "rate-limit", httpStatus: 429, attempts: 1, recovery: "requested" }), "The provider limited the rate before it answered, and another account can take over.");
   assert.equal(cause("success", "none", 200), "");
 });
 

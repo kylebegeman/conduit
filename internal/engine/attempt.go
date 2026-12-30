@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -17,12 +18,15 @@ import (
 // stream must never be attributed to its replacement.
 type attempt struct {
 	turn       *Turn
+	engine     *Engine
 	index      string // the SDK's hashed login index, safe to record
 	start      time.Time
 	sentHTTP   bool
 	countOnly  bool
 	httpStatus int
 	retryAt    time.Time
+	answering  bool // the provider has started a response
+	limited    bool // it refused with a 429 instead of starting one
 }
 
 func (t *Turn) begin(account, tier, transport string) *attempt {
@@ -181,7 +185,39 @@ func (a *attempt) failed(err error) {
 	defer t.mu.Unlock()
 	if a == t.current {
 		a.failLocked(code)
+		// An expired socket can also report a 429. It says nothing about the turn.
+		a.limited = code == http.StatusTooManyRequests && !a.answering && !a.ambiguousLocked() &&
+			!strings.Contains(err.Error(), "websocket_connection_limit_reached")
 	}
+}
+
+func (a *attempt) answered() {
+	a.turn.mu.Lock()
+	a.answering = true
+	a.turn.mu.Unlock()
+}
+
+// Limited reports whether the provider refused this turn outright with a 429,
+// so that nothing can have run, and whether another account could take it now.
+func (t *Turn) Limited() (limited, another bool) {
+	t.mu.Lock()
+	a, account := t.current, t.account
+	limited = a != nil && a.limited && t.attempts == 1
+	t.mu.Unlock()
+	return limited, limited && a.engine.another(t, account)
+}
+
+// Codex can send these before it accepts or refuses a request.
+func preamble(event []byte) bool {
+	var e struct{ Type string }
+	if len(event) > 64<<10 || json.Unmarshal(event, &e) != nil {
+		return false
+	}
+	switch e.Type {
+	case "codex.rate_limits", "codex.response.metadata", "response.metadata", "keepalive":
+		return true
+	}
+	return false
 }
 
 // A nil ExecuteStream error only means that a channel was opened. Capture
@@ -192,6 +228,7 @@ func (a *attempt) observe(ctx context.Context, stream *executor.StreamResult) *e
 	out := make(chan executor.StreamChunk, bufCap)
 	go func() {
 		defer close(out)
+		answering := false
 		for {
 			select {
 			case <-ctx.Done():
@@ -199,6 +236,10 @@ func (a *attempt) observe(ctx context.Context, stream *executor.StreamResult) *e
 			case chunk, ok := <-stream.Chunks:
 				if !ok {
 					return
+				}
+				if chunk.Err == nil && !answering && !preamble(chunk.Payload) {
+					answering = true
+					a.answered()
 				}
 				if chunk.Err != nil {
 					chunk.Err = a.executionError(chunk.Err)

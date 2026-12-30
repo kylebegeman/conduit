@@ -394,7 +394,7 @@ func (fc *FileConfig) ApplyDefaults() {
 		}
 	}
 	if fc.Timeouts.ResponseHeader.Duration <= 0 {
-		fc.Timeouts.ResponseHeader.Duration = 60 * time.Second
+		fc.Timeouts.ResponseHeader.Duration = DefaultResponseHeader
 	}
 	if fc.Timeouts.StreamIdle.Duration <= 0 {
 		fc.Timeouts.StreamIdle.Duration = 15 * time.Minute
@@ -671,3 +671,4 @@ func localOnly(addr string) bool {
 }
 
 func (c ControlListenerConfig) IsLoopback() bool { return localOnly(c.Addr) }
+func (c LocalListenerConfig) IsLoopback() bool   { return localOnly(c.Addr) }

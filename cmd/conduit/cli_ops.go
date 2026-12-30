@@ -619,6 +619,9 @@ func requestCause(r telemetry.RequestRecord) string {
 	case "history":
 		return "Conduit no longer had the start of this conversation"
 	case "rate-limit":
+		if r.Recovery == "requested" {
+			return "The provider limited the rate before it answered, and another account can take over"
+		}
 		return "The provider limited the rate, and no other account could take over"
 	case "upstream":
 		if r.HTTPStatus == http.StatusBadGateway {

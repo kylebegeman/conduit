@@ -124,7 +124,8 @@ export function requestCause(record: RequestRecord): string {
       : record.errorCode === "usage_check_pending" ? "Conduit was waiting for a usage check of the accounts that could take it." : "Conduit was finishing its last requests before a restart.";
     case "authentication": return record.status === "refused" ? "Conduit does not know the client key, or the request had none." : "The provider refused the sign-in.";
     case "history": return "Conduit no longer had the start of this conversation.";
-    case "rate-limit": return "The provider limited the rate, and no other account could take over.";
+    case "rate-limit": return record.recovery === "requested" ? "The provider limited the rate before it answered, and another account can take over."
+      : "The provider limited the rate, and no other account could take over.";
     case "upstream": return record.httpStatus === 502 ? BROKE_OFF : "The provider returned an error.";
     default: return sentence(record.reason);
   }

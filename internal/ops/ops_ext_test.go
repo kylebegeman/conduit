@@ -61,7 +61,7 @@ func TestServiceTierEndToEndProxyToOps(t *testing.T) {
 
 	// 1. JSON response with matching priority service_tier
 	before := time.Now().UnixMilli()
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.4","service_tier":"priority","input":"hi"}`))
+	req := httptest.NewRequest(http.MethodPost, "http://localhost/v1/responses", strings.NewReader(`{"model":"gpt-5.4","service_tier":"priority","input":"hi"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("session_id", "codex-session-abc")
 	rec := httptest.NewRecorder()
@@ -88,7 +88,7 @@ func TestServiceTierEndToEndProxyToOps(t *testing.T) {
 	}
 
 	// 2. SSE response where upstream downgraded priority -> default (differed)
-	sseReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.4","service_tier":"priority","stream":true}`))
+	sseReq := httptest.NewRequest(http.MethodPost, "http://localhost/v1/responses", strings.NewReader(`{"model":"gpt-5.4","service_tier":"priority","stream":true}`))
 	sseReq.Header.Set("Content-Type", "application/json")
 	sseReq.Header.Set("Accept", "text/event-stream")
 	sseReq.Header.Set("X-Loom-Thread-Id", "thread-xyz")

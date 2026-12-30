@@ -26,6 +26,10 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+// Some of the SDK's dialers set no limit on connecting, and an answer may take
+// minutes to start. A dead provider must still fail quickly.
+const connectTimeout = 30 * time.Second
+
 // CLIProxyAPI owns process-global registries and background workers. A config
 // change requires restarting Conduit. Account updates use its persistence hook.
 type Engine struct {
@@ -141,7 +145,7 @@ func start(ctx context.Context, dir string, timeout time.Duration, fixture func(
 		return nil, err
 	}
 	if timeout <= 0 {
-		timeout = 60 * time.Second
+		timeout = 10 * time.Minute
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	e := &Engine{key: rand.Text(), timeout: timeout, cancel: cancel, done: make(chan struct{})}
@@ -155,8 +159,11 @@ func start(ctx context.Context, dir string, timeout time.Duration, fixture func(
 		Transport: transport{service: e, management: true}, Timeout: 20 * time.Second, CheckRedirect: noRedirect,
 	})
 	cfg := &sdk.Config{
-		SDKConfig: sdk.SDKConfig{APIKeys: []string{e.key}, MaxRequestBodyBytes: replay.MaxBytes},
-		Host:      "127.0.0.1", AuthDir: abs, CommercialMode: true, WebsocketAuth: true,
+		SDKConfig: sdk.SDKConfig{
+			APIKeys: []string{e.key}, MaxRequestBodyBytes: replay.MaxBytes,
+			TLSHandshakeTimeoutSeconds: int(connectTimeout / time.Second),
+		},
+		Host: "127.0.0.1", AuthDir: abs, CommercialMode: true, WebsocketAuth: true,
 		RemoteManagement: sdk.RemoteManagement{SecretKey: string(hash), DisableControlPanel: true, DisableAutoUpdatePanel: true},
 	}
 	if fixture != nil {

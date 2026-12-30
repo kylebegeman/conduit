@@ -2,12 +2,19 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/kylebegeman/conduit/internal/telemetry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -155,5 +162,106 @@ func TestAcceptedStreamAndTokenCounting(t *testing.T) {
 		if count.begin("b", "", "http") == nil {
 			t.Fatalf("blocked token counting for %s", path)
 		}
+	}
+}
+
+// Only a refusal that came instead of an answer shows that nothing ran.
+func TestLimitedMeansRefusedBeforeAnything(t *testing.T) {
+	limit := &auth.Error{HTTPStatus: 429, Message: "private"}
+	reading := executor.StreamChunk{Payload: []byte(`{"type":"codex.rate_limits"}`)}
+	for _, tc := range []struct {
+		name   string
+		chunks []executor.StreamChunk
+		http   int
+		want   bool
+	}{
+		{"refused", []executor.StreamChunk{{Err: limit}}, 0, true},
+		{"refused after a reading", []executor.StreamChunk{reading, {Err: limit}}, 0, true},
+		{"refused over http", []executor.StreamChunk{{Err: limit}}, 429, true},
+		{"accepted over http", []executor.StreamChunk{{Err: limit}}, 200, false},
+		{"started", []executor.StreamChunk{{Payload: []byte(`{"type":"response.created"}`)}, {Err: limit}}, 0, false},
+		{"unreadable event", []executor.StreamChunk{{Payload: []byte("data")}, {Err: limit}}, 0, false},
+		{"expired connection", []executor.StreamChunk{{Err: &auth.Error{HTTPStatus: 429, Message: `{"error":{"code":"websocket_connection_limit_reached"}}`}}}, 0, false},
+		{"overloaded", []executor.StreamChunk{{Err: &auth.Error{HTTPStatus: 503}}}, 0, false},
+		{"lost", []executor.StreamChunk{{Err: errors.New("private")}}, 0, false},
+		{"answered", []executor.StreamChunk{{Payload: []byte(`{"type":"response.completed"}`)}}, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := Turn{Model: "gpt-test"}
+			a := turn.begin("a", "", "websocket")
+			a.engine = &Engine{manager: auth.NewManager(nil, nil, nil)}
+			if tc.http != 0 {
+				a.receivedHTTP(a.sendingHTTP("/responses"), &http.Response{StatusCode: tc.http})
+			}
+			ch := make(chan executor.StreamChunk, len(tc.chunks))
+			for _, chunk := range tc.chunks {
+				ch <- chunk
+			}
+			close(ch)
+			for range a.observe(t.Context(), &executor.StreamResult{Chunks: ch}).Chunks {
+			}
+			if limited, another := turn.Limited(); limited != tc.want || another {
+				t.Fatalf("limited %v, another %v", limited, another)
+			}
+			// An earlier attempt may have run, whatever happened to this one.
+			if next := turn.begin("b", "", "websocket"); next != nil {
+				next.failed(limit)
+				if limited, _ := turn.Limited(); limited {
+					t.Fatal("ignored the first attempt")
+				}
+			}
+		})
+	}
+	if limited, _ := new(Turn).Limited(); limited {
+		t.Fatal("a turn that was never sent")
+	}
+}
+
+// A dead provider fails long before a slow answer does.
+func TestConnectingHasItsOwnLimit(t *testing.T) {
+	send := func(dial func(context.Context, string, string) (net.Conn, error), url string) (*http.Response, error) {
+		var turn Turn
+		d := dispatchTransport{
+			next: &http.Transport{DialContext: dial, DisableKeepAlives: true}, attempt: turn.begin("a", "", "http"),
+			connect: 250 * time.Millisecond, allowed: func() bool { return true },
+		}
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url+"/v1/messages", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.RoundTrip(r)
+	}
+	start := time.Now()
+	_, err := send(func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}, "http://provider.invalid")
+	var netErr net.Error
+	if took := time.Since(start); !errors.As(err, &netErr) || !netErr.Timeout() || took > 5*time.Second {
+		t.Fatalf("a dead provider: %v after %s", err, took)
+	}
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(600 * time.Millisecond)
+		_, _ = io.WriteString(w, "answer")
+	}))
+	defer slow.Close()
+	resp, err := send((&net.Dialer{}).DialContext, slow.URL)
+	if err != nil {
+		t.Fatalf("cut off a slow answer: %v", err)
+	}
+	defer resp.Body.Close()
+	if b, err := io.ReadAll(resp.Body); err != nil || string(b) != "answer" {
+		t.Fatalf("%s %v", b, err)
+	}
+}
+
+// The gateway tells a late answer from other failures by this text.
+func TestLateAnswerIsRecognizable(t *testing.T) {
+	g := gin.New()
+	g.GET("/late", func(c *gin.Context) { <-c.Request.Context().Done() })
+	e := &Engine{timeout: 50 * time.Millisecond}
+	e.handler.Store(g)
+	if _, err := e.Client().Get("http://engine.invalid/late"); err == nil || !strings.Contains(err.Error(), "awaiting response headers") {
+		t.Fatal(err)
 	}
 }

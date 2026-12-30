@@ -158,6 +158,22 @@ func (e *Engine) PickAuth(ctx context.Context, r pluginapi.SchedulerPickRequest)
 	return pluginapi.SchedulerPickResponse{Handled: true, AuthID: best}, true, nil
 }
 
+// another reports whether an account other than the one that failed could take
+// this turn now, by the same rules that PickAuth applies to a new request.
+func (e *Engine) another(t *Turn, failed string) bool {
+	free := &Turn{Model: t.Model, Provider: t.Provider, Preserve: t.Preserve, Check: t.Check}
+	now := time.Now()
+	for _, a := range e.manager.List() {
+		if a.ID == failed || !auth.IsAuthAvailableForModel(a, t.Model, now) || !cliproxy.GlobalModelRegistry().ClientSupportsModel(a.ID, t.Model) {
+			continue
+		}
+		if _, _, ok := e.eligible(free, a); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // Tier normalizes exactly the billing options accepted at the gateway.
 func Tier(tier string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(tier)) {
@@ -363,6 +379,7 @@ func (e *Engine) authorize(ctx context.Context, a *auth.Auth, r *executor.Reques
 	if next == nil {
 		return nil, &executor.RequestTerminatedError{HTTPStatus: http.StatusBadGateway}
 	}
+	next.engine = e
 	next.servedBy(a.Index)
 	return next, nil
 }

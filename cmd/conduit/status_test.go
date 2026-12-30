@@ -317,6 +317,22 @@ func TestDoctorAccounts(t *testing.T) {
 	}
 }
 
+// The 60s in starter files up to v0.3.5 stays in force, so doctor has to point it out.
+func TestDoctorPointsAtAShortWaitForAnswers(t *testing.T) {
+	for wait, say := range map[time.Duration]string{
+		time.Minute: "within 60 seconds", 45 * time.Second: "within 45 seconds", 1500 * time.Millisecond: "within 2 seconds",
+		61 * time.Second: "", 10 * time.Minute: "",
+	} {
+		message, repair := waitCheck(wait)
+		if (message != "") != (say != "") || !strings.Contains(message, say) {
+			t.Errorf("%s: %q", wait, message)
+		}
+		if say != "" && (!strings.Contains(repair, "timeouts.response_header") || !strings.Contains(repair, "not streamed") || !strings.Contains(repair, "restart")) {
+			t.Errorf("%s: %q", wait, repair)
+		}
+	}
+}
+
 func TestInitEndsWithTheWayToAnAnswer(t *testing.T) {
 	var out strings.Builder
 	writeFirstSteps(&out, "t3-code", "/s/config.yaml", "/s/config.yaml")
